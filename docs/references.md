@@ -44,7 +44,10 @@ The AC-3 decoder was ported from the now-archived `MiSTer_AC3` repo. See
 | IEC 61937-3 | AC-3 over S/PDIF. Defines burst-info Pc=0x0001, 1536-sample frame. |
 | IEC 61937-5 | DTS over S/PDIF. Defines burst-info Pc=0x000B, 512-sample frame. |
 | IEC 60958-1 | S/PDIF channel status. Bit 1 = non-PCM flag (critical for bitstream). |
-| DVD Demystified | Book by Jim Taylor. Best practical reference for VOB/IFO structure. ⚠ The copy in the workspace (`$DVD_REPOS/DVD_Demystified.{pdf,txt,pages.txt}`) is the **1st edition** ("The Guidebook for DVD-Video and DVD-ROM", archive.org scan): **zero occurrences of DVD-VR, VR_MANGR or CPRM** — both postdate it, and the DVD-VR material is in the 3rd edition (2006). Checked 2026-09-19; do not re-search it for recorder-disc questions. For those, `docs/dvd_vr.md` names the working references (pixelbeat dvd-vr, libudfread, ECMA-167). |
+| DVD Demystified | Book by Jim Taylor. Best practical reference for VOB/IFO structure. **Two editions are in the workspace and they are not interchangeable:** |
+| ├ 1st ed. | `$DVD_REPOS/DVD_Demystified.{pdf,txt,pages.txt}` ("The Guidebook for DVD-Video and DVD-ROM", archive.org scan). ⚠ **Zero occurrences of DVD-VR, VR_MANGR or CPRM** — both postdate it. Do not search it for recorder-disc or recordable-media-protection questions (checked 2026-09-19). |
+| ├ **3rd ed. (2006)** | `$DVD_REPOS/DVD Demystified Third Edition -- Taylor, Jim.pdf`, text at `$DVD_REPOS/DVD_Demystified_3rd.txt` (`pdftotext -layout`, 31,555 lines; added 2026-09-19). **This is the edition that covers DVD-VR (39 mentions), CPRM (31) and HD DVD.** It confirmed the VOBU-map summing model, the title-key status field's home in `VMGI_MAT`, that RDI/navigation data is left unencrypted, and the VR-only 544×480 / 480×480 resolutions — see `docs/dvd_vr.md` §4. |
+| └ note | It documents the formats, **not the byte offsets**: `VR_MANGR`, `RTAV` and `VR_MOVIE` appear nowhere in it, so the on-disk layout still comes from pixelbeat dvd-vr (`docs/dvd_vr.md`). |
 
 ## Key Libraries (HPS C side)
 

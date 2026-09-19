@@ -70,10 +70,25 @@ v2 route (§6).
 
 ## 4. Navigation (`dvd_vr.cpp`) — dvd-vr parity
 
-The DVD-VR specification is not public. ⚠ **Nor is it in the workspace's copy of DVD
-Demystified** — that is the 1st edition and contains zero mentions of DVD-VR, VR_MANGR or
-CPRM (checked 2026-09-19; the VR material is in the 3rd edition, 2006). The layout below
-is pixelbeat **dvd-vr**'s (`dvd-vr.c`, GPL-2.0+, compatible with Main's GPL-3.0):
+The DVD-VR specification is not public, and **DVD Demystified 3rd ed.** (in the workspace
+since 2026-09-19, text at `$DVD_REPOS/DVD_Demystified_3rd.txt`) describes the format but
+no byte offsets — `VR_MANGR`/`RTAV` appear nowhere in it. So the layout below is still
+pixelbeat **dvd-vr**'s (`dvd-vr.c`, GPL-2.0+, compatible with Main's GPL-3.0). ★ What the
+book DOES give is independent confirmation of the model, from outside the reverse
+engineering:
+
+> "DVD-VR defines a new VOBU map that stores timestamps along with the size of the video
+> recorded since the last timestamp. **The player can then calculate access points by
+> adding up sizes.**" (9-64)
+
+— which is exactly what `parse_ifo` does. It also confirms the **title key status field
+lives in the `VMGI_MAT` of a DVD-VR disc** (5-13), i.e. dvd-vr's `cprm` struct at offset
+267 that we read; that **navigation data, RDI packs included, is left unencrypted**
+(5-12), which is why a CPRM disc's index still parses and only its recordings are skipped;
+and that VR adds the resolutions **544×480 and 480×480** for NTSC (9-65), which dvd-vr's
+table carries as a guess ("a google inspired guess" for 544) and which the sub-720 fill
+already covers. PCM recording is "limited to one or two channels" (9-65), matching the
+LPCM path.
 
 - The RTR_VMGI header is 512 bytes, **big-endian** (UDF underneath is little-endian):
   - `"DVD_RTR_VMG0"` at 0;
@@ -92,7 +107,18 @@ is pixelbeat **dvd-vr**'s (`dvd-vr.c`, GPL-2.0+, compatible with Main's GPL-3.0)
   - 3-byte VOBU infos, with size = `be16 & 0x3FF`.
 - A recording is the contiguous run `[vob_offset, vob_offset + Σ sizes)`. Programs are
   played in table order, which is recording order.
-- **CPRM:** the IFO flag only says the disc *supports* CPRM. Whether a recording is
+- **CPRM, and why decrypting it is not a libdvdcss-shaped problem** (DVD Demystified 3rd
+  ed. 5-12/5-13, which is the reference for all of this): the content is encrypted with a
+  single per-disc title key, itself encrypted with a *media unique key* derived from two
+  values the recorder reads off the physical disc — the **64-bit media ID etched in the
+  BCA** and the **media key block in the embossed control data of the lead-in** (sectors
+  4–15) — using the device's **16 licensed device keys**. Each pack's last 1,920 bytes
+  are encrypted. Three consequences worth keeping: an **image can never be decrypted**,
+  because the BCA and lead-in are outside the user data an image copies; there is nothing
+  to crack from the data, unlike CSS title keys; and **navigation data is left
+  unencrypted**, which is what lets us parse the index of a protected disc and skip only
+  the affected recordings.
+- **CPRM detection:** the IFO flag only says the disc *supports* CPRM. Whether a recording is
   scrambled is read from its first 8 sectors' PES scrambling bits (E0/BD), as dvd-vr's
   `check_mpeg_encryption` does. It is sampled only when the flag is set, because a
   per-recording random read is expensive on a drive. A scrambled recording is **left out
@@ -130,6 +156,16 @@ revived.
   hiding inside a recording (dvd-vr parity).
 - `VR_STILL` / `VR_AUDIO` are not played. The support-bundle chord does not handle a VR
   disc (`tools/dvd_report.py` is ISO9660).
+- ⚠ **Closed captions on a VR disc will generally NOT appear, and this was found from the
+  book, not from a bug report.** DVD Demystified 3rd ed. 9-65: VR records VBI signals —
+  "NTSC Closed Captions, PAL Teletext, aspect ratio signals, APS, CGMS" — in the **RDI
+  packs**, not in MPEG user_data. Our line-21 path snoops user_data for the DVD-Video
+  `"CC" 0x01 0xF8` signature (`rtl/mpeg2/vld.v:1159`), and `ps_demux` discards RDI packs.
+  MEASURED on the real disc's recording 1: 345 user_data blocks, **0 `GA94`**, and only
+  2 stray `43 43 01` byte pairs in 13 MB (noise). 23 RDI packs, one per VOBU, exactly as
+  the IFO says. ⚠ One disc, one recorder: another may also write user_data captions.
+  Reading captions out of RDI would be new work in `ps_demux` (the substream is already
+  routed to `S_DISCARD`) plus a VBI-line decoder — not attempted.
 - **The join between recordings.** Measured on a real recorder disc (§7), the PTS **jumps
   forward** between recordings (+13.5 s, +117.6 s); it does not restart. `disp_sched`
   re-anchors on a tagged picture more than 0.5 s ahead, so the join should be a clean
