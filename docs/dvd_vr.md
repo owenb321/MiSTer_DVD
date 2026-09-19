@@ -70,8 +70,10 @@ v2 route (§6).
 
 ## 4. Navigation (`dvd_vr.cpp`) — dvd-vr parity
 
-The DVD-VR specification is not public. The layout is pixelbeat **dvd-vr**'s
-(`dvd-vr.c`, GPL-2.0+, compatible with Main's GPL-3.0):
+The DVD-VR specification is not public. ⚠ **Nor is it in the workspace's copy of DVD
+Demystified** — that is the 1st edition and contains zero mentions of DVD-VR, VR_MANGR or
+CPRM (checked 2026-09-19; the VR material is in the 3rd edition, 2006). The layout below
+is pixelbeat **dvd-vr**'s (`dvd-vr.c`, GPL-2.0+, compatible with Main's GPL-3.0):
 
 - The RTR_VMGI header is 512 bytes, **big-endian** (UDF underneath is little-endian):
   - `"DVD_RTR_VMG0"` at 0;

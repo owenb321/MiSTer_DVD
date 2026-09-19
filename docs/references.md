@@ -44,7 +44,7 @@ The AC-3 decoder was ported from the now-archived `MiSTer_AC3` repo. See
 | IEC 61937-3 | AC-3 over S/PDIF. Defines burst-info Pc=0x0001, 1536-sample frame. |
 | IEC 61937-5 | DTS over S/PDIF. Defines burst-info Pc=0x000B, 512-sample frame. |
 | IEC 60958-1 | S/PDIF channel status. Bit 1 = non-PCM flag (critical for bitstream). |
-| DVD Demystified | Book by Jim Taylor. Best practical reference for VOB/IFO structure. |
+| DVD Demystified | Book by Jim Taylor. Best practical reference for VOB/IFO structure. ⚠ The copy in the workspace (`$DVD_REPOS/DVD_Demystified.{pdf,txt,pages.txt}`) is the **1st edition** ("The Guidebook for DVD-Video and DVD-ROM", archive.org scan): **zero occurrences of DVD-VR, VR_MANGR or CPRM** — both postdate it, and the DVD-VR material is in the 3rd edition (2006). Checked 2026-09-19; do not re-search it for recorder-disc questions. For those, `docs/dvd_vr.md` names the working references (pixelbeat dvd-vr, libudfread, ECMA-167). |
 
 ## Key Libraries (HPS C side)
 
