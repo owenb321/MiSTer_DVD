@@ -181,7 +181,7 @@ Our impl: `dvd/dvd_iso_reader.sv` (golden `tools/iso_nav_check.py`). **Filesyste
 | VTS_ATRT / VTS attributes | audio/subp stream attrs | ✅ | Phase 10 track enum (`S_ATTR_*`, PR fj#100) |
 | **PTL_MAIT** | parental management info | ❌ | not parsed (ties to SPRM13 enforcement) |
 | **TXTDT_MGI** | disc/title text names | ⛔ | not parsed, and **closed rather than deferred** — measured over 956 images, the strings are authoring-tool junk (`SONY`, `TEXT_DATA`, `Xess_DATA`), not titles. See the gap list. |
-| DVD-VR / +VR tables (AMG/TIF/RTAV…) | video-recording discs | ❌ | out of scope (commercial DVD-Video only) |
+| DVD-VR / +VR tables (AMG/TIF/RTAV…) | video-recording discs | ❌ | not supported. **Assessed 2026-09-19 and blocked on test media, not on design.** The recommended route is HPS-side: Main parses UDF and `VR_MANGR.IFO`, then serves the ORG_PGC as a virtual flat stream; no RTL. See `docs/roadmap.md` "DVD-VR recorder discs". +VR is DVD-Video-compatible by design (VIDEO_TS), so it should need nothing, but that is unverified here |
 
 ---
 
