@@ -2977,6 +2977,25 @@ discs already do.
   and whether `lin_rate`'s window rejects the discontinuity or folds it into the rate.
 - **UDF variant spread** across real recorders (Type-1 vs sparable vs VAT).
 
+### Open-source references (checked 2026-09-19)
+The DVD-VR spec is not public, so these stand in for it:
+- **pixelbeat `dvd-vr`** (<https://github.com/pixelb/dvd-vr>, **GPL-2.0-or-later**). This is
+  the reverse-engineered `VR_MANGR.IFO` layout: program set info, programs, per-VOBU maps,
+  A/V attributes, CPRM detection. It extracts recordings while honouring edits and
+  deletions. Use it as the golden oracle, and read it for field offsets. Its own gaps:
+  playlists, stills and chapters are not parsed, and it does **not fix up MPEG time data**
+  across a join, which is our PTS-restart risk. The logic can be ported into Main (GPL);
+  check compatibility with Main's licence first.
+- **VideoLAN `libudfread`** (LGPL-2.1-or-later). A userspace UDF reader for Type-1 and
+  metadata partitions. Per its source it does **not** support VAT or sparable partitions,
+  so it covers DVD-RAM-style Type-1 images and cannot replace the kernel driver for −R VR
+  (VAT) or possibly −RW (sparing).
+- **Linux kernel UDF driver** + **udftools** (`udfinfo`). The kernel handles VAT and
+  sparing, which makes it the filesystem oracle; `udfinfo` classifies an image's UDF
+  revision and partition type.
+- **ffmpeg / VLC** read a `.VRO` as a plain MPEG-PS. That makes them a stream-layer
+  decode oracle only: neither navigates VR.
+
 ### Gates when it is built
 Host tests in `main/tests/` against fixtures cut from a real `VR_MANGR.IFO`, including a
 RED arm that proves erased regions are excluded. A golden `tools/vr_extract.py`
