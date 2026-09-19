@@ -57,6 +57,9 @@ static int  fake_disc_ready   = 0;   // the drive reports a disc ready
 static int  fake_disc_is_dvd  = 1;   // ...and it is DVD-Video
 static int  fake_disc_is_vcd  = 0;   // ...or (if not DVD-Video) a VCD/SVCD
 static int  fake_disc_is_cdda = 0;   // ...or an audio CD (all mutually exclusive)
+static int  fake_disc_is_vr   = 0;   // ...or a DVD-VR recorder disc
+static int  vr_probe_calls    = 0;   // counted apart from probe_calls
+static int  vr_close_calls    = 0;   // how often dvd_vr_close() ran
 static int  fake_launch_busy  = 0;   // an MGL launch is pending
 static int  probe_calls       = 0;   // how often we READ the disc (either probe)
 static int  vcd_close_calls   = 0;   // how often dvd_vcd_close() ran
@@ -102,6 +105,7 @@ static int open_ready_drive(char *out, int out_sz)
 char is_dvd() { return 1; }
 int  dvd_video_probe(int) { probe_calls++; return fake_disc_is_dvd; }
 int  dvd_vcd_probe(int) { probe_calls++; return fake_disc_is_vcd; }
+int  dvd_vr_probe(int)    { vr_probe_calls++; return fake_disc_is_vr; }
 int  cd_audio_probe(int) { probe_calls++; return fake_disc_is_cdda; }
 // The disc's volume label for the OSD load row ([18]). NULL = unusable (missing or
 // generic), so the module must fall back to naming the kind of disc.
@@ -120,6 +124,7 @@ static int toc_uploads = 0;
 void dvd_cdda_toc_upload(void)  { toc_uploads++; }
 void dvd_css_close(void) {}
 void dvd_vcd_close(void) { vcd_close_calls++; }
+void dvd_vr_close(void)  { vr_close_calls++; }
 int  dvd_launch_ui_busy(void) { return fake_launch_busy; }
 static int fake_ra_busy = 0;       // the read-ahead worker is mid-read
 int  dvd_ra_source_busy(void) { return fake_ra_busy; }
@@ -482,6 +487,7 @@ int main(void)
         { 0, 1, 0, 0,           "Video CD in drive", 1 },
         { 0, 0, 1, "IGNORED",   "Audio CD in drive", 0 },
     };
+    // (a DVD-VR disc is UDF-only, so it is never read for an ISO9660 label: [19])
     for (unsigned i = 0; i < sizeof(lc) / sizeof(lc[0]); i++)
     {
         fake_disc_ready = 0; run_for(NOTICE_WINDOW_S);
@@ -497,6 +503,39 @@ int main(void)
         check(what, label_reads, lc[i].reads);
     }
     fake_disc_is_dvd = 1; fake_disc_is_vcd = 0; fake_disc_is_cdda = 0; fake_label = "TEST_DISC";
+
+    // ---------------------------------------------------------------- [19]
+    printf("=== [19] a DVD-VR recorder disc mounts through its own sentinel ===\n");
+    // Eject what [18] left mounted, then present a disc that is not DVD-Video but
+    // IS DVD-VR. The VCD and audio-CD probes must not run: a disc is one kind.
+    fake_disc_ready = 0; run_for(NOTICE_WINDOW_S);
+    reset_counters(); vr_probe_calls = 0; vr_close_calls = 0; label_reads = 0; label_at_mount[0] = 0;
+    fake_disc_is_dvd = 0; fake_disc_is_vr = 1; fake_disc_ready = 1;
+    run_for(NOTICE_WINDOW_S);
+    check("[19] the DVD-VR probe ran",               vr_probe_calls, 1);
+    check("[19] ...and only the DVD-Video one before it", probe_calls, 1);
+    check("[19] mounts",                             mount_calls, 1);
+    if (strcmp(last_mount, DVD_PHYS_VR_SENTINEL)) {
+        printf("  FAIL [19] mounted %s, want the DVD-VR sentinel\n", last_mount); errs++;
+    } else printf("  ok   [19] mounted the DVD-VR sentinel\n");
+    check("[19] named \"DVD-VR disc in drive\" at the mount", !strcmp(label_at_mount, "DVD-VR disc in drive"), 1);
+    check("[19] no ISO9660 label read for a UDF-only disc", label_reads, 0);
+    // ...and the sentinel is recognised as OURS: removing the disc tears it down.
+    reset_counters();
+    fake_disc_ready = 0; run_for(NOTICE_WINDOW_S);
+    check("[19] removing it unmounts",               mount_calls, 1);
+    check("[19] ...and resets to idle",              reset_asserts, 1);
+    check("[19] ...and releases the VR source",      vr_close_calls >= 1, 1);
+
+    printf("=== [20] a DVD-Video disc never pays for the DVD-VR probe ===\n");
+    reset_counters(); vr_probe_calls = 0;
+    fake_disc_is_dvd = 1; fake_disc_is_vr = 1; fake_disc_ready = 1;
+    run_for(NOTICE_WINDOW_S);
+    check("[20] DVD-VR probe skipped",               vr_probe_calls, 0);
+    if (strcmp(last_mount, DVD_PHYS_SENTINEL)) {
+        printf("  FAIL [20] mounted %s, want the DVD-Video sentinel\n", last_mount); errs++;
+    } else printf("  ok   [20] mounted the DVD-Video sentinel\n");
+    fake_disc_is_vr = 0;
 
     printf("\n=== dvd_phys tests: %d error(s) ===\n", errs);
     if (errs) { printf("FAILED\n"); return 1; }

@@ -83,6 +83,9 @@ int main(void)
     dvd_mountname_note(0, DVD_PHYS_VCD_SENTINEL, 1, 1, name, sizeof(name), "Video CD in drive");
     check_str("[2] VCD: named too", name, "Video CD in drive");
     check("[2] VCD: the drive owns slot 0", dvd_mountname_is_drive(0), 1);
+    dvd_mountname_note(0, DVD_PHYS_VR_SENTINEL, 1, 1, name, sizeof(name), "DVD-VR disc in drive");
+    check_str("[2] DVD-VR: named too", name, "DVD-VR disc in drive");
+    check("[2] DVD-VR: the drive owns slot 0", dvd_mountname_is_drive(0), 1);
 
     printf("=== [3] an .iso / .cue ===\n");
     dvd_mountname_note(0, "games/DVD/Star Wars TFA.iso", 1, 1, name, sizeof(name), "STAR_WARS_TFA");

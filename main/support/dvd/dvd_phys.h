@@ -7,7 +7,8 @@
 // core. This module replaces that trigger so the DVD core plays physical discs on
 // STOCK MiSTer, with no fork installed: it watches /dev/srN itself, and when a
 // playable disc appears it mounts it into the core over the generic sd_* block
-// interface. Removing the disc unmounts it.
+// interface. A DVD-VR recorder disc mounts the same way through
+// DVD_PHYS_VR_SENTINEL (served by dvd_vr.*). Removing the disc unmounts it.
 //
 // The fork (Auto Disc Discovery) remains an OPTIONAL convenience: it only adds
 // launching the DVD core automatically from another core / the menu. Once the DVD
@@ -21,13 +22,15 @@
 // used "*PHYSICAL_DISC*" for the same purpose.
 #define DVD_PHYS_SENTINEL     "*DVD_PHYS*"       // DVD-Video, CSS-decrypted
 #define DVD_PHYS_VCD_SENTINEL "*DVD_PHYS_VCD*"   // Video CD / Super Video CD, raw
+#define DVD_PHYS_VR_SENTINEL  "*DVD_PHYS_VR*"    // DVD-VR recorder disc, flat stream (dvd_vr.h)
 
 // Call every user_io_poll (only meaningful while the DVD core is loaded — it
 // self-gates on is_dvd()). Debounced drive scan:
 //   - DVD-Video disc appears  -> user_io_file_mount(DVD_PHYS_SENTINEL, 0)
 //   - VCD/SVCD disc appears   -> user_io_file_mount(DVD_PHYS_VCD_SENTINEL, 0)
+//   - DVD-VR disc appears     -> user_io_file_mount(DVD_PHYS_VR_SENTINEL, 0)
 //   - disc removed while WE own the slot -> user_io_file_mount("", 0) +
-//     dvd_css_close() + dvd_vcd_close()
+//     dvd_css_close() + dvd_vcd_close() + dvd_vr_close()
 // No-op on non-DVD cores and while nothing changes.
 //
 // ⚠ "while WE own the slot" is load-bearing and was not always true. The drive
