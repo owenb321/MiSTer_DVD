@@ -2927,7 +2927,11 @@ record: **`docs/dvd_vr.md`**. User page: `site/content/formats/dvd-vr.md`.
   - `main/tests/run_tests.sh --red` passes, with 13 mutations each caught by its own
     assertion;
   - **on real recorder data**, the archive.org MTV `DVD_RTAV` IFO (6 recordings), our
-    parse matches dvd-vr exactly.
+    parse matches dvd-vr exactly — and over a **genisoimage-built ISO of the real files**
+    the shipped read path served bytes identical to the VRO's own (the only differences
+    from dvd-vr are its sequence-display-extension rewrites, which we skip on purpose);
+  - a genisoimage-written image is now a standing arm of the suite, so "reads an ISO from
+    a real tool" is checked every run, not once.
 - **Found en route:** libudfread ignores the deleted bit on directory entries and does
   not follow allocation-extent continuations. Our reader does both; each has a fixture
   variant and a RED mutation.

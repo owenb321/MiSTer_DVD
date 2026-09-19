@@ -48,6 +48,18 @@ for v in basic longad efe aed anchor_end deleted videots sparable vat allcprm; d
     python3 ../../tools/vr_fixture.py "$VR_FIXTURES/$v" --variant "$v"
 done
 
+# ...and, where the tool exists, one image built by a UDF writer that is NOT ours:
+# genisoimage laying out the same two files. Everything else here reads images our
+# own generator wrote, so this is the arm that says the reader handles a real ISO
+# rather than our idea of one. Skipped silently when genisoimage is absent.
+if command -v genisoimage >/dev/null 2>&1; then
+    G="$VR_FIXTURES/genisoimage"
+    mkdir -p "$G/files/DVD_RTAV"
+    cp "$VR_FIXTURES/basic/VR_MANGR.IFO" "$VR_FIXTURES/basic/VR_MOVIE.VRO" "$G/files/DVD_RTAV/"
+    cp "$VR_FIXTURES/basic/expected.bin" "$VR_FIXTURES/basic/manifest.txt" "$G/"
+    genisoimage -udf -quiet -o "$G/disc.img" "$G/files"
+fi
+
 fail=0
 for t in *_test.cpp; do
     n="${t%.cpp}"

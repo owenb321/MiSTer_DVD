@@ -158,15 +158,28 @@ revived.
     refusals, CPRM notices, the probe and the drive path;
   - `dvd_phys_test` arms [11]/[12];
   - **13 RED mutations**, each caught by its own assertion.
+- **A third-party UDF image.** `run_tests.sh` also lays the fixture's two files out with
+  **genisoimage** and runs the whole open/read path over that image, when the tool is
+  present. Every other image in the suite was written by our own generator; this is the
+  arm that says an ISO from a real tool is read. (genisoimage writes a UDF 1.02 +
+  ISO9660 bridge, and the reader claims it on `DVD_RTAV` + no `VIDEO_TS`, exactly as
+  intended.)
 - **Real data:** `MTV - 1984.12.00 - 1 Hour with VJ Mark Goodman` on archive.org is a
   real `DVD_RTAV` zip (2019 recorder, NTSC 704×480, AC-3, 6 recordings).
   - `parse_ifo` reproduces dvd-vr's offsets and sizes for all 6 **exactly**.
   - Its VRO opens with an RDI pack (`00 00 01 BF`, substream `0x50`), which `ps_demux`
     already discards (`S_PS2_SUB` → `S_DISCARD`).
   - ffprobe reads each extracted recording as 704×480 MPEG-2 + AC-3.
+  - **End to end on a real ISO:** genisoimage built an image from the real IFO + the
+    real VRO truncated to recording 1, and the shipped open/read path claimed it, skipped
+    recordings 2–6 by the bounds check (they point past the truncated VRO, each logged),
+    and served a stream **byte-identical to the VRO's own bytes**. Against dvd-vr's
+    extraction of the same recording, 23 bytes differ, **all of them dvd-vr's
+    sequence-display-extension rewrites** — the deviation recorded in §4, confirmed on
+    real data rather than argued.
 
-  ⚠ There is still no real VR **disc image** (with its UDF) in hand. The UDF half rests
-  on the synthetic fixture and the libudfread oracle.
+  ⚠ There is still no image of a real VR **disc** (with the recorder's own UDF) in hand.
+  The UDF half rests on the synthetic fixtures, the libudfread oracle and genisoimage.
 - **Build:** `USE_DOCKER=1 ./main/build_main.sh` applies every step and compiles with no
   warnings under Main's `-Wall -Wextra`.
 - **⏳ HW round, still to do:**

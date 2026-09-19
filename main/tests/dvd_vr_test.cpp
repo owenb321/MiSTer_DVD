@@ -193,6 +193,12 @@ int main(void)
 	plays("deleted", 0);
 	plays("basic", 1);
 
+	// The same two files laid out by genisoimage — a UDF writer that is not ours.
+	// Every other image here was written by tools/vr_fixture.py, so this is the arm
+	// that says an ISO from a real tool is read, not just our idea of one.
+	if (!access(fix("genisoimage", "disc.img"), R_OK)) plays("genisoimage", 0);
+	else printf("  --   genisoimage absent: third-party UDF image not checked\n");
+
 	printf("[V3] aspect: the 16:9 recording is corrected, MPEG-1 is not touched\n");
 	{
 		dvd_vr_open_image(fix("basic", "disc.img"));
