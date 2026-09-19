@@ -132,6 +132,33 @@ revived.
   forward** between recordings (+13.5 s, +117.6 s); it does not restart. `disp_sched`
   re-anchors on a tagged picture more than 0.5 s ahead, so the join should be a clean
   discontinuity. HW is the gate.
+- **Mixed record modes on one disc (SP / LP / EP), read out of the RTL, not assumed.**
+  A recorder changes resolution and bitrate per recording, and the IFO carries a VOB
+  FORMAT per recording — which this module already reads (the aspect fix is per segment,
+  and the fixture mixes three formats). Main is otherwise indifferent: it joins byte
+  ranges. What meets the change is the core, and the three axes behave differently:
+  - **Bitrate: a non-issue.** The virtual stream is a byte stream; nothing here or in the
+    reader assumes a rate, and the VBUF absorbs the change.
+  - **Width only (720 / 704 / 352 at the same height): no raster change.** `pal_detect`
+    and the 240p verdict key on HEIGHT, so a width change moves only the decoded size:
+    `syncgen`'s DE window follows `h_size`, and the analog sub-720 fill is a `< 720`
+    predicate. Expect at most a glitched picture until the next I-frame, because the
+    in-flight references are the old size and nothing flushes.
+  - **Height change (480 ↔ 240, an EP/SIF recording next to a full-D1 one): the real
+    case to watch.** A sustained new height flips `pal_detect`'s debounced verdict, and
+    on the analog raster `p240_eff` with it, which is a mid-title raster switch. ★ It is
+    NOT the in-place-flush fallback: `dvd/mode_realign.sv`'s `base_ok` takes
+    `lin_mode` (`:176`, `base = lin_blk`), so a flat stream re-aligns by seeking to its
+    own playhead and the reader's post-seek pack hunt re-locks at a pack boundary — the
+    same treatment a `.mpg` gets. Over HDMI there is no raster switch at all, just a new
+    resolution reported to Main.
+  - **Audio format change (AC-3 ↔ MP2 ↔ LPCM) should follow by itself**: the selection is
+    by TRACK NUMBER (`ps_demux` filters on the low 3 bits of the substream/stream id,
+    `:344`), not by format, and the type is decoded per PES — so a recorder's single
+    track stays track 0 across a change of codec.
+
+  ⏳ All of this is structural reasoning plus one HW round; the shopping list's row #16
+  asks specifically for a disc with **mixed record modes** for that reason.
 - A `00 00 01 B3` emulated inside a non-video payload would have one byte rewritten by
   the aspect fix (~5e-7 per sector, same as dvd-vr).
 

@@ -49,6 +49,11 @@ Look at the disc on a PC:
 
 - **No next-recording or chapter buttons.** The disc plays as one long stream. Use seek
   to move between recordings.
+- **Recordings made in different quality modes play, but the change is visible.** A disc
+  can hold SP, LP and EP recordings at different resolutions and bitrates, and each plays
+  at its own. Expect a hiccup at the boundary; on a CRT, a change between full-height and
+  half-height recordings also switches the output mode, the same as changing it in the
+  OSD would.
 - **Only whole recordings are followed.** Playlists you built on the recorder are
   ignored, and so are scenes you *hid* inside a recording: you get the original
   recordings.
