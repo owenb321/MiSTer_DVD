@@ -1,0 +1,178 @@
+# DVD-VR recorder discs — design record
+
+Status: 🔧 **implemented on branch `feature/dvd-vr`; host-proven RED/GREEN against two
+independent oracles and one real recorder IFO; ⏳ HW-confirm pending.** No RTL change.
+User-facing page: `site/content/formats/dvd-vr.md`.
+
+## 1. What and why
+
+Set-top DVD recorders and DVD camcorders write DVD-RW / DVD-RAM (rarely DVD-R) in **VR
+mode**:
+
+```
+DVD_RTAV/VR_MANGR.IFO   navigation (RTR_VMGI: recordings, VOBU maps, attributes)
+DVD_RTAV/VR_MANGR.BUP   backup of the above
+DVD_RTAV/VR_MOVIE.VRO   every recording, one MPEG-2 program stream file
+DVD_RTAV/VR_STILL.VRO   stills (optional; not played)
+DVD_RTAV/VR_AUDIO.VRO   audio-only recordings (optional; not played)
+```
+
+There is no `VIDEO_TS`, no VM and no menus, and the filesystem is **UDF-only**. The core's
+reader is ISO9660-only, so on the core alone a VR image falls to whole-image linear
+streaming, which would play every recording in physical order along with erased space and
+the other VROs.
+
+Not in scope, because they are already DVD-Video: +R/+RW recorder discs ("+VR" writes
+`VIDEO_TS`) and finalized −R/−RW Video-mode discs.
+
+## 2. The decision: navigate on the HPS, serve a virtual flat stream
+
+`main/support/dvd/dvd_vr.*` works like `dvd_css.*`: open a source, report a size, serve
+2048-byte LBAs. The virtual image is the playable recordings' VRO sector runs,
+concatenated in program order. The core sees an ordinary flat `.mpg`. Sector 16 is not
+`CD001` and byte 0 is a pack, not a raw-CD sync, so `dvd_iso_reader` takes `S_FLAT_INIT`
+(`dvd/dvd_iso_reader.sv` `S_CHK_RAW` → `S_CHK_VD0`). Linear playback, pause, PTS-rate
+seek (`dvd/lin_rate.sv`), scrub and the HUD clock all come for free.
+
+**No RTL change and no seed re-roll.** Existing core releases work with the new Main.
+This is why `` `CORE_VERSION `` was deliberately left alone on this branch (no netlist
+change, no core build).
+
+⛔ **In-fabric navigation was rejected.** It would have needed a UDF parser, a
+fragmented-extent map, an RTR_VMGI + TMAP walk, and an RDI-pack variant of the seek-snap
+`nav_sig_hit`, all added to the ~5,300-line reader at ~90 % ALM, re-rolling the pinned
+seed on every change. The only thing it buys is chapter buttons, and those have a cheaper
+v2 route (§6).
+
+## 3. Filesystem: our own UDF reader (`dvd_udf.*`)
+
+- **MiSTer's kernel has no UDF driver.** `CONFIG_UDF_FS` is absent from
+  `MiSTer_defconfig` (`LOOP`, `BLK_DEV_SR` and `CDROM` are `=y`), so a loop mount is not
+  an option. Checked 2026-09-19 against `MiSTer-devel/Linux-Kernel_MiSTer`.
+- **libudfread was not vendored.** Stock Main's Makefile compiles only
+  `support/*/*.cpp`, so its `.c` sources would need a Makefile edit. It also lacks two
+  things a real recorder disc can need (below). It is the **test oracle** instead.
+- Scope: a single Type-1 partition map and 2048-byte blocks. Short and long allocation
+  descriptors, File Entry and Extended File Entry, and in-ICB data are all handled.
+- **Beyond libudfread** (both are fixture variants with RED mutations):
+  - **Deleted directory entries** (FID characteristic `0x04`) are skipped. libudfread's
+    `_parse_dir` skips only parent entries. The oracle run showed it: `udfls` listed a
+    deleted `VR_MOVIE.VRO` and resolved the name to it, reporting the IFO's size for the
+    movie.
+  - **Allocation-extent continuations** (extent type 3 → an AED, tag 258) are followed,
+    and extent types 1/2 read as zeros. A heavily edited DVD-RAM VRO can outgrow the
+    ~230 short_ads that fit in its File Entry.
+- **Refused by name, never misread:** Sparable (packet-written DVD-RW), Virtual/VAT
+  (sequentially written DVD-R VR) and Metadata (UDF 2.50) partition maps. A misread
+  serves garbage to the decoder, which is worse than a line in `/tmp/dvd_report.log`.
+  **Open question:** how many real VR discs use these. DVD-RAM is Type-1; −RW recorders
+  are believed to be Type-1 in restricted-overwrite mode, but that is unmeasured.
+
+## 4. Navigation (`dvd_vr.cpp`) — dvd-vr parity
+
+The DVD-VR specification is not public. The layout is pixelbeat **dvd-vr**'s
+(`dvd-vr.c`, GPL-2.0+, compatible with Main's GPL-3.0):
+
+- The RTR_VMGI header is 512 bytes, **big-endian** (UDF underneath is little-endian):
+  - `"DVD_RTR_VMG0"` at 0;
+  - `pgit_sa` at 256;
+  - the `cprm.supported` byte at 267;
+  - `def_psi_sa` at 304.
+- The PGIT, at `pgit_sa`:
+  - an 8-byte header holding `nr_of_pgi` and `nr_of_vob_formats`;
+  - 60-byte VOB formats (video_attr: compression bits 14–15, aspect bits 10–11);
+  - `nr_of_programs`;
+  - `vvobi_sa[]`, relative to the PGIT.
+- Each VVOB is 21 bytes, then 12 more if `vob_attr & 0x80` ("adjacent VOB"), then 2
+  unknown bytes. After that comes the VOBU map:
+  - `nr_time`, `nr_vobu`, `time_offset`, `vob_offset` (sectors into the VRO);
+  - 7-byte time infos;
+  - 3-byte VOBU infos, with size = `be16 & 0x3FF`.
+- A recording is the contiguous run `[vob_offset, vob_offset + Σ sizes)`. Programs are
+  played in table order, which is recording order.
+- **CPRM:** the IFO flag only says the disc *supports* CPRM. Whether a recording is
+  scrambled is read from its first 8 sectors' PES scrambling bits (E0/BD), as dvd-vr's
+  `check_mpeg_encryption` does. It is sampled only when the flag is set, because a
+  per-recording random read is expensive on a drive. A scrambled recording is **left out
+  of the map**; serving it would trip the core's `CSS ENCRYPTED` detector, which would
+  name the wrong scheme and mute the disc. A deferred Main notice
+  (`dvd_vr_tick`, gated on `dvd_launch_ui_busy()`) reports how many were skipped.
+- **Aspect:** dvd-vr's `fix_mpeg2_aspect`. Camcorders code a 16:9 recording's sequence
+  header as 4:3 and put the truth only in the IFO. The core's Auto aspect follows the
+  sequence header, so `dvd_vr_read` rewrites the nibble in flight. It does this only for
+  MPEG-2 (IFO compression = 1). ⛔ dvd-vr also rewrites MPEG-1, where those four bits
+  are a *pixel* aspect ratio. That is a dvd-vr bug we do not copy, and the oracle check
+  asserts the deviation rather than hiding it. The display-extension sizes dvd-vr also
+  rewrites are not needed: the core never clips to them (`VID_MODE`'s clip bit is 0).
+- A disc carrying **both** `VIDEO_TS` and `DVD_RTAV` is DVD-Video and is refused here,
+  because its menus live in `VIDEO_TS`.
+
+## 5. Integration
+
+| Where | What |
+|---|---|
+| `main/integration/apply_integration.py` steps 43–48 | include; `SD_TYPE_DVDVR 6` (5 is the shelved VCD-physical branch's); close on remount; mount arms **ahead of** step 6's CSS arms, so a UDF-only image never `dlopen`s libdvdcss on the way past; read arms A/B; tick |
+| `dvd_phys.cpp` | when `dvd_video_probe` fails, `dvd_vr_probe`; mount via `DVD_PHYS_VR_SENTINEL`, which `dvd_phys_note_mount` treats as ours |
+| Image extensions | `.iso` and `.img`. `.img` also goes through the VCD raw-sector test in the core, but a VR image is claimed by Main first |
+
+⚠ **Merge hazard:** the shelved `feature/vcd-svcd-physical` branch patches the same step
+6/8/9 anchors and would reuse step numbers 42–46. Re-read these steps if it is ever
+revived.
+
+## 6. Limits and next steps
+
+- **No chapter or next-recording buttons.** The flat path has no chapter concept. The v2
+  route is a small Main→core table of recording-start LBAs (the `boot.rom` ioctl
+  channel), not in-fabric navigation.
+- Playlists (`UD_PGCIT`) and merged programs are not followed. Neither is cell-level
+  hiding inside a recording (dvd-vr parity).
+- `VR_STILL` / `VR_AUDIO` are not played. The support-bundle chord does not handle a VR
+  disc (`tools/dvd_report.py` is ISO9660).
+- **The join between recordings.** Measured on a real recorder disc (§7), the PTS **jumps
+  forward** between recordings (+13.5 s, +117.6 s); it does not restart. `disp_sched`
+  re-anchors on a tagged picture more than 0.5 s ahead, so the join should be a clean
+  discontinuity. HW is the gate.
+- A `00 00 01 B3` emulated inside a non-video payload would have one byte rewritten by
+  the aspect fix (~5e-7 per sector, same as dvd-vr).
+
+## 7. Verification
+
+- **Fixture:** `tools/vr_fixture.py` builds a UDF 2.01 image plus loose IFO/VRO plus
+  `expected.bin`, with the traps described in its header: program order ≠ physical order,
+  a deleted recording's space, a CPRM recording, a 16:9-in-IFO/4:3-in-stream recording,
+  an MPEG-1 recording, the `0x80` and time-info skips, a VOBU size with a high bit, and a
+  3-fragment VRO with poisoned gaps. Variants: `basic longad efe aed anchor_end deleted
+  videots sparable vat allcprm`.
+- **Oracles** (`tools/build_vr_oracles.sh`, then `tools/check_vr_oracles.py`):
+  - libudfread 1.1.2's `udfcat` extracts files byte-identical to the loose ones on every
+    variant it supports;
+  - dvd-vr's extracted recordings concatenate to exactly `expected.bin`, modulo the
+    MPEG-1 deviation, which is asserted.
+
+  **The fixture is therefore not checked only by the reader it was written for.**
+- **Host tests** (`main/tests/run_tests.sh`, `--red`):
+  - `dvd_udf_test` covers the allocation forms, deleted entries, continuations, refusals
+    by name, tag checksum, and zero-fill;
+  - `dvd_vr_test` scores the bytes served against `expected.bin`, reading in the caller's
+    8-sector shape at all 8 alignments, and covers aspect, zero-fill past the end, the
+    refusals, CPRM notices, the probe and the drive path;
+  - `dvd_phys_test` arms [11]/[12];
+  - **13 RED mutations**, each caught by its own assertion.
+- **Real data:** `MTV - 1984.12.00 - 1 Hour with VJ Mark Goodman` on archive.org is a
+  real `DVD_RTAV` zip (2019 recorder, NTSC 704×480, AC-3, 6 recordings).
+  - `parse_ifo` reproduces dvd-vr's offsets and sizes for all 6 **exactly**.
+  - Its VRO opens with an RDI pack (`00 00 01 BF`, substream `0x50`), which `ps_demux`
+    already discards (`S_PS2_SUB` → `S_DISCARD`).
+  - ffprobe reads each extracted recording as 704×480 MPEG-2 + AC-3.
+
+  ⚠ There is still no real VR **disc image** (with its UDF) in hand. The UDF half rests
+  on the synthetic fixture and the libudfread oracle.
+- **Build:** `USE_DOCKER=1 ./main/build_main.sh` applies every step and compiles with no
+  warnings under Main's `-Wall -Wextra`.
+- **⏳ HW round, still to do:**
+  1. the archive.org `VR_MOVIE.VRO` renamed `.mpg` on the pre-change Main (the control:
+     stream layer + joins);
+  2. a VR image on the new Main: recordings in order, erased recordings absent, seek /
+     pause / scrub, no stall at a join (telemetry `reanchors`, `disp_lag`, `av_drift`);
+  3. DVD-Video ISO + CSS disc unregressed;
+  4. a physical VR disc if one turns up.

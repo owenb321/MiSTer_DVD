@@ -9,8 +9,8 @@ What plays, what does not, and what is untested. Current as of **v0.11.0**.
 | **DVD-Video, ISO9660 image** | Full support — menus, navigation, chapters, subtitles, angles |
 | **DVD-Video, physical disc** | Full support, with [`MiSTer_DVDcss`](../formats/physical-discs.md) |
 | **DVD-Video, CSS-encrypted** | Full support, with `MiSTer_DVDcss` + libdvdcss |
-| **UDF-only image** | **Not supported** — reports `UNSUPPORTED IMAGE` |
-| **DVD recorder disc in VR mode** (a `DVD_RTAV` folder instead of `VIDEO_TS`) | **Not supported** |
+| **UDF-only DVD-Video image** | **Not supported** — reports `UNSUPPORTED IMAGE` |
+| **DVD recorder disc in VR mode** (a `DVD_RTAV` folder instead of `VIDEO_TS`) | [Recordings play back to back](../formats/dvd-vr.md), image or physical disc, with `MiSTer_DVDcss`. No chapter buttons, playlists or copy-protected recordings. |
 | **Video CD / SVCD** | [Basic playback](../formats/vcd-svcd.md) — no menus/PBC; image or [physical disc](../formats/physical-discs.md#video-cd-super-video-cd-from-the-drive) |
 | **`.VOB` / `.mpg` / `.m2v`** | Linear playback, no navigation |
 | **`.wav` audio file** | 16-bit stereo PCM at 44.1/48 kHz only — audio, no picture |
@@ -19,10 +19,12 @@ What plays, what does not, and what is untested. Current as of **v0.11.0**.
 | **VCD/SVCD image via `.cue`** | Same playback as the `.bin`, without having to pick the track; also plays `MODE2/2336` rips and [CD-i Digital Video](../formats/vcd-svcd.md#cd-i-digital-video-discs) sheets (`CDI/2352`). Needs `MiSTer_DVDcss` |
 | **CHD images** | **Not supported** |
 
-!!! note "ISO9660 only"
+!!! note "ISO9660 only, for DVD-Video"
     Practically every DVD-Video image is ISO9660 (usually with a UDF structure alongside
-    it, which is fine). A **UDF-only** image will not load. If your ripper offers the
-    choice, take the default.
+    it, which is fine). A **UDF-only** DVD-Video image will not load. If your ripper offers
+    the choice, take the default. Recorder discs are the exception: they are always
+    UDF-only, and the custom Main reads them itself (see
+    [DVD recorder discs](../formats/dvd-vr.md)).
 
 ## Video
 

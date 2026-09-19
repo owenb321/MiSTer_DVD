@@ -27,6 +27,8 @@ registration in that model. Line numbers quoted below are from `7317947`.
   (EXT_BUS `0x7D`), shared by `dvd_ctl` (HIL) and `dvd_sstate`
 - `support/dvd/dvd_sstate.cpp` / `dvd_sstate.h` — OSD save states: disc identity, slot
   files, the Save/Load Slot requests. Steps **57-59** below.
+- `support/dvd/dvd_udf.cpp` / `dvd_udf.h`   — minimal read-only UDF reader (Type-1 only)
+- `support/dvd/dvd_vr.cpp` / `dvd_vr.h`     — DVD-VR recorder discs as a flat stream (steps 66-71)
 - `Scripts/install_dvdcss.sh`               — user-run libdvdcss installer
 
 ## Makefile — one edit
@@ -788,3 +790,37 @@ needs to stand out.
 `strcpy(s, "\x16");` in `menu.cpp`. Re-verify on a `MAIN_MISTER_REF` bump; `2dd3662` is what
 introduced the last one. **Gate:** `main/tests/run_tests.sh --red`
 (`dvd_mountname_test` [1]-[4], `dvd_phys_test` [18]; arms `mn-*`, `phys-label-*`).
+
+## Steps 66-71 — DVD-VR recorder discs
+
+A third slot-0 source beside the CSS drive/image and the VCD: a VR-mode recorder disc
+(UDF-only, `DVD_RTAV/`), whose recordings `dvd_vr.cpp` serves as ONE virtual MPEG-PS
+stream, so the core plays it on its existing flat path. Design:
+`MiSTer_DVD/docs/dvd_vr.md`. All six are in `user_io.cpp`. (These were steps 43-48 on
+the original 2026-09 branch; main had used 43-65 by the time it was rebased.)
+
+| Step | Edit |
+|---|---|
+| 66 | `#include "support/dvd/dvd_vr.h"` after the `dvd_phys.h` include |
+| 67 | `#define  SD_TYPE_DVDVR 6` after `SD_TYPE_DVDCSS 4` (5 is the physical VCD's, step 44) |
+| 68 | after step 5's close: `if (sd_type[index] == SD_TYPE_DVDVR) dvd_vr_close();` |
+| 69 | two mount arms **ahead of** step 6's `DVD_PHYS_SENTINEL` arm: `DVD_PHYS_VR_SENTINEL` → `dvd_vr_open_drive()`, and `.iso`/`.img` → `dvd_vr_open_image()`. Both set `sd_type = SD_TYPE_DVDVR`, `size = dvd_vr_size()`, `writable = 0`, `ret = 1` |
+| 70 | read arms `// dvdvr:readA` / `// dvdvr:readB`, inserted before step 8/9's CSS arms, calling `dvd_vr_read(buffer[disk], lba, buf_n)` |
+| 71 | `dvd_vr_tick();` after `dvd_phys_tick();` — the deferred CPRM notice |
+
+Two earlier steps also name `SD_TYPE_DVDVR`: **49** (the read-ahead defer arm), because the
+VR stream sits behind the ring like every other slot-0 source, and **64** (the load row's
+name), because the slot is ours and `FileOpen()` never named it.
+
+**Why ahead of the CSS arms:** `dvd_css_open_image()` `dlopen`s libdvdcss and opens the
+image before discovering it has no `VIDEO_TS`. `dvd_vr_open_image()` is a handful of
+sector reads, and returns 0 for anything that is not a VR disc: a DVD-Video image with a
+UDF bridge fails its `DVD_RTAV` lookup, and a disc with both trees fails its `VIDEO_TS`
+check. So putting it first costs a DVD-Video mount a few reads and nothing else. A failed
+claim never stops the read-ahead ring: `dvd_vr_close()` stops only a ring it started.
+
+**`dvd_vr_read()` fills all `buf_n` sectors.** With the ring running it is a copy out of the
+ring (step 49 already checked the window is there); without it, the source is read
+synchronously. The source crosses recording joins and UDF extent joins, zero-fills past the
+end, and returns -1 only when the window's first sector cannot be read — the ring's contract
+(`dvd_readahead.h`).

@@ -10,6 +10,9 @@ Both feed decrypted sectors to the core over the same path a mounted image alrea
 the FPGA side is unchanged — and a decrypted image still takes the fast direct path, so
 having them installed costs nothing.
 
+`MiSTer_DVDcss` also reads **DVD recorder discs** (VR mode), in the drive or as an image;
+libdvdcss is not involved there. See [DVD recorder discs](dvd-vr.md).
+
 ## 1. Install the binary
 
 If you extracted the release zip, `MiSTer_DVDcss` is already at your SD-card root — skip to

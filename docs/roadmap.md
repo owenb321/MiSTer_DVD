@@ -2907,102 +2907,50 @@ PGC pre/post execution.
 
 ---
 
-## Follow-up idea: DVD-VR recorder discs — ⏸ ASSESSED 2026-09-19, BLOCKED ON TEST MEDIA
+## DVD-VR recorder discs — 🔧 IMPLEMENTED 2026-09-19 (branch `feature/dvd-vr`), ⏳ HW-confirm pending
 
-Discs written by set-top recorders and camcorders in **VR mode** (−RW, −RAM, rarely −R)
-carry `DVD_RTAV/VR_MANGR.IFO` + `VR_MOVIE.VRO` (plus optional `VR_STILL.VRO` /
-`VR_AUDIO.VRO`) instead of `VIDEO_TS`. They have no VM, no menus and no PGC command chain,
-and almost nothing modern plays them. **Not in scope here:** +R/+RW recorder discs (+VR is
-DVD-Video-compatible by design) and finalized −R/−RW **Video-mode** discs; both are ordinary
-DVD-Video. Neither claim is verified on this core.
+Discs from set-top recorders and camcorders in **VR mode** (DVD-RW / DVD-RAM, rarely −R)
+carry `DVD_RTAV/VR_MANGR.IFO` + `VR_MOVIE.VRO` on a UDF-only filesystem, and almost
+nothing modern plays them. They now play from an image or the drive, **with the custom
+Main**. Every recording plays back to back in recording order, erased recordings are
+absent, and pause, seek, scrub and the HUD clock work. **No RTL change.** Full design
+record: **`docs/dvd_vr.md`**. User page: `site/content/formats/dvd-vr.md`.
 
-**Status: do not build yet.** The library has **no VR media** (zero `DVD_RTAV`/`.VRO` under
-the local ISO library), and every step below needs a real image, the first one included.
-The vehicle is `docs/test_disc_shopping_list.md` #16.
+- **How:** Main navigates and serves the core a *virtual flat MPEG-PS stream* (the
+  `dvd_css` shape), so the core's existing linear path plays it. `main/support/dvd/dvd_udf.*`
+  is a minimal Type-1 UDF reader; MiSTer's kernel has no `CONFIG_UDF_FS`, so a loop mount
+  was not an option. `main/support/dvd/dvd_vr.*` ports pixelbeat dvd-vr's IFO walk.
+  Integration steps 43–48 are in `main/integration/INTEGRATION.md`.
+- **Proven:**
+  - `tools/vr_fixture.py` builds synthetic images; `tools/check_vr_oracles.py` checks them
+    against libudfread (`udfcat`) and dvd-vr;
+  - `main/tests/run_tests.sh --red` passes, with 13 mutations each caught by its own
+    assertion;
+  - **on real recorder data**, the archive.org MTV `DVD_RTAV` IFO (6 recordings), our
+    parse matches dvd-vr exactly.
+- **Found en route:** libudfread ignores the deleted bit on directory entries and does
+  not follow allocation-extent continuations. Our reader does both; each has a fixture
+  variant and a RED mutation.
+- **Measured on the real VRO:** recording joins are **forward PTS jumps** (+13.5 s,
+  +117.6 s), not restarts. `disp_sched` re-anchors on a picture more than 0.5 s ahead, so
+  a join should be a clean discontinuity. **That is the HW question.**
+- **Not done (v1 = dvd-vr parity):**
+  - chapter / next-recording buttons (v2: a Main→core table of recording-start LBAs over
+    the `boot.rom` ioctl channel, not in-fabric navigation);
+  - playlists and merged programs; cell-level hiding;
+  - stills and audio-only VROs;
+  - VAT (−R VR) and sparable (packet-written −RW) UDF, which are refused by name;
+  - CPRM recordings, which are skipped with a notice;
+  - the support-bundle chord on a VR disc.
+- **⏳ Next step, the HW round:**
+  1. **Control:** the archive.org VRO renamed `.mpg`, on the pre-change Main.
+  2. A VR **image** on the new Main: order, erased recordings absent, seek, and the joins
+     (`reanchors`, `disp_lag`, `av_drift`).
+  3. A DVD-Video ISO and a CSS disc unregressed.
+  4. A physical VR disc if one turns up.
 
-### What already fits (read from the tree, not measured on a disc)
-- **The stream layer.** A VRO is an MPEG-2 Program Stream. Its per-VOBU **RDI pack** is
-  `private_stream_2` (`0xBF`) with substream `0x50`, which takes `ps_demux`'s
-  `S_PS2_SUB → S_DISCARD` path. Recorder audio is AC-3, MP2 or LPCM, all decoded in
-  fabric, and half-D1 / SIF LP modes ride the sub-720 fill.
-- **What happens today is probably "plays, badly", not "does not load".** VR discs are UDF
-  2.0x with no ISO9660, so the reader fails `CD001` at `S_CHK_VD0` and falls to
-  whole-image **linear** streaming (`S_FLAT_INIT`). The demux would then hunt its way into
-  the VRO and play every recording in *physical* order, including erased or edited-out
-  material. **Unmeasured.** Measuring it is the control arm and the first job once media
-  exists. (It would also test the `UNSUPPORTED IMAGE` "never produces a picture" assertion
-  in Phase 2 above.)
-
-### Recommended route: navigate on the HPS, serve a virtual flat stream — no RTL
-This is `dvd_css`'s shape (`main/support/dvd/dvd_css.h`: mount a source, report a size,
-serve each 2048-byte LBA), in a new `main/support/dvd/dvd_vr.{h,cpp}`:
-
-1. **Detect** UDF + `DVD_RTAV/VR_MANGR.IFO` (magic `DVD_RTR_VMG0`) at image mount, and in
-   `dvd_phys`'s drive probe, which today requires ISO9660 VIDEO_TS.
-2. **Filesystem.** First check whether the MiSTer kernel has `CONFIG_UDF_FS`
-   (`/proc/filesystems`). If it does, a read-only loop mount (or a mount of `/dev/srN`)
-   covers fragmented extents, −RW sparing tables and −R VAT for free. If it does not,
-   write a userspace reader for a **Type-1 partition only** (AVDP@256 → LVD → FSD → root →
-   FID → extent list) and refuse sparable/VAT partitions with a clear message.
-3. **Navigate** `RTR_VMGI` → `M_AVFIT` (per-VOB start in the VRO, attributes, TMAP of
-   per-VOBU size + duration) → `ORG_PGCI` (programs = recordings; cells = {VOBI, start
-   PTM, end PTM}). Each cell becomes a VRO range by a TMAP walk. VOBU granularity is fine
-   for v1 (≤0.5 s at edit points).
-4. **Serve** the ORG_PGC's cell ranges concatenated in program order as one virtual image.
-   The core plays it through the **existing flat-file path**: linear playback, pause,
-   PTS-rate D-pad seek (`dvd/lin_rate.sv`), HUD clock and scrub. Edited-out material
-   never appears, because it is never mapped.
-5. **CPRM.** Copy-once broadcast recordings are C2-encrypted and **cannot** be decrypted.
-   Detect the flag in the IFO and say so, rather than letting the core's `CSS ENCRYPTED`
-   detector name the wrong scheme. Respect `dvd_launch_ui_busy()` when raising the notice.
-
-**Out of v1:** user playlists (`UD_PGCIT`), stills/audio VROs, recording names and dates
-(`PRG_TXTI`), and **next-recording / chapter buttons**, since the flat path has no chapter
-concept. The v2 route for those is a small Main→core LBA table (the `boot.rom` channel),
-not in-fabric VR navigation.
-
-⛔ **In-fabric navigation was considered and rejected.** It needs a UDF parser, a
-fragmented-extent map, an RTR_VMGI + TMAP walk, and an RDI variant of the seek-snap
-`nav_sig_hit` signature, all in the ~5,300-line reader at ~90 % ALM, with each change
-re-rolling the pinned seed. The only thing it buys over the HPS route is chapters, and v2
-gets those more cheaply. Cost of the HPS route: it needs this project's Main, as physical
-discs already do.
-
-### Risks to measure first (each needs a real image)
-- **Mid-stream changes between recordings.** One VRO can mix resolutions (720 vs 352 LP),
-  aspect ratios and audio *types* (AC-3 ↔ MP2 ↔ LPCM). Does the flat path follow a
-  mid-stream sequence-header change (sub-720 fill, `pal_detect`)? Which substream does
-  linear mode pick when the type changes?
-- **PTS restarts at every recording.** Check `disp_sched` re-anchoring, the audio re-phase,
-  and whether `lin_rate`'s window rejects the discontinuity or folds it into the rate.
-- **UDF variant spread** across real recorders (Type-1 vs sparable vs VAT).
-
-### Open-source references (checked 2026-09-19)
-The DVD-VR spec is not public, so these stand in for it:
-- **pixelbeat `dvd-vr`** (<https://github.com/pixelb/dvd-vr>, **GPL-2.0-or-later**). This is
-  the reverse-engineered `VR_MANGR.IFO` layout: program set info, programs, per-VOBU maps,
-  A/V attributes, CPRM detection. It extracts recordings while honouring edits and
-  deletions. Use it as the golden oracle, and read it for field offsets. Its own gaps:
-  playlists, stills and chapters are not parsed, and it does **not fix up MPEG time data**
-  across a join, which is our PTS-restart risk. The logic can be ported into Main (GPL);
-  check compatibility with Main's licence first.
-- **VideoLAN `libudfread`** (LGPL-2.1-or-later). A userspace UDF reader for Type-1 and
-  metadata partitions. Per its source it does **not** support VAT or sparable partitions,
-  so it covers DVD-RAM-style Type-1 images and cannot replace the kernel driver for −R VR
-  (VAT) or possibly −RW (sparing).
-- **Linux kernel UDF driver** + **udftools** (`udfinfo`). The kernel handles VAT and
-  sparing, which makes it the filesystem oracle; `udfinfo` classifies an image's UDF
-  revision and partition type.
-- **ffmpeg / VLC** read a `.VRO` as a plain MPEG-PS. That makes them a stream-layer
-  decode oracle only: neither navigates VR.
-
-### Gates when it is built
-Host tests in `main/tests/` against fixtures cut from a real `VR_MANGR.IFO`, including a
-RED arm that proves erased regions are excluded. A golden `tools/vr_extract.py`
-cross-checked against pixelbeat's `dvd-vr`, byte for byte, per recording. A HIL round on
-an image AND a physical disc: recordings play in program order, seeking works, and there
-are no stalls at recording boundaries (`reanchors`, `disp_lag`).
-
+  ⚠ There is still no real VR **disc image** (with its UDF) in hand. The shopping list's
+  row #16 is the vehicle.
 
 ---
 

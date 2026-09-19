@@ -15,15 +15,17 @@ Accepted file types:
 
 | Extension | What it is |
 |---|---|
-| `.iso` | DVD-Video image, decrypted or (with the add-ons) encrypted |
+| `.iso` | DVD-Video image, decrypted or (with the add-ons) encrypted; or a [DVD recorder disc](../formats/dvd-vr.md) image (needs `MiSTer_DVDcss`) |
 | `.cue` | Cue sheet for a CD rip — an **audio CD** or a **Video CD / SVCD**. Needs [`MiSTer_DVDcss`](what-you-need.md); see [Playing a `.cue`](#playing-a-cue) |
-| `.bin` `.img` `.dat` | Video CD / SVCD raw-sector rips — see [Video CD / SVCD](../formats/vcd-svcd.md) |
+| `.bin` `.img` `.dat` | Video CD / SVCD raw-sector rips — see [Video CD / SVCD](../formats/vcd-svcd.md). An `.img` of a DVD recorder disc works too |
 | `.vob` | A single DVD program stream, played linearly |
 | `.mpg` | MPEG program stream (MPEG-1 or MPEG-2) |
 | `.m2v` | Bare MPEG-2 elementary video stream, no audio |
 | `.wav` | PCM audio file — 16-bit stereo, 44.1 or 48 kHz. Audio only, no picture |
 
-An `.iso` gives you disc menus and chapters, and a `.cue` gives you tracks. A `.vob`,
+An `.iso` gives you disc menus and chapters, and a `.cue` gives you tracks. An image of a
+[DVD recorder disc](../formats/dvd-vr.md) plays its recordings straight through, with the
+ones erased on the recorder left out. A `.vob`,
 `.mpg` or `.m2v` is played straight through with no menus, no chapters, and — for `.m2v` —
 no sound, because the format carries none.
 
