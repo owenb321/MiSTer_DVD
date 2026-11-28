@@ -961,14 +961,17 @@ parameter CONF_STR = {
     "P2O[46],Analog CSync,SMPTE,2H;",
     // Overscan (2026-11-28, docs/overscan.md): shrink the picture uniformly inside a black
     // border so a CRT's overscan stops hiding its edges; the positions move the shrunk picture
-    // INSIDE its border (no sync change). Analog rigs only (analog_want): an HDMI-only rig is
-    // bit-identical; on an analog rig the HDMI mirror shows the border too, as it shows
-    // Letterbox. ★ The first status bits >= 64 this core uses: never allocated, so every saved
-    // config reads Off / Center and no "v,N" bump. H3 hides the positions at Off (menumask
-    // bit 3). Position code 7 is unlisted and decodes as Center (ovs_geom).
-    "P2O[65:64],Overscan,Off,2.5%,5%,7.5%;",
-    "H3P2O[68:66],H Position,Center,Right 1,Right 2,Right 3,Left 3,Left 2,Left 1;",
-    "H3P2O[71:69],V Position,Center,Down 1,Down 2,Down 3,Up 3,Up 2,Up 1;",
+    // INSIDE its border in fixed steps (4 px; one field line), stopping at the raster edge (no
+    // sync change). Analog rigs only (analog_want): an HDMI-only rig is bit-identical; on an
+    // analog rig the HDMI mirror shows the border too, as it shows Letterbox. Off + 1..15 % in 1 %
+    // steps (user decision 2026-11-28, after 7.5 % proved too little on the maintainer's set;
+    // 15 % is inside every mode's 2:1 scaler limit, Standard Convert + Letterbox included).
+    // ★ The first status bits >= 64 this core uses: never allocated (the 2-bit layout before
+    // this never shipped), so every saved config reads Off / Center and no "v,N" bump. H3 hides
+    // the positions at Off (menumask bit 3). Position code 15 is unlisted and decodes as Center.
+    "P2O[67:64],Overscan,Off,1%,2%,3%,4%,5%,6%,7%,8%,9%,10%,11%,12%,13%,14%,15%;",
+    "H3P2O[71:68],H Position,Center,Right 1,Right 2,Right 3,Right 4,Right 5,Right 6,Right 7,Left 7,Left 6,Left 5,Left 4,Left 3,Left 2,Left 1;",
+    "H3P2O[75:72],V Position,Center,Down 1,Down 2,Down 3,Down 4,Down 5,Down 6,Down 7,Up 7,Up 6,Up 5,Up 4,Up 3,Up 2,Up 1;",
 
     // ---- Audio (page 3) ----
     "P3,Audio;",
@@ -1250,7 +1253,7 @@ hps_io #(.CONF_STR(CONF_STR), .BLKSZ(4)) hps_io_inst (
     // the two Deinterlace rows (H0/h0) swap on it. Main reads it per menu draw.
     // bit 1 = no DVD-Video mounted (Save State page hidden: H1), bit 2 = Disc Menus off
     // (Save State page greyed: D2); check_vm_snap_wiring.py pins both
-    .status_menumask({12'd0, (status[65:64] == 2'd0), status[1], ~rdr_dvd_video_w, interlaced_eff}),   // status[1] = Disc Menus Off
+    .status_menumask({12'd0, (status[67:64] == 4'd0), status[1], ~rdr_dvd_video_w, interlaced_eff}),   // status[1] = Disc Menus Off
     .HPS_BUS        (HPS_BUS),
     .EXT_BUS        (ext_bus),      // DVD-FORK (telemetry bridge): see dvd_telem below
 
@@ -6515,7 +6518,7 @@ wire       disp_hfill_en    = sif_hfill_eff;                                // S
 //   h = the picture's raster height, n = the source lines per frame scan into disp_vscale
 //   (576 under Standard Convert), c = the content band the base mode would show (3/4 under
 //   Letterbox, 480/360 under Standard Convert), w = the line width disp_hstretch emits.
-wire  [1:0] ovs_lvl = analog_want ? status[65:64] : 2'd0;
+wire  [3:0] ovs_lvl = analog_want ? status[67:64] : 4'd0;
 wire [11:0] ovs_n   = std_conv_an ? vsz_s2[11:0] : act_h_eff;
 wire [11:0] ovs_c   = std_conv_an ? (analog_letterbox ? 12'd360 : 12'd480)
                     : analog_letterbox ? ({1'b0, act_h_eff[11:1]} + {2'b00, act_h_eff[11:2]})
@@ -6524,8 +6527,8 @@ ovs_geom ovs_geom_inst (
     .clk      (clk_sys),
     .rst_n    (reset_n),
     .lvl      (ovs_lvl),
-    .hpos_c   (status[68:66]),
-    .vpos_c   (status[71:69]),
+    .hpos_c   (status[71:68]),
+    .vpos_c   (status[75:72]),
     .il       (fields_eff),
     .w        (ov_hdst_w),
     .h        (act_h_eff),

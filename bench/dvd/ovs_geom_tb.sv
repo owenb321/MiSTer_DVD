@@ -21,7 +21,7 @@ module ovs_geom_tb;
 reg clk = 1'b0, rst_n = 1'b0;
 always #5 clk = ~clk;
 
-reg  [1:0]  lvl;  reg [2:0] hp, vp;  reg il;
+reg  [3:0]  lvl;  reg [3:0] hp, vp;  reg il;
 reg  [11:0] w, h, c, n;
 wire        gen, ok, bad, busy;
 wire [11:0] hcon, hpad_tot, hpad_l, top, hpic, dlines, voff, nlines;
@@ -58,7 +58,7 @@ end
 
 task apply(input integer i);
     begin
-        lvl = V[i][1][1:0]; hp = V[i][2][2:0]; vp = V[i][3][2:0]; il = V[i][4][0];
+        lvl = V[i][1][3:0]; hp = V[i][2][3:0]; vp = V[i][3][3:0]; il = V[i][4][0];
         w = V[i][5][11:0]; h = V[i][6][11:0]; c = V[i][7][11:0]; n = V[i][8][11:0];
     end
 endtask

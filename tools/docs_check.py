@@ -49,6 +49,9 @@ VALUES_DOCUMENTED_ELSEWHERE = {
     "Title VTS Tens",      # 0-9
     "Title VTS Units",     # Auto/0-9
     "A/V Offset",          # 8 millisecond values
+    "Overscan",            # Off + 1%..15%, stated as a range
+    "H Position",          # Center, Right 1..7, Left 7..1, stated as a range
+    "V Position",          # Center, Down 1..7, Up 7..1, stated as a range
 }
 
 

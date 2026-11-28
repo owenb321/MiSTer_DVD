@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # run_ovs_geom.sh -- the overscan geometry table (dvd/ovs_geom.sv + dvd/ovs_geom.mem) against its
 # golden model tools/ovs_geom.py (docs/overscan.md §3, §13).
-# GREEN: the model's self-test (docs/overscan.md's table); the committed dvd/ovs_geom.mem must be
+# GREEN: the model's self-test (docs/overscan.md's table); the committed dvd/ovs_geom_{v,h}.mem must be
 #        exactly what the model generates (a stale table fails here, before any sim); then
 #        bench/dvd/ovs_geom_tb.sv over every listed geometry x level x position and the unlisted
 #        ones. RED (--red): each mutation must fail exactly its own arms.
@@ -14,9 +14,11 @@ python3 tools/ovs_geom.py --selftest --vectors "$work/vec.txt" | sed 's/^/  /' \
     || { echo "FAIL run_ovs_geom: model"; exit 1; }
 grep -q '^  PASS ovs_geom selftest' <(python3 tools/ovs_geom.py --selftest | sed 's/^/  /') \
     || { echo "FAIL run_ovs_geom: model selftest"; exit 1; }
-python3 tools/ovs_geom.py --rom "$work/fresh.mem" > /dev/null
-if cmp -s "$work/fresh.mem" dvd/ovs_geom.mem; then echo "  PASS dvd/ovs_geom.mem is the model's table"
-else echo "FAIL run_ovs_geom: dvd/ovs_geom.mem is stale (python3 tools/ovs_geom.py --rom dvd/ovs_geom.mem)"; exit 1; fi
+python3 tools/ovs_geom.py --rom "$work" > /dev/null
+for t in v h; do
+    if cmp -s "$work/ovs_geom_$t.mem" dvd/ovs_geom_$t.mem; then echo "  PASS dvd/ovs_geom_$t.mem is the model's table"
+    else echo "FAIL run_ovs_geom: dvd/ovs_geom_$t.mem is stale (python3 tools/ovs_geom.py --rom dvd)"; exit 1; fi
+done
 
 run() {  # name geom.sv want arm...
     local name=$1 g=$2 want=$3; shift 3
@@ -60,22 +62,22 @@ if [ "${1:-}" = "--red" ]; then
     echo "== RED"
     mutant "R1 interlaced read as progressive (odd pads)" $G \
         "(s_h == 12'd480) ? (s_il ? 3'd0 : 3'd1)" "(s_h == 12'd480) ? 3'd1" geom even
-    mutant "R2 step_h doubled (leaves the border)" $G \
-        "wire [11:0] hsh   = (hmag[1] ? {sth[10:0], 1'b0} : 12'd0) + (hmag[0] ? sth : 12'd0);" \
-        "wire [11:0] hsh   = (hmag[1] ? {sth[9:0], 2'b0} : 12'd0) + (hmag[0] ? {sth[10:0], 1'b0} : 12'd0);" geom border
+    mutant "R2 the horizontal step 2 px, not 4" $G \
+        "wire [11:0] hsh   = {7'd0, hmag, 2'b00};" "wire [11:0] hsh   = {8'd0, hmag, 1'b0};" geom
     mutant "R3 an unlisted width taken as 720" $G \
-        "wire        key_ok = (s_lvl != 2'd0) & hc_ok & wc_ok & md_ok;" \
-        "wire        key_ok = (s_lvl != 2'd0) & hc_ok & md_ok;" bad
+        "wire        key_ok = (s_lvl != 4'd0) & hc_ok & wc_ok & md_ok;" \
+        "wire        key_ok = (s_lvl != 4'd0) & hc_ok & md_ok;" bad
     mutant "R4 a field committed early (torn)" $G \
-        "h_val <= rq[39]; ph8 <= rq[20:13]; sth6 <= rq[5:0];" \
-        "h_val <= rq[39]; ph8 <= rq[20:13]; sth6 <= rq[5:0]; hcon <= s_w - {4'd0, rq[20:13]};" torn
+        "h_val <= hq[8];  ph8 <= hq[7:0];" "h_val <= hq[8];  ph8 <= hq[7:0]; hcon <= s_w - {4'd0, hq[7:0]};" torn
     mutant "R5 a mid-compute change swallowed" $G \
         "            st       <= S_IDLE;" "            st       <= S_IDLE; snap <= cur;" restart
     mutant "R6 the letterbox slack forgotten" $G \
         "wire [11:0] f_voff = f_top + {4'd0, slk};" "wire [11:0] f_voff = f_top;" geom
     mutant "R7 the two reciprocals swapped" $G \
-        "rp <= rq[31:16]; rc <= rq[15:0];" "rp <= rq[15:0]; rc <= rq[31:16];" geom
+        "rp <= vq[31:16]; rc <= vq[15:0];" "rp <= vq[15:0]; rc <= vq[31:16];" geom
     mutant "R8 the horizontal record of the wrong level" $G \
-        "8'd144 + {1'b0, lm1, 5'b00000} - {5'd0, lm1, 1'b0}" "8'd144 + {1'b0, lm1, 4'b0000} - {5'd0, lm1, 1'b0}" geom aspect
+        "wire [8:0]  ha    = {lm1, 5'b00000} - {4'd0, lm1, 1'b0}" "wire [8:0]  ha    = {1'b0, lm1, 4'b0000} - {4'd0, lm1, 1'b0}" geom aspect
+    mutant "R9 no clamp: Right 7 leaves the border" $G \
+        "((hsum > ph) ? ph : hsum)" "hsum" geom border
 fi
 if [ $fail = 0 ]; then echo "PASS run_ovs_geom"; else echo "FAIL run_ovs_geom"; exit 1; fi

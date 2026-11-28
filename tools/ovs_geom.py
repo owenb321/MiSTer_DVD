@@ -9,7 +9,7 @@ with `bad` set), and the bench scores the RTL against `geom_rtl()` with !==.
 
   python3 tools/ovs_geom.py --selftest        check the equations against docs/overscan.md's table
   python3 tools/ovs_geom.py --vectors FILE    write the bench's vector file
-  python3 tools/ovs_geom.py --rom FILE        write the ROM image (dvd/ovs_geom.mem)
+  python3 tools/ovs_geom.py --rom DIR         write the ROM images (dvd/ovs_geom_{v,h}.mem)
 """
 import argparse
 import sys
@@ -28,24 +28,25 @@ def muldiv(a, b, c, rnd):
 
 
 def pos_decode(code):
-    """OSD code -> (negative, magnitude). 0 centre, 1..3 = +1..+3, 4..6 = -3..-1, 7 centre."""
-    if code == 7 or code == 0:
+    """OSD code -> (negative, magnitude). 0 centre, 1..7 = +1..+7, 8..14 = -7..-1, 15 centre."""
+    if code == 0 or code == 15:
         return False, 0
-    if code in (4, 5, 6):
-        return True, 7 - code
+    if 8 <= code <= 14:
+        return True, 15 - code
     return False, code
 
 
 def geom(lvl, hp, vp, il, w, h, c, n):
-    """Return the committed outputs as a dict, exactly as ovs_geom.sv computes them."""
+    """The geometry at Overscan lvl percent (1..15) and positions hp/vp (0..15 codes).
+
+    P_v = u*round(H*lvl/(100u)), u = 4 interlaced / 2 progressive; P_h = round(W*P_v/H);
+    D = (u/2)*round(C*H'/(H*u/2)); positions move the picture in fixed steps (4 px; u lines),
+    clamped to the border."""
     movf = False
-    q, o = muldiv(h, lvl, 160 if il else 80, True)
-    if il:
-        pv = ((q & 0x3FF) << 2) & M12
-        movf |= o or q >= 1 << 10
-    else:
-        pv = ((q & 0x7FF) << 1) & M12
-        movf |= o or q >= 1 << 11
+    u = 4 if il else 2
+    q, o = muldiv(h, lvl, 100 * u, True)
+    pv = (q * u) & M12
+    movf |= o or q * u >= 1 << 12
     q, o = muldiv(w, pv, h, True)
     ph = q & M12
     movf |= o or bool(q & 0x1000)
@@ -57,10 +58,6 @@ def geom(lvl, hp, vp, il, w, h, c, n):
     else:
         dl = q & M12
         movf |= o or q >= 1 << 12
-    q, _ = muldiv(pv >> 1, 1, 6 if il else 3, False)
-    stv = (((q & 0x7FF) << 1) if il else q) & M12
-    q, _ = muldiv(ph >> 1, 1, 3, False)
-    sth = q & M12
     q, _ = muldiv(hp_w, 2048, h, True)
     rp = q & M12
     q, _ = muldiv(dl, 2048, n, True)
@@ -68,11 +65,10 @@ def geom(lvl, hp, vp, il, w, h, c, n):
 
     hneg, hmag = pos_decode(hp)
     vneg, vmag = pos_decode(vp)
-    hsh = (((sth << 1) & M12 if hmag & 2 else 0) + (sth if hmag & 1 else 0)) & M12
-    vsh = (((stv << 1) & M12 if vmag & 2 else 0) + (stv if vmag & 1 else 0)) & M12
+    hsh, vsh = hmag * 4, vmag * u
     side_h, side_v = ph >> 1, pv >> 1
-    f_padl = (side_h - hsh if hneg else side_h + hsh) & M12
-    f_top = (side_v - vsh if vneg else side_v + vsh) & M12
+    f_padl = (max(side_h - hsh, 0) if hneg else min(side_h + hsh, ph)) & M12
+    f_top = (max(side_v - vsh, 0) if vneg else min(side_v + vsh, pv)) & M12
     slack = (hp_w - dl) & M12
     f_voff = (f_top + (((slack >> 2) << 1) if il else (slack >> 1))) & M12
     f_wp = (w - ph) & M12
@@ -84,7 +80,7 @@ def geom(lvl, hp, vp, il, w, h, c, n):
     g_n = n <= dl or n >= (dl << 1) or dl > hp_w
     bad = lvl != 0 and (g_h or g_c or g_pv or movf or (pv != 0 and (g_ph or g_n)))
     ok = lvl != 0 and pv != 0 and not bad
-    raw = 0 if not ok else ((-hsh) & M12 if hneg else hsh)
+    raw = 0 if not ok else (f_padl - side_h) & M12
     return dict(
         ok=int(ok), bad=int(bad),
         hcon=f_wp if ok else w, hpad_tot=ph if ok else 0, hpad_l=f_padl if ok else 0,
@@ -94,11 +90,11 @@ def geom(lvl, hp, vp, il, w, h, c, n):
     )
 
 
-# ---------------------------------------------------------------- the table (§13)
+# ---------------------------------------------------------------- the tables (§13)
 # Raster classes: (H, interlaced) -> index. Widths: W -> index. Base modes from (h, c, n).
 HCLASS = {(480, 1): 0, (480, 0): 1, (576, 1): 2, (576, 0): 3, (240, 0): 4, (288, 0): 5}
 WCLASS = {720: 0, 704: 1, 544: 2, 480: 3, 352: 4}
-V_BASE, H_BASE = 0, 144                 # 72 vertical records x 2 words, then 90 horizontal words
+LEVELS = range(1, 16)                   # 1..15 percent
 
 
 def mode_of(h, c, n):
@@ -114,64 +110,69 @@ def mode_of(h, c, n):
     return None
 
 
+def vslot(hc, md):
+    """16 (raster, mode) slots: Fit/Letterbox for every raster class, Standard Convert on 480i/p."""
+    if md < 2:
+        return hc * 2 + md
+    return 12 + hc * 2 + (md - 2) if hc < 2 else None
+
+
 def vaddr(lvl, hc, md):
-    return V_BASE + ((lvl - 1) * 24 + hc * 4 + md) * 2
+    return ((lvl - 1) * 16 + vslot(hc, md)) * 2
 
 
 def haddr(lvl, hc, wc):
-    return H_BASE + (lvl - 1) * 30 + hc * 5 + wc
+    return (lvl - 1) * 30 + hc * 5 + wc
 
 
-def rom():
-    """The 256 x 40 image. Vertical word 0: [39] valid [38:32] P_v [31:28] step_v [27:16] D
-    [15:8] (u/2)*floor((H'-D)/u); word 1: [31:16] rcp_pic [15:0] rcp_con. Horizontal: [39] valid
-    [20:13] P_h [5:0] step_h. A record is valid only where geom() says ok at centre."""
-    img = [0] * 256
+def roms():
+    """(vertical 512 x 40, horizontal 512 x 9). Vertical word 0: [39] valid [38:32] P_v [27:16] D
+    [15:8] (u/2)*floor((H'-D)/u); word 1: [31:16] rcp_pic [15:0] rcp_con. Horizontal: [8] valid
+    [7:0] P_h. A record is valid only where geom() says ok."""
+    vimg, himg = [0] * 512, [0] * 512
     for (h, il), hc in HCLASS.items():
-        for lvl in (1, 2, 3):
+        for lvl in LEVELS:
             for c, n in ((h, h), ((h >> 1) + (h >> 2), h), (480, 576), (360, 576)):
                 md = mode_of(h, c, n)
-                if md is None:
+                if md is None or vslot(hc, md) is None:
                     continue
                 g = geom(lvl, 0, 0, il, 720, h, c, n)
                 if not g["ok"]:
                     continue
                 u = 4 if il else 2
                 pv = h - g["hpic"]
-                stv = (u // 2) * ((pv // 2) // (3 * u // 2))
                 slack = (u // 2) * ((g["hpic"] - g["dlines"]) // u)
-                assert pv < 128 and stv < 16 and slack < 256 and g["dlines"] < 4096
+                assert pv < 128 and slack < 256 and g["dlines"] < 4096
                 a = vaddr(lvl, hc, md)
-                img[a] = (1 << 39) | (pv << 32) | (stv << 28) | (g["dlines"] << 16) | (slack << 8)
-                img[a + 1] = (g["rcp_pic"] << 16) | g["rcp_con"]
+                vimg[a] = (1 << 39) | (pv << 32) | (g["dlines"] << 16) | (slack << 8)
+                vimg[a + 1] = (g["rcp_pic"] << 16) | g["rcp_con"]
             for w, wc in WCLASS.items():
                 g = geom(lvl, 0, 0, il, w, h, h, h)
                 if not g["ok"]:
                     continue
                 ph = g["hpad_tot"]
-                sth = (ph >> 1) // 3
-                assert ph < 256 and sth < 64
-                img[haddr(lvl, hc, wc)] = (1 << 39) | (ph << 13) | sth
-    return img
+                assert ph < 256
+                himg[haddr(lvl, hc, wc)] = (1 << 8) | ph
+    return vimg, himg
 
 
-_ROM = None
+_ROMS = None
 
 
 def geom_rtl(lvl, hp, vp, il, w, h, c, n):
     """What the table-based RTL commits: a listed geometry is geom()'s answer, the rest is off."""
-    global _ROM
-    if _ROM is None:
-        _ROM = rom()
+    global _ROMS
+    if _ROMS is None:
+        _ROMS = roms()
     off = dict(ok=0, bad=int(lvl != 0), hcon=w, hpad_tot=0, hpad_l=0, top=0, hpic=h, dlines=c,
                voff=0, nlines=n, raw_dx=0, rcp_pic=0, rcp_con=0)
     if lvl == 0:
         return off
     hc, wc, md = HCLASS.get((h, il)), WCLASS.get(w), mode_of(h, c, n)
-    if hc is None or wc is None or md is None:
+    if hc is None or wc is None or md is None or vslot(hc, md) is None:
         return off
-    va, ha = _ROM[vaddr(lvl, hc, md)], _ROM[haddr(lvl, hc, wc)]
-    if not (va >> 39) or not (ha >> 39):
+    va, ha = _ROMS[0][vaddr(lvl, hc, md)], _ROMS[1][haddr(lvl, hc, wc)]
+    if not (va >> 39) or not (ha >> 8):
         return off
     g = geom(lvl, hp, vp, il, w, h, c, n)
     assert g["ok"], (lvl, hp, vp, il, w, h, c, n)
@@ -183,38 +184,41 @@ OUT_ORDER = ("ok", "bad", "hcon", "hpad_tot", "hpad_l", "top", "hpic", "dlines",
 
 
 def selftest():
-    """docs/overscan.md §3's table (480i/576i at W=720, centre positions)."""
+    """docs/overscan.md §3's table at 5 % (the former middle level), plus 10 / 15 %, W = 720."""
     exp = {
-        # (H, il, C, k): (H', W', top, pad_l, D, v_off)
-        (480, 1, 480, 1): (468, 702, 6, 9, 468, 6),
-        (480, 1, 480, 2): (456, 684, 12, 18, 456, 12),
-        (480, 1, 480, 3): (444, 666, 18, 27, 444, 18),
-        (480, 1, 360, 1): (468, 702, 6, 9, 352, 64),
-        (480, 1, 360, 2): (456, 684, 12, 18, 342, 68),
-        (480, 1, 360, 3): (444, 666, 18, 27, 334, 72),
-        (576, 1, 576, 1): (560, 700, 8, 10, 560, 8),
-        (576, 1, 576, 2): (548, 685, 14, 17, 548, 14),
-        (576, 1, 576, 3): (532, 665, 22, 27, 532, 22),
-        (576, 1, 432, 1): (560, 700, 8, 10, 420, 78),
-        (576, 1, 432, 2): (548, 685, 14, 17, 412, 82),
-        (576, 1, 432, 3): (532, 665, 22, 27, 400, 88),
-        (240, 0, 240, 1): (234, 702, 3, 9, 234, 3),
-        (240, 0, 240, 3): (222, 666, 9, 27, 222, 9),
+        # (H, il, C, pct): (H', W', top, pad_l, D, v_off)
+        (480, 1, 480, 5): (456, 684, 12, 18, 456, 12),
+        (480, 1, 360, 5): (456, 684, 12, 18, 342, 68),
+        (576, 1, 576, 5): (548, 685, 14, 17, 548, 14),
+        (576, 1, 432, 5): (548, 685, 14, 17, 412, 82),
+        (480, 1, 480, 10): (432, 648, 24, 36, 432, 24),
+        (480, 1, 480, 15): (408, 612, 36, 54, 408, 36),
+        (240, 0, 240, 5): (228, 684, 6, 18, 228, 6),
     }
     bad = 0
     for (h, il, c, k), want in exp.items():
         g = geom(k, 0, 0, il, 720, h, c, h)
         got = (g["hpic"], g["hcon"], g["top"], g["hpad_l"], g["dlines"], g["voff"])
         if got != want or not g["ok"]:
-            print(f"FAIL selftest H={h} il={il} C={c} k={k}: got {got} ok={g['ok']} want {want}")
+            print(f"FAIL selftest H={h} il={il} C={c} {k}%: got {got} ok={g['ok']} want {want}")
             bad = 1
-    # Standard Convert PAL->NTSC: N = 576 into a 480 raster.
-    for c, d in ((480, (468, 456, 444)), (360, (352, 342, 334))):
-        for k in (1, 2, 3):
-            g = geom(k, 0, 0, 1, 720, 480, c, 576)
-            if not g["ok"] or g["dlines"] != d[k - 1]:
-                print(f"FAIL selftest std-convert C={c} k={k}: {g}")
-                bad = 1
+    # Every listed geometry is usable at every level (15 % is the ceiling by design).
+    for (h, il) in HCLASS:
+        for c, n in ((h, h), ((h >> 1) + (h >> 2), h), (480, 576), (360, 576)):
+            md = mode_of(h, c, n)
+            if md is None or vslot(HCLASS[(h, il)], md) is None:
+                continue
+            for k in LEVELS:
+                if not geom(k, 0, 0, il, 720, h, c, n)["ok"]:
+                    print(f"FAIL selftest: H={h} il={il} C={c} N={n} at {k}% is not usable")
+                    bad = 1
+    # Positions: fixed steps, clamped to the border (480i at 5 %: side 12 lines / 18 px).
+    for hp, want in ((1, 22), (4, 34), (7, 36), (14, 14), (8, 0)):
+        if geom(5, hp, 0, 1, 720, 480, 480, 480)["hpad_l"] != want:
+            print(f"FAIL selftest: H Position code {hp} at 5%"); bad = 1
+    for vp, want in ((1, 16), (3, 24), (7, 24), (11, 0), (14, 8)):
+        if geom(5, 0, vp, 1, 720, 480, 480, 480)["top"] != want:
+            print(f"FAIL selftest: V Position code {vp} at 5%"); bad = 1
     print("FAIL ovs_geom selftest" if bad else "PASS ovs_geom selftest")
     return bad
 
@@ -226,23 +230,26 @@ def vectors(path):
         g = geom_rtl(lvl, hp, vp, il, w, h, c, n)
         rows.append([cat, lvl, hp, vp, il, w, h, c, n] + [g[k] for k in OUT_ORDER])
 
-    allpos = [(a, b) for a in range(8) for b in range(8)]
-    few = [(0, 0), (3, 6), (4, 1), (7, 2), (1, 4), (6, 3)]
-    # every listed geometry, every level, every position: the table must equal the equations
+    allpos = [(a, b) for a in range(16) for b in range(16)]
+    few = [(0, 0), (7, 8), (8, 7), (15, 1), (1, 14), (14, 3), (3, 11), (11, 15)]
+    # every listed geometry at every level: all 256 position pairs on the main rasters (W 720,
+    # 480i/576i, Fit and Letterbox), eight elsewhere; the table must equal the equations
     for (h, il) in HCLASS:
         for w in WCLASS:
             for c, n in ((h, h), ((h >> 1) + (h >> 2), h), (480, 576), (360, 576)):
-                if mode_of(h, c, n) is None:
+                md = mode_of(h, c, n)
+                if md is None or vslot(HCLASS[(h, il)], md) is None:
                     continue
-                for lvl in range(4):
-                    for hp, vp in (allpos if lvl else few):
+                full = w == 720 and il == 1 and md < 2
+                for lvl in range(16):
+                    for hp, vp in (allpos if (lvl and full) else few):
                         add(0, lvl, hp, vp, il, w, h, c, n)
     # unlisted geometries: Overscan must come out off, with bad set when it was requested
     for il in (0, 1):
         for h, w, c, n in ((478, 720, 478, 478), (300, 704, 300, 300), (1152, 720, 1152, 1152),
                            (480, 719, 480, 480), (480, 640, 480, 480), (240, 720, 240, 240),
                            (576, 720, 480, 576), (480, 720, 400, 480)):
-            for lvl in range(4):
+            for lvl in (0, 1, 7, 15):
                 g = geom_rtl(lvl, 0, 0, il, w, h, c, n)
                 add(1 if (lvl and not g["ok"]) else 0, lvl, 0, 0, il, w, h, c, n)
     for r in rows:
@@ -254,20 +261,22 @@ def vectors(path):
     print(f"wrote {len(rows)} vectors to {path}")
 
 
-def write_rom(path):
-    img = rom()
-    with open(path, "w") as f:
-        f.write("// dvd/ovs_geom.sv's geometry table: GENERATED by tools/ovs_geom.py --rom. Do not edit.\n")
-        for wd in img:
-            f.write(f"{wd:010x}\n")
-    print(f"wrote {path} ({sum(1 for wd in img if wd >> 39)} valid records of 256 words)")
+def write_roms(vpath, hpath):
+    vimg, himg = roms()
+    for path, img, digits, what in ((vpath, vimg, 10, "vertical"), (hpath, himg, 3, "horizontal")):
+        with open(path, "w") as f:
+            f.write(f"// dvd/ovs_geom.sv's {what} geometry table: GENERATED by tools/ovs_geom.py --rom. Do not edit.\n")
+            for wd in img:
+                f.write(f"{wd:0{digits}x}\n")
+    print(f"wrote {vpath} ({sum(1 for wd in vimg if wd >> 39)} vertical records) and "
+          f"{hpath} ({sum(1 for wd in himg if wd >> 8)} horizontal)")
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--selftest", action="store_true")
     ap.add_argument("--vectors")
-    ap.add_argument("--rom")
+    ap.add_argument("--rom", metavar="DIR", help="write DIR/ovs_geom_v.mem and DIR/ovs_geom_h.mem")
     a = ap.parse_args()
     rc = 0
     if a.selftest or not (a.vectors or a.rom):
@@ -275,7 +284,7 @@ def main():
     if a.vectors:
         vectors(a.vectors)
     if a.rom:
-        write_rom(a.rom)
+        write_roms(a.rom + "/ovs_geom_v.mem", a.rom + "/ovs_geom_h.mem")
     sys.exit(rc)
 
 

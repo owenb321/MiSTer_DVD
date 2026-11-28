@@ -28,9 +28,11 @@ raster; subtitles, menus, HUD follow; HDMI-only inert; 0 lates. ⏳ The maintain
 PR. Unpushed on `feature/overscan`.
 Design, equations, decisions and every gate: **`docs/overscan.md`**.
 
-- **What:** OSD `Overscan` Off/2.5%/5%/7.5% (O[65:64], the first status bits ≥ 64 this core uses)
+- **What:** OSD `Overscan` Off / 1–15 % (O[67:64], the first status bits ≥ 64 this core uses)
   shrinks the picture uniformly inside a black border on the native analog raster; `H Position` /
-  `V Position` (O[68:66] / O[71:69], hidden at Off) move it inside the border. Analog rigs only
+  `V Position` (O[71:68] / O[75:72], ±7 fixed steps, hidden at Off) move it inside the border.
+  (First built as Off/2.5/5/7.5 % and ±3; widened after the maintainer's CRT still overscanned at
+  7.5 %, `docs/overscan.md` §14.) Analog rigs only
   (`analog_want`); the HDMI mirror shows the border, as it shows Letterbox.
 - **Why not a sync shift:** NTSC 480i has ~0 lines of room above the picture (line-21 captions at
   261) and ~1 below; the front porch is 15 dots and the back porch holds the burst. A CRT's scan

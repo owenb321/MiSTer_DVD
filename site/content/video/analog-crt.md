@@ -325,8 +325,8 @@ nothing.
 
 ## Overscan — if your set hides the picture's edges
 
-**Analog / CRT page → `Overscan` → `Off` (default) / `2.5%` / `5%` / `7.5%`, then
-`H Position` and `V Position`.**
+**Analog / CRT page → `Overscan` → `Off` (default) / `1%` … `15%`, then `H Position` and
+`V Position`.**
 
 A CRT draws the picture slightly larger than its screen, so a few percent of every edge is
 hidden behind the bezel: overscan. DVDs are authored for that, and most of the time you lose
@@ -339,18 +339,20 @@ correct, and puts a black border around it. The output is still the same native 
 signal (or 240p, or 31 kHz progressive): the picture is scaled smaller inside it, nothing
 about the sync changes.
 
-- Start at `2.5%` and step up until the edges you were missing come into view.
-- `H Position` and `V Position` then move the shrunk picture inside its border, three steps
-  each way, for a set that hides more on one side. They are hidden while `Overscan` is `Off`,
-  and they never push the picture past the border.
+- The percentage is how much smaller the picture gets overall, so `10%` leaves about 5 % of
+  black at each edge. Step up until the edges you were missing come into view. Consumer sets
+  commonly hide somewhere between 5 % and 15 %.
+- `H Position` and `V Position` then move the shrunk picture inside its border, up to seven
+  steps each way (4 pixels, or one line, per step), for a set that hides more on one side.
+  They are hidden while `Overscan` is `Off`. The picture stops when it reaches the edge of the
+  border, so at small sizes the last steps do nothing.
 - It works with every `Analog Aspect` mode. Letterbox shrinks its black bars along with the
   picture; Crop shrinks the cropped picture.
 - The transport bar, seek bar and idle logo stay inside the shrunk picture. Menu highlights
   stay on their buttons.
 - **Subtitles stay sharp and at their authored size,** moved to sit on the shrunk picture.
-  They are therefore 2.5–7.5 % larger compared with the picture than the disc intended, as on
-  a player that does not scale subtitles. A very wide subtitle can reach a few pixels into
-  the border.
+  They are therefore up to 15 % larger compared with the picture than the disc intended, as on
+  a player that does not scale subtitles. A very wide subtitle can reach into the border.
 
 !!! note "Analog rigs only, and HDMI shows the border too"
 

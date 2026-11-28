@@ -46,16 +46,16 @@ def check(emu_src, m2v_src, qsf_src):
             bad.append(msg)
 
     # 1. analog-only request
-    want(assign_rhs(src, 'ovs_lvl') == "analog_want ? status[65:64] : 2'd0",
-         '1 ovs_lvl must be analog_want ? status[65:64] : 0 -- an HDMI-only rig must stay bit-identical')
+    want(assign_rhs(src, 'ovs_lvl') == "analog_want ? status[67:64] : 4'd0",
+         '1 ovs_lvl must be analog_want ? status[67:64] : 0 -- an HDMI-only rig must stay bit-identical')
 
     # 2. ovs_geom's inputs
     g = inst_named(src, 'ovs_geom', 'ovs_geom_inst')
     want(g is not None, '2 ovs_geom_inst is not instanced in emu.sv')
     if g is not None:
         for p, v, why in (('lvl', 'ovs_lvl', 'the analog-gated level'),
-                          ('hpos_c', 'status[68:66]', "H Position's bits"),
-                          ('vpos_c', 'status[71:69]', "V Position's bits"),
+                          ('hpos_c', 'status[71:68]', "H Position's bits"),
+                          ('vpos_c', 'status[75:72]', "V Position's bits"),
                           ('il', 'fields_eff', 'even pads on the interlaced raster'),
                           ('w', 'ov_hdst_w', 'the line width disp_hstretch emits'),
                           ('h', 'act_h_eff', "the picture's raster height"),
@@ -74,9 +74,12 @@ def check(emu_src, m2v_src, qsf_src):
          "2 ovs_c: Standard Convert's 480/360, Letterbox's 3/4, else the full height")
 
     # 3. OSD rows
-    want('"P2O[65:64],Overscan,Off,2.5%,5%,7.5%;"' in emu_src, '3 the Overscan row is not P2O[65:64]')
-    want('"H3P2O[68:66],H Position,' in emu_src, '3 H Position must be H3P2O[68:66] (hidden at Off)')
-    want('"H3P2O[71:69],V Position,' in emu_src, '3 V Position must be H3P2O[71:69] (hidden at Off)')
+    want('"P2O[67:64],Overscan,Off,1%,2%,3%,4%,5%,6%,7%,8%,9%,10%,11%,12%,13%,14%,15%;"' in emu_src,
+         '3 the Overscan row is not P2O[67:64] Off + 1..15 % (ovs_geom reads the code as percent)')
+    want('"H3P2O[71:68],H Position,Center,Right 1,' in emu_src and ',Right 7,Left 7,' in emu_src,
+         '3 H Position must be H3P2O[71:68], Center, Right 1..7, Left 7..1 (hidden at Off)')
+    want('"H3P2O[75:72],V Position,Center,Down 1,' in emu_src and ',Down 7,Up 7,' in emu_src,
+         '3 V Position must be H3P2O[75:72], Center, Down 1..7, Up 7..1 (hidden at Off)')
 
     # 4. the decoder takes the committed bus
     d = inst(src, 'mpeg2video')
@@ -132,14 +135,14 @@ def check(emu_src, m2v_src, qsf_src):
 
 
 RED_EMU = [
-    ('R1 overscan on an HDMI-only rig', "wire  [1:0] ovs_lvl = analog_want ? status[65:64] : 2'd0;",
-     "wire  [1:0] ovs_lvl = status[65:64];"),
-    ('R2 the positions swapped', '    .hpos_c   (status[68:66]),', '    .hpos_c   (status[71:69]),'),
+    ('R1 overscan on an HDMI-only rig', "wire  [3:0] ovs_lvl = analog_want ? status[67:64] : 4'd0;",
+     "wire  [3:0] ovs_lvl = status[67:64];"),
+    ('R2 the positions swapped', '    .hpos_c   (status[71:68]),', '    .hpos_c   (status[75:72]),'),
     ('R3 odd pads on 480i', '    .il       (fields_eff),', "    .il       (1'b0),"),
     ('R4 Standard Convert N lost', 'wire [11:0] ovs_n   = std_conv_an ? vsz_s2[11:0] : act_h_eff;',
      'wire [11:0] ovs_n   = act_h_eff;'),
     ('R5 the decoder sees the live ok', '    .disp_ovs_gen      (ovs_gen),', '    .disp_ovs_gen      (ovs_ok),'),
-    ('R6 positions always shown', '"H3P2O[68:66],H Position,', '"P2O[68:66],H Position,'),
+    ('R6 positions always shown', '"H3P2O[71:68],H Position,', '"P2O[71:68],H Position,'),
     ('R7 the inverse never borders', "    .h_org        (ovs_ok ? ovs_padl : 12'd0),", "    .h_org        (12'd0),"),
 ]
 RED_M2V = [

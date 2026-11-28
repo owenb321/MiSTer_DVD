@@ -26,7 +26,7 @@ signal's. WSS/SCART pin 8 only switch between fixed aspect modes. See `docs/road
 
 | # | Decision | Why |
 |---|---|---|
-| D1 | Levels Off / 2.5% / 5% / 7.5%, uniform | Exact, small geometry set; aspect correct by construction |
+| D1 | Levels Off + 1–15 % in 1 % steps, uniform (§14; was Off / 2.5 / 5 / 7.5 %) | Aspect correct by construction; 15 % fits every mode's 2:1 scaler limit |
 | D2 | Active only when `analog_want` (MiSTer.ini says the output is analog) | An HDMI-only rig is bit-identical. On an analog rig the HDMI mirror shows the borders too, because the shrink happens before the HDMI/analog split (`emu.sv` single `VGA_*` stream). Letterbox and Crop already behave this way. |
 | D3 | Position moves the picture inside the border only | See §1. No sync/csync/burst/line-21 change; no movement at Off |
 | D4 | Zoom-ready datapath: scale + offset per axis, horizontal in either direction | A later set-top-style 2× zoom/pan reuses `disp_hstretch` and `crt_ov_map`. Vertical upscale stays out of scope (it needs `disp_vscale` output to outrun input; `docs/standard_convert.md` Phase 4). |
@@ -372,3 +372,33 @@ whole feature is now about **+200 ALM** by entity, +1 M10K, −1 DSP.
 identical to the divider build (§11). A 640×480 file at 7.5 %: filled to 720, then 666×444 at
 27/18 (listed, see above). A 720×400 file at 7.5 %: the full, unshrunk 720×400 picture (the
 fallback), 0 lates. The rig was restored afterwards.
+
+## 14. Range and positions widened (2026-11-28, maintainer's CRT test)
+
+**Why.** On the maintainer's CRT 7.5 % still left overscan, and nudging the position showed the
+picture edge: the range was too small and four steps too coarse for the spread of sets.
+
+**Decisions (user, 2026-11-28).** Off + **1–15 % in 1 % steps** (one uniform size, aspect kept);
+**positions in fixed steps, ±7**, 4 px horizontally and one field line vertically (4 frame lines
+on 480i, which keeps each border even, 2 on progressive), **clamped** at the border, so at a small
+size the picture stops at the raster edge before the last steps.
+
+**Limits.** The scalers stop just under 2:1. The tightest mode is Standard Convert + Letterbox
+(576 source lines into 360 before overscan): its ceiling is just under 20 %, so 15 % is inside
+every mode, and `tools/ovs_geom.py --selftest` checks every listed geometry is usable at every
+level. Vertical resolution on 480i is 4 frame lines, ~0.8 %, so 1 % steps are about as fine as
+is useful (1 % and 2 % can round to the same border on a 480-line raster).
+
+**Implementation.** Level = percent: P_v = u·round(H·p / 100u). The step_v/step_h terms are gone;
+`ovs_geom` computes `top`/`pad_l` as side ± n·step clamped to [0, P_v] / [0, P_h], and `raw_dx` =
+pad_l − side_h. The table splits in two (read in parallel): a 512 × 40 vertical ROM, one 2-word
+record per (level, raster, mode) in 16 slots per level (240 valid), and a 512 × 9 horizontal ROM,
+P_h per (level, raster, width) (450 valid): `dvd/ovs_geom_v.mem`, `dvd/ovs_geom_h.mem`. Status
+bits relaid out (none of it shipped): Overscan `O[67:64]`, H Position `O[71:68]`, V Position
+`O[75:72]`; menu-mask bit 3 = `status[67:64] == 0`. The manual states the three rows as ranges
+(`tools/docs_check.py` `VALUES_DOCUMENTED_ELSEWHERE`, as for A/V Offset).
+
+**Gates.** `run_ovs_geom.sh --red`: both images must equal a fresh generation; 25,184 vectors
+(every listed geometry at every level, all 256 position pairs on 480i/576i × 720 Fit and
+Letterbox, eight pairs elsewhere, unlisted rasters off); nine mutations including the clamp.
+`check_overscan_wiring.py --red` and `check_vm_snap_wiring.py` follow the new bits.
