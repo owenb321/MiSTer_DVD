@@ -626,14 +626,26 @@ in `CONF_STR`. Design: `docs/cdda.md` "`.cue` sheets". ⛔ CHD still not support
 ### 🔧 Overscan compensation for CRTs (`feature/overscan`, `docs/overscan.md`)
 
 - [x] Geometry unit, scalers (downscale + border, exact (N, D) pairs), overlay inverses, subtitle
-  anchor, `emu.sv` / `mpeg2video` wiring, OSD (`Overscan`, `H Position`, `V Position`), manual.
+  anchor, `emu.sv` / `mpeg2video` wiring, OSD (`H Overscan`, `V Overscan`, each Off/1–15 %; `H Position`, `V Position` ±7), manual.
   Sim-gated (`run_ovs_geom`, `run_hstretch`, `run_vscale_ab`, `run_subpic` T12/T13,
   `run_sub_anchor`, `check_overscan_wiring.py`, all `--red`).
 - [x] Full build (timing PASS on the pinned seed, clk_dec 90.27 MHz at −40 °C) and HIL on rig 236:
   every level/position/aspect/PAL/SIF/Progressive exact, overlays follow, HDMI-only inert, 0 lates
-  (`docs/overscan.md` §11).
+  (`docs/overscan.md` §11); range widened (§14) and separate H/V (§15), HIL re-run on
+  `dev-overscan3`: unequal H/V exact.
 - [ ] ⏳ The maintainer's look on a CRT; then PR. Follow-ups: word 26 [15:13] in Main's JSON; the
   pre-existing one-pixel shift on the Progressive raster.
+- [ ] Follow-on (not started, discussed 2026-11-28): **Analog H Offset**, a sync-relative raster
+  shift (Jotego-style CRT centring). It moves hsync against the active window by a small ±N px,
+  so it works with Overscan Off and is lossless (no crop, no resampling). It is a separate row from
+  the in-border `H Position` and combines with it: the offset centres the raster, overscan shrinks
+  inside it. Analog only, and inert at Center (HDMI goes through ascal on DE and must stay
+  bit-identical). To check: the burst follows sync in the composite/S-Video encoder, and the range
+  stays inside the 138-clock blanking. Probably < 100 ALM. A vertical offset is harder and deferred
+  until asked for: the composite-sync half-line/equalising structure, line-21 captions pinned to
+  line 21, and the field-parity / strict first-field logic all key on raster line counts. Porch or
+  sync changes can only MOVE the picture, never shrink it (fixed 27 MHz dot clock). The only
+  resample-free horizontal shrink is a faster dot clock, rejected here (`docs/overscan.md`).
 - [ ] Follow-on (not started): set-top **zoom/pan** (2×). Reuses the horizontal walk (Crop + a
   narrower window; the pan seam is an initial (k, f8, facc) at prime) and the inverses; needs a
   **vertical upscale** in `disp_vscale` (output outrunning input), its own change. Idea to bench
