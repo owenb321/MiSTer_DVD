@@ -30,7 +30,7 @@ score() {
     local e label want got
     for e in "${PENDING[@]}"; do
         label=${e%%:*}; want=${e##*:}; got=fail
-        grep -q "^---- VSCALE .* => PASS ----" "$OUT/$label.log" && got=pass
+        grep -qE "^---- VSCALE .* => +PASS ----" "$OUT/$label.log" && got=pass
         if [ "$got" = "$want" ]; then echo "  ok    $label ($got)"
         else echo "  FAIL  $label: want $want, got $got (see $OUT/$label.log)"; fail=1; fi
     done

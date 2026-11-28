@@ -653,7 +653,7 @@ module resample_chain_tb;
         hfill_ok = (hact_max > 0) && (dpp >= 1) &&
                    (hnb_min >= x0e) && (hnb_min <= x0e + 2 * dpp) &&
                    (hnb_max <= x1e) && (hnb_max >= x1e - 2 * dpp);
-        if (!hfill_ok)
+        if (!hfill_ok && hact_max > 0)
           $display("   [ovs H f%0d] picture %0d..%0d, want %0d..%0d (dpp %0d, active %0d..%0d)",
                    frame_no, hnb_min, hnb_max, x0e, x1e, dpp, hact_min, hact_max);
       end
