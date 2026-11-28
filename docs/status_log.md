@@ -46,7 +46,9 @@ Design, equations, decisions and every gate: **`docs/overscan.md`**.
   (tied 1 by `mpeg2video`); `crt_ov_map` reinterprets its remainder at once on a mid-walk ratio
   change, the new walk keeps the old pair's units until the next band start (neither matches the
   forward scaler there).
-- **Full build:** +316 ALM by entity, M10K 521 (=), DSP 86 (−1), "needed" 41,006 (98 %).
+- **Full build:** +316 ALM by entity at first; the geometry then became a table (`docs/overscan.md`
+  §13, by user decision): `ovs_geom` 267 → 149 ALM, so ~+200 ALM, +1 M10K, −1 DSP in all; SEED 7
+  (clk_dec 91.93/91.59, clk_mem 97.73/100.63). An unlisted raster falls back to off (HIL: 720×400).
 - **Found on the rig, pre-existing:** the Progressive raster starts the picture one pixel right
   (the control build too). Word 26 [15:13] needs a Main change to appear in the JSON.
 - **Next:** the maintainer's look on a CRT (the 6X capture path read "No Signal" this session),
