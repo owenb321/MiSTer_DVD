@@ -9,7 +9,7 @@ fail=0
 run() {  # name dut want arm...
     local name=$1 dut=$2 want=$3; shift 3
     local d; d=$(mktemp -d)
-    iverilog -g2012 -o "$d/sim" dvd/ovs_muldiv.sv bench/dvd/ref/sub_anchor_ref.sv "$dut" bench/dvd/sub_anchor_tb.sv > "$d/build" 2>&1 \
+    iverilog -g2012 -o "$d/sim" bench/dvd/ref/sub_anchor_ref.sv "$dut" bench/dvd/sub_anchor_tb.sv > "$d/build" 2>&1 \
         || { echo "  FAIL $name: did not build"; tail -5 "$d/build"; fail=1; rm -rf "$d"; return; }
     vvp "$d/sim" > "$d/log" 2>&1
     if [ "$want" = pass ]; then
@@ -45,9 +45,9 @@ if [ "${1:-}" = "--red" ]; then
     echo "== RED"
     mutant "R1 no bottom clamp"      "wire signed [13:0] raw = (nat > bot) ? nat : bot;" "wire signed [13:0] raw = nat;" screen ab
     mutant "R2 floor, not ceil, even" "(raw + 14'sd1) & ~14'sd1;" "raw & ~14'sd1;" screen place ab
-    mutant "R3 odd offsets allowed"  "else if (fresh)   off <= evn[11:0];" "else if (fresh)   off <= raw[11:0];" even ab
-    mutant "R4 the anchor's top forgotten" "(snap[35:24] + md_q[11:0])" "(md_q[11:0])" place ab
-    mutant "R5 offset left on at en = 0" "else if (!en)     off <= 12'sd0;" "else if (1'b0)    off <= 12'sd0;" none
-    mutant "R6 truncates, not rounds" ".start(go), .rnd(1'b1)," ".start(go), .rnd(1'b0)," ab
+    mutant "R3 odd offsets allowed"  "else          off <= evn[11:0];" "else          off <= raw[11:0];" even ab
+    mutant "R4 the anchor's top forgotten" "wire [11:0] top  = a_top + p[27:16];" "wire [11:0] top  = p[27:16];" place ab
+    mutant "R5 offset left on at en = 0" "else if (!en) off <= 12'sd0;" "else if (1'b0) off <= 12'sd0;" none
+    mutant "R6 truncates, not rounds" "{12'd0, rcp} + 28'd32768;" "{12'd0, rcp};" ab
 fi
 if [ $fail = 0 ]; then echo "PASS run_sub_anchor"; else echo "FAIL run_sub_anchor"; exit 1; fi

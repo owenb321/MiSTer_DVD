@@ -137,6 +137,8 @@ module trick_decode_tb;
     .vbuf_flush(1'b0), .soft_flush(1'b0),
     .disp_vscale_mode(2'd0), .disp_vscale_en(1'b0), .disp_vscale_ratio(2'd0),
     .disp_hcrop_en(1'b0), .disp_hfill_en(1'b0), .film24(1'b0),
+    .disp_ovs_gen(1'b0), .disp_ovs_ok(1'b0), .disp_ovs_num(11'd4), .disp_ovs_den(11'd3),   // overscan off
+    .disp_ovs_voff(12'd0), .disp_ovs_hcon(12'd0), .disp_ovs_padl(12'd0), .disp_vs_flags(),
     .film_det_ntsc(), .film_det_pal(),
     .blend_en(1'b0), .blend_act(), .bob_en(1'b0), .bob_act(), .std_cad(1'b0)
   );

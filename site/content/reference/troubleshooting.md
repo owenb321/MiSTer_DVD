@@ -496,6 +496,9 @@ It shows up here for two ordinary reasons:
 - **In `Analog Aspect` = `Letterbox`**, the picture's bottom edge moves up the screen and
   out of a CRT's overscan region. A set-top player letterboxing the same disc puts that
   line in the same place.
+- **With [`Overscan`](../video/analog-crt.md#overscan-if-your-set-hides-the-pictures-edges)
+  on**, the whole picture is shrunk inside the screen, so its edges, and that line, are no
+  longer hidden.
 
 Nothing needs changing in the core, and nothing is wrong with your rip. If it bothers you,
 use your display's own zoom or overscan control. Only a minority of discs carry it.
@@ -593,7 +596,21 @@ With **Crop**, the core shows the disc's pan-and-scan subtitles, which some disc
 and low enough for a CRT's overscan to hide their ends. That is the disc, and the same
 happens with Standard Convert on or off. **Auto** or **Letterbox** shows the disc's other
 subtitles, which usually sit well inside the screen. See
-[Analog Aspect](../video/analog-crt.md#analog-aspect).
+[Analog Aspect](../video/analog-crt.md#analog-aspect). Or keep Crop and bring the edges into
+view with [`Overscan`](../video/analog-crt.md#overscan-if-your-set-hides-the-pictures-edges).
+
+### Overscan does nothing
+
+`Overscan` applies only on an analog rig: `MiSTer.ini` must set `vga_scaler=0` with
+`composite_sync`, `ypbpr` or `vga_sog`, or `direct_video`. On an HDMI-only setup it is
+ignored, so the HDMI picture is never shrunk by accident. Use your television's own zoom or
+picture-size setting there. See [Turning it on](../video/analog-crt.md#turning-it-on).
+
+### A black border round the picture on HDMI
+
+On an analog rig with `Overscan` on, the shrunk picture is the core's only raster, so a
+display connected to HDMI at the same time shows the border too. Set `Overscan` to `Off` if
+you are watching on the HDMI display.
 
 ### A menu button highlight or a subtitle graphic is drawn wrongly
 

@@ -57,6 +57,10 @@ def geom(lvl, hp, vp, il, w, h, c, n):
     stv = (((q & 0x7FF) << 1) if il else q) & M12
     q, _ = muldiv(ph >> 1, 1, 3, False)
     sth = q & M12
+    q, _ = muldiv(hp_w, 2048, h, True)
+    rp = q & M12
+    q, _ = muldiv(dl, 2048, n, True)
+    rc = q & M12
 
     hneg, hmag = pos_decode(hp)
     vneg, vmag = pos_decode(vp)
@@ -82,11 +86,12 @@ def geom(lvl, hp, vp, il, w, h, c, n):
         hcon=f_wp if ok else w, hpad_tot=ph if ok else 0, hpad_l=f_padl if ok else 0,
         top=f_top if ok else 0, hpic=hp_w if ok else h, dlines=dl if ok else c,
         voff=f_voff if ok else 0, nlines=n, raw_dx=raw,
+        rcp_pic=((rp & 0x7FF) << 5) if ok else 0, rcp_con=((rc & 0x7FF) << 5) if ok else 0,
     )
 
 
 OUT_ORDER = ("ok", "bad", "hcon", "hpad_tot", "hpad_l", "top", "hpic", "dlines", "voff",
-             "nlines", "raw_dx")
+             "nlines", "raw_dx", "rcp_pic", "rcp_con")
 
 
 def selftest():

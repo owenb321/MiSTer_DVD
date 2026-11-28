@@ -1,10 +1,8 @@
 # Overscan compensation (analog rigs) — design note
 
-**Status:** 🔧 in progress on `feature/overscan` (2026-11-28). Phases 1–4 done in sim: the
-geometry unit, `disp_hstretch` (downscale + border), `disp_vscale` (exact (N, D) pairs),
-`crt_ov_map` and `sub_anchor` generalised, all fed legacy values, nothing user-visible yet.
-**Next: the fit checkpoint (ALM and clk_dec Fmax of the refactor alone), then Phase 5, the
-wiring.**
+**Status:** 🔧 in progress on `feature/overscan` (2026-11-28). Phases 1–5 done in sim: the
+feature is wired end to end and gated, the manual is written. **Next: Phase 6, the full build
+(expect a seed sweep: clk_dec had 0.89 MHz of margin at the Phase 4 checkpoint) and HIL.**
 
 ## 1. What it is
 
@@ -73,7 +71,7 @@ sticky telemetry bit. Nothing past a bound turns silently into wrong output.
 2. `disp_hstretch`: downscale (adv 0/1/2, owed pop) + left/right pad, tied off; ref A/B vs `main`. ✅ (§6)
 3. `disp_vscale`: exact (N, D) walk with a per-line serial weight divider; ref A/B; **fit checkpoint**. ✅ sim (§7); fit ⏳
 4. `crt_ov_map` + `sub_anchor` generalised, legacy-fed. ✅ sim (§8)
-5. Wiring (`emu.sv`, `mpeg2video.v`), `tools/check_overscan_wiring.py`, OSD rows, manual.
+5. Wiring (`emu.sv`, `mpeg2video.v`), `tools/check_overscan_wiring.py`, OSD rows, manual. ✅ sim (§10)
 6. Build + HIL.
 
 The full plan, with every gate and mutation arm, is recorded as each phase lands in the
@@ -194,3 +192,79 @@ gets `en = std_conv_an & ~sp_map_en` and Standard Convert's anchor. `ov_hextra` 
   Fit and Letterbox at every level, NTSC and PAL, moved positions, en = 0), plus `[ab]`
   against main's module (`bench/dvd/ref/sub_anchor_ref.sv`) on Standard Convert's anchors.
   Six mutations.
+
+## 9. Fit checkpoint after Phase 4 (2026-11-28)
+
+Built from the Phase 2–4 commit (`d837237`, everything legacy-fed, SEED 9, `dev-overscan`),
+against the trick-play build `dev-trickplay10` (SEED 9) as control.
+
+| | trickplay10 | Phase 4 | Δ |
+|---|---|---|---|
+| "ALMs needed" | 40,771 | 40,841 | +70 (soft: packing) |
+| M10K | 521 | 521 | 0 |
+| DSP | 87 | 85 | −2 |
+| clk_dec −40 °C / 100 °C | 88.84 / 91.87 MHz | 86.89 / 90.15 MHz | −1.95 / −1.72 |
+| clk_mem −40 °C / 100 °C | 94.02 / 90.14 | 98.11 / 93.14 | |
+| timing | PASS | PASS | |
+
+Per entity (ALMs needed): `disp_vscale` 278 → 337 (+59: the weight divider and the pair
+queue; −1 DSP for the retired r·273 multiply), `disp_hstretch` 260 → 271 (+11), `crt_ov_map`
+137 → 165 (+29), `sub_anchor` 37 → 115 (+78, −1 DSP).
+
+**Decision from it: `sub_anchor` went back to a multiply.** Its serial divider saved one DSP
+for ~80 ALM, the wrong way round when ALMs bind and 27 DSPs are free. It now multiplies by a
+Q0.16 reciprocal: Standard Convert keeps main's exact constants (54615 at 5/6, 40960 at 5/8,
+identical offsets), and `ovs_geom` computes the overscan reciprocals once (`rcp_pic` =
+round(2048·H'/H) << 5, `rcp_con` = round(2048·D/N) << 5; two more operations on its divider,
+≤ 0.15 row off at sy = 576).
+
+**Timing to watch.** `clk_dec` at −40 °C is 0.89 MHz above its 86 MHz floor. Phase 5 adds
+muxes on the display path in that domain (the pair, the mixer offset, the border geometry),
+all quasi-static and registered at the CDC capture, so they should not lengthen a path, but
+expect to need a seed sweep (`tools/seed_sweep.sh`) for the final build.
+
+## 10. Phase 5: the wiring (✅ sim, 2026-11-28)
+
+**OSD.** `P2O[65:64] Overscan,Off,2.5%,5%,7.5%`, `H3P2O[68:66] H Position,Center,Right 1..3,Left
+3..1`, `H3P2O[71:69] V Position,Center,Down 1..3,Up 3..1`. Menu-mask bit 3 = `(status[65:64] ==
+0)`, so the positions are hidden at Off. These are the first status bits ≥ 64 this core uses
+(never allocated: every saved config reads Off / Center, no `v,N` bump). ⏳ Verify on hardware that
+both stock Main and our Main save and restore them.
+
+**Request.** `ovs_lvl = analog_want ? status[65:64] : 0`. `ovs_ok` (committed by `ovs_geom`) is the
+only select every consumer uses, so with Overscan off, or on an HDMI-only rig, each one is on its
+legacy expression (kept as named `*_leg` wires where it was an inline expression before).
+
+**Geometry inputs (`emu.sv`).** w = `ov_hdst_w` (the width `disp_hstretch` emits), h = `act_h_eff`,
+il = `fields_eff`, n = 576 under Standard Convert else h, c = 480/360 under Standard Convert,
+3h/4 under Letterbox, else h.
+
+**Decoder (`mpeg2video.v`).** The bus is captured in clk_dec on the 2-FF-synchronised edge of
+`ovs_gen`; `ovs_ok_c` and the values are registers from then on. `disp_vscale` gets
+`disp_vscale_en | ovs_ok_c` and the captured pair (bottom phase on); `disp_hstretch` is enabled
+by `ovs_ok_c` too, with `hcon_width`/`hpad_l` from the capture; the mixer's `disp_v_offset` is the
+captured `voff` ahead of every legacy term.
+
+**Overlays.** `crt_ov_map`: vertical enable, pair, bar and band from the geometry; crop enable,
+`hcon_w`, `h_org`, `raw_dx`. `sub_anchor`: enabled for raw subtitles under Overscan too;
+anchored to the picture box (`rcp_pic`, `top`) for plain Letterbox (whose raw subtitles may sit in
+its bars) and to the content band (`rcp_con`, `voff`) otherwise; kept above the picture's last row.
+HUD, seek bar and idle logo take `ov_hx/ov_vy/ov_aw/ov_ah`, the box when `ovs_ok`, the old nets
+otherwise.
+
+**Telemetry.** Word 26 `[15:13]` = {`ovs_bad`, disp_vscale's synchronised sticky `f_late`, `q_ovf`}.
+All three should always read 0.
+
+**Gates added or updated in this phase**
+- `tools/check_overscan_wiring.py --red` (new): the request, `ovs_geom`'s inputs, the OSD rows, the
+  decoder's ports, the capture, the three display stages, `crt_ov_map`'s box, the qsf. Twelve
+  mutations.
+- `check_ov_geom_wiring.py` / `check_p240_wiring.py`: the overlays take the box nets, whose legacy
+  branch is the old net; `run_ov_geom.sh --red` gains M12–M14.
+- `check_std_convert_wiring.py`: the inverse's pair/bar/band and `sub_anchor`'s anchor behind
+  `ovs_ok`; `run_std_rate.sh` W18/W22/W26 re-anchored.
+- `check_drc_wiring.py` (word 26), `check_vm_snap_wiring.py` (menu mask).
+- `resample_chain_tb` `+ovs` arms: the real chain (addrgen → resample → disp_vscale →
+  disp_hstretch → pixel_queue → mixer, against the real sync_gen) placing the shrunk picture,
+  scored at the mixer output: first/last line, D lines (D/2 per field), no hole, the picture from
+  `padl` for `hcon` pixels with black either side.

@@ -132,12 +132,16 @@ def main():
          "a 240p engage changes the raster under live content, so it must take the same "
          "route as an il_eff change -- a reader re-align, NEVER straight into flush_ctl")
 
-    n_act = len(re.findall(r"\.act_h_i *\( *act_h_eff *\)", src))
+    # Overscan (docs/overscan.md) boxes the overlays into the shrunk picture: they take
+    # ov_ah, which IS act_h_eff whenever Overscan is off.
+    n_act = len(re.findall(r"\.act_h_i *\( *ov_ah *\)", src))
     if n_act != 3:
-        fails.append("act_h_i: %d of 3 overlays take act_h_eff (transport_hud, seek_bar, "
+        fails.append("act_h_i: %d of 3 overlays take ov_ah (transport_hud, seek_bar, "
                      "idle_logo must all bottom-anchor to the real active height; "
                      "idle_logo shows over LIVE content via the screensaver and Stop)"
                      % n_act)
+    want("ov_ah", r"wire \[11:0\] ov_ah = ovs_ok \? ovs_hpic : act_h_eff;",
+         "with Overscan off the overlays' height must be exactly act_h_eff")
 
     # ⚠ act_h_eff became the DE WINDOW rather than the raster resolution when the narrow-
     # window fix landed (2026-09-14, tools/check_ov_geom_wiring.py owns the full rule).

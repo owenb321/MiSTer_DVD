@@ -121,27 +121,33 @@ def main():
     has('vscale_en', "wire disp_vscale_en = analog_letterbox | std_conv_an;", 'the analog path always scales')
     has('ratio', "assign disp_vscale_ratio = ~std_conv_an ? 2'd0 : analog_letterbox ? 2'd2 : 2'd1;",
         '5/6 for Fit and Crop, one 5/8 pass for Letterbox, 3/4 otherwise')
-    port('map_en', 'crt_ov_map_inst', 'letterbox_en', 'disp_vscale_en & sp_map_en',
+    port('map_en', 'crt_ov_map_inst', 'letterbox_en', '(disp_vscale_en | ovs_ok) & sp_map_en',
          'menus and highlights must follow any vertical scale, not only Letterbox')
-    port('map_ratio', 'crt_ov_map_inst', 'vs_num', 'ovm_num_leg', 'the inverse must invert the scale in use')
-    port('map_ratio', 'crt_ov_map_inst', 'vs_den', 'ovm_den_leg', 'the inverse must invert the scale in use')
-    port('map_ratio', 'crt_ov_map_inst', 'vs_bot', 'ovm_bot_leg', 'a bottom field starts where disp_vscale\'s does')
+    port('map_ratio', 'crt_ov_map_inst', 'vs_num', 'ovs_ok ? ovs_nlines[10:0] : ovm_num_leg', 'the inverse must invert the scale in use')
+    port('map_ratio', 'crt_ov_map_inst', 'vs_den', 'ovs_ok ? ovs_dlines[10:0] : ovm_den_leg', 'the inverse must invert the scale in use')
+    port('map_ratio', 'crt_ov_map_inst', 'vs_bot', 'ovs_ok | ovm_bot_leg', 'a bottom field starts where disp_vscale\'s does')
     has('map_ratio', "wire [10:0] ovm_num_leg = (disp_vscale_ratio == 2'd1) ? 11'd6 : (disp_vscale_ratio == 2'd2) ? 11'd8 : 11'd4;",
         'the pair of the ratio in use (docs/overscan.md)')
     has('map_ratio', "wire [10:0] ovm_den_leg = ((disp_vscale_ratio == 2'd1) || (disp_vscale_ratio == 2'd2)) ? 11'd5 : 11'd3;",
         'the pair of the ratio in use')
-    port('map_bar', 'crt_ov_map_inst', 'v_bar',
-         "(disp_vscale_ratio == 2'd1) ? 12'd0 : (disp_vscale_ratio == 2'd2) ? 12'd60 : pal_eff ? 12'd72 : 12'd60",
-         'the bars disp_vscale\'s ratio leaves on the raster')
-    port('map_band', 'crt_ov_map_inst', 'v_band',
-         "(disp_vscale_ratio == 2'd1) ? 12'd480 : (disp_vscale_ratio == 2'd2) ? 12'd360 : pal_eff ? 12'd432 : 12'd360",
-         'the scaled content height')
-    port('sub_ratio', 'sub_anchor_i', 'en', "std_conv_an & ~sp_map_en",
+    port('map_bar', 'crt_ov_map_inst', 'v_bar', 'ovs_ok ? ovs_voff : ovm_bar_leg',
+         'the bars on the raster: overscan\'s, else the legacy ratio\'s')
+    has('map_bar', "wire [11:0] ovm_bar_leg  = (disp_vscale_ratio == 2'd1) ? 12'd0   : (disp_vscale_ratio == 2'd2) ? 12'd60  : pal_eff ? 12'd72  : 12'd60;",
+        'the bars disp_vscale\'s ratio leaves on the raster')
+    port('map_band', 'crt_ov_map_inst', 'v_band', 'ovs_ok ? ovs_dlines : ovm_band_leg',
+         'the scaled content height: overscan\'s, else the legacy ratio\'s')
+    has('map_band', "wire [11:0] ovm_band_leg = (disp_vscale_ratio == 2'd1) ? 12'd480 : (disp_vscale_ratio == 2'd2) ? 12'd360 : pal_eff ? 12'd432 : 12'd360;",
+        'the scaled content height')
+    port('sub_ratio', 'sub_anchor_i', 'en', "(std_conv_an | ovs_ok) & ~sp_map_en",
          'only raw (dialogue) subtitles are moved; a mapped context already follows the scale')
-    port('sub_ratio', 'sub_anchor_i', 'a_d', "(disp_vscale_ratio == 2'd2) ? 12'd360 : 12'd480",
-         '576 source rows onto the scaled picture: 480 at 5/6, 360 at 5/8')
-    port('sub_ratio', 'sub_anchor_i', 'a_top', "(disp_vscale_ratio == 2'd2) ? 12'd60 : 12'd0",
-         'the 5/8 picture starts below a 60-line bar')
+    port('sub_ratio', 'sub_anchor_i', 'rcp', "ovs_ok ? (ovs_lb_plain ? ovs_rcp_pic : ovs_rcp_con) : sub_rcp_leg",
+         'without Overscan the scale is Standard Convert\'s')
+    has('sub_ratio', "wire [15:0] sub_rcp_leg  = (disp_vscale_ratio == 2'd2) ? 16'd40960 : 16'd54615;",
+        '576 source rows onto the scaled picture: 480 at 5/6 (54615), 360 at 5/8 (40960)')
+    port('sub_ratio', 'sub_anchor_i', 'a_top', "ovs_ok ? (ovs_lb_plain ? ovs_top : ovs_voff) : sub_top_leg",
+         'without Overscan the top is Standard Convert\'s')
+    has('sub_ratio', "wire [11:0] sub_top_leg  = (disp_vscale_ratio == 2'd2) ? 12'd60    : 12'd0;",
+        'the 5/8 picture starts below a 60-line bar')
     port('sub_sy', 'sub_anchor_i', 'sy', 'sp_area_sy', 'the committed subtitle box')
     port('sub_off', 'spu_decode_inst', 'q_y_off', 'sp_y_off', 'the offset must reach the bitmap read')
 

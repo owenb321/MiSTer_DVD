@@ -7,7 +7,8 @@
 //            the scaled picture shows source row sy (exact rational, below)
 //   [none]   en = 0 gives 0
 //   [ab]     Standard Convert's anchors give main's offsets (bench/dvd/ref/sub_anchor_ref.sv)
-// Anchors: Standard Convert 5/6 and 5/8 (as main's ratios 1/2), then overscan ones
+// The scale is fed as emu feeds it (a Q0.16 reciprocal); [place] scores against the exact
+// rational a_d/a_n. Anchors: Standard Convert 5/6 and 5/8 (as main's ratios 1/2), then overscan ones
 // (Fit and Letterbox at 2.5/5/7.5 %, NTSC and PAL, positions moved).
 // Runner: bench/dvd/run_sub_anchor.sh (--red = mutations).
 `timescale 1ns/1ps
@@ -16,10 +17,11 @@ module sub_anchor_tb;
     always #5 clk = ~clk;
     reg         en = 0;
     reg  [11:0] a_n = 576, a_d = 480, a_top = 0, pic_bot = 479;
+    reg  [15:0] rcp = 16'd54615;           // what emu feeds: main's constants, or ovs_geom's
     reg  [1:0]  ratio = 0;                 // main's equivalent, for [ab] (0 = not comparable)
     reg  [11:0] sy = 0, ey = 0;
     wire signed [11:0] off, roff;
-    sub_anchor dut (.clk(clk), .rst_n(rst_n), .en(en), .a_n(a_n), .a_d(a_d), .a_top(a_top),
+    sub_anchor dut (.clk(clk), .rst_n(rst_n), .en(en), .rcp(rcp), .a_top(a_top),
                     .pic_bot(pic_bot), .sy(sy), .ey(ey), .off(off));
     sub_anchor_ref ref_ (.clk(clk), .rst_n(rst_n), .ratio(ratio), .sy(sy), .ey(ey), .off(roff));
 
@@ -72,7 +74,11 @@ module sub_anchor_tb;
                 @(negedge clk);
                 en = A_EN[a]; a_n = A_N[a]; a_d = A_D[a]; a_top = A_T[a]; pic_bot = A_B[a];
                 ratio = A_R[a][1:0]; sy = s[11:0]; ey = e[11:0];
-                repeat (48) @(negedge clk);                    // the serial divide
+                // emu's reciprocal: main's exact constants for Standard Convert, otherwise
+                // ovs_geom's round(2048*a_d/a_n) << 5
+                rcp = (A_R[a] == 1) ? 16'd54615 : (A_R[a] == 2) ? 16'd40960
+                    : (((2 * A_D[a] * 2048 + A_N[a]) / (2 * A_N[a])) << 5);
+                repeat (3) @(negedge clk);
                 n = n + 1;
                 if (^off === 1'bx) fail("x", "X on off");
                 if (A_R[a] != 0 && off !== roff) fail("ab", "differs from main's module");

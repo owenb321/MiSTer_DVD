@@ -75,5 +75,8 @@ if [ "${1:-}" = "--red" ]; then
         "(s_il ? {slack[11:2], 1'b0} : {1'b0, slack[11:1]})" "{1'b0, slack[11:1]}" geom even
     mutant "R8 muldiv never rounds" dvd/ovs_muldiv.sv \
         "(r_rnd ? {13'd0, r_c} : 26'd0)" "26'd0" geom aspect bad
+    mutant "R9 picture reciprocal over N, not H" $G \
+        "md_a = hp_w; md_b = 12'd2048; md_c = {1'b0, s_h}; end" \
+        "md_a = hp_w; md_b = 12'd2048; md_c = {1'b0, s_n}; end" geom
 fi
 if [ $fail = 0 ]; then echo "PASS run_ovs_geom"; else echo "FAIL run_ovs_geom"; exit 1; fi

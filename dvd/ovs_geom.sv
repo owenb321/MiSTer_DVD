@@ -2,7 +2,7 @@
  * ovs_geom.sv — the overscan geometry: one source of truth for the picture's shrunk box
  *
  * DVD-FORK (docs/overscan.md §3). Quasi-static, on clk_sys. Whenever an input changes it
- * recomputes the whole geometry with one serial ovs_muldiv (five operations, ~200 cycles)
+ * recomputes the whole geometry with one serial ovs_muldiv (seven operations, ~280 cycles)
  * and then commits EVERY output in the same cycle, flipping `gen`. Consumers in other clock
  * domains sample the bus when their synchronised copy of `gen` changes, so a pair such as
  * (hpad_l, hcon) or (nlines, dlines) can never be seen torn.
@@ -14,6 +14,8 @@
  *   top    = P_v/2 + vpos*step_v           pad_l = floor(P_h/2) + hpos*step_h
  *   D      = (u/2) * round(C*H' / (H*u/2))  content lines (even when il)
  *   v_off  = top + (u/2)*floor((H'-D)/u)   the mixer's disp_v_offset
+ *   rcp_pic = round(2048*H'/H) << 5,  rcp_con = round(2048*D/N) << 5   (Q0.16 scales for
+ *            dvd/sub_anchor.sv: raw subtitles anchored to the picture box or the content band)
  *
  * k = lvl (1 = 2.5 %, 2 = 5 %, 3 = 7.5 %). Position codes (OSD order): 0 = centre,
  * 1..3 = +1..+3 (right / down), 4..6 = -3..-1 (left / up), 7 = centre. With |pos| <= 3 and
@@ -58,6 +60,8 @@ module ovs_geom (
     output reg  [11:0] voff,         // first content line (mixer disp_v_offset)
     output reg  [11:0] nlines,       // N, as used
     output reg  signed [11:0] raw_dx,  // hpos*step_h (raw subtitle x shift)
+    output reg  [15:0] rcp_pic,      // round(2048*H'/H) << 5: sub_anchor's picture-box anchor
+    output reg  [15:0] rcp_con,      // round(2048*D/N) << 5: its content-band anchor
     output wire        busy
 );
 
@@ -80,10 +84,13 @@ localparam [3:0] S_IDLE = 4'd0,
                  S_D    = 4'd5, S_D_W  = 4'd6,
                  S_SV   = 4'd7, S_SV_W = 4'd8,
                  S_SH   = 4'd9, S_SH_W = 4'd10,
-                 S_DONE = 4'd11;
+                 S_RP   = 4'd11, S_RP_W = 4'd12,
+                 S_RC   = 4'd13, S_RC_W = 4'd14,
+                 S_DONE = 4'd15;
 reg  [3:0]  st;
 
 reg  [11:0] pv, ph, dl, stv, sth;   // P_v, P_h, D, step_v, step_h
+reg  [11:0] rp, rc;                 // the two subtitle-anchor reciprocals, in 2048ths
 reg         movf;                   // any divider overflow in this computation
 
 wire [11:0] hp_w = s_h - pv;        // H'
@@ -107,6 +114,8 @@ always @(*) begin
                 md_c = s_il ? 13'd6 : 13'd3; end
     S_SH: begin md_start = 1'b1; md_rnd = 1'b0; md_a = {1'b0, ph[11:1]}; md_b = 12'd1;
                 md_c = 13'd3; end
+    S_RP: begin md_start = 1'b1; md_a = hp_w; md_b = 12'd2048; md_c = {1'b0, s_h}; end
+    S_RC: begin md_start = 1'b1; md_a = dl;   md_b = 12'd2048; md_c = {1'b0, s_n}; end
     default: ;
     endcase
 end
@@ -149,6 +158,7 @@ always @(posedge clk or negedge rst_n)
     if (!rst_n) begin
         st <= S_IDLE; snap <= 57'd0;
         pv <= 12'd0; ph <= 12'd0; dl <= 12'd0; stv <= 12'd0; sth <= 12'd0; movf <= 1'b0;
+        rp <= 12'd0; rc <= 12'd0; rcp_pic <= 16'd0; rcp_con <= 16'd0;
         gen <= 1'b0; ok <= 1'b0; bad <= 1'b0;
         hcon <= 12'd0; hpad_tot <= 12'd0; hpad_l <= 12'd0; top <= 12'd0; hpic <= 12'd0;
         dlines <= 12'd0; voff <= 12'd0; nlines <= 12'd0; raw_dx <= 12'sd0;
@@ -184,8 +194,12 @@ always @(posedge clk or negedge rst_n)
         S_SH:   st <= S_SH_W;
         S_SH_W: if (md_done) begin
                     sth  <= md_q[11:0];
-                    st   <= S_DONE;
+                    st   <= S_RP;
                 end
+        S_RP:   st <= S_RP_W;
+        S_RP_W: if (md_done) begin rp <= md_q[11:0]; st <= S_RC; end
+        S_RC:   st <= S_RC_W;
+        S_RC_W: if (md_done) begin rc <= md_q[11:0]; st <= S_DONE; end
         S_DONE: begin
             // ★ The single commit: every output in one cycle, then `gen` flips.
             gen      <= ~gen;
@@ -200,6 +214,9 @@ always @(posedge clk or negedge rst_n)
             voff     <= f_ok ? f_voff : 12'd0;
             nlines   <= s_n;
             raw_dx   <= ~f_ok ? 12'sd0 : hneg ? -$signed(hsh) : $signed(hsh);
+            /* H' < H and D < N when ok, so each is < 2048 and the shift fits 16 bits */
+            rcp_pic  <= f_ok ? {rp[10:0], 5'd0} : 16'd0;
+            rcp_con  <= f_ok ? {rc[10:0], 5'd0} : 16'd0;
             st       <= S_IDLE;
         end
         default: st <= S_IDLE;

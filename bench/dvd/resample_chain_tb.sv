@@ -183,13 +183,18 @@ module resample_chain_tb;
   integer dumplines = 0;   // +dumplines=1: print the full per-line luma map (debug aid)
   reg        sif_live = 1'b0;                                 // the live enable (toggled by +siftog)
   wire [1:0] rs_vscale_mode = (sif_live && (hfill == 0)) ? 2'd2 : 2'd0;  // Fit / SIF 2x line repeat
-  wire       rs_vscale_en   = (vsmode == 1);                  // letterbox -> downstream disp_vscale 2-tap blend
+  // +ovs=1 (overscan, docs/overscan.md): the geometry ovs_geom would commit, given directly:
+  // +ovn/+ovd the vertical pair, +ovvoff the mixer's first line, +ovhcon/+ovpadl the content
+  // width and left border. Mirrors mpeg2video's muxes (the pair, bottom phase on; the mixer
+  // offset; disp_hstretch enabled with the border). Scored at the mixer output.
+  integer ovs = 0, ovn = 480, ovd = 456, ovvoff = 12, ovhcon = 684, ovpadl = 18;
+  wire       rs_vscale_en   = (vsmode == 1) || (ovs != 0);    // letterbox / overscan -> downstream disp_vscale
   wire       rs_hcrop_en    = (vsmode == 2);                  // crop
   // letterbox top-bar height (woven frame lines) = EFFECTIVE vertical_size/8 (the SIF
   // doubling happens upstream of disp_vscale, mirroring mpeg2video's eff mux); 0 for fit/crop.
   wire [13:0] eff_vsz_w  = (sif_live && (hfill == 0)) ? {vertical_size[12:0], 1'b0} : vertical_size;
   wire [13:0] sg_hsize   = sif_live ? 14'd720 : HORIZONTAL_SIZE;
-  wire [11:0] mixer_voff = (vsmode == 1) ? {1'b0, eff_vsz_w[13:3]} : 12'd0;
+  wire [11:0] mixer_voff = (ovs != 0) ? ovvoff[11:0] : (vsmode == 1) ? {1'b0, eff_vsz_w[13:3]} : 12'd0;
   // crop horizontal stretch params (mirrors mpeg2video): centre 3/4 crop, stretch back to
   // the full (uncropped) line width MB_WIDTH*16 — or the 720 raster width under SIF fill.
   wire  [7:0] hcrop_mb_tb = rs_hcrop_en ? ((MB_WIDTH + 8'd4) >> 3) : 8'd0;
@@ -265,7 +270,7 @@ module resample_chain_tb;
   wire       hs_in_almost_full;   // disp_hstretch.in_almost_full -> disp_vscale.out_almost_full
   disp_vscale disp_vscale (
     .clk(clk), .clk_en(1'b1), .rst(rst),
-    .vscale_en(rs_vscale_en), .vs_num((2'd0) == 2'd1 ? 11'd6 : (2'd0) == 2'd2 ? 11'd8 : 11'd4), .vs_den(((2'd0) == 2'd1 || (2'd0) == 2'd2) ? 11'd5 : 11'd3), .vs_bot((2'd0) == 2'd1 || (2'd0) == 2'd2), .scan_start(1'b0), .scan_half(1'b0),
+    .vscale_en(rs_vscale_en), .vs_num((ovs != 0) ? ovn[10:0] : 11'd4), .vs_den((ovs != 0) ? ovd[10:0] : 11'd3), .vs_bot(ovs != 0), .scan_start(1'b0), .scan_half(1'b0),
     .in_y(px_y), .in_u(px_u), .in_v(px_v), .in_osd(px_osd),
     .in_pos(px_position), .in_wr(px_wr_en), .in_almost_full(px_wr_almost_full),
     .out_y(vs_y), .out_u(vs_u), .out_v(vs_v), .out_osd(vs_osd),
@@ -288,7 +293,8 @@ module resample_chain_tb;
   wire       pq_wr_almost_full;   // pixel_queue -> hstretch
   disp_hstretch disp_hstretch (
     .clk(clk), .clk_en(1'b1), .rst(rst),
-    .hcrop_en(rs_hcrop_en | sif_live), .hsrc_width(hsrc_w_tb), .hdst_width(hdst_w_tb), .hcon_width(hdst_w_tb), .hpad_l(12'd0),
+    .hcrop_en(rs_hcrop_en | sif_live | (ovs != 0)), .hsrc_width(hsrc_w_tb), .hdst_width(hdst_w_tb),
+    .hcon_width((ovs != 0) ? ovhcon[11:0] : hdst_w_tb), .hpad_l((ovs != 0) ? ovpadl[11:0] : 12'd0),
     .in_y(vs_y), .in_u(vs_u), .in_v(vs_v), .in_osd(vs_osd),
     .in_pos(vs_pos), .in_wr(vs_wr), .in_almost_full(hs_in_almost_full),
     .out_y(hs_y), .out_u(hs_u), .out_v(hs_v), .out_osd(hs_osd),
@@ -623,8 +629,8 @@ module resample_chain_tb;
       // SIF fill: the display-space content height is the DOUBLED size (the addrgen 2x
       // repeat runs upstream of disp_vscale), mirroring mpeg2video's eff_vertical_size.
       eff_vsz        = (sif && sif_live) ? (vertical_size * 2) : vertical_size;
-      content_woven  = (vsmode == 1) ? ((eff_vsz * 3) / 4) : eff_vsz;                // 360 / 480
-      exp_vpos_first = (vsmode == 1) ? (eff_vsz >> 3) : 0;                           // 60 / 0
+      content_woven  = ovs ? ovd : (vsmode == 1) ? ((eff_vsz * 3) / 4) : eff_vsz;    // 360 / 480
+      exp_vpos_first = ovs ? ovvoff : (vsmode == 1) ? (eff_vsz >> 3) : 0;           // 60 / 0
       exp_vpos_last  = exp_vpos_first + content_woven - 1;                           // 419 / 479
       exp_nb         = crt ? (content_woven >> 1) : content_woven;                   // per field in crt
       // +exact=1: NO tolerance. The default TOL = 6 hid disp_vscale's progressive-frame
@@ -637,6 +643,20 @@ module resample_chain_tb;
       // (non-black only in the middle ~3/4). Applies to all modes (all fill the width).
       hfill_ok = (hact_max > 0) &&
                  (hnb_min <= hact_min + HTOL) && (hnb_max >= hact_max - HTOL);
+      // overscan: the picture starts padl pixels in and spans hcon pixels, black either side
+      // (dots per pixel measured from the active width, so the CRT's /2 CE is covered)
+      if (ovs) begin : ovs_h
+        integer dpp, x0e, x1e;
+        dpp = (hact_max - hact_min + 1 + hdst_w_tb / 2) / hdst_w_tb;   // rounded: the active count reads 719
+        x0e = hact_min + ovpadl * dpp;
+        x1e = hact_min + (ovpadl + ovhcon) * dpp - 1;
+        hfill_ok = (hact_max > 0) && (dpp >= 1) &&
+                   (hnb_min >= x0e) && (hnb_min <= x0e + 2 * dpp) &&
+                   (hnb_max <= x1e) && (hnb_max >= x1e - 2 * dpp);
+        if (!hfill_ok)
+          $display("   [ovs H f%0d] picture %0d..%0d, want %0d..%0d (dpp %0d, active %0d..%0d)",
+                   frame_no, hnb_min, hnb_max, x0e, x1e, dpp, hact_min, hact_max);
+      end
       $display("frame %0d: visible=%0d video_lines=%0d span=%0d hole=%0d  vpos %0d..%0d [exp %0d..%0d nb=%0d]  hfill %0d..%0d/act %0d..%0d %s",
                frame_no, vis_cnt, nb_cnt, span, hole, dvf, dvl, exp_vpos_first, exp_vpos_last, exp_nb,
                hnb_min, hnb_max, hact_min, hact_max, hfill_ok ? "" : "<<H-NARROW");
@@ -647,15 +667,20 @@ module resample_chain_tb;
         // ---- geometry assertion (coordinate-clean) ----
         //  (1) picture placed at the right v_pos top (bars)   (2) picture ends at right v_pos
         //  (3) right number of video lines emitted            (4) no black hole inside the band
+        // On the field path the mixer latches each FIELD's own first/last line: the top
+        // field's starts at the band top, the bottom field's one line lower (and ends one line
+        // later), so an exact check allows that one line there.
         fr_ok = ((dvf != 12'hfff) &&
-                 (dvf >= exp_vpos_first - TOL) && (dvf <= exp_vpos_first + TOL) &&
-                 (dvl >= exp_vpos_last  - TOL) && (dvl <= exp_vpos_last  + TOL) &&
+                 (dvf >= exp_vpos_first - TOL) && (dvf <= exp_vpos_first + TOL + ((crt && TOL == 0) ? 1 : 0)) &&
+                 (dvl >= exp_vpos_last  - TOL - ((crt && TOL == 0) ? 1 : 0)) && (dvl <= exp_vpos_last  + TOL) &&
                  (nb_cnt >= exp_nb - 2*TOL) && (nb_cnt <= exp_nb + 2*TOL) &&
                  (hole <= TOL) && hfill_ok) ? 1 : 0;
         if (exact && fr_ok && first_video >= 0) begin : exact_lines
           integer el;
           for (el = first_video; el <= last_video; el = el + 1)
-            if (line_nbpx[el] !== line_vispx[el]) begin
+            if (ovs ? (line_nbpx[el] > ovhcon * ((hact_max - hact_min + 1 + hdst_w_tb / 2) / hdst_w_tb) ||
+                       line_nbpx[el] < (ovhcon - 2) * ((hact_max - hact_min + 1 + hdst_w_tb / 2) / hdst_w_tb))
+                    : (line_nbpx[el] !== line_vispx[el])) begin
               if (fr_ok) $display("   [exact FAIL f%0d] out_line %0d: %0d of %0d visible pixels drawn",
                                   frame_no, el, line_nbpx[el], line_vispx[el]);
               fr_ok = 0;
@@ -954,6 +979,12 @@ module resample_chain_tb;
     void'($value$plusargs("sif=%d",      sif));
     void'($value$plusargs("siftog=%d",   siftog));
     void'($value$plusargs("hfill=%d",    hfill));
+    void'($value$plusargs("ovs=%d",      ovs));
+    void'($value$plusargs("ovn=%d",      ovn));
+    void'($value$plusargs("ovd=%d",      ovd));
+    void'($value$plusargs("ovvoff=%d",   ovvoff));
+    void'($value$plusargs("ovhcon=%d",   ovhcon));
+    void'($value$plusargs("ovpadl=%d",   ovpadl));
     if (vgrad != 0) linetag = 1;                 // the blend proof rides the linetag side-fifo
     if (sif) wide = 1;                           // SIF fill targets the wide 720x480 modeline
     if (hfill) wide = 1;                         // SVCD h-fill likewise

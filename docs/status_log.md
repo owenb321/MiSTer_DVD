@@ -20,6 +20,32 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
 
 ---
 
+## Overscan compensation for CRTs (2026-11-28)
+
+**State:** 🔧 sim-complete on `feature/overscan` (`dev-overscan`), unpushed. ⏳ full build and HIL.
+Design, equations, decisions and every gate: **`docs/overscan.md`**.
+
+- **What:** OSD `Overscan` Off/2.5%/5%/7.5% (O[65:64], the first status bits ≥ 64 this core uses)
+  shrinks the picture uniformly inside a black border on the native analog raster; `H Position` /
+  `V Position` (O[68:66] / O[71:69], hidden at Off) move it inside the border. Analog rigs only
+  (`analog_want`); the HDMI mirror shows the border, as it shows Letterbox.
+- **Why not a sync shift:** NTSC 480i has ~0 lines of room above the picture (line-21 captions at
+  261) and ~1 below; the front porch is 15 dots and the back porch holds the burst. A CRT's scan
+  size cannot be changed from the signal at all.
+- **How:** `dvd/ovs_geom.sv` computes the whole geometry on `clk_sys` and commits it atomically
+  (`gen` toggle, captured in clk_dec by `mpeg2video`). `disp_hstretch` downscales and pads,
+  `disp_vscale` takes exact per-scan (N, D) pairs, `crt_ov_map` and `sub_anchor` invert/anchor the
+  same geometry, the HUD/seek bar/logo are translated into the box. Every rewrite was A/B'd against a
+  frozen copy of `main`'s module (`bench/dvd/ref/`), cycle-exact for the two scalers.
+- **Cost (Phase 4 fit, before the wiring):** +177 ALM by entity, 0 M10K, −2 DSP; `sub_anchor` then
+  went back to a multiply (its divider cost ~80 ALM for one DSP). clk_dec −40 °C 88.84 → 86.89 MHz.
+- **Found on the way, not defects:** `disp_hstretch`/`disp_vscale` do not honour a low `clk_en`
+  (tied 1 by `mpeg2video`); `crt_ov_map` reinterprets its remainder at once on a mid-walk ratio
+  change, the new walk keeps the old pair's units until the next band start (neither matches the
+  forward scaler there).
+- **Next:** full build (`USE_DOCKER=1 ./build_release.sh --compile`, expect a seed sweep), then the
+  HIL plan in `docs/overscan.md`.
+
 ## The `Load Video` row names what is mounted (2026-11-25)
 
 **State:** ✅ HW, MERGED PR #207 (maintainer, rig 236, 2026-11-25: THE_FORCE_AWAKENS in the drive shows

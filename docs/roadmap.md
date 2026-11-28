@@ -623,6 +623,20 @@ in `CONF_STR`. Design: `docs/cdda.md` "`.cue` sheets". ⛔ CHD still not support
 > **top gap confirmed = exact chapters/PTT (7/7 discs); interactive GPRM-counter/NVTMR promoted
 > above parental on measured prevalence (3/7 game discs).** Phase 3 = close gaps in that order.
 
+### 🔧 Overscan compensation for CRTs (`feature/overscan`, `docs/overscan.md`)
+
+- [x] Geometry unit, scalers (downscale + border, exact (N, D) pairs), overlay inverses, subtitle
+  anchor, `emu.sv` / `mpeg2video` wiring, OSD (`Overscan`, `H Position`, `V Position`), manual.
+  Sim-gated (`run_ovs_geom`, `run_hstretch`, `run_vscale_ab`, `run_subpic` T12/T13,
+  `run_sub_anchor`, `check_overscan_wiring.py`, all `--red`).
+- [ ] ⏳ Full build + seed sweep (clk_dec −40 °C was 86.89 vs 86 at the Phase 4 checkpoint), then HIL:
+  border sizes and aspect on a test pattern, Off and HDMI-only bit-identical to `main`, subtitles,
+  menus, HUD, pause still; the maintainer's look on a CRT.
+- [ ] Follow-on (not started): set-top **zoom/pan** (2×). Reuses the horizontal walk (Crop + a
+  narrower window; the pan seam is an initial (k, f8, facc) at prime) and the inverses; needs a
+  **vertical upscale** in `disp_vscale` (output outrunning input), its own change. Idea to bench
+  first: 2× via the addrgen's line repeat + ½ blends (`docs/overscan.md` §2 D4).
+
 ### ✅ Issue #176: cell commands with buttons up run at the displayed cell end (MERGED PR #179)
 
 Shipped and HIL-confirmed: the HIL regression suite vs `main` (14 checks, 0 regressions,

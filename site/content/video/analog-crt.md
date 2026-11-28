@@ -137,7 +137,8 @@ widescreen, letterboxed or pan-and-scan TV, and Crop shows the pan-and-scan ones
 set-top player does. Some discs author those wide and low, with long lines running almost
 to the edges of the frame, so a CRT's overscan can cut off their ends or their bottom line.
 That is the disc, not the setting. If it happens, **Auto** or **Letterbox** shows the disc's
-other subtitles, which usually sit well inside the screen.
+other subtitles, which usually sit well inside the screen. [Overscan](#overscan-if-your-set-hides-the-pictures-edges) can also
+bring the ends into view.
 
 For movies, **Auto never selects Crop** — it chooses between Letterbox and Fit, and Crop
 is a deliberate manual choice. Disc menus can override that choice, as described below.
@@ -321,6 +322,43 @@ opposite patterns. On a progressive picture the pattern flips every frame.
 HDMI is completely unaffected by this setting. Like Analog CSync, it applies to the direct
 analog path (`vga_scaler=0`). With `vga_scaler=1` or direct video the setting does
 nothing.
+
+## Overscan — if your set hides the picture's edges
+
+**Analog / CRT page → `Overscan` → `Off` (default) / `2.5%` / `5%` / `7.5%`, then
+`H Position` and `V Position`.**
+
+A CRT draws the picture slightly larger than its screen, so a few percent of every edge is
+hidden behind the bezel: overscan. DVDs are authored for that, and most of the time you lose
+nothing that matters. But sets vary, and on some the hidden band takes the edge of a
+subtitle, a menu button or the clock, often more on one side than the other. A consumer set
+usually only lets you adjust this in its service menu.
+
+`Overscan` shrinks the whole picture by the amount you pick, on both axes, so its shape stays
+correct, and puts a black border around it. The output is still the same native 480i or 576i
+signal (or 240p, or 31 kHz progressive): the picture is scaled smaller inside it, nothing
+about the sync changes.
+
+- Start at `2.5%` and step up until the edges you were missing come into view.
+- `H Position` and `V Position` then move the shrunk picture inside its border, three steps
+  each way, for a set that hides more on one side. They are hidden while `Overscan` is `Off`,
+  and they never push the picture past the border.
+- It works with every `Analog Aspect` mode. Letterbox shrinks its black bars along with the
+  picture; Crop shrinks the cropped picture.
+- The transport bar, seek bar and idle logo stay inside the shrunk picture. Menu highlights
+  stay on their buttons.
+- **Subtitles stay sharp and at their authored size,** moved to sit on the shrunk picture.
+  They are therefore 2.5–7.5 % larger compared with the picture than the disc intended, as on
+  a player that does not scale subtitles. A very wide subtitle can reach a few pixels into
+  the border.
+
+!!! note "Analog rigs only, and HDMI shows the border too"
+
+    Overscan applies only when `MiSTer.ini` sets up the analog output (`vga_scaler=0` with
+    `composite_sync`, `ypbpr` or `vga_sog`, or `direct_video`): see
+    [Turning it on](#turning-it-on). On an HDMI-only setup the option does nothing. On an
+    analog rig the shrunk picture is the core's one raster, so a display connected to HDMI at
+    the same time shows the border as well — as it shows Letterbox's bars.
 
 ## Known limitations
 

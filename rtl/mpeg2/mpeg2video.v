@@ -86,6 +86,8 @@ module mpeg2video(clk, mem_clk, dot_clk, dot_ce,
              disp_vscale_ratio,                                    // DVD-FORK (Standard Convert): 0 = 3/4, 1 = 5/6, 2 = 5/8
              disp_hcrop_en,                                        // DVD-FORK (CRT anamorphic horizontal crop / pan-scan)
              disp_hfill_en,                                        // DVD-FORK FIX (SIF analog fill): stretch sub-D1 lines to the 720 raster
+             disp_ovs_gen, disp_ovs_ok, disp_ovs_num, disp_ovs_den,  // DVD-FORK overscan (docs/overscan.md): ovs_geom's bus
+             disp_ovs_voff, disp_ovs_hcon, disp_ovs_padl, disp_vs_flags,
              film24,                                               // DVD-FORK (Film 24p Out): 1 frame/refresh, ascal does the 3:2
              film_det_ntsc, film_det_pal,                          // DVD-FORK (Film 24p auto-detect): cadence verdicts (up to emu)
              blend_en, blend_act,                                  // DVD-FORK (field blend): enable in, instrument out
@@ -297,6 +299,18 @@ module mpeg2video(clk, mem_clk, dot_clk, dot_ce,
    * scale (HW-proven for MPEG-1); the analog re-interlacer needs a true 720-wide line.
    * Quasi-static (settles at load/flush boundaries). 0 => bit-identical legacy path. */
   input            disp_hfill_en;
+  /* DVD-FORK overscan (docs/overscan.md): dvd/ovs_geom.sv's committed geometry (clk_sys).
+   * The bus is held between commits; `disp_ovs_gen` toggles on each one. It is captured here
+   * on the toggle's edge (2-FF synchronised), so a pair such as (num, den) or (padl, hcon)
+   * can never be seen torn, and every mux below selects on the CAPTURED ok. */
+  input            disp_ovs_gen;
+  input            disp_ovs_ok;
+  input     [10:0] disp_ovs_num;      // vertical pair: N source lines ...
+  input     [10:0] disp_ovs_den;      //   ... onto D output lines
+  input     [11:0] disp_ovs_voff;     // the mixer's first content line
+  input     [11:0] disp_ovs_hcon;     // content outputs per line (W')
+  input     [11:0] disp_ovs_padl;     // the left border
+  output     [1:0] disp_vs_flags;     // disp_vscale's sticky {f_late, q_ovf}
 
   /* DVD-FORK (Film 24p Out, issue #124): high => the core raster is the 23.976 Hz film
    * rate, so the governor advances one decoded frame per refresh (no in-core 3:2; ascal
@@ -1773,27 +1787,51 @@ module mpeg2video(clk, mem_clk, dot_clk, dot_ce,
   wire [10:0] dvs_den = ((disp_vscale_ratio == 2'd1) || (disp_vscale_ratio == 2'd2)) ? 11'd5 : 11'd3;
   wire        dvs_bot = (disp_vscale_ratio == 2'd1) || (disp_vscale_ratio == 2'd2);
 
+  /* DVD-FORK overscan: capture ovs_geom's bus on its commit toggle (see the port comment). */
+  reg   [2:0] ovs_gen_s;
+  reg         ovs_ok_c;
+  reg  [10:0] ovs_num_c, ovs_den_c;
+  reg  [11:0] ovs_voff_c, ovs_hcon_c, ovs_padl_c;
+  always @(posedge clk)
+    if (~sync_rst) begin
+      ovs_gen_s <= 3'd0; ovs_ok_c <= 1'b0;
+      ovs_num_c <= 11'd4; ovs_den_c <= 11'd3; ovs_voff_c <= 12'd0; ovs_hcon_c <= 12'd0; ovs_padl_c <= 12'd0;
+    end else begin
+      ovs_gen_s <= {ovs_gen_s[1:0], disp_ovs_gen};
+      if (ovs_gen_s[2] ^ ovs_gen_s[1]) begin
+        ovs_ok_c   <= disp_ovs_ok;
+        ovs_num_c  <= disp_ovs_num;  ovs_den_c  <= disp_ovs_den;
+        ovs_voff_c <= disp_ovs_voff; ovs_hcon_c <= disp_ovs_hcon; ovs_padl_c <= disp_ovs_padl;
+      end
+    end
+  /* the scaler sees overscan's pair (bottom phase on), else the legacy one */
+  wire        dvs_en_eff  = disp_vscale_en | ovs_ok_c;
+  wire [10:0] dvs_num_eff = ovs_ok_c ? ovs_num_c : dvs_num;
+  wire [10:0] dvs_den_eff = ovs_ok_c ? ovs_den_c : dvs_den;
+  wire        dvs_bot_eff = ovs_ok_c | dvs_bot;
+
   disp_vscale disp_vscale (
     .clk(clk), .clk_en(1'b1), .rst(sync_rst),
-    .vscale_en(disp_vscale_en), .vs_num(dvs_num), .vs_den(dvs_den), .vs_bot(dvs_bot),
+    .vscale_en(dvs_en_eff), .vs_num(dvs_num_eff), .vs_den(dvs_den_eff), .vs_bot(dvs_bot_eff),
     .scan_start(still_scan_start), .scan_half(still_scan_half),   // DVD-FORK (pause field still)
     /* from field_blend (= resample unless a scan is blended) */
     .in_y(y_fb), .in_u(u_fb), .in_v(v_fb), .in_osd(osd_fb),
     .in_pos(position_fb), .in_wr(pixel_wr_en_fb), .in_almost_full(pixel_wr_almost_full_fb),
     /* to disp_hstretch */
     .out_y(y_vs), .out_u(u_vs), .out_v(v_vs), .out_osd(osd_vs),
-    .out_pos(position_vs), .out_wr(pixel_wr_en_vs), .out_almost_full(pixel_wr_almost_full_vs)
+    .out_pos(position_vs), .out_wr(pixel_wr_en_vs), .out_almost_full(pixel_wr_almost_full_vs),
+    .f_late(disp_vs_flags[1]), .q_ovf(disp_vs_flags[0])
     );
 
   /* DVD-FORK (CRT anamorphic Crop): horizontal pan-scan stretch stage between disp_vscale
    * and the pixel queue. Pure combinational pass-through unless disp_hcrop_en. */
   disp_hstretch disp_hstretch (
     .clk(clk), .clk_en(1'b1), .rst(sync_rst),
-    .hcrop_en(disp_hcrop_en | disp_hfill_en),  // DVD-FORK FIX (SIF analog fill): fill reuses the stretch stage
+    .hcrop_en(disp_hcrop_en | disp_hfill_en | ovs_ok_c),  // DVD-FORK FIX (SIF analog fill) / overscan: both reuse the stretch stage
     .hsrc_width(disp_hsrc_w),
     .hdst_width(disp_hdst_w),
-    .hcon_width(disp_hdst_w),    // DVD-FORK overscan (docs/overscan.md): tied to legacy until wired
-    .hpad_l(12'd0),
+    .hcon_width(ovs_ok_c ? ovs_hcon_c : disp_hdst_w),    // DVD-FORK overscan: content inside the border
+    .hpad_l(ovs_ok_c ? ovs_padl_c : 12'd0),
     /* from disp_vscale */
     .in_y(y_vs), .in_u(u_vs), .in_v(v_vs), .in_osd(osd_vs),
     .in_pos(position_vs), .in_wr(pixel_wr_en_vs), .in_almost_full(pixel_wr_almost_full_vs),
@@ -1903,7 +1941,10 @@ module mpeg2video(clk, mem_clk, dot_clk, dot_ce,
    * NTSC raster, so their bars are the RASTER's: none at 5/6 (480 fills it), (480 - 360)/2 = 60
    * at 5/8. vertical_size/8 would give 72, the PAL 3/4 bar. Only a 576-line source is converted
    * on this path; another height is top-aligned and the display window clips it. */
-  wire [11:0] disp_v_offset = ~disp_vscale_en               ? 12'd0 :
+  /* DVD-FORK overscan: the shrunk picture's first content line (even on an interlaced raster)
+   * replaces every legacy bar while it is on. */
+  wire [11:0] disp_v_offset = ovs_ok_c                      ? ovs_voff_c :
+                              ~disp_vscale_en               ? 12'd0 :
                               (disp_vscale_ratio == 2'd1)   ? 12'd0 :
                               (disp_vscale_ratio == 2'd2)   ? 12'd60 :
                                                               {1'b0, eff_vertical_size[13:3]};
