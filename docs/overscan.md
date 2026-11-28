@@ -402,3 +402,8 @@ bits relaid out (none of it shipped): Overscan `O[67:64]`, H Position `O[71:68]`
 (every listed geometry at every level, all 256 position pairs on 480i/576i × 720 Fit and
 Letterbox, eight pairs elsewhere, unlisted rasters off); nine mutations including the clamp.
 `check_overscan_wiring.py --red` and `check_vm_snap_wiring.py` follow the new bits.
+
+**Build** `DVD_overscan2_20261128_1745` (`dev-overscan2`, commit `d8d65559`, SEED 7 held without a
+sweep): clk_dec 93.12 / 89.48 MHz, clk_mem 98.42 / 100.04 (@100 °C / @−40 °C), PASS. "ALMs needed"
+41,029 (98 %), M10K 524 / 553, DSP 86. `ovs_geom` 162 ALM, 3 M10K. Installed on rig 236 as
+`_Other/DVD_overscan2_20261128_1745.rbf` for the maintainer's CRT test.
