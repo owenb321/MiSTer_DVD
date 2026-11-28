@@ -443,3 +443,8 @@ enables to the decoder, the capture, the per-axis muxes; R13 (levels swapped) an
 stretcher engaged by V alone). The overlay, p240, Standard Convert, VM-snap (menu mask: both rows
 Off) checkers follow. Cost: a second 4-bit level, a split enable through the decoder and the
 consumers' muxes; expected tens of ALM, no M10K.
+
+**Build** `DVD_overscan3_20261128_1927` (`dev-overscan3`, commit `ba21814f`): SEED 7 missed clk_mem
+(84.59 MHz @100 °C); SEED 9, first in the sweep: clk_dec 90.16 / 90.17 MHz, clk_mem 101.65 / 103.23
+(@100 °C / @−40 °C), PASS. "ALMs needed" 40,926 (98 %), M10K 524 / 553, DSP 86. `ovs_geom` 167 ALM.
+`run_trick_decode` (the decoder with the new ports) PASS against the local library.
