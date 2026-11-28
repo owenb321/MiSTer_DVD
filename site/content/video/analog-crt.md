@@ -325,8 +325,8 @@ nothing.
 
 ## Overscan — if your set hides the picture's edges
 
-**Analog / CRT page → `Overscan` → `Off` (default) / `1%` … `15%`, then `H Position` and
-`V Position`.**
+**Analog / CRT page → `H Overscan` and `V Overscan` → `Off` (default) / `1%` … `15%`, then
+`H Position` and `V Position`.**
 
 A CRT draws the picture slightly larger than its screen, so a few percent of every edge is
 hidden behind the bezel: overscan. DVDs are authored for that, and most of the time you lose
@@ -334,17 +334,21 @@ nothing that matters. But sets vary, and on some the hidden band takes the edge 
 subtitle, a menu button or the clock, often more on one side than the other. A consumer set
 usually only lets you adjust this in its service menu.
 
-`Overscan` shrinks the whole picture by the amount you pick, on both axes, so its shape stays
-correct, and puts a black border around it. The output is still the same native 480i or 576i
+`H Overscan` and `V Overscan` shrink the picture's width and height by the amounts you pick,
+and put a black border around it. Set them to the **same value** and the picture keeps its exact
+shape. Set them differently when your set hides more in one direction than the other, for
+example when its height is already right from its service menu but it has no width control: then
+shrink only the width, and accept that the picture becomes slightly narrower than the disc
+intended to get the sides back. The output is still the same native 480i or 576i
 signal (or 240p, or 31 kHz progressive): the picture is scaled smaller inside it, nothing
 about the sync changes.
 
-- The percentage is how much smaller the picture gets overall, so `10%` leaves about 5 % of
-  black at each edge. Step up until the edges you were missing come into view. Consumer sets
-  commonly hide somewhere between 5 % and 15 %.
+- The percentage is how much smaller that dimension gets, so `10%` leaves about 5 % of black at
+  each edge. Step up until the edges you were missing come into view. Consumer sets commonly
+  hide somewhere between 5 % and 15 %.
 - `H Position` and `V Position` then move the shrunk picture inside its border, up to seven
   steps each way (4 pixels, or one line, per step), for a set that hides more on one side.
-  They are hidden while `Overscan` is `Off`. The picture stops when it reaches the edge of the
+  They are hidden while both Overscan rows are `Off`. The picture stops when it reaches the edge of the
   border, so at small sizes the last steps do nothing.
 - It works with every `Analog Aspect` mode. Letterbox shrinks its black bars along with the
   picture; Crop shrinks the cropped picture.

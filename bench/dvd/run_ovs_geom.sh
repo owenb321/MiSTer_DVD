@@ -65,8 +65,10 @@ if [ "${1:-}" = "--red" ]; then
     mutant "R2 the horizontal step 2 px, not 4" $G \
         "wire [11:0] hsh   = {7'd0, hmag, 2'b00};" "wire [11:0] hsh   = {8'd0, hmag, 1'b0};" geom
     mutant "R3 an unlisted width taken as 720" $G \
-        "wire        key_ok = (s_lvl != 4'd0) & hc_ok & wc_ok & md_ok;" \
-        "wire        key_ok = (s_lvl != 4'd0) & hc_ok & md_ok;" bad
+        "wire        hkey_ok = (s_lvh != 4'd0) & hc_ok & wc_ok;" \
+        "wire        hkey_ok = (s_lvh != 4'd0) & hc_ok;" geom aspect
+    # R3, R11: an unlisted width now leaves the VERTICAL axis working (per-axis enables), so
+    # those vectors are scored by [geom]/[aspect], not the all-off [bad] guard arm.
     mutant "R4 a field committed early (torn)" $G \
         "h_val <= hq[8];  ph8 <= hq[7:0];" "h_val <= hq[8];  ph8 <= hq[7:0]; hcon <= s_w - {4'd0, hq[7:0]};" torn
     mutant "R5 a mid-compute change swallowed" $G \
@@ -76,7 +78,11 @@ if [ "${1:-}" = "--red" ]; then
     mutant "R7 the two reciprocals swapped" $G \
         "rp <= vq[31:16]; rc <= vq[15:0];" "rp <= vq[15:0]; rc <= vq[31:16];" geom
     mutant "R8 the horizontal record of the wrong level" $G \
-        "wire [8:0]  ha    = {lm1, 5'b00000} - {4'd0, lm1, 1'b0}" "wire [8:0]  ha    = {1'b0, lm1, 4'b0000} - {4'd0, lm1, 1'b0}" geom aspect
+        "wire [8:0]  ha    = {hm1, 5'b00000} - {4'd0, hm1, 1'b0}" "wire [8:0]  ha    = {1'b0, hm1, 4'b0000} - {4'd0, hm1, 1'b0}" geom aspect
+    mutant "R10 the horizontal border from the V level" $G \
+        "wire [8:0]  ha    = {hm1, 5'b00000} - {4'd0, hm1, 1'b0}" "wire [8:0]  ha    = {lm1, 5'b00000} - {4'd0, lm1, 1'b0}" geom
+    mutant "R11 the horizontal axis engaged when only V is on" $G \
+        "            ok_h     <= f_okh;" "            ok_h     <= f_ok;" geom aspect
     mutant "R9 no clamp: Right 7 leaves the border" $G \
         "((hsum > ph) ? ph : hsum)" "hsum" geom border
 fi

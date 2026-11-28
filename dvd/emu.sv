@@ -339,7 +339,7 @@ wire        ov_pal;              // the RASTER's standard for overlays drawn aft
 wire  [1:0] disp_vscale_ratio;   // disp_vscale: 0 = 3/4, 1 = 5/6, 2 = 5/8; assigned beside disp_vscale_en
 // Overscan (docs/overscan.md): dvd/ovs_geom.sv's committed outputs (instanced beside the
 // Analog Aspect resolve), declared here because the decoder instance reads them first.
-wire        ovs_gen, ovs_ok, ovs_bad;
+wire        ovs_gen, ovs_ok, ovs_ok_h, ovs_ok_v, ovs_bad;
 wire [11:0] ovs_hcon, ovs_hpad_tot, ovs_padl, ovs_top, ovs_hpic, ovs_dlines, ovs_voff, ovs_nlines;
 wire signed [11:0] ovs_raw_dx;
 wire [15:0] ovs_rcp_pic, ovs_rcp_con;
@@ -969,7 +969,10 @@ parameter CONF_STR = {
     // ★ The first status bits >= 64 this core uses: never allocated (the 2-bit layout before
     // this never shipped), so every saved config reads Off / Center and no "v,N" bump. H3 hides
     // the positions at Off (menumask bit 3). Position code 15 is unlisted and decodes as Center.
-    "P2O[67:64],Overscan,Off,1%,2%,3%,4%,5%,6%,7%,8%,9%,10%,11%,12%,13%,14%,15%;",
+    // H/V separately (user decision 2026-11-28: a set whose height is set in its service menu
+    // but whose width is not needs only the width shrunk). Equal values keep the aspect exactly.
+    "P2O[67:64],H Overscan,Off,1%,2%,3%,4%,5%,6%,7%,8%,9%,10%,11%,12%,13%,14%,15%;",
+    "P2O[79:76],V Overscan,Off,1%,2%,3%,4%,5%,6%,7%,8%,9%,10%,11%,12%,13%,14%,15%;",
     "H3P2O[71:68],H Position,Center,Right 1,Right 2,Right 3,Right 4,Right 5,Right 6,Right 7,Left 7,Left 6,Left 5,Left 4,Left 3,Left 2,Left 1;",
     "H3P2O[75:72],V Position,Center,Down 1,Down 2,Down 3,Down 4,Down 5,Down 6,Down 7,Up 7,Up 6,Up 5,Up 4,Up 3,Up 2,Up 1;",
 
@@ -1253,7 +1256,7 @@ hps_io #(.CONF_STR(CONF_STR), .BLKSZ(4)) hps_io_inst (
     // the two Deinterlace rows (H0/h0) swap on it. Main reads it per menu draw.
     // bit 1 = no DVD-Video mounted (Save State page hidden: H1), bit 2 = Disc Menus off
     // (Save State page greyed: D2); check_vm_snap_wiring.py pins both
-    .status_menumask({12'd0, (status[67:64] == 4'd0), status[1], ~rdr_dvd_video_w, interlaced_eff}),   // status[1] = Disc Menus Off
+    .status_menumask({12'd0, (status[67:64] == 4'd0) & (status[79:76] == 4'd0), status[1], ~rdr_dvd_video_w, interlaced_eff}),   // status[1] = Disc Menus Off
     .HPS_BUS        (HPS_BUS),
     .EXT_BUS        (ext_bus),      // DVD-FORK (telemetry bridge): see dvd_telem below
 
@@ -6065,7 +6068,8 @@ mpeg2video mpeg2video_inst (
     .disp_hfill_en     (disp_hfill_en),                // DVD-FORK FIX (SIF analog fill): 352->720 stretch + 720 DE window
     // Overscan (docs/overscan.md): ovs_geom's bus, captured in clk_dec on ovs_gen's edge
     .disp_ovs_gen      (ovs_gen),
-    .disp_ovs_ok       (ovs_ok),
+    .disp_ovs_okh      (ovs_ok_h),
+    .disp_ovs_okv      (ovs_ok_v),
     .disp_ovs_num      (ovs_nlines[10:0]),
     .disp_ovs_den      (ovs_dlines[10:0]),
     .disp_ovs_voff     (ovs_voff),
@@ -6518,7 +6522,8 @@ wire       disp_hfill_en    = sif_hfill_eff;                                // S
 //   h = the picture's raster height, n = the source lines per frame scan into disp_vscale
 //   (576 under Standard Convert), c = the content band the base mode would show (3/4 under
 //   Letterbox, 480/360 under Standard Convert), w = the line width disp_hstretch emits.
-wire  [3:0] ovs_lvl = analog_want ? status[67:64] : 4'd0;
+wire  [3:0] ovs_lvl_h = analog_want ? status[67:64] : 4'd0;   // H Overscan
+wire  [3:0] ovs_lvl_v = analog_want ? status[79:76] : 4'd0;   // V Overscan
 wire [11:0] ovs_n   = std_conv_an ? vsz_s2[11:0] : act_h_eff;
 wire [11:0] ovs_c   = std_conv_an ? (analog_letterbox ? 12'd360 : 12'd480)
                     : analog_letterbox ? ({1'b0, act_h_eff[11:1]} + {2'b00, act_h_eff[11:2]})
@@ -6526,7 +6531,8 @@ wire [11:0] ovs_c   = std_conv_an ? (analog_letterbox ? 12'd360 : 12'd480)
 ovs_geom ovs_geom_inst (
     .clk      (clk_sys),
     .rst_n    (reset_n),
-    .lvl      (ovs_lvl),
+    .lvl      (ovs_lvl_v),
+    .lvl_h    (ovs_lvl_h),
     .hpos_c   (status[71:68]),
     .vpos_c   (status[75:72]),
     .il       (fields_eff),
@@ -6536,6 +6542,8 @@ ovs_geom ovs_geom_inst (
     .n_src    (ovs_n),
     .gen      (ovs_gen),
     .ok       (ovs_ok),
+    .ok_h     (ovs_ok_h),
+    .ok_v     (ovs_ok_v),
     .bad      (ovs_bad),
     .hcon     (ovs_hcon),
     .hpad_tot (ovs_hpad_tot),
@@ -6796,20 +6804,20 @@ wire [11:0] ovm_band_leg = (disp_vscale_ratio == 2'd1) ? 12'd480 : (disp_vscale_
 crt_ov_map crt_ov_map_inst (
     .clk          (clk_sys),
     .rst_n        (reset_n),
-    .letterbox_en ((disp_vscale_en | ovs_ok) & sp_map_en),   // DVD-FORK FIX (subtitle sawtooth): raw in pure-subtitle context; any vertical scale (Letterbox or Standard Convert)
-    .crop_en      (((analog_crop | ovs_ok) & sp_map_en) | sif_hfill_eff), // DVD-FORK FIX (SIF analog fill): SIF drives the same inverse (x0=0)
-    .vs_num       (ovs_ok ? ovs_nlines[10:0] : ovm_num_leg),   // disp_vscale's (N, D, bottom phase)
-    .vs_den       (ovs_ok ? ovs_dlines[10:0] : ovm_den_leg),
-    .vs_bot       (ovs_ok | ovm_bot_leg),
+    .letterbox_en ((disp_vscale_en | ovs_ok_v) & sp_map_en),   // DVD-FORK FIX (subtitle sawtooth): raw in pure-subtitle context; any vertical scale (Letterbox or Standard Convert)
+    .crop_en      (((analog_crop | ovs_ok_h) & sp_map_en) | sif_hfill_eff), // DVD-FORK FIX (SIF analog fill): SIF drives the same inverse (x0=0)
+    .vs_num       (ovs_ok_v ? ovs_nlines[10:0] : ovm_num_leg),   // disp_vscale's (N, D, bottom phase)
+    .vs_den       (ovs_ok_v ? ovs_dlines[10:0] : ovm_den_leg),
+    .vs_bot       (ovs_ok_v | ovm_bot_leg),
     .interlaced   (fields_eff),            // interlaced raster: v_pos = absolute frame line, +2/field-line (240p: progressive, +1)
     .v2x_en       (sif_v2x_eff),           // DVD-FORK FIX (SIF analog fill): invert the addrgen 2x line repeat
     .v_src_max    ((vsz_s2 == 14'd0) ? 12'hfff : (vsz_s2[11:0] - 12'd1)), // decoded height - 1 (239/287)
-    .v_bar        (ovs_ok ? ovs_voff : ovm_bar_leg),
-    .v_band       (ovs_ok ? ovs_dlines : ovm_band_leg),
+    .v_bar        (ovs_ok_v ? ovs_voff : ovm_bar_leg),
+    .v_band       (ovs_ok_v ? ovs_dlines : ovm_band_leg),
     .hcrop_x0     (ov_hcrop_x0),
     .hsrc_w       (ov_hsrc_w),
-    .hcon_w       (ovs_ok ? ovs_hcon : ov_hdst_w),   // overscan: the content inside its border
-    .h_org        (ovs_ok ? ovs_padl : 12'd0),
+    .hcon_w       (ovs_ok_h ? ovs_hcon : ov_hdst_w),   // overscan: the content inside its border
+    .h_org        (ovs_ok_h ? ovs_padl : 12'd0),
     .hdst_w_in    (ov_hdst_w),
     .raw_dx       (ovs_raw_dx),                      // 0 unless overscan: raw subtitles follow H Position
     .h_pos_in     (sp_qx),
@@ -6835,10 +6843,10 @@ sub_anchor sub_anchor_i (
     // Standard Convert's anchor: 576 source rows onto 480 (5/6) or onto 360 from row 60 (5/8),
     // main's exact Q0.16 constants. Overscan: the picture box (plain Letterbox, whose raw
     // subtitles may sit in its bars) or the content band (otherwise), from ovs_geom.
-    .en      ((std_conv_an | ovs_ok) & ~sp_map_en),
-    .rcp     (ovs_ok ? (ovs_lb_plain ? ovs_rcp_pic : ovs_rcp_con) : sub_rcp_leg),
-    .a_top   (ovs_ok ? (ovs_lb_plain ? ovs_top : ovs_voff) : sub_top_leg),
-    .pic_bot (ovs_ok ? (ovs_top + ovs_hpic - 12'd1) : 12'd479),
+    .en      ((std_conv_an | ovs_ok_v) & ~sp_map_en),
+    .rcp     (ovs_ok_v ? (ovs_lb_plain ? ovs_rcp_pic : ovs_rcp_con) : sub_rcp_leg),
+    .a_top   (ovs_ok_v ? (ovs_lb_plain ? ovs_top : ovs_voff) : sub_top_leg),
+    .pic_bot (ovs_ok_v ? (ovs_top + ovs_hpic - 12'd1) : 12'd479),
     .sy    (sp_area_sy),
     .ey    (sp_area_ey),
     .off   (sp_y_off)
@@ -7481,10 +7489,10 @@ wire [31:0] hud_prev_time = (dpad_hold || dpad_pend) ? seek_prev_time_w
 // Overscan (docs/overscan.md): the HUD, seek bar and idle logo are boxed into the shrunk
 // picture by translating their coordinates (they compare positions only; a negative one
 // wraps past every box). With Overscan off these are exactly the old nets.
-wire [11:0] ov_hx = ovs_ok ? (ov_h_gen - ovs_padl) : ov_h_gen;
-wire [11:0] ov_vy = ovs_ok ? (core_v_pos - ovs_top) : core_v_pos;
-wire [11:0] ov_aw = ovs_ok ? ovs_hcon : act_w_eff;
-wire [11:0] ov_ah = ovs_ok ? ovs_hpic : act_h_eff;
+wire [11:0] ov_hx = ovs_ok_h ? (ov_h_gen - ovs_padl) : ov_h_gen;
+wire [11:0] ov_vy = ovs_ok_v ? (core_v_pos - ovs_top) : core_v_pos;
+wire [11:0] ov_aw = ovs_ok_h ? ovs_hcon : act_w_eff;
+wire [11:0] ov_ah = ovs_ok_v ? ovs_hpic : act_h_eff;
 transport_hud #(.HUD_QX_ADJ(5)) transport_hud_inst (
     .clk          (clk_sys),
     .rst_n        (reset_n),

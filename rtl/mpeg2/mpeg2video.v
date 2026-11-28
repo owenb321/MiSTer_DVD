@@ -86,7 +86,7 @@ module mpeg2video(clk, mem_clk, dot_clk, dot_ce,
              disp_vscale_ratio,                                    // DVD-FORK (Standard Convert): 0 = 3/4, 1 = 5/6, 2 = 5/8
              disp_hcrop_en,                                        // DVD-FORK (CRT anamorphic horizontal crop / pan-scan)
              disp_hfill_en,                                        // DVD-FORK FIX (SIF analog fill): stretch sub-D1 lines to the 720 raster
-             disp_ovs_gen, disp_ovs_ok, disp_ovs_num, disp_ovs_den,  // DVD-FORK overscan (docs/overscan.md): ovs_geom's bus
+             disp_ovs_gen, disp_ovs_okh, disp_ovs_okv, disp_ovs_num, disp_ovs_den,  // DVD-FORK overscan (docs/overscan.md): ovs_geom's bus
              disp_ovs_voff, disp_ovs_hcon, disp_ovs_padl, disp_vs_flags,
              film24,                                               // DVD-FORK (Film 24p Out): 1 frame/refresh, ascal does the 3:2
              film_det_ntsc, film_det_pal,                          // DVD-FORK (Film 24p auto-detect): cadence verdicts (up to emu)
@@ -304,7 +304,8 @@ module mpeg2video(clk, mem_clk, dot_clk, dot_ce,
    * on the toggle's edge (2-FF synchronised), so a pair such as (num, den) or (padl, hcon)
    * can never be seen torn, and every mux below selects on the CAPTURED ok. */
   input            disp_ovs_gen;
-  input            disp_ovs_ok;
+  input            disp_ovs_okh;     // the horizontal axis is shrunk (disp_hstretch)
+  input            disp_ovs_okv;     // the vertical axis is shrunk (disp_vscale, the mixer offset)
   input     [10:0] disp_ovs_num;      // vertical pair: N source lines ...
   input     [10:0] disp_ovs_den;      //   ... onto D output lines
   input     [11:0] disp_ovs_voff;     // the mixer's first content line
@@ -1789,26 +1790,26 @@ module mpeg2video(clk, mem_clk, dot_clk, dot_ce,
 
   /* DVD-FORK overscan: capture ovs_geom's bus on its commit toggle (see the port comment). */
   reg   [2:0] ovs_gen_s;
-  reg         ovs_ok_c;
+  reg         ovs_okh_c, ovs_okv_c;
   reg  [10:0] ovs_num_c, ovs_den_c;
   reg  [11:0] ovs_voff_c, ovs_hcon_c, ovs_padl_c;
   always @(posedge clk)
     if (~sync_rst) begin
-      ovs_gen_s <= 3'd0; ovs_ok_c <= 1'b0;
+      ovs_gen_s <= 3'd0; ovs_okh_c <= 1'b0; ovs_okv_c <= 1'b0;
       ovs_num_c <= 11'd4; ovs_den_c <= 11'd3; ovs_voff_c <= 12'd0; ovs_hcon_c <= 12'd0; ovs_padl_c <= 12'd0;
     end else begin
       ovs_gen_s <= {ovs_gen_s[1:0], disp_ovs_gen};
       if (ovs_gen_s[2] ^ ovs_gen_s[1]) begin
-        ovs_ok_c   <= disp_ovs_ok;
+        ovs_okh_c  <= disp_ovs_okh;  ovs_okv_c  <= disp_ovs_okv;
         ovs_num_c  <= disp_ovs_num;  ovs_den_c  <= disp_ovs_den;
         ovs_voff_c <= disp_ovs_voff; ovs_hcon_c <= disp_ovs_hcon; ovs_padl_c <= disp_ovs_padl;
       end
     end
   /* the scaler sees overscan's pair (bottom phase on), else the legacy one */
-  wire        dvs_en_eff  = disp_vscale_en | ovs_ok_c;
-  wire [10:0] dvs_num_eff = ovs_ok_c ? ovs_num_c : dvs_num;
-  wire [10:0] dvs_den_eff = ovs_ok_c ? ovs_den_c : dvs_den;
-  wire        dvs_bot_eff = ovs_ok_c | dvs_bot;
+  wire        dvs_en_eff  = disp_vscale_en | ovs_okv_c;
+  wire [10:0] dvs_num_eff = ovs_okv_c ? ovs_num_c : dvs_num;
+  wire [10:0] dvs_den_eff = ovs_okv_c ? ovs_den_c : dvs_den;
+  wire        dvs_bot_eff = ovs_okv_c | dvs_bot;
 
   disp_vscale disp_vscale (
     .clk(clk), .clk_en(1'b1), .rst(sync_rst),
@@ -1827,11 +1828,11 @@ module mpeg2video(clk, mem_clk, dot_clk, dot_ce,
    * and the pixel queue. Pure combinational pass-through unless disp_hcrop_en. */
   disp_hstretch disp_hstretch (
     .clk(clk), .clk_en(1'b1), .rst(sync_rst),
-    .hcrop_en(disp_hcrop_en | disp_hfill_en | ovs_ok_c),  // DVD-FORK FIX (SIF analog fill) / overscan: both reuse the stretch stage
+    .hcrop_en(disp_hcrop_en | disp_hfill_en | ovs_okh_c),  // DVD-FORK FIX (SIF analog fill) / overscan: both reuse the stretch stage
     .hsrc_width(disp_hsrc_w),
     .hdst_width(disp_hdst_w),
-    .hcon_width(ovs_ok_c ? ovs_hcon_c : disp_hdst_w),    // DVD-FORK overscan: content inside the border
-    .hpad_l(ovs_ok_c ? ovs_padl_c : 12'd0),
+    .hcon_width(ovs_okh_c ? ovs_hcon_c : disp_hdst_w),    // DVD-FORK overscan: content inside the border
+    .hpad_l(ovs_okh_c ? ovs_padl_c : 12'd0),
     /* from disp_vscale */
     .in_y(y_vs), .in_u(u_vs), .in_v(v_vs), .in_osd(osd_vs),
     .in_pos(position_vs), .in_wr(pixel_wr_en_vs), .in_almost_full(pixel_wr_almost_full_vs),
@@ -1943,7 +1944,7 @@ module mpeg2video(clk, mem_clk, dot_clk, dot_ce,
    * on this path; another height is top-aligned and the display window clips it. */
   /* DVD-FORK overscan: the shrunk picture's first content line (even on an interlaced raster)
    * replaces every legacy bar while it is on. */
-  wire [11:0] disp_v_offset = ovs_ok_c                      ? ovs_voff_c :
+  wire [11:0] disp_v_offset = ovs_okv_c                     ? ovs_voff_c :
                               ~disp_vscale_en               ? 12'd0 :
                               (disp_vscale_ratio == 2'd1)   ? 12'd0 :
                               (disp_vscale_ratio == 2'd2)   ? 12'd60 :

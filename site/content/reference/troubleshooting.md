@@ -601,15 +601,15 @@ view with [`Overscan`](../video/analog-crt.md#overscan-if-your-set-hides-the-pic
 
 ### Overscan does nothing
 
-`Overscan` applies only on an analog rig: `MiSTer.ini` must set `vga_scaler=0` with
+`H Overscan` and `V Overscan` apply only on an analog rig: `MiSTer.ini` must set `vga_scaler=0` with
 `composite_sync`, `ypbpr` or `vga_sog`, or `direct_video`. On an HDMI-only setup it is
 ignored, so the HDMI picture is never shrunk by accident. Use your television's own zoom or
 picture-size setting there. See [Turning it on](../video/analog-crt.md#turning-it-on).
 
 ### A black border round the picture on HDMI
 
-On an analog rig with `Overscan` on, the shrunk picture is the core's only raster, so a
-display connected to HDMI at the same time shows the border too. Set `Overscan` to `Off` if
+On an analog rig with either Overscan row on, the shrunk picture is the core's only raster, so a
+display connected to HDMI at the same time shows the border too. Set both Overscan rows to `Off` if
 you are watching on the HDMI display.
 
 ### A menu button highlight or a subtitle graphic is drawn wrongly

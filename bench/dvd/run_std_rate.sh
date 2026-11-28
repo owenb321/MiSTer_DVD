@@ -117,12 +117,12 @@ if [ "${1:-}" = "--red" ]; then
     wmutant "W15 cross modes on analog" "conv_s1 <= std_conv_film; " "conv_s1 <= std_conv_active; " walk_sync
     wmutant "W16 ratios swapped"        "analog_letterbox ? 2'd2 : 2'd1;" "analog_letterbox ? 2'd1 : 2'd2;" ratio
     wmutant "W17 analog never scales"   "= analog_letterbox | std_conv_an; " "= analog_letterbox; " vscale_en
-    wmutant "W18 inverse only for LB"   ".letterbox_en ((disp_vscale_en | ovs_ok) & sp_map_en)," ".letterbox_en ((analog_letterbox | ovs_ok) & sp_map_en)," map_en
+    wmutant "W18 inverse only for LB"   ".letterbox_en ((disp_vscale_en | ovs_ok_v) & sp_map_en)," ".letterbox_en ((analog_letterbox | ovs_ok_v) & sp_map_en)," map_en
     wmutant "W19 csync on the source"   ".pal    (ov_pal)," ".pal    (pal_eff)," csync
     wmutant "W20 half_scan PAL value"   "wire [15:0] half_scan_dec = conv_an_dec ? 16'd720" "wire [15:0] half_scan_dec = conv_an_dec ? 16'd900" half_scan
     wmutant "W21 63 per second"         ".disp_fps       (std_conv_an ? 6'd62 :" ".disp_fps       (std_conv_an ? 6'd63 :" disp_fps
-    wmutant "W22 menus moved too"       ".en      ((std_conv_an | ovs_ok) & ~sp_map_en)," ".en      (std_conv_an | ovs_ok)," sub_ratio
-    wmutant "W26 inverse at 3/4 always" ".vs_num       (ovs_ok ? ovs_nlines[10:0] : ovm_num_leg)," ".vs_num       (ovs_ok ? ovs_nlines[10:0] : 11'd4)," map_ratio
+    wmutant "W22 menus moved too"       ".en      ((std_conv_an | ovs_ok_v) & ~sp_map_en)," ".en      (std_conv_an | ovs_ok_v)," sub_ratio
+    wmutant "W26 inverse at 3/4 always" ".vs_num       (ovs_ok_v ? ovs_nlines[10:0] : ovm_num_leg)," ".vs_num       (ovs_ok_v ? ovs_nlines[10:0] : 11'd4)," map_ratio
     wmutant "W24 no synthetic 3:2"      ".std_cad           (conv_an_dec)," ".std_cad           (1'b0)," cadence
     wmutant "W23 5/8 bar is PAL's"      "(disp_vscale_ratio == 2'd2) ? 12'd60  : pal_eff ? 12'd72" "(disp_vscale_ratio == 2'd2) ? 12'd72  : pal_eff ? 12'd72" map_bar
 fi

@@ -88,10 +88,10 @@ def main():
     # -------------------------------------------------- the box (overscan)
     # docs/overscan.md: the overlays are boxed into the shrunk picture by translating their
     # coordinates; with Overscan off every one of these is exactly the old net.
-    for net, rhs in (("ov_hx", r"ovs_ok \? \(ov_h_gen - ovs_padl\) : ov_h_gen"),
-                     ("ov_vy", r"ovs_ok \? \(core_v_pos - ovs_top\) : core_v_pos"),
-                     ("ov_aw", r"ovs_ok \? ovs_hcon : act_w_eff"),
-                     ("ov_ah", r"ovs_ok \? ovs_hpic : act_h_eff")):
+    for net, rhs in (("ov_hx", r"ovs_ok_h \? \(ov_h_gen - ovs_padl\) : ov_h_gen"),
+                     ("ov_vy", r"ovs_ok_v \? \(core_v_pos - ovs_top\) : core_v_pos"),
+                     ("ov_aw", r"ovs_ok_h \? ovs_hcon : act_w_eff"),
+                     ("ov_ah", r"ovs_ok_v \? ovs_hpic : act_h_eff")):
         want(net, r"wire \[11:0\] %s = %s;" % (net, rhs),
              "%s must be the shrunk picture's box under Overscan and the old net otherwise" % net)
 

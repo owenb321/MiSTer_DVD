@@ -36,28 +36,40 @@ def pos_decode(code):
     return False, code
 
 
-def geom(lvl, hp, vp, il, w, h, c, n):
-    """The geometry at Overscan lvl percent (1..15) and positions hp/vp (0..15 codes).
-
-    P_v = u*round(H*lvl/(100u)), u = 4 interlaced / 2 progressive; P_h = round(W*P_v/H);
-    D = (u/2)*round(C*H'/(H*u/2)); positions move the picture in fixed steps (4 px; u lines),
-    clamped to the border."""
-    movf = False
+def _pv(lvl, il, h):
+    """The vertical border a level gives: u*round(H*lvl/(100u)), with its overflow flag."""
     u = 4 if il else 2
     q, o = muldiv(h, lvl, 100 * u, True)
-    pv = (q * u) & M12
-    movf |= o or q * u >= 1 << 12
-    q, o = muldiv(w, pv, h, True)
+    return (q * u) & M12, (o or q * u >= 1 << 12)
+
+
+def geom(lvl, hp, vp, il, w, h, c, n, lvl_h=None):
+    """The geometry for V Overscan lvl and H Overscan lvl_h (percent, 1..15; 0 = that axis off;
+    lvl_h defaults to lvl, the uniform case) at positions hp/vp (0..15 codes).
+
+    Vertical: P_v = u*round(H*lvl/(100u)), u = 4 interlaced / 2 progressive;
+              D = (u/2)*round(C*H'/(H*u/2)).
+    Horizontal: P_h = round(W*P_v(lvl_h)/H), the border the SAME level gives vertically scaled
+              by W/H, so equal levels keep the picture's aspect exactly.
+    Positions move the picture in fixed steps (4 px; u lines), clamped to the border.
+    An axis whose level is 0, or whose geometry is unusable, is left untouched (neutral values);
+    `bad` is set when a requested axis is unusable."""
+    if lvl_h is None:
+        lvl_h = lvl
+    u = 4 if il else 2
+    pv, ov = _pv(lvl, il, h)
+    pvh, ovh = _pv(lvl_h, il, h)
+    q, o = muldiv(w, pvh, h, True)
     ph = q & M12
-    movf |= o or bool(q & 0x1000)
+    ovh = ovh or o or bool(q & 0x1000)
     hp_w = (h - pv) & M12
     q, o = muldiv(c, hp_w, (2 * h) if il else h, True)
     if il:
         dl = ((q & 0x7FF) << 1) & M12
-        movf |= o or q >= 1 << 11
+        ov = ov or o or q >= 1 << 11
     else:
         dl = q & M12
-        movf |= o or q >= 1 << 12
+        ov = ov or o or q >= 1 << 12
     q, _ = muldiv(hp_w, 2048, h, True)
     rp = q & M12
     q, _ = muldiv(dl, 2048, n, True)
@@ -75,18 +87,18 @@ def geom(lvl, hp, vp, il, w, h, c, n):
 
     g_h = h == 0 or h > 1152
     g_c = c == 0 or c > h
-    g_pv = pv >= h
-    g_ph = ph > 255 or ph >= w or (f_wp << 1) <= w
-    g_n = n <= dl or n >= (dl << 1) or dl > hp_w
-    bad = lvl != 0 and (g_h or g_c or g_pv or movf or (pv != 0 and (g_ph or g_n)))
-    ok = lvl != 0 and pv != 0 and not bad
-    raw = 0 if not ok else (f_padl - side_h) & M12
+    bad_v = lvl != 0 and (g_h or g_c or pv >= h or ov or
+                          (pv != 0 and (n <= dl or n >= (dl << 1) or dl > hp_w)))
+    bad_h = lvl_h != 0 and (g_h or ovh or (ph != 0 and (ph > 255 or ph >= w or (f_wp << 1) <= w)))
+    ok_v = lvl != 0 and pv != 0 and not bad_v
+    ok_h = lvl_h != 0 and ph != 0 and not bad_h
+    raw = (f_padl - side_h) & M12 if ok_h else 0
     return dict(
-        ok=int(ok), bad=int(bad),
-        hcon=f_wp if ok else w, hpad_tot=ph if ok else 0, hpad_l=f_padl if ok else 0,
-        top=f_top if ok else 0, hpic=hp_w if ok else h, dlines=dl if ok else c,
-        voff=f_voff if ok else 0, nlines=n, raw_dx=raw,
-        rcp_pic=((rp & 0x7FF) << 5) if ok else 0, rcp_con=((rc & 0x7FF) << 5) if ok else 0,
+        ok=int(ok_v or ok_h), bad=int(bad_v or bad_h), ok_h=int(ok_h), ok_v=int(ok_v),
+        hcon=f_wp if ok_h else w, hpad_tot=ph if ok_h else 0, hpad_l=f_padl if ok_h else 0,
+        top=f_top if ok_v else 0, hpic=hp_w if ok_v else h, dlines=dl if ok_v else c,
+        voff=f_voff if ok_v else 0, nlines=n, raw_dx=raw,
+        rcp_pic=((rp & 0x7FF) << 5) if ok_v else 0, rcp_con=((rc & 0x7FF) << 5) if ok_v else 0,
     )
 
 
@@ -159,28 +171,27 @@ def roms():
 _ROMS = None
 
 
-def geom_rtl(lvl, hp, vp, il, w, h, c, n):
-    """What the table-based RTL commits: a listed geometry is geom()'s answer, the rest is off."""
+def geom_rtl(lvl, hp, vp, il, w, h, c, n, lvl_h=None):
+    """What the table-based RTL commits: each axis is geom()'s answer when its record is listed
+    and valid, else that axis is left untouched (and bad when it was requested)."""
     global _ROMS
     if _ROMS is None:
         _ROMS = roms()
-    off = dict(ok=0, bad=int(lvl != 0), hcon=w, hpad_tot=0, hpad_l=0, top=0, hpic=h, dlines=c,
-               voff=0, nlines=n, raw_dx=0, rcp_pic=0, rcp_con=0)
-    if lvl == 0:
-        return off
+    if lvl_h is None:
+        lvl_h = lvl
     hc, wc, md = HCLASS.get((h, il)), WCLASS.get(w), mode_of(h, c, n)
-    if hc is None or wc is None or md is None or vslot(hc, md) is None:
-        return off
-    va, ha = _ROMS[0][vaddr(lvl, hc, md)], _ROMS[1][haddr(lvl, hc, wc)]
-    if not (va >> 39) or not (ha >> 8):
-        return off
-    g = geom(lvl, hp, vp, il, w, h, c, n)
-    assert g["ok"], (lvl, hp, vp, il, w, h, c, n)
+    v_ok = (lvl != 0 and hc is not None and md is not None and vslot(hc, md) is not None
+            and (_ROMS[0][vaddr(lvl, hc, md)] >> 39) == 1)
+    h_ok = (lvl_h != 0 and hc is not None and wc is not None
+            and (_ROMS[1][haddr(lvl_h, hc, wc)] >> 8) == 1)
+    g = geom(lvl if v_ok else 0, hp, vp, il, w, h, c, n, lvl_h if h_ok else 0)
+    assert g["ok_v"] == int(v_ok) and g["ok_h"] == int(h_ok), (lvl, lvl_h, il, w, h, c, n)
+    g["bad"] = int((lvl != 0 and not v_ok) or (lvl_h != 0 and not h_ok))
     return g
 
 
 OUT_ORDER = ("ok", "bad", "hcon", "hpad_tot", "hpad_l", "top", "hpic", "dlines", "voff",
-             "nlines", "raw_dx", "rcp_pic", "rcp_con")
+             "nlines", "raw_dx", "rcp_pic", "rcp_con", "ok_h", "ok_v")
 
 
 def selftest():
@@ -226,9 +237,10 @@ def selftest():
 def vectors(path):
     rows = []
 
-    def add(cat, lvl, hp, vp, il, w, h, c, n):
-        g = geom_rtl(lvl, hp, vp, il, w, h, c, n)
-        rows.append([cat, lvl, hp, vp, il, w, h, c, n] + [g[k] for k in OUT_ORDER])
+    def add(cat, lvl, hp, vp, il, w, h, c, n, lvl_h=None):
+        lh = lvl if lvl_h is None else lvl_h
+        g = geom_rtl(lvl, hp, vp, il, w, h, c, n, lh)
+        rows.append([cat, lvl, hp, vp, il, w, h, c, n] + [g[k] for k in OUT_ORDER] + [lh])
 
     allpos = [(a, b) for a in range(16) for b in range(16)]
     few = [(0, 0), (7, 8), (8, 7), (15, 1), (1, 14), (14, 3), (3, 11), (11, 15)]
@@ -244,6 +256,13 @@ def vectors(path):
                 for lvl in range(16):
                     for hp, vp in (allpos if (lvl and full) else few):
                         add(0, lvl, hp, vp, il, w, h, c, n)
+    # independent H and V levels (every pair, centre and two corner positions), incl. one axis off
+    for (h, il) in ((480, 1), (576, 1), (480, 0)):
+        for c, n in ((h, h), ((h >> 1) + (h >> 2), h)):
+            for lv in range(16):
+                for lh in range(16):
+                    for hp, vp in ((0, 0), (7, 7), (8, 14)):
+                        add(0, lv, hp, vp, il, 720, h, c, n, lh)
     # unlisted geometries: Overscan must come out off, with bad set when it was requested
     for il in (0, 1):
         for h, w, c, n in ((478, 720, 478, 478), (300, 704, 300, 300), (1152, 720, 1152, 1152),
@@ -255,6 +274,7 @@ def vectors(path):
     for r in rows:
         if r[0] == 1:
             assert r[10] == 1 and r[9] == 0, f"guard vector not bad: {r}"
+    # rows: cat lvl(V) hp vp il w h c n | outputs (OUT_ORDER) | lvl_h
     with open(path, "w") as f:
         for r in rows:
             f.write(" ".join(f"{v:x}" for v in r) + "\n")

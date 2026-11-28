@@ -227,9 +227,9 @@ emu_red "M10 idle_logo loses .act_w_i" \
 #       repeat ON, 240p verdict not yet latched) would anchor to 240 on a 480-line window.
 # Overscan (docs/overscan.md): the overlays are boxed into the shrunk picture
 emu_red "M12 overscan box: the HUD keeps the raster x" \
-  "s|wire \[11:0\] ov_hx = ovs_ok ? (ov_h_gen - ovs_padl) : ov_h_gen;|wire [11:0] ov_hx = ov_h_gen;|"
+  "s|wire \[11:0\] ov_hx = ovs_ok_h ? (ov_h_gen - ovs_padl) : ov_h_gen;|wire [11:0] ov_hx = ov_h_gen;|"
 emu_red "M13 overscan box: the legacy height lost" \
-  "s|wire \[11:0\] ov_ah = ovs_ok ? ovs_hpic : act_h_eff;|wire [11:0] ov_ah = ovs_hpic;|"
+  "s|wire \[11:0\] ov_ah = ovs_ok_v ? ovs_hpic : act_h_eff;|wire [11:0] ov_ah = ovs_hpic;|"
 emu_red "M14 the seek bar keeps the raster v" \
   "s|    \.v_pos      (ov_vy),|    .v_pos      (core_v_pos),|"
 emu_red "M11 vsz_eff drops the 2x line-repeat transform" \

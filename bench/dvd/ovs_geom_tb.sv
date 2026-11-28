@@ -7,7 +7,7 @@
 //   [bad]     the guard vectors (category 1) come out bad with ok = 0
 //   [even]    interlaced and ok: top, voff, dlines, hpic all even (mixer field parity)
 //   [border]  ok: the picture, and its content band, stay inside the raster and the border
-//   [aspect]  ok: |P_v*W - P_h*H| <= H/2 (pixel aspect kept within half a pixel)
+//   [aspect]  ok, equal H/V levels: |P_v*W - P_h*H| <= H/2 (aspect kept within half a pixel)
 //   [torn]    no output ever changes in a cycle where `gen` does not flip
 //   [restart] inputs changed mid-computation: the final outputs are what the NEW inputs
 //             give on their own
@@ -21,33 +21,33 @@ module ovs_geom_tb;
 reg clk = 1'b0, rst_n = 1'b0;
 always #5 clk = ~clk;
 
-reg  [3:0]  lvl;  reg [3:0] hp, vp;  reg il;
+reg  [3:0]  lvl, lvh;  reg [3:0] hp, vp;  reg il;
 reg  [11:0] w, h, c, n;
-wire        gen, ok, bad, busy;
+wire        gen, ok, bad, busy, ok_h, ok_v;
 wire [11:0] hcon, hpad_tot, hpad_l, top, hpic, dlines, voff, nlines;
 wire signed [11:0] raw_dx;
 wire [15:0] rcp_pic, rcp_con;
 
 ovs_geom dut (
-    .clk(clk), .rst_n(rst_n), .lvl(lvl), .hpos_c(hp), .vpos_c(vp), .il(il),
+    .clk(clk), .rst_n(rst_n), .lvl(lvl), .lvl_h(lvh), .hpos_c(hp), .vpos_c(vp), .il(il),
     .w(w), .h(h), .c_band(c), .n_src(n),
-    .gen(gen), .ok(ok), .bad(bad), .hcon(hcon), .hpad_tot(hpad_tot), .hpad_l(hpad_l),
+    .gen(gen), .ok(ok), .ok_h(ok_h), .ok_v(ok_v), .bad(bad), .hcon(hcon), .hpad_tot(hpad_tot), .hpad_l(hpad_l),
     .top(top), .hpic(hpic), .dlines(dlines), .voff(voff), .nlines(nlines),
     .raw_dx(raw_dx), .rcp_pic(rcp_pic), .rcp_con(rcp_con), .busy(busy)
 );
 
-localparam MAXV = 32768;
-reg [15:0] V [0:MAXV-1][0:21];
-reg [163:0] M [0:MAXV-1];      // what the DUT itself committed for each vector (sweep)
+localparam MAXV = 40960;
+reg [15:0] V [0:MAXV-1][0:24];
+reg [165:0] M [0:MAXV-1];      // what the DUT itself committed for each vector (sweep)
 integer nv;
 
 integer f_geom = 0, f_bad = 0, f_even = 0, f_border = 0, f_aspect = 0, f_torn = 0,
         f_restart = 0;
 
 // ------------------------------------------------------------------ [torn] monitor
-wire [163:0] outs = {ok, bad, hcon, hpad_tot, hpad_l, top, hpic, dlines, voff, nlines,
-                     raw_dx, rcp_pic, rcp_con, 8'd0};
-reg  [163:0] outs_q;  reg gen_q;  reg mon_on = 1'b0;
+wire [165:0] outs = {ok, bad, hcon, hpad_tot, hpad_l, top, hpic, dlines, voff, nlines,
+                     raw_dx, rcp_pic, rcp_con, ok_h, ok_v, 8'd0};
+reg  [165:0] outs_q;  reg gen_q;  reg mon_on = 1'b0;
 always @(posedge clk) begin
     if (mon_on && outs !== outs_q && gen === gen_q) begin
         if (f_torn < 3) $display("FAIL [torn] outputs changed without a commit at %0t", $time);
@@ -58,7 +58,7 @@ end
 
 task apply(input integer i);
     begin
-        lvl = V[i][1][3:0]; hp = V[i][2][3:0]; vp = V[i][3][3:0]; il = V[i][4][0];
+        lvl = V[i][1][3:0]; hp = V[i][2][3:0]; vp = V[i][3][3:0]; il = V[i][4][0]; lvh = V[i][24][3:0];
         w = V[i][5][11:0]; h = V[i][6][11:0]; c = V[i][7][11:0]; n = V[i][8][11:0];
     end
 endtask
@@ -80,7 +80,8 @@ function automatic integer match(input integer i);
             (hpad_tot === V[i][12]) && (hpad_l === V[i][13]) && (top === V[i][14]) &&
             (hpic === V[i][15]) && (dlines === V[i][16]) && (voff === V[i][17]) &&
             (nlines === V[i][18][11:0]) && (raw_dx === V[i][19][11:0]) &&
-            (rcp_pic === V[i][20]) && (rcp_con === V[i][21]);
+            (rcp_pic === V[i][20]) && (rcp_con === V[i][21]) &&
+            (ok_h === V[i][22][0]) && (ok_v === V[i][23][0]);
 endfunction
 
 task show(input integer i, input [79:0] arm);
@@ -90,7 +91,7 @@ endtask
 
 integer fd, i, j, k, r, p_v, p_h, lhs;
 reg [8*256-1:0] vecfile;
-integer fld [0:21];
+integer fld [0:24];
 
 initial begin
     if (!$value$plusargs("vec=%s", vecfile)) begin $display("FAIL [geom] no +vec"); $fatal(1); end
@@ -98,12 +99,12 @@ initial begin
     if (fd == 0) begin $display("FAIL [geom] cannot open vectors"); $fatal(1); end
     nv = 0;
     while (!$feof(fd) && nv < MAXV) begin
-        r = $fscanf(fd, "%h %h %h %h %h %h %h %h %h %h %h %h %h %h %h %h %h %h %h %h %h %h\n",
+        r = $fscanf(fd, "%h %h %h %h %h %h %h %h %h %h %h %h %h %h %h %h %h %h %h %h %h %h %h %h %h\n",
                     fld[0], fld[1], fld[2], fld[3], fld[4], fld[5], fld[6], fld[7], fld[8],
                     fld[9], fld[10], fld[11], fld[12], fld[13], fld[14], fld[15], fld[16],
-                    fld[17], fld[18], fld[19], fld[20], fld[21]);
-        if (r == 22) begin
-            for (k = 0; k < 22; k = k + 1) V[nv][k] = fld[k];
+                    fld[17], fld[18], fld[19], fld[20], fld[21], fld[22], fld[23], fld[24]);
+        if (r == 25) begin
+            for (k = 0; k < 25; k = k + 1) V[nv][k] = fld[k];
             nv = nv + 1;
         end
     end
@@ -150,7 +151,7 @@ initial begin
                 end
                 p_v = h - hpic; p_h = w - hcon;
                 lhs = p_v * w - p_h * h; if (lhs < 0) lhs = -lhs;
-                if (2 * lhs > h) begin
+                if (lvh == lvl && ok_h && ok_v && 2 * lhs > h) begin   // equal levels keep the aspect
                     if (f_aspect < 5) show(i, "aspect");
                     f_aspect = f_aspect + 1;
                 end

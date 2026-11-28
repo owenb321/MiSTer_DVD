@@ -20,7 +20,10 @@
  *   rcp_pic = round(2048*H'/H) << 5,  rcp_con = round(2048*D/N) << 5   (Q0.16 scales for
  *            dvd/sub_anchor.sv: raw subtitles anchored to the picture box or the content band)
  *
- * lvl = the shrink in percent, 1..15 (P_v = u*round(H*lvl/(100u)); the step_v/step_h terms
+ * lvl (V) and lvl_h (H) = the shrink per axis in percent, 1..15; the horizontal border is the
+ * one lvl_h gives vertically, scaled by W/H, so equal levels keep the aspect exactly (§15). Each
+ * axis is committed only when shrunk (ok_v / ok_h), so an axis at Off is never engaged. lvl = the
+ * vertical shrink in percent, 1..15 (P_v = u*round(H*lvl/(100u)); the step_v/step_h terms
  * below are retired). Position codes (OSD order): 0 = centre, 1..7 = +1..+7 (right / down),
  * 8..14 = -7..-1 (left / up), 15 = centre. A step is a fixed 4 px horizontally and one field
  * line (4 frame lines interlaced, 2 progressive) vertically, CLAMPED to the border: at a small
@@ -43,7 +46,8 @@
 module ovs_geom (
     input  wire        clk,          // clk_sys
     input  wire        rst_n,
-    input  wire [3:0]  lvl,          // 0 = Off, 1..15 = percent
+    input  wire [3:0]  lvl,          // V Overscan: 0 = Off, 1..15 = percent
+    input  wire [3:0]  lvl_h,        // H Overscan: 0 = Off, 1..15 = percent
     input  wire [3:0]  hpos_c,       // 0 centre, 1..7 right, 8..14 left 7..1, 15 centre
     input  wire [3:0]  vpos_c,       // 0 centre, 1..7 down,  8..14 up 7..1,   15 centre
     input  wire        il,           // interlaced raster
@@ -52,7 +56,9 @@ module ovs_geom (
     input  wire [11:0] c_band,       // the base mode's content band
     input  wire [11:0] n_src,        // source lines per frame scan into disp_vscale
     output reg         gen,          // toggles on every commit
-    output reg         ok,
+    output reg         ok,           // either axis is shrunk
+    output reg         ok_h,         // the horizontal axis is (disp_hstretch, the inverse's columns)
+    output reg         ok_v,         // the vertical axis is (disp_vscale, the mixer offset, sub_anchor)
     output reg         bad,
     output reg  [11:0] hcon,         // W'
     output reg  [11:0] hpad_tot,     // P_h
@@ -69,8 +75,9 @@ module ovs_geom (
 );
 
 // ---------------------------------------------------------------- input snapshot
-wire [60:0] cur = {lvl, hpos_c, vpos_c, il, w, h, c_band, n_src};
-reg  [60:0] snap;
+wire [64:0] cur = {lvl_h, lvl, hpos_c, vpos_c, il, w, h, c_band, n_src};
+reg  [64:0] snap;
+wire [3:0]  s_lvh = snap[64:61];
 wire [3:0]  s_lvl = snap[60:57];
 wire [3:0]  s_hp  = snap[56:53];
 wire [3:0]  s_vp  = snap[52:49];
@@ -107,13 +114,15 @@ wire        m_lb  = (s_n == s_h) & (s_c == lb_c);
 wire        m_scf = (s_h == 12'd480) & (s_n == 12'd576) & (s_c == 12'd480);
 wire        m_scl = (s_h == 12'd480) & (s_n == 12'd576) & (s_c == 12'd360);
 wire        md_ok = m_fit | m_lb | ((m_scf | m_scl) & ~hcls[2] & ~hcls[1]);    // SC: 480i/p only
-wire        key_ok = (s_lvl != 4'd0) & hc_ok & wc_ok & md_ok;
+wire        vkey_ok = (s_lvl != 4'd0) & hc_ok & md_ok;     // the vertical record exists
+wire        hkey_ok = (s_lvh != 4'd0) & hc_ok & wc_ok;     // the horizontal record exists
 // vertical slot: Fit/Letterbox = hcls*2 + LB, Standard Convert = 12 + hcls*2 + LB
 wire [3:0]  vslot = (m_scf | m_scl) ? (4'd12 + {hcls[1:0], 1'b0} + {3'd0, m_scl})
                                     : ({hcls, 1'b0} + {3'd0, m_lb});
 wire [3:0]  lm1   = s_lvl - 4'd1;
-wire [8:0]  va    = {lm1, vslot, 1'b0};                                   // ((lvl-1)*16 + slot)*2
-wire [8:0]  ha    = {lm1, 5'b00000} - {4'd0, lm1, 1'b0}                   // (lvl-1)*30
+wire [3:0]  hm1   = s_lvh - 4'd1;
+wire [8:0]  va    = {lm1, vslot, 1'b0};                                   // ((V lvl-1)*16 + slot)*2
+wire [8:0]  ha    = {hm1, 5'b00000} - {4'd0, hm1, 1'b0}                   // (H lvl-1)*30
                   + {4'd0, hcls, 2'b00} + {6'd0, hcls} + {6'd0, wcls};    // + hcls*5 + wcls
 always @(posedge clk) begin vq <= vrom[vra]; hq <= hrom[ha]; end
 
@@ -149,17 +158,19 @@ wire [11:0] f_padl = hneg ? ((hsh > side_h) ? 12'd0 : (side_h - hsh)) : ((hsum >
 wire [11:0] f_top  = vneg ? ((vsh > side_v) ? 12'd0 : (side_v - vsh)) : ((vsum > pv) ? pv : vsum);
 wire [11:0] f_voff = f_top + {4'd0, slk};
 wire [11:0] f_wp   = s_w - ph;
-wire        f_ok   = key_ok & v_val & h_val;
-wire        f_bad  = (s_lvl != 2'd0) & ~f_ok;
+wire        f_okv  = vkey_ok & v_val;
+wire        f_okh  = hkey_ok & h_val;
+wire        f_ok   = f_okv | f_okh;
+wire        f_bad  = ((s_lvl != 4'd0) & ~f_okv) | ((s_lvh != 4'd0) & ~f_okh);
 
 assign busy = (st != S_IDLE);
 
 always @(posedge clk or negedge rst_n)
     if (!rst_n) begin
-        st <= S_IDLE; snap <= 61'd0;
+        st <= S_IDLE; snap <= 65'd0;
         v_val <= 1'b0; h_val <= 1'b0; pv7 <= 7'd0; dl <= 12'd0; slk <= 8'd0;
         rp <= 16'd0; rc <= 16'd0; ph8 <= 8'd0;
-        gen <= 1'b0; ok <= 1'b0; bad <= 1'b0;
+        gen <= 1'b0; ok <= 1'b0; ok_h <= 1'b0; ok_v <= 1'b0; bad <= 1'b0;
         hcon <= 12'd0; hpad_tot <= 12'd0; hpad_l <= 12'd0; top <= 12'd0; hpic <= 12'd0;
         dlines <= 12'd0; voff <= 12'd0; nlines <= 12'd0; raw_dx <= 12'sd0;
         rcp_pic <= 16'd0; rcp_con <= 16'd0;
@@ -182,19 +193,22 @@ always @(posedge clk or negedge rst_n)
         S_DONE: begin
             // ★ The single commit: every output in one cycle, then `gen` flips.
             gen      <= ~gen;
+            // each axis carries its geometry only when it is shrunk; otherwise neutral values
             ok       <= f_ok;
+            ok_h     <= f_okh;
+            ok_v     <= f_okv;
             bad      <= f_bad;
-            hcon     <= f_ok ? f_wp   : s_w;
-            hpad_tot <= f_ok ? ph     : 12'd0;
-            hpad_l   <= f_ok ? f_padl : 12'd0;
-            top      <= f_ok ? f_top  : 12'd0;
-            hpic     <= f_ok ? hp_w   : s_h;
-            dlines   <= f_ok ? dl     : s_c;
-            voff     <= f_ok ? f_voff : 12'd0;
+            hcon     <= f_okh ? f_wp   : s_w;
+            hpad_tot <= f_okh ? ph     : 12'd0;
+            hpad_l   <= f_okh ? f_padl : 12'd0;
+            top      <= f_okv ? f_top  : 12'd0;
+            hpic     <= f_okv ? hp_w   : s_h;
+            dlines   <= f_okv ? dl     : s_c;
+            voff     <= f_okv ? f_voff : 12'd0;
             nlines   <= s_n;
-            raw_dx   <= ~f_ok ? 12'sd0 : $signed(f_padl - side_h);
-            rcp_pic  <= f_ok ? rp : 16'd0;
-            rcp_con  <= f_ok ? rc : 16'd0;
+            raw_dx   <= ~f_okh ? 12'sd0 : $signed(f_padl - side_h);
+            rcp_pic  <= f_okv ? rp : 16'd0;
+            rcp_con  <= f_okv ? rc : 16'd0;
             st       <= S_IDLE;
         end
         default: st <= S_IDLE;

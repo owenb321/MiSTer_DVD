@@ -407,3 +407,39 @@ Letterbox, eight pairs elsewhere, unlisted rasters off); nine mutations includin
 sweep): clk_dec 93.12 / 89.48 MHz, clk_mem 98.42 / 100.04 (@100 °C / @−40 °C), PASS. "ALMs needed"
 41,029 (98 %), M10K 524 / 553, DSP 86. `ovs_geom` 162 ALM, 3 M10K. Installed on rig 236 as
 `_Other/DVD_overscan2_20261128_1745.rbf` for the maintainer's CRT test.
+
+## 15. Separate H and V Overscan (2026-11-28, maintainer's CRT test)
+
+**Why.** The maintainer's set has no width control in its service menu: the sides needed 10 %,
+while its height, already set in the service menu, needed none. A uniform size shrank the height
+for nothing.
+
+**Decision (user).** Two rows, `H Overscan` (`O[67:64]`) and `V Overscan` (`O[79:76]`), each Off /
+1–15 %. Equal values keep the aspect exactly; unequal values change the picture's shape on
+purpose, to undo a set's own geometry.
+
+**How equal stays exact.** The horizontal border is still derived from a vertical border: the one
+the H level *would* give on this raster (u·round(H·p_h / 100u)), scaled by W/H. So with equal
+levels P_h is the same number as before, and both ROM images are byte-identical to the uniform
+version's; only the horizontal record is now addressed by the H level.
+
+**Per-axis enables.** `ovs_geom` commits `ok_h` and `ok_v` (and `ok` = either), each axis
+carrying its geometry only when shrunk and neutral values otherwise. Every consumer selects on its
+own axis:
+- vertical (`ok_v` / captured `ovs_okv_c`): `disp_vscale`'s enable and pair, the mixer offset,
+  `crt_ov_map`'s vertical walk, `sub_anchor`, the overlay box's y / height;
+- horizontal (`ok_h` / `ovs_okh_c`): `disp_hstretch`'s enable and border, `crt_ov_map`'s columns
+  and `raw_dx`, the overlay box's x / width.
+
+This is not cosmetic. With V at Off, engaging `disp_vscale` at a 1:1 pair would drop the last
+line (it emits an output while receiving the next source line); with H at Off, enabling
+`disp_hstretch` at hsrc = hdst takes its degenerate ~1:1 fallback. Neither may happen, and the
+`R11` / `R14` mutations prove the gates catch it.
+
+**Gates.** `run_ovs_geom.sh --red`: 29,792 vectors including every (H, V) level pair (one axis
+off included) on 480i, 576i and 480p; R10 (the horizontal record read with the V level) and R11
+(`ok_h` raised by V alone) added. `check_overscan_wiring.py --red`: both level wires, both
+enables to the decoder, the capture, the per-axis muxes; R13 (levels swapped) and R14 (the
+stretcher engaged by V alone). The overlay, p240, Standard Convert, VM-snap (menu mask: both rows
+Off) checkers follow. Cost: a second 4-bit level, a split enable through the decoder and the
+consumers' muxes; expected tens of ALM, no M10K.
