@@ -1766,9 +1766,16 @@ module mpeg2video(clk, mem_clk, dot_clk, dot_ce,
   /* DVD-FORK (CRT anamorphic Letterbox AA): vertical 2-tap downscale stage (480->360 /
    * field 240->180) between the resample and the horizontal-crop stage. Pure combinational
    * pass-through unless disp_vscale_en (Fit/Crop bit-identical). See dvd/disp_vscale.sv. */
+  /* DVD-FORK overscan (docs/overscan.md): disp_vscale takes an exact (N, D) pair per scan.
+   * The legacy ratio index maps to (4,3) 3/4, (6,5) 5/6, (8,5) 5/8; 3 decodes as 3/4, as
+   * the old step table did. Only the Standard Convert pairs start a bottom field late. */
+  wire [10:0] dvs_num = (disp_vscale_ratio == 2'd1) ? 11'd6 : (disp_vscale_ratio == 2'd2) ? 11'd8 : 11'd4;
+  wire [10:0] dvs_den = ((disp_vscale_ratio == 2'd1) || (disp_vscale_ratio == 2'd2)) ? 11'd5 : 11'd3;
+  wire        dvs_bot = (disp_vscale_ratio == 2'd1) || (disp_vscale_ratio == 2'd2);
+
   disp_vscale disp_vscale (
     .clk(clk), .clk_en(1'b1), .rst(sync_rst),
-    .vscale_en(disp_vscale_en), .vscale_ratio(disp_vscale_ratio),
+    .vscale_en(disp_vscale_en), .vs_num(dvs_num), .vs_den(dvs_den), .vs_bot(dvs_bot),
     .scan_start(still_scan_start), .scan_half(still_scan_half),   // DVD-FORK (pause field still)
     /* from field_blend (= resample unless a scan is blended) */
     .in_y(y_fb), .in_u(u_fb), .in_v(v_fb), .in_osd(osd_fb),
@@ -1785,6 +1792,8 @@ module mpeg2video(clk, mem_clk, dot_clk, dot_ce,
     .hcrop_en(disp_hcrop_en | disp_hfill_en),  // DVD-FORK FIX (SIF analog fill): fill reuses the stretch stage
     .hsrc_width(disp_hsrc_w),
     .hdst_width(disp_hdst_w),
+    .hcon_width(disp_hdst_w),    // DVD-FORK overscan (docs/overscan.md): tied to legacy until wired
+    .hpad_l(12'd0),
     /* from disp_vscale */
     .in_y(y_vs), .in_u(u_vs), .in_v(v_vs), .in_osd(osd_vs),
     .in_pos(position_vs), .in_wr(pixel_wr_en_vs), .in_almost_full(pixel_wr_almost_full_vs),

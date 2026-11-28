@@ -64,7 +64,7 @@ module disp_vscale_frame_tb;
 
   disp_vscale dut (
     .clk(clk), .clk_en(1'b1), .rst(rst),
-    .vscale_en(vscale_en), .vscale_ratio(vscale_ratio), .scan_start(scan_start), .scan_half(1'b0),
+    .vscale_en(vscale_en), .vs_num((vscale_ratio) == 2'd1 ? 11'd6 : (vscale_ratio) == 2'd2 ? 11'd8 : 11'd4), .vs_den(((vscale_ratio) == 2'd1 || (vscale_ratio) == 2'd2) ? 11'd5 : 11'd3), .vs_bot((vscale_ratio) == 2'd1 || (vscale_ratio) == 2'd2), .scan_start(scan_start), .scan_half(1'b0),
     .in_y(in_y), .in_u(in_u), .in_v(in_v), .in_osd(in_osd), .in_pos(in_pos),
     .in_wr(in_wr), .in_almost_full(in_almost_full),
     .out_y(out_y), .out_u(out_u), .out_v(out_v), .out_osd(out_osd), .out_pos(out_pos),

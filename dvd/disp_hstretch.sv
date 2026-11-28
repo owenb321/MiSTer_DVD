@@ -68,6 +68,23 @@
  * When hcrop_en is low (Fit / Letterbox / non-CRT) the module is a PURE COMBINATIONAL wire
  * pass-through (FIFO idle) — bit-identical to the direct resample -> pixel_queue connection.
  *
+ * OVERSCAN (2026-11-28, docs/overscan.md): the walk also DOWNSCALES and PADS. The content
+ * occupies `hcon_width` outputs starting at output `hpad_l`; the outputs before and after it
+ * are black (Y16/U128/V128, osd 0, the mixer's own black), so a line is still exactly
+ * hdst_width outputs and the mixer is untouched. Overscan mode is (hpad_l != 0) or
+ * (hcon_width != hdst_width); outside it every cycle is identical to main's module
+ * (bench/dvd/ref/disp_hstretch_ref.sv, cycle-exact A/B in bench/dvd/run_hstretch.sh):
+ *   - the divider runs 9 quotient bits (256*hsrc/hcon < 512 when hsrc < 2*hcon). For an
+ *     upscale it gives main's qstep/rstep one cycle later, so the only cycle that can
+ *     differ from main is the first line start after a geometry change;
+ *   - the walk advances 0, 1 or 2 source pixels per output. An advance of 2 pops the head
+ *     into the low tap and owes one more pop, taken on the next cycle with no output
+ *     ("owed"). An upscale never advances 2, so its timing is unchanged;
+ *   - the FLOOR contract above holds at any ratio, against the content column j - hpad_l:
+ *     nearest tap = floor(((j - hpad_l)*hsrc + hcon/2) / hcon).
+ * The pan seam for a later zoom (a non-zero first source column) is NOT built: it would be
+ * an initial (k, f8, facc) at prime. docs/overscan.md §6.
+ *
  * Sim: full-chain resample_chain_tb (+vsmode=2 geometry/hfill, +vsmode=2 +hgrad=1 blend proof,
  * +vsmode=0 +hgrad=1 control) and crt_ov_map_tb T1a/T1b/T1c.
  */
@@ -81,7 +98,9 @@ module disp_hstretch (
 
   input             hcrop_en,        // 1 = Crop (resample active); 0 = pure pass-through
   input      [11:0] hsrc_width,      // cropped source line width (pixels the addrgen emitted)
-  input      [11:0] hdst_width,      // raster active width to resample up to
+  input      [11:0] hdst_width,      // raster active width: outputs per line
+  input      [11:0] hcon_width,      // content outputs per line (= hdst_width unless overscan)
+  input      [11:0] hpad_l,          // black outputs before the content (0 unless overscan)
 
   /* from resample_bilinear */
   input       [7:0] in_y,
@@ -145,38 +164,55 @@ module disp_hstretch (
    * hsrc < hdst, so the top 8 shifts of the 16-bit dividend contribute nothing). Re-run
    * whenever the geometry ports move; entirely off the pixel path. */
   reg  [11:0] cfg_src, cfg_dst;        // latched geometry the walk is consistent with
-  reg   [7:0] qstep;                   // integer source pixels per output, Q0.8 high byte
-  reg  [12:0] rstep;                   // fractional remainder, < hdst
-  reg   [3:0] dv_cnt;                  // 8..0 ; 0 = idle/done
+  reg  [11:0] cfg_con, cfg_padl;
+  reg  [11:0] cfg_padl_m1, cfg_cend_m1; // last left-pad / last content output index
+  reg   [8:0] qstep;                   // integer source pixels per output, Q1.8 high bits
+  reg  [12:0] rstep;                   // fractional remainder, < hcon
+  reg   [3:0] dv_cnt;                  // 9..0 ; 0 = idle/done
   reg  [12:0] dv_rem;
-  reg   [7:0] dv_q;
+  reg   [8:0] dv_q;
   reg         phase_ready;
 
-  wire        cfg_new = (cfg_src != hsrc_width) || (cfg_dst != hdst_width);
-  wire        cfg_ok  = (hsrc_width != 12'd0) && (hsrc_width < hdst_width);
-  wire [13:0] dv_sh   = {dv_rem, 1'b0};
-  wire        dv_ge   = (dv_sh >= {2'b00, cfg_dst});
-  wire [12:0] dv_nxt  = dv_ge ? (dv_sh[12:0] - {1'b0, cfg_dst}) : dv_sh[12:0];
+  wire        ovs_mode = (hpad_l != 12'd0) || (hcon_width != hdst_width);
+  wire        cfg_new = (cfg_src != hsrc_width) || (cfg_dst != hdst_width) ||
+                        (cfg_con != hcon_width) || (cfg_padl != hpad_l);
+  /* legacy: an upscale only. Overscan: up to a 2:1 downscale, the content inside the line. */
+  wire        cfg_ok  = (hsrc_width != 12'd0) &&
+                        (ovs_mode ? ((hcon_width != 12'd0) && ({1'b0, hsrc_width} < {hcon_width, 1'b0}) &&
+                                     (hcon_width <= hdst_width) &&
+                                     ({1'b0, hpad_l} + {1'b0, hcon_width} <= {1'b0, hdst_width}))
+                                  : (hsrc_width < hdst_width));
+  /* 9 quotient bits of (hsrc << 8) / hcon: seeded with hsrc >> 1, the first step shifts in
+   * hsrc[0], the other eight shift in 0. For an upscale the top bit is 0 and the result is
+   * main's 8-step one, a cycle later. */
+  wire        dv_in   = (dv_cnt == 4'd9) & cfg_src[0];
+  wire [13:0] dv_sh   = {dv_rem, dv_in};
+  wire        dv_ge   = (dv_sh >= {2'b00, cfg_con});
+  wire [12:0] dv_nxt  = dv_ge ? (dv_sh[12:0] - {1'b0, cfg_con}) : dv_sh[12:0];
 
   always @(posedge clk)
     if (~rst) begin
-      cfg_src <= 12'd0; cfg_dst <= 12'd0;
-      qstep   <= 8'd255; rstep <= 13'd0; dv_cnt <= 4'd0; dv_rem <= 13'd0; dv_q <= 8'd0;
+      cfg_src <= 12'd0; cfg_dst <= 12'd0; cfg_con <= 12'd0; cfg_padl <= 12'd0;
+      cfg_padl_m1 <= 12'hFFF; cfg_cend_m1 <= 12'hFFF;
+      qstep   <= 9'd255; rstep <= 13'd0; dv_cnt <= 4'd0; dv_rem <= 13'd0; dv_q <= 9'd0;
       phase_ready <= 1'b0;
     end else if (clk_en) begin
       if (cfg_new) begin
         cfg_src <= hsrc_width; cfg_dst <= hdst_width;
-        /* degenerate geometry (hsrc 0, or hsrc >= hdst = not an upscale): declare ready with
-         * a 1:1 step so the walk never wedges — hcrop_en should not be on in that case. */
+        cfg_con <= hcon_width; cfg_padl <= hpad_l;
+        cfg_padl_m1 <= hpad_l - 12'd1;
+        cfg_cend_m1 <= hpad_l + hcon_width - 12'd1;
+        /* degenerate geometry (hsrc 0, or out of range): declare ready with a ~1:1 step so
+         * the walk never wedges — hcrop_en should not be on in that case. */
         phase_ready <= ~cfg_ok;
-        if (cfg_ok) begin dv_rem <= {1'b0, hsrc_width}; dv_q <= 8'd0; dv_cnt <= 4'd8; end
-        else        begin qstep  <= 8'd255; rstep <= 13'd0;           dv_cnt <= 4'd0; end
+        if (cfg_ok) begin dv_rem <= {2'b0, hsrc_width[11:1]}; dv_q <= 9'd0; dv_cnt <= 4'd9; end
+        else        begin qstep  <= 9'd255; rstep <= 13'd0;           dv_cnt <= 4'd0; end
       end else if (dv_cnt != 4'd0) begin
         dv_rem <= dv_nxt;
-        dv_q   <= {dv_q[6:0], dv_ge};
+        dv_q   <= {dv_q[7:0], dv_ge};
         dv_cnt <= dv_cnt - 4'd1;
         if (dv_cnt == 4'd1) begin
-          qstep <= {dv_q[6:0], dv_ge};   // 187 for 528/720
+          qstep <= {dv_q[7:0], dv_ge};   // 187 for 528/720; 263 for 720/684
           rstep <= dv_nxt;               // 528 for 528/720
           phase_ready <= 1'b1;
         end
@@ -190,7 +226,10 @@ module disp_hstretch (
   reg   [2:0] ft_code;                 // the line's COL_0 code (frame-top parity marker)
   reg  [11:0] j;                       // output index, 0 .. hdst-1
   reg   [7:0] f8;                      // Q0.8 weight of the HIGH tap
-  reg  [12:0] facc;                    // sub-Q0.8 Bresenham remainder, < hdst
+  reg  [12:0] facc;                    // sub-Q0.8 Bresenham remainder, < hcon
+  reg   [1:0] seg;                     // which part of the line output j is in
+  reg         owed;                    // an advance of 2: one more pop, no output
+  localparam [1:0] SEG_LPAD = 2'd0, SEG_CON = 2'd1, SEG_RPAD = 2'd2;
 
   /* high tap: the fifo head, clamped to the low tap at the right edge of the source line */
   wire        b_clamp = a_last | (head_valid & h_col0);
@@ -200,16 +239,22 @@ module disp_hstretch (
   wire  [7:0] b_o = b_clamp ? a_o : h_o;
 
   wire [12:0] facc_p = facc + rstep;
-  wire        fcarry = (facc_p >= {1'b0, cfg_dst});
-  wire  [8:0] f8_n   = {1'b0, f8} + {1'b0, qstep} + {8'd0, fcarry};
-  wire        k_adv  = f8_n[8];        // <= 1 source pixel consumed per output (qstep <= 255)
+  wire        fcarry = (facc_p >= {1'b0, cfg_con});
+  wire  [9:0] f8_n   = {2'b0, f8} + {1'b0, qstep} + {9'd0, fcarry};
+  wire  [1:0] k_adv  = f8_n[9:8];      // source pixels consumed: 0/1 (upscale), up to 2 (down)
 
   wire        j_last = (j == cfg_dst - 12'd1);
   wire        run    = hcrop_en & phase_ready;
-  wire        emit   = run &  primed & (head_valid | a_last) & ~out_almost_full;
+  wire        in_con = (seg == SEG_CON);
+  wire        emit_c = run &  primed & ~owed &  in_con & (head_valid | a_last) & ~out_almost_full;
+  wire        emit_p = run &  primed & ~owed & ~in_con & ~out_almost_full;
+  wire        emit   = emit_c | emit_p;
   wire        prime  = run & ~primed & head_valid;
+  /* the owed second pop of an advance of 2; at the line's right edge there is nothing to
+   * take (the head is already the next line's COL_0), so the debt is simply dropped */
+  wire        owe_pop = run & primed & owed & head_valid & ~h_col0;
 
-  always @* head_pop = prime | (emit & ~j_last & k_adv & ~b_clamp);
+  always @* head_pop = prime | (emit_c & ~j_last & (k_adv != 2'd0) & ~b_clamp) | owe_pop;
 
   wire  [2:0] pos_n = (j == 12'd0) ? ft_code : j_last ? ROW_X_COL_LAST : ROW_X_COL_X;
 
@@ -241,7 +286,7 @@ module disp_hstretch (
   always @(posedge clk)
     if (~rst) begin
       primed <= 1'b0; a_last <= 1'b0; ft_code <= ROW_X_COL_0;
-      j <= 12'd0; f8 <= 8'd0; facc <= 13'd0;
+      j <= 12'd0; f8 <= 8'd0; facc <= 13'd0; seg <= SEG_CON; owed <= 1'b0;
       s1_valid <= 1'b0; s2_valid <= 1'b0; r_wr <= 1'b0;
       s1_pos <= ROW_X_COL_X; s2_pos <= ROW_X_COL_X;
     end else if (clk_en) begin
@@ -249,6 +294,7 @@ module disp_hstretch (
 
       if (~run) begin
         primed <= 1'b0;                 // bypassed / phase not ready: idle, re-prime later
+        owed   <= 1'b0;
       end else if (~primed) begin
         /* prime: pop (discarding) until a line start appears, then latch src[0] as the low
          * tap. One bubble cycle per line; also the self-heal path after an hcrop_en toggle
@@ -259,22 +305,46 @@ module disp_hstretch (
           ft_code <= h_pos;
           primed  <= 1'b1;
           j <= 12'd0; f8 <= 8'd0; facc <= 13'd0;
+          seg <= (cfg_padl == 12'd0) ? SEG_CON : SEG_LPAD;
+          owed <= 1'b0;
+        end
+      end else if (owed) begin
+        /* the second pop of an advance of 2 (no output this cycle) */
+        if (head_valid) begin
+          owed <= 1'b0;
+          if (~h_col0) begin
+            a_y <= h_y; a_u <= h_u; a_v <= h_v; a_o <= h_o;
+            a_last <= h_last;
+          end
         end
       end else if (emit) begin
         s1_valid <= 1'b1;
-        s1_ay <= a_y; s1_au <= a_u; s1_av <= a_v; s1_ao <= a_o;
-        s1_by <= b_y; s1_bu <= b_u; s1_bv <= b_v; s1_bo <= b_o;
-        s1_f  <= f8;  s1_pos <= pos_n;
+        s1_pos <= pos_n;
+        if (emit_c) begin
+          s1_ay <= a_y; s1_au <= a_u; s1_av <= a_v; s1_ao <= a_o;
+          s1_by <= b_y; s1_bu <= b_u; s1_bv <= b_v; s1_bo <= b_o;
+          s1_f  <= f8;
+        end else begin
+          /* border: black, unblended (a = b, f = 0 gives exactly a) */
+          s1_ay <= 8'd16;  s1_au <= 8'd128; s1_av <= 8'd128; s1_ao <= 8'd0;
+          s1_by <= 8'd16;  s1_bu <= 8'd128; s1_bv <= 8'd128; s1_bo <= 8'd0;
+          s1_f  <= 8'd0;
+        end
 
         if (j_last) begin
           primed <= 1'b0;               // exactly hdst outputs; COL_LAST was just emitted
         end else begin
           j    <= j + 12'd1;
-          f8   <= f8_n[7:0];
-          facc <= fcarry ? (facc_p - {1'b0, cfg_dst}) : facc_p;
-          if (k_adv && ~b_clamp) begin
-            a_y <= h_y; a_u <= h_u; a_v <= h_v; a_o <= h_o;
-            a_last <= h_last;
+          if (seg == SEG_LPAD && j == cfg_padl_m1) seg <= SEG_CON;
+          if (seg == SEG_CON  && j == cfg_cend_m1) seg <= SEG_RPAD;
+          if (emit_c) begin
+            f8   <= f8_n[7:0];
+            facc <= fcarry ? (facc_p - {1'b0, cfg_con}) : facc_p;
+            if ((k_adv != 2'd0) && ~b_clamp) begin
+              a_y <= h_y; a_u <= h_u; a_v <= h_v; a_o <= h_o;
+              a_last <= h_last;
+              owed <= (k_adv == 2'd2) & ~h_last;
+            end
           end
         end
       end

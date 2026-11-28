@@ -265,7 +265,7 @@ module resample_chain_tb;
   wire       hs_in_almost_full;   // disp_hstretch.in_almost_full -> disp_vscale.out_almost_full
   disp_vscale disp_vscale (
     .clk(clk), .clk_en(1'b1), .rst(rst),
-    .vscale_en(rs_vscale_en), .vscale_ratio(2'd0), .scan_start(1'b0), .scan_half(1'b0),
+    .vscale_en(rs_vscale_en), .vs_num((2'd0) == 2'd1 ? 11'd6 : (2'd0) == 2'd2 ? 11'd8 : 11'd4), .vs_den(((2'd0) == 2'd1 || (2'd0) == 2'd2) ? 11'd5 : 11'd3), .vs_bot((2'd0) == 2'd1 || (2'd0) == 2'd2), .scan_start(1'b0), .scan_half(1'b0),
     .in_y(px_y), .in_u(px_u), .in_v(px_v), .in_osd(px_osd),
     .in_pos(px_position), .in_wr(px_wr_en), .in_almost_full(px_wr_almost_full),
     .out_y(vs_y), .out_u(vs_u), .out_v(vs_v), .out_osd(vs_osd),
@@ -288,7 +288,7 @@ module resample_chain_tb;
   wire       pq_wr_almost_full;   // pixel_queue -> hstretch
   disp_hstretch disp_hstretch (
     .clk(clk), .clk_en(1'b1), .rst(rst),
-    .hcrop_en(rs_hcrop_en | sif_live), .hsrc_width(hsrc_w_tb), .hdst_width(hdst_w_tb),
+    .hcrop_en(rs_hcrop_en | sif_live), .hsrc_width(hsrc_w_tb), .hdst_width(hdst_w_tb), .hcon_width(hdst_w_tb), .hpad_l(12'd0),
     .in_y(vs_y), .in_u(vs_u), .in_v(vs_v), .in_osd(vs_osd),
     .in_pos(vs_pos), .in_wr(vs_wr), .in_almost_full(hs_in_almost_full),
     .out_y(hs_y), .out_u(hs_u), .out_v(hs_v), .out_osd(hs_osd),

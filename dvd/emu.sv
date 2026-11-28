@@ -6333,7 +6333,6 @@ wire [7:0]  ov_hcrop_mb = analog_crop ? ((ov_mb_width[7:0] + 8'd4) >> 3) : 8'd0;
 wire [11:0] ov_hcrop_x0 = {ov_hcrop_mb[7:0], 4'b0000};              // crop window origin (96; 0 unless Crop)
 wire [11:0] ov_hsrc_w   = {ov_mb_width[7:0], 4'b0000} - {ov_hcrop_mb[6:0], 5'b00000}; // source width (528 crop / 352 SIF)
 wire [11:0] ov_hdst_w   = sif_hfill_eff ? 12'd720 : {ov_mb_width[7:0], 4'b0000};      // stretch target
-wire [11:0] ov_hextra   = ov_hdst_w - ov_hsrc_w;                    // hdst - hsrc (192 crop / 368 SIF)
 // DVD-FORK FIX (aspect ratio): sequence-header display aspect (clk_dec), 2-FF synced
 // into clk_sys (same CDC pattern as core_vertical_size -> pal_det_s2 above). DVD MPEG-2
 // emits code 2 (4:3) or 3 (16:9). CRITICAL: VIDEO_ARX/ARY must be STABLE — every change
@@ -6710,12 +6709,20 @@ always @(posedge clk_sys or negedge reset_n) begin
 end
 wire sp_map_en = sp_ctx_mapped_q | sif_hfill_eff | sif_v2x_eff;   // SIF ⇒ always mapped
 wire [11:0] ov_qx, ov_qy;
+// DVD-FORK overscan (docs/overscan.md): disp_vscale and crt_ov_map take an exact (N, D) pair.
+// The legacy ratio as that pair: 3/4 (4,3), Standard Convert's 5/6 (6,5) and 5/8 (8,5), the
+// latter two with a bottom-field phase. mpeg2video maps the same index for disp_vscale.
+wire [10:0] ovm_num_leg = (disp_vscale_ratio == 2'd1) ? 11'd6 : (disp_vscale_ratio == 2'd2) ? 11'd8 : 11'd4;
+wire [10:0] ovm_den_leg = ((disp_vscale_ratio == 2'd1) || (disp_vscale_ratio == 2'd2)) ? 11'd5 : 11'd3;
+wire        ovm_bot_leg = (disp_vscale_ratio == 2'd1) || (disp_vscale_ratio == 2'd2);
 crt_ov_map crt_ov_map_inst (
     .clk          (clk_sys),
     .rst_n        (reset_n),
     .letterbox_en (disp_vscale_en & sp_map_en),   // DVD-FORK FIX (subtitle sawtooth): raw in pure-subtitle context; any vertical scale (Letterbox or Standard Convert)
     .crop_en      ((analog_crop & sp_map_en) | sif_hfill_eff), // DVD-FORK FIX (SIF analog fill): SIF drives the same inverse (x0=0)
-    .ratio        (disp_vscale_ratio),     // Standard Convert: disp_vscale's ratio
+    .vs_num       (ovm_num_leg),           // disp_vscale's (N, D, bottom phase)
+    .vs_den       (ovm_den_leg),
+    .vs_bot       (ovm_bot_leg),
     .interlaced   (fields_eff),            // interlaced raster: v_pos = absolute frame line, +2/field-line (240p: progressive, +1)
     .v2x_en       (sif_v2x_eff),           // DVD-FORK FIX (SIF analog fill): invert the addrgen 2x line repeat
     .v_src_max    ((vsz_s2 == 14'd0) ? 12'hfff : (vsz_s2[11:0] - 12'd1)), // decoded height - 1 (239/287)
@@ -6725,7 +6732,10 @@ crt_ov_map crt_ov_map_inst (
     .v_band       ((disp_vscale_ratio == 2'd1) ? 12'd480 : (disp_vscale_ratio == 2'd2) ? 12'd360 : pal_eff ? 12'd432 : 12'd360),
     .hcrop_x0     (ov_hcrop_x0),
     .hsrc_w       (ov_hsrc_w),
-    .hextra       (ov_hextra),
+    .hcon_w       (ov_hdst_w),             // overscan: the content width (no border yet)
+    .h_org        (12'd0),
+    .hdst_w_in    (ov_hdst_w),
+    .raw_dx       (12'sd0),
     .h_pos_in     (sp_qx),
     .v_pos_in     (core_v_pos),
     .q_x_out      (ov_qx),
@@ -6743,7 +6753,12 @@ wire signed [11:0] sp_y_off;
 sub_anchor sub_anchor_i (
     .clk   (clk_sys),
     .rst_n (reset_n),
-    .ratio ((std_conv_an & ~sp_map_en) ? disp_vscale_ratio : 2'd0),
+    // Standard Convert's anchor: 576 source rows onto 480 (5/6) or onto 360 from row 60 (5/8)
+    .en      (std_conv_an & ~sp_map_en),
+    .a_n     (12'd576),
+    .a_d     ((disp_vscale_ratio == 2'd2) ? 12'd360 : 12'd480),
+    .a_top   ((disp_vscale_ratio == 2'd2) ? 12'd60  : 12'd0),
+    .pic_bot (12'd479),
     .sy    (sp_area_sy),
     .ey    (sp_area_ey),
     .off   (sp_y_off)

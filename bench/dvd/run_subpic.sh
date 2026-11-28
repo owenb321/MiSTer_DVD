@@ -49,7 +49,7 @@ iverilog -g2012 -o bench/dvd/subpic_chain_sim dvd/ps_demux.sv dvd/spu_decode.sv 
 vvp bench/dvd/subpic_chain_sim | grep -q "RESULT: PASS" && echo "  RESULT: PASS"
 echo "=== crt_ov_map: CRT Letterbox/Crop overlay inverse map (co-sim vs the real scalers) ==="
 iverilog -g2012 -D__IVERILOG__ -I rtl/mpeg2 -o bench/dvd/crt_ov_map_sim \
-  dvd/crt_ov_map.sv dvd/disp_hstretch.sv dvd/disp_vscale.sv dvd/spu_decode.sv \
+  dvd/crt_ov_map.sv bench/dvd/ref/crt_ov_map_ref.sv dvd/disp_hstretch.sv dvd/disp_vscale.sv dvd/spu_decode.sv \
   rtl/mpeg2/wrappers.v rtl/mpeg2/fwft.v rtl/mpeg2/xfifo_sc.v rtl/mpeg2/xilinx_fifo_dc.v \
   bench/dvd/crt_ov_map_tb.sv 2>/dev/null
 # The bench prints a PASS line per test, so only its final verdict may count.
@@ -77,22 +77,32 @@ PYEOF
     then echo "  FAIL $name: mutation did not apply"; RED_FAIL=1; return; fi
     [ "$file" = crt_ov_map ] && OV="$RD/crt_ov_map.sv" || SP="$RD/spu_decode.sv"
     iverilog -g2012 -D__IVERILOG__ -I rtl/mpeg2 -o "$RD/sim" \
-      "$OV" dvd/disp_hstretch.sv dvd/disp_vscale.sv "$SP" \
+      "$OV" bench/dvd/ref/crt_ov_map_ref.sv dvd/disp_hstretch.sv dvd/disp_vscale.sv "$SP" \
       rtl/mpeg2/wrappers.v rtl/mpeg2/fwft.v rtl/mpeg2/xfifo_sc.v rtl/mpeg2/xilinx_fifo_dc.v \
       bench/dvd/crt_ov_map_tb.sv 2>/dev/null || true
     vvp "$RD/sim" > "$RD/log" 2>&1 || true   # a mutant must $fatal; set -e must not end the gate
     rm -f "$RD/$file.sv"
-    if grep -q "^$t .*: FAIL" "$RD/log" && ! grep -E '^T[0-9]+[a-z]? .*: FAIL' "$RD/log" | grep -qv "^$t " \
-       && ! grep -q 'ALL TESTS PASS' "$RD/log"; then
+    # t may name several tests ("T10 T13"): exactly that set must fail, no other
+    local got; got=$(grep -oE '^T[0-9]+[a-z]? [^:]*: FAIL' "$RD/log" | awk '{print $1}' | sort -u | tr '\n' ' ' | sed 's/ $//')
+    local want; want=$(echo $t | tr ' ' '\n' | sort -u | tr '\n' ' ' | sed 's/ $//')
+    if [ "$got" = "$want" ] && ! grep -q 'ALL TESTS PASS' "$RD/log"; then
       echo "  PASS $name (failed $t only)"
     else
       echo "  FAIL $name: wanted $t alone to fail"; grep -E ': (PASS|FAIL)' "$RD/log" | sed 's/^/      /'; RED_FAIL=1
     fi
   }
   RED_FAIL=0
-  ov_mut "R1 no bottom-field phase" crt_ov_map "lr       <= (v_pos_in == v_bar) ? 6'd0 : l_phase;" "lr       <= 6'd0;" T10
-  ov_mut "R2 nearest tap one late"  crt_ov_map "(lr >= 6'd30) ? vstep" "(lr >= 6'd31) ? vstep" T10
-  ov_mut "R3 5/6 step off by 1/60"  crt_ov_map "(ratio == 2'd1) ? 6'd12 : (ratio == 2'd2) ? 6'd36 : 6'd20;" "(ratio == 2'd1) ? 6'd13 : (ratio == 2'd2) ? 6'd36 : 6'd20;" T10
+  # R1-R3 re-expressed on the (N, D) walk (docs/overscan.md). They now also fail T13 (the
+  # overscan pairs use the same walk); T12 shadows only the fixed 3/4 instance. R2 cannot reach
+  # T12: at 3/4 the remainder is 0/2/4 sixths, never D = 3. R3 breaks every vertical walk.
+  ov_mut "R1 no bottom-field phase" crt_ov_map "lr       <= (v_pos_in == v_bar) ? 12'd0 : l_phase;" "lr       <= 12'd0;" "T10 T13"
+  ov_mut "R2 nearest tap one late"  crt_ov_map "(lr >= {1'b0, vs_den}) ? vstep" "(lr > {1'b0, vs_den}) ? vstep" "T10 T13"
+  ov_mut "R3 the step one unit high" crt_ov_map "wire [11:0] l_step  = {vs_num - vs_den, 1'b0};" "wire [11:0] l_step  = {vs_num - vs_den, 1'b1};" "T3 T6 T8 T10 T12 T13"
+  # Overscan's own inverse (T13 only: legacy geometry never reaches these lines)
+  ov_mut "R8 border columns mapped"  crt_ov_map "assign q_x_out = crop_en ? (h_out ? 12'hFFF : (hcrop_x0 + cx))" "assign q_x_out = crop_en ? ((hcrop_x0 + cx))" T13
+  ov_mut "R9 no step of 2"           crt_ov_map "if (cstep2 && ((cx + 12'd2) < hsrc_w))      cx <= cx + 12'd2;" "if (1'b0) cx <= cx;" T13
+  ov_mut "R10 walk seeded at 0, not h_org" crt_ov_map "if (h_pos_in == h_org) begin" "if (h_pos_in == 12'd0) begin" T13
+  ov_mut "R11 raw_dx ignored"        crt_ov_map ": (h_pos_in - raw_dx);" ": h_pos_in;" T13
   ov_mut "R4 offset not in the read" spu_decode "bmp_rd <= bmp[q_row_base + q_off_base + {{(ABW-12){1'b0}}, q_x}];" "bmp_rd <= bmp[q_row_base + {{(ABW-12){1'b0}}, q_x}];" T11
   ov_mut "R5 area test unoffset"     spu_decode "(q_y_eff >= c_sy) && (q_y_eff <= c_ey);" "(q_y >= c_sy) && (q_y <= c_ey);" T11
   ov_mut "R6 no sentinel guard"      spu_decode "wire in_y = (q_y != 12'hFFF) && " "wire in_y = " T11
