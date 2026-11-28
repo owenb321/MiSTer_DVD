@@ -448,3 +448,22 @@ consumers' muxes; expected tens of ALM, no M10K.
 (84.59 MHz @100 °C); SEED 9, first in the sweep: clk_dec 90.16 / 90.17 MHz, clk_mem 101.65 / 103.23
 (@100 °C / @−40 °C), PASS. "ALMs needed" 40,926 (98 %), M10K 524 / 553, DSP 86. `ovs_geom` 167 ALM.
 `run_trick_decode` (the decoder with the new ports) PASS against the local library.
+
+**HIL on `dev-overscan3`** (rig 236, analog-want ini, 2026-11-28; control arm `trickplay11` = `main`
+before this branch). Off/Off against the control: Progressive, Letterbox and SIF screenshots
+bit-identical. 480i and 576i differ only inside the shot's own frame-to-frame MPEG noise:
+consecutive shots of ONE build differ as much (576i max 13 on odd rows either way). A
+single-shot hash is not an identity test for interlaced patterns, because the hash set is the
+GOP × field pairings. H × V matrix, pattern picture rectangle and 1-px white frame scored against
+`tools/ovs_geom.py`, 15/15 exact:
+- 480i: H10/V0, H0/V10, H5/V12, H15/V15, H1/V1, H10 Left 7 (V position inert with V Off), V10
+  Up 7 + Right 7 (H position inert with H Off), H12/V4 Right 3 Down 2.
+- Letterbox: H10, V8.
+- 576i: H10, V10, H7/V3 Left 2 Up 1.
+- SIF 240p: H8, V8.
+
+Progressive H10 and V10 land 1 px right of the model. That is the pre-existing Progressive 1-px
+shift (§12); the control shows it at Off. Naked Gun at H10/V0 and H0/V10 (live OSD switch): every
+border pixel black in 54 shots, subtitles sharp and inside the picture, the HUD boxed (it moved
+up with V), 0 lates and 0 drops over 30 s. Not re-run on this build: HDMI-only inertness (the
+`analog_want` gate did not change). ⏳ The maintainer's CRT look at unequal H/V.
