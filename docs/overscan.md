@@ -328,6 +328,15 @@ patterns (1-px white frame on the picture edges, grid, circle), measured by boun
 - **Pre-existing, not this feature:** the Progressive raster's one-pixel horizontal shift (above).
 - `hil_suite` was not run: the change does not touch the VM, reader or nav path.
 - Zoom/pan: see `docs/roadmap.md`.
+- **Signal-side alternatives (discussed 2026-11-28, after a Discord thread).** Porch or sync
+  changes cannot shrink the picture. At the fixed 27 MHz dot clock the 720 active pixels always
+  take 53.3 µs, and a CRT's width comes from its deflection, not its sync width, so a porch change
+  only MOVES the picture. A resample-free horizontal shrink needs a faster dot clock, one PLL
+  setting and raster per step. That is rejected: the whole pipeline (ascal/HDMI, captions,
+  overlays, Standard Convert) assumes 27 MHz, and vertically there is no equivalent. A
+  sync-relative position shift, however, is lossless and works at Off. It is queued as **Analog H
+  Offset** in `docs/roadmap.md`. The border here is video black (Y 16) inside active video, not
+  blanking: the timing is identical to Off.
 
 ## 13. The geometry is a table (2026-11-28, by user decision)
 
