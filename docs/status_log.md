@@ -22,7 +22,10 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
 
 ## Overscan compensation for CRTs (2026-11-28)
 
-**State:** 🔧 sim-complete on `feature/overscan` (`dev-overscan`), unpushed. ⏳ full build and HIL.
+**State:** ✅ HIL on rig 236 (2026-11-28, build `DVD_overscan_20261128_1535`, timing PASS: clk_dec
+90.27 MHz at −40 °C): every level, position, aspect mode, PAL, SIF and Progressive exact on the
+raster; subtitles, menus, HUD follow; HDMI-only inert; 0 lates. ⏳ The maintainer's CRT look, then
+PR. Unpushed on `feature/overscan`.
 Design, equations, decisions and every gate: **`docs/overscan.md`**.
 
 - **What:** OSD `Overscan` Off/2.5%/5%/7.5% (O[65:64], the first status bits ≥ 64 this core uses)
@@ -43,8 +46,11 @@ Design, equations, decisions and every gate: **`docs/overscan.md`**.
   (tied 1 by `mpeg2video`); `crt_ov_map` reinterprets its remainder at once on a mid-walk ratio
   change, the new walk keeps the old pair's units until the next band start (neither matches the
   forward scaler there).
-- **Next:** full build (`USE_DOCKER=1 ./build_release.sh --compile`, expect a seed sweep), then the
-  HIL plan in `docs/overscan.md`.
+- **Full build:** +316 ALM by entity, M10K 521 (=), DSP 86 (−1), "needed" 41,006 (98 %).
+- **Found on the rig, pre-existing:** the Progressive raster starts the picture one pixel right
+  (the control build too). Word 26 [15:13] needs a Main change to appear in the JSON.
+- **Next:** the maintainer's look on a CRT (the 6X capture path read "No Signal" this session),
+  then PR. Open items: `docs/overscan.md` §12.
 
 ## The `Load Video` row names what is mounted (2026-11-25)
 

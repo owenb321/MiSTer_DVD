@@ -629,9 +629,11 @@ in `CONF_STR`. Design: `docs/cdda.md` "`.cue` sheets". ⛔ CHD still not support
   anchor, `emu.sv` / `mpeg2video` wiring, OSD (`Overscan`, `H Position`, `V Position`), manual.
   Sim-gated (`run_ovs_geom`, `run_hstretch`, `run_vscale_ab`, `run_subpic` T12/T13,
   `run_sub_anchor`, `check_overscan_wiring.py`, all `--red`).
-- [ ] ⏳ Full build + seed sweep (clk_dec −40 °C was 86.89 vs 86 at the Phase 4 checkpoint), then HIL:
-  border sizes and aspect on a test pattern, Off and HDMI-only bit-identical to `main`, subtitles,
-  menus, HUD, pause still; the maintainer's look on a CRT.
+- [x] Full build (timing PASS on the pinned seed, clk_dec 90.27 MHz at −40 °C) and HIL on rig 236:
+  every level/position/aspect/PAL/SIF/Progressive exact, overlays follow, HDMI-only inert, 0 lates
+  (`docs/overscan.md` §11).
+- [ ] ⏳ The maintainer's look on a CRT; then PR. Follow-ups: word 26 [15:13] in Main's JSON; the
+  pre-existing one-pixel shift on the Progressive raster.
 - [ ] Follow-on (not started): set-top **zoom/pan** (2×). Reuses the horizontal walk (Crop + a
   narrower window; the pan seam is an initial (k, f8, facc) at prime) and the inverses; needs a
   **vertical upscale** in `disp_vscale` (output outrunning input), its own change. Idea to bench

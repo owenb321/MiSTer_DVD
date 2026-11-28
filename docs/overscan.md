@@ -1,8 +1,10 @@
 # Overscan compensation (analog rigs) — design note
 
-**Status:** 🔧 in progress on `feature/overscan` (2026-11-28). Phases 1–5 done in sim: the
-feature is wired end to end and gated, the manual is written. **Next: Phase 6, the full build
-(expect a seed sweep: clk_dec had 0.89 MHz of margin at the Phase 4 checkpoint) and HIL.**
+**Status:** 🔧 in progress on `feature/overscan` (2026-11-28). Built
+(`DVD_overscan_20261128_1535`, timing PASS on the pinned seed) and **✅ HIL on rig 236**: every
+level, position, aspect mode, PAL, SIF and Progressive measured exact on the core's own raster;
+subtitles, menus and the HUD follow the box; an HDMI-only ini leaves it inert; pacing clean.
+**Next: the maintainer's look on a CRT, then PR.** Open items in §12.
 
 ## 1. What it is
 
@@ -268,3 +270,61 @@ All three should always read 0.
   disp_hstretch → pixel_queue → mixer, against the real sync_gen) placing the shrunk picture,
   scored at the mixer output: first/last line, D lines (D/2 per field), no hole, the picture from
   `padl` for `hcon` pixels with black either side.
+
+## 11. Phase 6: build and HIL (2026-11-28)
+
+**Build** `DVD_overscan_20261128_1535` (commit `dfe3f56`, SEED 9, no sweep needed): "ALMs
+needed" 41,006 (98 %), M10K 521, DSP 86; **clk_dec 90.27 MHz at −40 °C** (91.47 at 100 °C;
+trick-play control 88.84), clk_mem 95.11 / 94.63; timing PASS. Per entity against
+`dev-trickplay10`: `emu` +316 ALM in all: `ovs_geom` + `ovs_muldiv` 267 (new), `crt_ov_map` +115,
+`disp_vscale` +87, `disp_hstretch` +80, `mpeg2video` own +45, `emu` own +80, `sub_anchor` −5.
+
+**HIL** (rig 236, analog-want ini, control `dev-trickplay10` first). Instrument: the core's raw
+raster screenshot (`mister.py shot`, upstream of the scaler), on `tools/make_overscan_pattern.py`'s
+patterns (1-px white frame on the picture edges, grid, circle), measured by bounding box.
+
+| Case | Picture | Borders L/T/R/B | Frame | Circle w/h |
+|---|---|---|---|---|
+| Control / new build Off, 480i | 720×480 | 0/0/0/0 | 4 edges | 323/323 |
+| 2.5 %, 480i | 702×468 | 9/6/9/6 | 4 edges | 315/315 |
+| 5 %, 480i | 684×456 | 18/12/18/12 | 4 edges | 307/307 |
+| 7.5 %, 480i | 666×444 | 27/18/27/18 | 4 edges | 299/299 |
+| 7.5 % Right 3 / Left 3 | 666×444 | 54/18/0/18, 0/18/54/18 | 4 edges | 1.0 |
+| 7.5 % Down 3 / Up 3 | 666×444 | 27/36/27/0, 27/0/27/36 | 4 edges | 1.0 |
+| 7.5 % Right 1 + Down 1 | 666×444 | 36/24/18/12 | 4 edges | 1.0 |
+| 7.5 % + Letterbox | 666×334 at line 72 | 27/72/27/74 | 4 edges | 1.320 (Letterbox Off 1.329) |
+| 7.5 % + Crop | 666×444 | 27/18/27/18 | top/bottom (sides cropped) | 1.361 |
+| PAL 576i 5 % / 7.5 % | 685×548 / 665×532 | 17/14/18/14, 27/22/28/22 | 4 edges | 1.003 |
+| SIF on native 240p, 5 % | 684×228 | 18/6/18/6 | 4 edges | (352→720 fill) |
+| Progressive 480p 2.5/5/7.5 % | 702×468 / 684×456 / 666×444 | +1 px right of centre | 4 edges | 1.0 |
+
+- **Off = control:** identical geometry; pixel difference ≤ 11 levels, inside the clip's own
+  frame-to-frame noise (two shots of the same build differ by up to 15).
+- **Progressive's one-pixel shift is pre-existing:** the control build on Progressive also starts
+  the picture at x = 1 and loses the rightmost column. Overscan inherits it. Not fixed here
+  (see §12).
+- **HDMI-only gate:** `vga_scaler=1` (so `analog_want` = 0) with Overscan 7.5 %, Right 3, Down 3:
+  the full, unshrunk frame, identical to the control.
+- **Overlays (real discs):** The Naked Gun at 7.5 % (Auto → Letterbox, 16:9): dialogue subtitles
+  sharp and centred on the picture, the second line in the letterbox bar as plain Letterbox
+  allows; the HUD's bottom 18 lines higher than at Off; with Right 3 / Down 3 the picture,
+  subtitle and HUD all moved +27 px / +18 lines. Men in Black 3's root menu at 7.5 %, Right 3,
+  Down 3: the highlight on PLAY MOVIE, then on SPECIAL FEATURES after Down, on the shrunk art.
+- **Pacing** (The Naked Gun, 480i, 7.5 %): 0 lates, 0 drops, 2.501 refreshes per frame, rates
+  nominal; A/V figures identical at Off and 7.5 % (−89 ms drift / +116 ms play error, a property of
+  the disc and session, not of Overscan).
+
+## 12. Open items
+
+- ⏳ **The maintainer's look on a CRT.** The analog capture path (RetroTINK-6X on YPbPr → Hagibis)
+  reported "No Signal" with `vga_mode=ypbpr`, with and without `vga_sog=1`, so the border was
+  measured on the core's raster, not through the analog chain. The rig's ini was restored to its
+  original `vga_mode=svideo`.
+- **Word 26 [15:13] is not in the telemetry JSON:** Main's `dvd_ctl.cpp` decodes bits 0–12 only.
+  A Main follow-up should add `ovs_bad`, `vs_f_late`, `vs_q_ovf`.
+- **Status bits ≥ 64:** they reach the core (the harness writes them to the CFG and the picture
+  changed accordingly); saving them from the OSD and restoring after a reboot is not yet checked by
+  hand on stock and on our Main.
+- **Pre-existing, not this feature:** the Progressive raster's one-pixel horizontal shift (above).
+- `hil_suite` was not run: the change does not touch the VM, reader or nav path.
+- Zoom/pan: see `docs/roadmap.md`.
