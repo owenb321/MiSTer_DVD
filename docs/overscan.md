@@ -1,8 +1,8 @@
 # Overscan compensation (analog rigs) — design note
 
-**Status:** 🔧 in progress on `feature/overscan` (2026-11-28). Phase 0 (this skeleton).
-Nothing wired yet. The next step is Phase 1: `dvd/ovs_geom.sv` + `dvd/ovs_muldiv.sv` with the
-Python golden model `tools/ovs_geom.py`.
+**Status:** 🔧 in progress on `feature/overscan` (2026-11-28). Phase 1 done: the geometry unit
+exists and is gated, nothing is wired into the core yet. **Next: Phase 2, `disp_hstretch`
+downscale + padding, tied off and A/B'd against a frozen copy of `main`'s module.**
 
 ## 1. What it is
 
@@ -67,7 +67,7 @@ sticky telemetry bit. Nothing past a bound turns silently into wrong output.
 ## 4. Implementation phases
 
 0. Branch + this note. ✅
-1. `ovs_muldiv` + `ovs_geom` + golden model, not wired.
+1. `ovs_muldiv` + `ovs_geom` + golden model, not wired. ✅ (§5)
 2. `disp_hstretch`: downscale (adv 0/1/2, owed pop) + left/right pad, tied off; ref A/B vs `main`.
 3. `disp_vscale`: exact (N, D) walk with a per-line serial weight divider; ref A/B; **fit checkpoint**.
 4. `crt_ov_map` + `sub_anchor` generalised, legacy-fed.
@@ -76,3 +76,24 @@ sticky telemetry bit. Nothing past a bound turns silently into wrong output.
 
 The full plan, with every gate and mutation arm, is recorded as each phase lands in the
 sections below.
+
+## 5. Phase 1: the geometry unit (✅ 2026-11-28)
+
+- `dvd/ovs_muldiv.sv`: serial `round(a*b/c)` / `floor(a*b/c)`, 12-cycle shift-add multiply then a
+  26-step restoring divide. `ovf` (c = 0, or a quotient past 13 bits) saturates and is never
+  silent: `ovs_geom` turns it into `bad`.
+- `dvd/ovs_geom.sv`: snapshots its inputs, runs five divider operations (P_v, P_h, D, step_v,
+  step_h), then commits every output in one cycle and flips `gen`. An input that changes
+  mid-computation is caught when the FSM returns to idle and recomputes; the stale but
+  self-consistent set it committed first is replaced on the next commit.
+- Outputs when not `ok` are the pass-through values (W, H, C, zero pads), so a consumer that
+  selects on `ok` and one that does not see the same picture.
+- `tools/ovs_geom.py`: the golden model, bit-exact including the 12-bit wrap and the guards.
+  `--selftest` checks it against §3's table; `--vectors` writes the bench's 6,108 vectors
+  (every position at 480/576 × 720, sampled positions elsewhere, odd sizes, Standard
+  Convert's 576-into-480, and 28 guard cases).
+- Gate: `bench/dvd/run_ovs_geom.sh --red`. Arms `[geom]` `[bad]` `[even]` `[border]`
+  `[aspect]` `[torn]` `[restart]`; eight mutations, each failing its own arms. R1 (u = 2 on
+  interlaced) and R8 (no rounding) also fail `[bad]`, legitimately: both shrink P_v, so the
+  P_h > 255 guard vector no longer reaches its bound. `[restart]` scores against the DUT's
+  own result for the new inputs, not the model's, so a geometry bug does not leak into it.
