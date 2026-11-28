@@ -1660,4 +1660,7 @@ set_global_assignment -name PHYSICAL_SYNTHESIS_COMBO_LOGIC OFF
 # feature/trick-play (dev-trickplay10): SEED 7 missed clk_mem (89.59 @100C). SEED 9 first in
 # the sweep: clk_dec 91.87/88.84, clk_mem 90.14/94.02 (@100C / @-40C), 40,771 / 41,910 ALMs
 # (97 %). clock_check PASS (0 fail, 0 warn). Re-sweep at the merge.
-set_global_assignment -name SEED 9
+# feature/overscan (dev-overscan, geometry table febc405): SEED 9 missed clk_mem (88.37 @100C).
+# SEED 7 first in the sweep: clk_dec 91.93/91.59, clk_mem 97.73/100.63 (@100C / @-40C),
+# 41,002 / 41,910 ALMs (98 %), 522 / 553 M10K, 86 / 112 DSP. Build DVD_overscan_20261128_1656.
+set_global_assignment -name SEED 7

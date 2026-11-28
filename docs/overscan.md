@@ -358,4 +358,8 @@ listed geometry × level × all 64 positions** (15,904 vectors), and (3) carries
 reciprocal words, the level stride). Because every listed result equals the divider version's,
 the HIL measurements in §11 stand for every listed raster.
 
-**Cost.** ⏳ the refit (below). Expected: `ovs_geom` from 267 ALM to about 60–100, +1 M10K.
+**Cost (refit, SEED 7 after a sweep: SEED 9 missed clk_mem at 88.37 MHz).** `ovs_geom` 267 →
+**149 ALM** (−118; the raster-class comparators and the commit arithmetic remain), M10K 521 → 522,
+DSP 86. Device: "ALMs needed" 41,002 (98 %). Timing: clk_dec 91.93 / 91.59 MHz, clk_mem 97.73 /
+100.63 (@100 °C / @−40 °C), PASS. Build `DVD_overscan_20261128_1656`. Against `dev-trickplay10` the
+whole feature is now about **+200 ALM** by entity, +1 M10K, −1 DSP.
