@@ -17,7 +17,7 @@ What this file owns:
   5. mpeg2video captures the bus on the commit toggle and selects on the CAPTURED ok
   6. the three display stages take overscan's values only behind ovs_ok_c (legacy else)
   7. crt_ov_map's horizontal box: hcon_w / h_org / raw_dx behind ovs_ok
-  8. DVD.qsf names both new files
+  8. DVD.qsf names dvd/ovs_geom.sv (its table loads by path)
 
   python3 tools/check_overscan_wiring.py          # the shipping files
   python3 tools/check_overscan_wiring.py --red    # each mutation must FAIL
@@ -125,7 +125,7 @@ def check(emu_src, m2v_src, qsf_src):
             want(port(om, p) == v, f'7 crt_ov_map.{p} is {port(om, p)!r}, want {v!r}')
 
     # 8. Quartus sees the files
-    for f in ('dvd/ovs_muldiv.sv', 'dvd/ovs_geom.sv'):
+    for f in ('dvd/ovs_geom.sv',):
         want(re.search(r'(?m)^set_global_assignment\s+-name\s+SYSTEMVERILOG_FILE\s+' + re.escape(f) + r'\s*$',
                        qsf_src) is not None, f'8 DVD.qsf does not name {f}')
     return bad

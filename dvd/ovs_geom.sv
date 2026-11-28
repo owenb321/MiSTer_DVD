@@ -1,9 +1,11 @@
 /*
  * ovs_geom.sv — the overscan geometry: one source of truth for the picture's shrunk box
  *
- * DVD-FORK (docs/overscan.md §3). Quasi-static, on clk_sys. Whenever an input changes it
- * recomputes the whole geometry with one serial ovs_muldiv (seven operations, ~280 cycles)
- * and then commits EVERY output in the same cycle, flipping `gen`. Consumers in other clock
+ * DVD-FORK (docs/overscan.md §3, §13). Quasi-static, on clk_sys. Whenever an input changes it
+ * looks the geometry up in a 256 x 40 table (one M10K, three reads, ~6 cycles) and then
+ * commits EVERY output in the same cycle, flipping `gen`. (The first version computed the
+ * same equations with a serial divider: 267 ALM where the table costs a fraction of that, and
+ * the core only ever produces a handful of rasters. docs/overscan.md §13.) Consumers in other clock
  * domains sample the bus when their synchronised copy of `gen` changes, so a pair such as
  * (hpad_l, hcon) or (nlines, dlines) can never be seen torn.
  *
@@ -25,14 +27,12 @@
  * Letterbox, Standard Convert's bands); N is the source lines per frame scan entering
  * disp_vscale. The vertical scale pair is (N, D).
  *
- * `ok`  = Overscan is on and the geometry is usable (lvl != 0, P_v != 0, not bad).
- * `bad` = Overscan is requested but a bound is violated (H outside 1..1152, C outside
- *         1..H, N not in (D, 2D), W' <= W/2, P_h > 255, a divider overflow). Overscan is then
- *         forced off (ok = 0) and the flag is visible to telemetry: nothing past a bound
- *         turns silently into wrong output (CLAUDE.md "Design to the DVD spec maximum").
- *         A geometry too small to shrink at all (P_v = 0) is ok = 0 but not bad.
+ * `ok`  = Overscan is on and the raster is one the table lists.
+ * `bad` = Overscan is requested but the raster is not in the table (see below). Overscan is
+ *         then off (ok = 0) and the flag is visible to telemetry: an unlisted geometry is never
+ *         guessed and never turns silently into wrong output.
  *
- * Golden model: tools/ovs_geom.py. Bench: bench/dvd/run_ovs_geom.sh --red.
+ * Golden model and table: tools/ovs_geom.py. Bench: bench/dvd/run_ovs_geom.sh --red.
  */
 
 `default_nettype none
@@ -77,56 +77,63 @@ wire [11:0] s_h   = snap[35:24];
 wire [11:0] s_c   = snap[23:12];
 wire [11:0] s_n   = snap[11:0];
 
-// ---------------------------------------------------------------- the divider
-localparam [3:0] S_IDLE = 4'd0,
-                 S_PV   = 4'd1, S_PV_W = 4'd2,
-                 S_PH   = 4'd3, S_PH_W = 4'd4,
-                 S_D    = 4'd5, S_D_W  = 4'd6,
-                 S_SV   = 4'd7, S_SV_W = 4'd8,
-                 S_SH   = 4'd9, S_SH_W = 4'd10,
-                 S_RP   = 4'd11, S_RP_W = 4'd12,
-                 S_RC   = 4'd13, S_RC_W = 4'd14,
-                 S_DONE = 4'd15;
-reg  [3:0]  st;
+// ---------------------------------------------------------------- the table (docs/overscan.md §13)
+// Listed rasters only: (H, interlaced) in 480i/480p/576i/576p/240p/288p, W in 720/704/544/480/352,
+// and the base modes Fit, Letterbox 3/4, Standard Convert Fit / Letterbox. Anything else is
+// Overscan off with `bad` set: the geometry is never guessed. The image is tools/ovs_geom.py
+// --rom, generated from the same equations (header) that the first, divider-based version of
+// this module computed in hardware; run_ovs_geom.sh fails if the committed .mem is stale.
+(* ramstyle = "M10K" *) reg [39:0] rom [0:255];
+initial $readmemh("dvd/ovs_geom.mem", rom);
+reg  [7:0]  ra;
+reg  [39:0] rq;
+always @(posedge clk) rq <= rom[ra];
 
-reg  [11:0] pv, ph, dl, stv, sth;   // P_v, P_h, D, step_v, step_h
-reg  [11:0] rp, rc;                 // the two subtitle-anchor reciprocals, in 2048ths
-reg         movf;                   // any divider overflow in this computation
+wire [11:0] lb_c  = {1'b0, s_h[11:1]} + {2'b00, s_h[11:2]};          // 3H/4
+wire        hc_ok = ((s_h == 12'd480) | (s_h == 12'd576) | (~s_il & ((s_h == 12'd240) | (s_h == 12'd288))));
+wire [2:0]  hcls  = (s_h == 12'd480) ? (s_il ? 3'd0 : 3'd1)
+                  : (s_h == 12'd576) ? (s_il ? 3'd2 : 3'd3)
+                  : (s_h == 12'd240) ? 3'd4 : 3'd5;
+wire        wc_ok = (s_w == 12'd720) | (s_w == 12'd704) | (s_w == 12'd544) | (s_w == 12'd480) | (s_w == 12'd352);
+wire [2:0]  wcls  = (s_w == 12'd720) ? 3'd0 : (s_w == 12'd704) ? 3'd1 : (s_w == 12'd544) ? 3'd2
+                  : (s_w == 12'd480) ? 3'd3 : 3'd4;
+wire        m_fit = (s_n == s_h) & (s_c == s_h);
+wire        m_lb  = (s_n == s_h) & (s_c == lb_c);
+wire        m_scf = (s_h == 12'd480) & (s_n == 12'd576) & (s_c == 12'd480);
+wire        m_scl = (s_h == 12'd480) & (s_n == 12'd576) & (s_c == 12'd360);
+wire        md_ok = m_fit | m_lb | m_scf | m_scl;
+wire [1:0]  mode  = m_fit ? 2'd0 : m_lb ? 2'd1 : m_scf ? 2'd2 : 2'd3;
+wire        key_ok = (s_lvl != 2'd0) & hc_ok & wc_ok & md_ok;
+// vertical record ((lvl-1)*24 + hcls*4 + mode)*2, horizontal 144 + (lvl-1)*30 + hcls*5 + wcls
+wire [1:0]  lm1   = s_lvl - 2'd1;
+wire [7:0]  vrec  = {lm1, 3'b000} + {1'b0, lm1, 4'b0000} + {3'b000, hcls, 2'b00} + {6'd0, mode};
+wire [7:0]  va    = {vrec[6:0], 1'b0};
+wire [7:0]  ha    = 8'd144 + {1'b0, lm1, 5'b00000} - {5'd0, lm1, 1'b0} + {4'd0, hcls, 2'b00} + {5'd0, hcls} + {5'd0, wcls};
 
-wire [11:0] hp_w = s_h - pv;        // H'
+localparam [2:0] S_IDLE = 3'd0, S_RV0 = 3'd1, S_RV1 = 3'd2, S_RH = 3'd3, S_LH = 3'd4, S_DONE = 3'd5;
+reg  [2:0]  st;
 
-reg         md_start, md_rnd;
-reg  [11:0] md_a, md_b;
-reg  [12:0] md_c;
-wire        md_busy, md_done, md_ovf;
-wire [12:0] md_q;
+reg         v_val, h_val;
+reg  [6:0]  pv7;                    // P_v
+reg  [3:0]  stv4;                   // step_v
+reg  [11:0] dl;                     // D
+reg  [7:0]  slk;                    // (u/2)*floor((H'-D)/u)
+reg  [15:0] rp, rc;                 // the two subtitle-anchor reciprocals
+reg  [7:0]  ph8;                    // P_h
+reg  [5:0]  sth6;                   // step_h
 
-always @(*) begin
-    md_start = 1'b0; md_rnd = 1'b1;
-    md_a = 12'd0; md_b = 12'd0; md_c = 13'd1;
-    case (st)
-    S_PV: begin md_start = 1'b1; md_a = s_h; md_b = {10'd0, s_lvl};
-                md_c = s_il ? 13'd160 : 13'd80; end
-    S_PH: begin md_start = 1'b1; md_a = s_w; md_b = pv; md_c = {1'b0, s_h}; end
-    S_D:  begin md_start = 1'b1; md_a = s_c; md_b = hp_w;
-                md_c = s_il ? {s_h, 1'b0} : {1'b0, s_h}; end
-    S_SV: begin md_start = 1'b1; md_rnd = 1'b0; md_a = {1'b0, pv[11:1]}; md_b = 12'd1;
-                md_c = s_il ? 13'd6 : 13'd3; end
-    S_SH: begin md_start = 1'b1; md_rnd = 1'b0; md_a = {1'b0, ph[11:1]}; md_b = 12'd1;
-                md_c = 13'd3; end
-    S_RP: begin md_start = 1'b1; md_a = hp_w; md_b = 12'd2048; md_c = {1'b0, s_h}; end
-    S_RC: begin md_start = 1'b1; md_a = dl;   md_b = 12'd2048; md_c = {1'b0, s_n}; end
-    default: ;
-    endcase
-end
-
-ovs_muldiv u_md (
-    .clk(clk), .rst_n(rst_n), .start(md_start), .rnd(md_rnd),
-    .a(md_a), .b(md_b), .c(md_c),
-    .busy(md_busy), .done(md_done), .q(md_q), .ovf(md_ovf)
-);
+always @(*) case (st)
+    S_RV0:   ra = va;
+    S_RV1:   ra = va + 8'd1;
+    default: ra = ha;
+endcase
 
 // ---------------------------------------------------------------- final arithmetic
+wire [11:0] pv  = {5'd0, pv7};
+wire [11:0] ph  = {4'd0, ph8};
+wire [11:0] stv = {8'd0, stv4};
+wire [11:0] sth = {6'd0, sth6};
+wire [11:0] hp_w = s_h - pv;        // H'
 // Positions: magnitude 0..3 times the step, as shift-adds (no multiplier).
 wire        hneg  = (s_hp == 3'd4) | (s_hp == 3'd5) | (s_hp == 3'd6);
 wire [1:0]  hmag  = (s_hp == 3'd7) ? 2'd0 : hneg ? (3'd7 - s_hp) : s_hp[1:0];
@@ -134,72 +141,46 @@ wire        vneg  = (s_vp == 3'd4) | (s_vp == 3'd5) | (s_vp == 3'd6);
 wire [1:0]  vmag  = (s_vp == 3'd7) ? 2'd0 : vneg ? (3'd7 - s_vp) : s_vp[1:0];
 wire [11:0] hsh   = (hmag[1] ? {sth[10:0], 1'b0} : 12'd0) + (hmag[0] ? sth : 12'd0);
 wire [11:0] vsh   = (vmag[1] ? {stv[10:0], 1'b0} : 12'd0) + (vmag[0] ? stv : 12'd0);
-
 wire [11:0] side_h = {1'b0, ph[11:1]};
 wire [11:0] side_v = {1'b0, pv[11:1]};
 wire [11:0] f_padl = hneg ? (side_h - hsh) : (side_h + hsh);
 wire [11:0] f_top  = vneg ? (side_v - vsh) : (side_v + vsh);
-wire [11:0] slack  = hp_w - dl;                                  // H' - D, >= 0 when sane
-wire [11:0] f_voff = f_top + (s_il ? {slack[11:2], 1'b0} : {1'b0, slack[11:1]});
+wire [11:0] f_voff = f_top + {4'd0, slk};
 wire [11:0] f_wp   = s_w - ph;
-
-wire        g_h    = (s_h == 12'd0) | (s_h > 12'd1152);
-wire        g_c    = (s_c == 12'd0) | (s_c > s_h);
-wire        g_pv   = (pv >= s_h);
-wire        g_ph   = (ph > 12'd255) | (ph >= s_w) | ({f_wp, 1'b0} <= {1'b0, s_w});
-wire        g_n    = (s_n <= dl) | ({1'b0, s_n} >= {dl, 1'b0}) | (dl > hp_w);
-wire        f_bad  = (s_lvl != 2'd0) & (g_h | g_c | g_pv | movf |
-                     ((pv != 12'd0) & (g_ph | g_n)));
-wire        f_ok   = (s_lvl != 2'd0) & (pv != 12'd0) & ~f_bad;
+wire        f_ok   = key_ok & v_val & h_val;
+wire        f_bad  = (s_lvl != 2'd0) & ~f_ok;
 
 assign busy = (st != S_IDLE);
 
 always @(posedge clk or negedge rst_n)
     if (!rst_n) begin
         st <= S_IDLE; snap <= 57'd0;
-        pv <= 12'd0; ph <= 12'd0; dl <= 12'd0; stv <= 12'd0; sth <= 12'd0; movf <= 1'b0;
-        rp <= 12'd0; rc <= 12'd0; rcp_pic <= 16'd0; rcp_con <= 16'd0;
+        v_val <= 1'b0; h_val <= 1'b0; pv7 <= 7'd0; stv4 <= 4'd0; dl <= 12'd0; slk <= 8'd0;
+        rp <= 16'd0; rc <= 16'd0; ph8 <= 8'd0; sth6 <= 6'd0;
         gen <= 1'b0; ok <= 1'b0; bad <= 1'b0;
         hcon <= 12'd0; hpad_tot <= 12'd0; hpad_l <= 12'd0; top <= 12'd0; hpic <= 12'd0;
         dlines <= 12'd0; voff <= 12'd0; nlines <= 12'd0; raw_dx <= 12'sd0;
+        rcp_pic <= 16'd0; rcp_con <= 16'd0;
     end else begin
         case (st)
         S_IDLE:
             if (cur != snap) begin
-                snap <= cur; movf <= 1'b0; st <= S_PV;
+                snap <= cur; st <= S_RV0;
             end
-        S_PV:   st <= S_PV_W;
-        S_PV_W: if (md_done) begin
-                    pv   <= s_il ? {md_q[9:0], 2'b00} : {md_q[10:0], 1'b0};
-                    movf <= movf | md_ovf | (s_il ? (md_q[12:10] != 3'd0) : (md_q[12:11] != 2'd0));
-                    st   <= S_PH;
+        S_RV0:  st <= S_RV1;                       // ra = va; rq valid next cycle
+        S_RV1:  begin                              // rq = vertical word 0
+                    v_val <= rq[39]; pv7 <= rq[38:32]; stv4 <= rq[31:28];
+                    dl <= rq[27:16]; slk <= rq[15:8];
+                    st <= S_RH;
                 end
-        S_PH:   st <= S_PH_W;
-        S_PH_W: if (md_done) begin
-                    ph   <= md_q[11:0];
-                    movf <= movf | md_ovf | md_q[12];
-                    st   <= S_D;
+        S_RH:   begin                              // rq = vertical word 1
+                    rp <= rq[31:16]; rc <= rq[15:0];
+                    st <= S_LH;
                 end
-        S_D:    st <= S_D_W;
-        S_D_W:  if (md_done) begin
-                    dl   <= s_il ? {md_q[10:0], 1'b0} : md_q[11:0];
-                    movf <= movf | md_ovf | (s_il ? (md_q[12:11] != 2'd0) : md_q[12]);
-                    st   <= S_SV;
+        S_LH:   begin                              // rq = the horizontal word
+                    h_val <= rq[39]; ph8 <= rq[20:13]; sth6 <= rq[5:0];
+                    st <= S_DONE;
                 end
-        S_SV:   st <= S_SV_W;
-        S_SV_W: if (md_done) begin
-                    stv  <= s_il ? {md_q[10:0], 1'b0} : md_q[11:0];
-                    st   <= S_SH;
-                end
-        S_SH:   st <= S_SH_W;
-        S_SH_W: if (md_done) begin
-                    sth  <= md_q[11:0];
-                    st   <= S_RP;
-                end
-        S_RP:   st <= S_RP_W;
-        S_RP_W: if (md_done) begin rp <= md_q[11:0]; st <= S_RC; end
-        S_RC:   st <= S_RC_W;
-        S_RC_W: if (md_done) begin rc <= md_q[11:0]; st <= S_DONE; end
         S_DONE: begin
             // ★ The single commit: every output in one cycle, then `gen` flips.
             gen      <= ~gen;
@@ -214,9 +195,8 @@ always @(posedge clk or negedge rst_n)
             voff     <= f_ok ? f_voff : 12'd0;
             nlines   <= s_n;
             raw_dx   <= ~f_ok ? 12'sd0 : hneg ? -$signed(hsh) : $signed(hsh);
-            /* H' < H and D < N when ok, so each is < 2048 and the shift fits 16 bits */
-            rcp_pic  <= f_ok ? {rp[10:0], 5'd0} : 16'd0;
-            rcp_con  <= f_ok ? {rc[10:0], 5'd0} : 16'd0;
+            rcp_pic  <= f_ok ? rp : 16'd0;
+            rcp_con  <= f_ok ? rc : 16'd0;
             st       <= S_IDLE;
         end
         default: st <= S_IDLE;

@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
-# run_ovs_geom.sh -- the overscan geometry (dvd/ovs_geom.sv + dvd/ovs_muldiv.sv) against its
-# golden model tools/ovs_geom.py (docs/overscan.md §3).
-# GREEN: the model's self-test (docs/overscan.md's table), then bench/dvd/ovs_geom_tb.sv over
-#        every vector. RED (--red): each mutation must fail exactly its own arms.
+# run_ovs_geom.sh -- the overscan geometry table (dvd/ovs_geom.sv + dvd/ovs_geom.mem) against its
+# golden model tools/ovs_geom.py (docs/overscan.md §3, §13).
+# GREEN: the model's self-test (docs/overscan.md's table); the committed dvd/ovs_geom.mem must be
+#        exactly what the model generates (a stale table fails here, before any sim); then
+#        bench/dvd/ovs_geom_tb.sv over every listed geometry x level x position and the unlisted
+#        ones. RED (--red): each mutation must fail exactly its own arms.
 set -u
 cd "$(dirname "$0")/../.."
 fail=0
@@ -12,11 +14,14 @@ python3 tools/ovs_geom.py --selftest --vectors "$work/vec.txt" | sed 's/^/  /' \
     || { echo "FAIL run_ovs_geom: model"; exit 1; }
 grep -q '^  PASS ovs_geom selftest' <(python3 tools/ovs_geom.py --selftest | sed 's/^/  /') \
     || { echo "FAIL run_ovs_geom: model selftest"; exit 1; }
+python3 tools/ovs_geom.py --rom "$work/fresh.mem" > /dev/null
+if cmp -s "$work/fresh.mem" dvd/ovs_geom.mem; then echo "  PASS dvd/ovs_geom.mem is the model's table"
+else echo "FAIL run_ovs_geom: dvd/ovs_geom.mem is stale (python3 tools/ovs_geom.py --rom dvd/ovs_geom.mem)"; exit 1; fi
 
-run() {  # name geom.sv muldiv.sv want arm...
-    local name=$1 g=$2 m=$3 want=$4; shift 4
+run() {  # name geom.sv want arm...
+    local name=$1 g=$2 want=$3; shift 3
     local d; d=$(mktemp -d)
-    iverilog -g2012 -o "$d/sim" "$m" "$g" bench/dvd/ovs_geom_tb.sv > "$d/build" 2>&1 \
+    iverilog -g2012 -o "$d/sim" "$g" bench/dvd/ovs_geom_tb.sv > "$d/build" 2>&1 \
         || { echo "  FAIL $name: did not build"; tail -5 "$d/build"; fail=1; rm -rf "$d"; return; }
     timeout 300 vvp "$d/sim" +vec="$work/vec.txt" > "$d/log" 2>&1
     if [ "$want" = pass ]; then
@@ -43,40 +48,34 @@ if s.count(sys.argv[3]) != 1:
     sys.exit("RED anchor moved: " + sys.argv[3])
 open(sys.argv[1], 'w').write(s.replace(sys.argv[3], sys.argv[4]))
 PYEOF
-    then
-        if [ "$file" = dvd/ovs_geom.sv ]; then run "$name" "$d/m.sv" dvd/ovs_muldiv.sv fail "$@"
-        else run "$name" dvd/ovs_geom.sv "$d/m.sv" fail "$@"; fi
+    then run "$name" "$d/m.sv" fail "$@"
     else echo "  FAIL $name: mutation did not apply"; fail=1; fi
     rm -rf "$d"
 }
 
 G=dvd/ovs_geom.sv
 echo "== GREEN"
-run "ovs_geom_tb" $G dvd/ovs_muldiv.sv pass
+run "ovs_geom_tb" $G pass
 if [ "${1:-}" = "--red" ]; then
     echo "== RED"
-    mutant "R1 u = 2 on interlaced (odd pads)" $G \
-        "pv   <= s_il ? {md_q[9:0], 2'b00} : {md_q[10:0], 1'b0};" \
-        "pv   <= {md_q[10:0], 1'b0};" geom even bad
-    # R1 and R8 also fail [bad], legitimately: both shrink P_v, so the P_h > 255 guard
-    # vector no longer reaches its bound.
-    mutant "R2 P_h floored (aspect)" $G \
-        "md_b = pv; md_c = {1'b0, s_h}; end" \
-        "md_b = pv; md_c = {1'b0, s_h}; md_rnd = 1'b0; end" geom aspect
-    mutant "R3 step_h not reduced (leaves the border)" $G \
-        "md_c = 13'd3; end" "md_c = 13'd1; end" geom border
-    mutant "R4 no bound guard" $G \
-        "wire        f_bad  = (s_lvl != 2'd0) & (" "wire        f_bad  = 1'b0 & (" bad
-    mutant "R5 a field committed early (torn)" $G \
-        "sth  <= md_q[11:0];" "sth  <= md_q[11:0]; hcon <= s_w - ph;" torn
-    mutant "R6 a mid-compute change swallowed" $G \
+    mutant "R1 interlaced read as progressive (odd pads)" $G \
+        "(s_h == 12'd480) ? (s_il ? 3'd0 : 3'd1)" "(s_h == 12'd480) ? 3'd1" geom even
+    mutant "R2 step_h doubled (leaves the border)" $G \
+        "wire [11:0] hsh   = (hmag[1] ? {sth[10:0], 1'b0} : 12'd0) + (hmag[0] ? sth : 12'd0);" \
+        "wire [11:0] hsh   = (hmag[1] ? {sth[9:0], 2'b0} : 12'd0) + (hmag[0] ? {sth[10:0], 1'b0} : 12'd0);" geom border
+    mutant "R3 an unlisted width taken as 720" $G \
+        "wire        key_ok = (s_lvl != 2'd0) & hc_ok & wc_ok & md_ok;" \
+        "wire        key_ok = (s_lvl != 2'd0) & hc_ok & md_ok;" bad
+    mutant "R4 a field committed early (torn)" $G \
+        "h_val <= rq[39]; ph8 <= rq[20:13]; sth6 <= rq[5:0];" \
+        "h_val <= rq[39]; ph8 <= rq[20:13]; sth6 <= rq[5:0]; hcon <= s_w - {4'd0, rq[20:13]};" torn
+    mutant "R5 a mid-compute change swallowed" $G \
         "            st       <= S_IDLE;" "            st       <= S_IDLE; snap <= cur;" restart
-    mutant "R7 interlaced voff slack halved, not quartered" $G \
-        "(s_il ? {slack[11:2], 1'b0} : {1'b0, slack[11:1]})" "{1'b0, slack[11:1]}" geom even
-    mutant "R8 muldiv never rounds" dvd/ovs_muldiv.sv \
-        "(r_rnd ? {13'd0, r_c} : 26'd0)" "26'd0" geom aspect bad
-    mutant "R9 picture reciprocal over N, not H" $G \
-        "md_a = hp_w; md_b = 12'd2048; md_c = {1'b0, s_h}; end" \
-        "md_a = hp_w; md_b = 12'd2048; md_c = {1'b0, s_n}; end" geom
+    mutant "R6 the letterbox slack forgotten" $G \
+        "wire [11:0] f_voff = f_top + {4'd0, slk};" "wire [11:0] f_voff = f_top;" geom
+    mutant "R7 the two reciprocals swapped" $G \
+        "rp <= rq[31:16]; rc <= rq[15:0];" "rp <= rq[15:0]; rc <= rq[31:16];" geom
+    mutant "R8 the horizontal record of the wrong level" $G \
+        "8'd144 + {1'b0, lm1, 5'b00000} - {5'd0, lm1, 1'b0}" "8'd144 + {1'b0, lm1, 4'b0000} - {5'd0, lm1, 1'b0}" geom aspect
 fi
 if [ $fail = 0 ]; then echo "PASS run_ovs_geom"; else echo "FAIL run_ovs_geom"; exit 1; fi

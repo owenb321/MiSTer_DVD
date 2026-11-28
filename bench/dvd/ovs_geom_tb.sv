@@ -36,7 +36,7 @@ ovs_geom dut (
     .raw_dx(raw_dx), .rcp_pic(rcp_pic), .rcp_con(rcp_con), .busy(busy)
 );
 
-localparam MAXV = 16384;
+localparam MAXV = 32768;
 reg [15:0] V [0:MAXV-1][0:21];
 reg [163:0] M [0:MAXV-1];      // what the DUT itself committed for each vector (sweep)
 integer nv;
