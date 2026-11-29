@@ -476,3 +476,17 @@ shift (§12); the control shows it at Off. Naked Gun at H10/V0 and H0/V10 (live 
 border pixel black in 54 shots, subtitles sharp and inside the picture, the HUD boxed (it moved
 up with V), 0 lates and 0 drops over 30 s. Not re-run on this build: HDMI-only inertness (the
 `analog_want` gate did not change). ⏳ The maintainer's CRT look at unequal H/V.
+
+**Second HIL round on `dev-overscan3`** (same day):
+- HDMI-only ini (`vga_scaler=1`): with H/V 10 % plus offsets, then H 15 %, the screenshot hash
+  equals the control's Progressive Off shot. Inert.
+- Standard Convert To NTSC on the 576i pattern: H10, V8 and H6/V6 Left 3 Down 2 are exact against
+  the model (c = 480, n = 576).
+- Pause at H10/V5 with offsets, on moving footage: 6/6 identical frames, no combing. The HUD and
+  seek bar are boxed. 0 lates and 0 parity heals.
+- MiB 3 disc menu, H10 Left 3 then V10 Down 3 switched live: the picture box is exact and the
+  highlights land on the buttons.
+- `hil_suite` against `trickplay11`: 14 checks, 0 regressions, 0 FAIL. The capture checks are
+  NODATA on both arms: this rig's capture sees the analog chain.
+
+Left for the maintainer: the CRT look, and OSD save → reboot → restore of the bits ≥ 64.
