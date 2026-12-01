@@ -24,8 +24,9 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
 
 **State:** ✅ HIL on rig 236 (2026-11-28, build `DVD_overscan_20261128_1535`, timing PASS: clk_dec
 90.27 MHz at −40 °C): every level, position, aspect mode, PAL, SIF and Progressive exact on the
-raster; subtitles, menus, HUD follow; HDMI-only inert; 0 lates. ⏳ The maintainer's CRT look, then
-PR. Unpushed on `feature/overscan`.
+raster; subtitles, menus, HUD follow; HDMI-only inert; 0 lates. Re-run on `dev-overscan3`
+(separate H/V): exact; `hil_suite` 0 regressions. ✅ the maintainer's CRT check (2026-11-30, `dev-overscan3`, S-Video): 11 %/11 % with the tube's V size matched to its H overscan keeps the aspect; after recalibrating V size in the service menu, H 11 % / V Off with H Position Left 1 shows the whole picture with the aspect right. Saved settings (bits ≥ 64) persist across a core reload on our Main. Ready for a PR; unpushed on
+`feature/overscan`.
 Design, equations, decisions and every gate: **`docs/overscan.md`**.
 
 - **What:** OSD `Overscan` Off / 1–15 % (O[67:64], the first status bits ≥ 64 this core uses)
@@ -54,8 +55,7 @@ Design, equations, decisions and every gate: **`docs/overscan.md`**.
   (clk_dec 91.93/91.59, clk_mem 97.73/100.63). An unlisted raster falls back to off (HIL: 720×400).
 - **Found on the rig, pre-existing:** the Progressive raster starts the picture one pixel right
   (the control build too). Word 26 [15:13] needs a Main change to appear in the JSON.
-- **Next:** the maintainer's look on a CRT (the 6X capture path read "No Signal" this session),
-  then PR. Open items: `docs/overscan.md` §12.
+- **Next:** the PR. Open items: `docs/overscan.md` §12.
 
 ## The `Load Video` row names what is mounted (2026-11-25)
 

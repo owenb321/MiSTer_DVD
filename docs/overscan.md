@@ -4,7 +4,7 @@
 (`DVD_overscan_20261128_1535`, timing PASS on the pinned seed) and **✅ HIL on rig 236**: every
 level, position, aspect mode, PAL, SIF and Progressive measured exact on the core's own raster;
 subtitles, menus and the HUD follow the box; an HDMI-only ini leaves it inert; pacing clean.
-**Next: the maintainer's look on a CRT, then PR.** Open items in §12.
+✅ The maintainer's CRT check passed (2026-11-30, §15). **Next: the PR.** Open items in §12.
 
 ## 1. What it is
 
@@ -230,8 +230,8 @@ expect to need a seed sweep (`tools/seed_sweep.sh`) for the final build.
 **OSD.** `P2O[65:64] Overscan,Off,2.5%,5%,7.5%`, `H3P2O[68:66] H Position,Center,Right 1..3,Left
 3..1`, `H3P2O[71:69] V Position,Center,Down 1..3,Up 3..1`. Menu-mask bit 3 = `(status[65:64] ==
 0)`, so the positions are hidden at Off. These are the first status bits ≥ 64 this core uses
-(never allocated: every saved config reads Off / Center, no `v,N` bump). ⏳ Verify on hardware that
-both stock Main and our Main save and restore them.
+(never allocated: every saved config reads Off / Center, no `v,N` bump). ✅ Our Main saves and
+restores them (OSD save, core reload; 2026-11-30); stock Main not checked by hand (§12).
 
 **Request.** `ovs_lvl = analog_want ? status[65:64] : 0`. `ovs_ok` (committed by `ovs_geom`) is the
 only select every consumer uses, so with Overscan off, or on an HDMI-only rig, each one is on its
@@ -316,15 +316,14 @@ patterns (1-px white frame on the picture edges, grid, circle), measured by boun
 
 ## 12. Open items
 
-- ⏳ **The maintainer's look on a CRT.** The analog capture path (RetroTINK-6X on YPbPr → Hagibis)
-  reported "No Signal" with `vga_mode=ypbpr`, with and without `vga_sog=1`, so the border was
-  measured on the core's raster, not through the analog chain. The rig's ini was restored to its
-  original `vga_mode=svideo`.
+- ✅ **The maintainer's look on a CRT** (2026-11-30, §15). Separately, the rig's analog capture path
+  (RetroTINK-6X on YPbPr → Hagibis) read "No Signal" with `vga_mode=ypbpr`, with and without
+  `vga_sog=1`, so HIL measured the border on the core's raster, not through the analog chain.
 - **Word 26 [15:13] is not in the telemetry JSON:** Main's `dvd_ctl.cpp` decodes bits 0–12 only.
   A Main follow-up should add `ovs_bad`, `vs_f_late`, `vs_q_ovf`.
-- **Status bits ≥ 64:** they reach the core (the harness writes them to the CFG and the picture
-  changed accordingly); saving them from the OSD and restoring after a reboot is not yet checked by
-  hand on stock and on our Main.
+- **Status bits ≥ 64:** ✅ saved from the OSD and restored across a core reload on our Main
+  (maintainer, 2026-11-30). Stock Main is not checked by hand. It shares the same generic
+  `DVD_v3.CFG` save path (the file is 16 bytes = 128 status bits), so the risk is low.
 - **Pre-existing, not this feature:** the Progressive raster's one-pixel horizontal shift (above).
 - `hil_suite` was not run: the change does not touch the VM, reader or nav path.
 - Zoom/pan: see `docs/roadmap.md`.
@@ -475,7 +474,7 @@ Progressive H10 and V10 land 1 px right of the model. That is the pre-existing P
 shift (§12); the control shows it at Off. Naked Gun at H10/V0 and H0/V10 (live OSD switch): every
 border pixel black in 54 shots, subtitles sharp and inside the picture, the HUD boxed (it moved
 up with V), 0 lates and 0 drops over 30 s. Not re-run on this build: HDMI-only inertness (the
-`analog_want` gate did not change). ⏳ The maintainer's CRT look at unequal H/V.
+`analog_want` gate did not change).
 
 **Second HIL round on `dev-overscan3`** (same day):
 - HDMI-only ini (`vga_scaler=1`): with H/V 10 % plus offsets, then H 15 %, the screenshot hash
@@ -490,3 +489,11 @@ up with V), 0 lates and 0 drops over 30 s. Not re-run on this build: HDMI-only i
   NODATA on both arms: this rig's capture sees the analog chain.
 
 Left for the maintainer: the CRT look, and OSD save → reboot → restore of the bits ≥ 64.
+
+**The maintainer's CRT check** (2026-11-30, `dev-overscan3`, S-Video on a consumer CRT with no
+service-menu width control):
+- With the tube's V size set to match its horizontal overscan, 11 %/11 % keeps the aspect right.
+- With V size recalibrated in the service menu to show the full height, H 11 % / V Off with
+  H Position Left 1 shows the whole picture, aspect right. This is the unequal case the H/V
+  split was made for.
+- The settings were saved from the OSD and persisted across a core reload.

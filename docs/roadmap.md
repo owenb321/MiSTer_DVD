@@ -633,7 +633,9 @@ in `CONF_STR`. Design: `docs/cdda.md` "`.cue` sheets". ⛔ CHD still not support
   every level/position/aspect/PAL/SIF/Progressive exact, overlays follow, HDMI-only inert, 0 lates
   (`docs/overscan.md` §11); range widened (§14) and separate H/V (§15), HIL re-run on
   `dev-overscan3`: unequal H/V exact.
-- [ ] ⏳ The maintainer's look on a CRT; then PR. Follow-ups: word 26 [15:13] in Main's JSON; the
+- [x] The maintainer's CRT check (2026-11-30): 11 %/11 % and H 11 % / V Off both right; settings
+  persist.
+- [ ] PR. Follow-ups: word 26 [15:13] in Main's JSON; the
   pre-existing one-pixel shift on the Progressive raster.
 - [ ] Follow-on (not started, discussed 2026-11-28): **Analog H Offset**, a sync-relative raster
   shift (Jotego-style CRT centring). It moves hsync against the active window by a small ±N px,
