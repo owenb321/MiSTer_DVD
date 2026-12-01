@@ -347,7 +347,8 @@ about the sync changes.
   each edge. Step up until the edges you were missing come into view. Consumer sets commonly
   hide somewhere between 5 % and 15 %.
 - `H Position` and `V Position` then move the shrunk picture inside its border, up to seven
-  steps each way (4 pixels, or one line, per step), for a set that hides more on one side.
+  steps each way, for a set that hides more on one side. A step is 4 pixels across, or 4
+  lines down (2 on each field) on 480i/576i and 2 lines on 240p or progressive output.
   They are hidden while both Overscan rows are `Off`. The picture stops when it reaches the edge of the
   border, so at small sizes the last steps do nothing.
 - It works with every `Analog Aspect` mode. Letterbox shrinks its black bars along with the
@@ -357,6 +358,10 @@ about the sync changes.
 - **Subtitles stay sharp and at their authored size,** moved to sit on the shrunk picture.
   They are therefore up to 15 % larger compared with the picture than the disc intended, as on
   a player that does not scale subtitles. A very wide subtitle can reach into the border.
+- To see exactly where your set's edges are, play a test pattern with a one-pixel white frame
+  round the picture. [`tools/make_overscan_pattern.py`](https://github.com/owenb321/MiSTer_DVD/blob/main/tools/make_overscan_pattern.py)
+  writes NTSC, PAL and VCD-size patterns as `.mpg` files (it needs `ffmpeg`). Load one with
+  `Load Video` and raise the sizes until all four sides of the frame are visible.
 
 !!! note "Analog rigs only, and HDMI shows the border too"
 
