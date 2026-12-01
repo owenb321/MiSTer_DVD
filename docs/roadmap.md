@@ -623,7 +623,7 @@ in `CONF_STR`. Design: `docs/cdda.md` "`.cue` sheets". ⛔ CHD still not support
 > **top gap confirmed = exact chapters/PTT (7/7 discs); interactive GPRM-counter/NVTMR promoted
 > above parental on measured prevalence (3/7 game discs).** Phase 3 = close gaps in that order.
 
-### 🔧 Overscan compensation for CRTs (`feature/overscan`, `docs/overscan.md`)
+### ✅ Overscan compensation for CRTs (MERGED PR #209, `docs/overscan.md`)
 
 - [x] Geometry unit, scalers (downscale + border, exact (N, D) pairs), overlay inverses, subtitle
   anchor, `emu.sv` / `mpeg2video` wiring, OSD (`H Overscan`, `V Overscan`, each Off/1–15 %; `H Position`, `V Position` ±7), manual.
@@ -635,7 +635,7 @@ in `CONF_STR`. Design: `docs/cdda.md` "`.cue` sheets". ⛔ CHD still not support
   `dev-overscan3`: unequal H/V exact.
 - [x] The maintainer's CRT check (2026-11-30): 11 %/11 % and H 11 % / V Off both right; settings
   persist.
-- [ ] PR. Follow-ups: word 26 [15:13] in Main's JSON; the
+- [x] MERGED PR #209 (2026-11-30). Follow-ups: word 26 [15:13] in Main's JSON; the
   pre-existing one-pixel shift on the Progressive raster.
 - [ ] Follow-on (not started, discussed 2026-11-28): **Analog H Offset**, a sync-relative raster
   shift (Jotego-style CRT centring). It moves hsync against the active window by a small ±N px,
