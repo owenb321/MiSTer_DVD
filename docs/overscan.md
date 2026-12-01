@@ -1,6 +1,6 @@
 # Overscan compensation (analog rigs) — design note
 
-**Status:** 🔧 in progress on `feature/overscan` (2026-11-28). Built
+**Status:** ✅ MERGED PR #209 (2026-11-30). Built
 (`DVD_overscan_20261128_1535`, timing PASS on the pinned seed) and **✅ HIL on rig 236**: every
 level, position, aspect mode, PAL, SIF and Progressive measured exact on the core's own raster;
 subtitles, menus and the HUD follow the box; an HDMI-only ini leaves it inert; pacing clean.
