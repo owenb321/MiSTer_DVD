@@ -1,7 +1,9 @@
 # DVD-VR recorder discs — design record
 
-Status: 🔧 **implemented on branch `feature/dvd-vr`; host-proven RED/GREEN against two
-independent oracles and one real recorder IFO; ⏳ HW-confirm pending.** No RTL change.
+Status: 🔧 **rebased onto `main` as branch `feature/dvd-vr2` (2026-12-01; the original
+`feature/dvd-vr`, Sept 2026, was never pushed). Host-proven RED/GREEN against two independent
+oracles and two real recorder discs' files; ✅ HIL on rig 236 with an image (2026-12-01,
+§7); ⏳ a physical VR disc in the drive, and the audio by ear.** No RTL change.
 User-facing page: `site/content/formats/dvd-vr.md`.
 
 ## 1. What and why
@@ -36,7 +38,10 @@ seek (`dvd/lin_rate.sv`), scrub and the HUD clock all come for free.
 
 **No RTL change and no seed re-roll.** Existing core releases work with the new Main.
 This is why `` `CORE_VERSION `` was deliberately left alone on this branch (no netlist
-change, no core build).
+change, no core build), on the rebase too: `docs/versioning.md`'s "`dev-<slug>` first"
+rule exists because the string is in the netlist, and setting it here would only re-roll
+a seed for a core nobody builds. The Main carries its own provenance
+(`MiSTer_DVDcss.json`: commit, branch, dirty flag). The HIL round ran on `main`'s core.
 
 ⛔ **In-fabric navigation was rejected.** It would have needed a UDF parser, a
 fragmented-extent map, an RTR_VMGI + TMAP walk, and an RDI-pack variant of the seek-snap
@@ -139,13 +144,32 @@ LPCM path.
 
 | Where | What |
 |---|---|
-| `main/integration/apply_integration.py` steps 43–48 | include; `SD_TYPE_DVDVR 6` (5 is the shelved VCD-physical branch's); close on remount; mount arms **ahead of** step 6's CSS arms, so a UDF-only image never `dlopen`s libdvdcss on the way past; read arms A/B; tick |
-| `dvd_phys.cpp` | when `dvd_video_probe` fails, `dvd_vr_probe`; mount via `DVD_PHYS_VR_SENTINEL`, which `dvd_phys_note_mount` treats as ours |
+| `main/integration/apply_integration.py` steps 66–71 (43–48 before the rebase) | include; `SD_TYPE_DVDVR 6` (5 is the physical VCD's); close on remount; mount arms **ahead of** step 6's CSS arms, so a UDF-only image never `dlopen`s libdvdcss on the way past; read arms A/B; tick |
+| steps 49 and 64 | `SD_TYPE_DVDVR` added to the read-ahead defer arm and to the load row's "our source" test |
+| `dvd_phys.cpp` | probe order DVD-Video → **DVD-VR** → VCD/SVCD → audio CD; mount via `DVD_PHYS_VR_SENTINEL` (in `dvd_phys.h` with the other two), which `dvd_phys_note_mount` treats as ours. The load row reads "DVD-VR disc in drive" with the disc glyph: a UDF-only disc has no ISO9660 label to read |
+| read-ahead ring | the virtual stream is the ring's source; see below |
 | Image extensions | `.iso` and `.img`. `.img` also goes through the VCD raw-sector test in the core, but a VR image is claimed by Main first |
 
-⚠ **Merge hazard:** the shelved `feature/vcd-svcd-physical` branch patches the same step
-6/8/9 anchors and would reuse step numbers 42–46. Re-read these steps if it is ever
-revived.
+**★ Decision (rebase, 2026-12-01): the VR stream sits behind the read-ahead ring like
+any image.** Since the branch was written, `main` put every slot-0 source behind
+`dvd_readahead` (`docs/physical_disc.md` "A plain .iso behind the ring"): one worker thread
+owns the source and the poll thread only copies out of a ~32 MB ring, so a share's stall or a
+drive's re-spin no longer freezes the core's data and the OSD. A VR image is a file on the
+same shares and a VR disc is the same drive, so it gets the same treatment, at the
+cheapest layer: the virtual stream, AFTER the IFO map and the aspect rewrite, is the ring's
+source (`vr_src_read`), so the ring holds exactly what the core is served.
+- `vr_src_read` keeps the ring's contract: a full window, unreadable sectors zero-filled,
+  and -1 only when the FIRST sector fails (it used to fail the whole window on any error).
+- The image is opened `POSIX_FADV_RANDOM`, as `open_plain_image()` does: the ring is the
+  read-ahead, and the kernel's own is a transfer a jump has to wait out.
+- `dvd_vr_close()` stops the ring **only if it started it** (`g_ra`). Every DVD-Video `.iso`
+  passes a failed VR claim first (step 69 runs ahead of the CSS arms), and a blind
+  `dvd_ra_stop()` there is harmless today only because nothing is running yet; it would
+  not be if the order ever changed. RED arm `vr-stops-foreign-ring`.
+- If the worker cannot start, `dvd_vr_read()` reads synchronously, as before.
+- Rejected: ring-in-the-UDF-layer (caching raw image sectors under `udf_file_read`). It
+  would cache IFO and allocation-descriptor reads the stream never revisits, and the
+  aspect rewrite would run on every copy-out.
 
 ## 6. Limits and next steps
 
@@ -195,7 +219,8 @@ revived.
     `:344`), not by format, and the type is decoded per PES — so a recorder's single
     track stays track 0 across a change of codec.
 
-  ⏳ All of this is structural reasoning plus one HW round; the shopping list's row #16
+  ⏳ All of this is structural reasoning; the 2026-12-01 HW round had one recording, so
+  no join and no mode change was exercised. The shopping list's row #16
   asks specifically for a disc with **mixed record modes** for that reason.
 - A `00 00 01 B3` emulated inside a non-video payload would have one byte rewritten by
   the aspect fix (~5e-7 per sector, same as dvd-vr).
@@ -222,7 +247,11 @@ revived.
     8-sector shape at all 8 alignments, and covers aspect, zero-fill past the end, the
     refusals, CPRM notices, the probe and the drive path;
   - `dvd_phys_test` arms [11]/[12];
-  - **13 RED mutations**, each caught by its own assertion.
+  - **18 RED mutations**, each caught by its own assertion (13 on the original branch,
+    plus the rebase's ring arms `vr-no-ring` / `vr-stops-foreign-ring`, the drive's
+    `phys-vr-wrong-sentinel` / `phys-vr-not-closed` and the load row's `mn-vr-not-drive`;
+    `vr-stale-tail` now scores the source directly, since the ring zero-fills past the
+    end on its own and masked it).
 - **A third-party UDF image.** `run_tests.sh` also lays the fixture's two files out with
   **genisoimage** and runs the whole open/read path over that image, when the tool is
   present. Every other image in the suite was written by our own generator; this is the
@@ -247,10 +276,41 @@ revived.
   The UDF half rests on the synthetic fixtures, the libudfread oracle and genisoimage.
 - **Build:** `USE_DOCKER=1 ./main/build_main.sh` applies every step and compiles with no
   warnings under Main's `-Wall -Wextra`.
-- **⏳ HW round, still to do:**
-  1. the archive.org `VR_MOVIE.VRO` renamed `.mpg` on the pre-change Main (the control:
-     stream layer + joins);
-  2. a VR image on the new Main: recordings in order, erased recordings absent, seek /
-     pause / scrub, no stall at a join (telemetry `reanchors`, `disp_lag`, `av_drift`);
-  3. DVD-Video ISO + CSS disc unregressed;
-  4. a physical VR disc if one turns up.
+- **★ Second real disc (2026-12-01):** a user's own recorder disc's `DVD_RTAV` files (private,
+  never committed or named; one ~104 s recording, NTSC 704×480 4:3 MPEG-2, LPCM stereo,
+  CPRM *supported* but not used). dvd-vr reads one program, VOB offset 0, 115,138,560
+  bytes. genisoimage built a UDF image in the scratchpad; the shipped open/read path,
+  **through the read-ahead ring**, claimed it (1 recording, 1 playable, 0 CPRM) and served
+  a stream **byte-identical to the VRO's recording range** (sha256 equal). The CPRM
+  sampler ran and correctly found nothing scrambled.
+- **✅ HIL, rig 236 (2026-12-01):** that image on the rebased Main (`feature/dvd-vr2`,
+  clean build) and `main`'s core (`dev-overscan3`, ba21814f, SEED 9):
+  - mount OK, `size` = the recording; the picture decodes (704-wide 4:3, sub-720 fill);
+  - HUD clock runs; **pause** holds one frame (two shots 6 s apart identical, clock
+    frozen) and resumes; **seek** forward and back moves the clock (+16 s / −10 s taps,
+    the linear PTS-rate step);
+  - pacing over a 45 s window inside the recording: **0 lates, 0 drops**, audio clock
+    47,999.33 Hz, `play_err` +46.6 ms, `av_drift` +30 ms — against the flat-LPCM control
+    `bbb_ntsc_lpcm_60s.vob` on the same build, 0 / 0, 47,999.30 Hz, +45.2 / +44 ms. So
+    LPCM is decoded and presented at the flat-stream baseline;
+  - the HUD's total read 3:00 → 2:36 → 2:08 → 1:49 against a true ~1:45: `lin_rate`'s
+    estimate, low early because the recording opens on ~10 s of still screen. Generic
+    to flat streams, not VR; noted in the manual;
+  - past the end of the stream the core holds the last picture, and `lates` counts one
+    per refresh (the documented still over-report), so pacing windows must stay inside
+    the recording;
+  - regression: `ULTIMATE_T2.iso` on the new Main mounts (the VR claim declines it
+    silently) and plays its title at 0 lates / 48 kHz / +12 ms.
+  - ⚠ **Not measured:** audibility. The capture card had no signal that day (rig 236's
+    capture chain is re-cabled between sessions), and the plain-ISO control read the same
+    −91 dB, so it was the instrument, not the core; `dts_ok` was 1. The evidence for
+    audio is the core's own counters above, not a capture. ⏳ by ear.
+  - ⚠ **Not measured:** a physical disc (the drive was empty), so neither the VR drive
+    path nor the DVD-Video drive regression ran on hardware. Both are host-tested
+    (`dvd_phys_test` [19]/[20], `dvd_vr_test` drive arms).
+- **⏳ Still to do on hardware:**
+  1. the audio by ear (or a capture with the card cabled);
+  2. a multi-recording image, for the joins (`reanchors`, `disp_lag`, `av_drift` at each);
+     the archive.org MTV disc's VRO is the candidate;
+  3. a physical VR disc in the drive, and a DVD-Video disc as its control;
+  4. a disc with mixed record modes (§6).

@@ -20,6 +20,37 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
 
 ---
 
+## DVD-VR recorder discs: rebased onto the read-ahead ring (2026-12-01)
+
+**State:** 🔧 branch `feature/dvd-vr2` (local, unpushed; supersedes the Sept 2026
+`feature/dvd-vr`, ~994 commits behind). Main-only, no RTL change, `CORE_VERSION` untouched
+(the reason is in `docs/dvd_vr.md` §2). ✅ HIL on rig 236 with an image; ⏳ a physical VR
+disc, the joins between recordings, the audio by ear.
+
+**What the rebase changed:** the 8 commits cherry-picked; integration steps 43–48 →
+66–71 (main had used 43–65), anchors unchanged against stock `fed03e5`. dvd_phys's probe
+order is now DVD-Video → DVD-VR → VCD/SVCD → audio CD, the VR sentinel moved into
+`dvd_phys.h`, and the load row names a drive VR disc. **Decision: the virtual stream is the
+read-ahead ring's source**, like a plain `.iso`, so a share stall or a drive re-spin is
+absorbed (`docs/dvd_vr.md` §5). `dvd_vr_close()` stops only a ring it started, because
+every DVD-Video `.iso` passes a failed VR claim first.
+
+**Gates:** `main/tests/run_tests.sh --red` green, 18 VR mutations (5 new: ring started,
+foreign ring untouched, VR sentinel, VR close on eject, load-row glyph);
+`tools/check_vr_oracles.py` PASS; `docs_check` and `mkdocs build --strict` clean.
+`vr-stale-tail` had to move to the source: the ring zero-fills past the end itself and
+masked it, which is the RED arm doing its job.
+
+**HW (2026-12-01):** a second real recorder disc (a user's private recording, never
+committed: one 104 s LPCM recording). On the host the served stream equals the VRO's
+recording range byte for byte, read through the ring. On the board, with `main`'s core:
+picture, HUD clock, pause (frame held, clock frozen), seek both ways; 0 lates / 0 drops,
+audio clock and `play_err`/`av_drift` equal to the flat-LPCM `.vob` control. DVD-Video ISO
+unregressed. **Not measured:** audibility (the capture card had no signal; the plain-ISO
+control read the same −91 dB, `dts_ok` 1) and a physical disc (the drive was empty). The
+HUD total over-reads early (3:00 → 1:49 vs 1:45): `lin_rate`'s generic flat-stream
+estimate, now noted in the manual. Full record: `docs/dvd_vr.md` §7.
+
 ## Overscan compensation for CRTs (2026-11-28)
 
 **State:** ✅ HIL on rig 236 (2026-11-28, build `DVD_overscan_20261128_1535`, timing PASS: clk_dec

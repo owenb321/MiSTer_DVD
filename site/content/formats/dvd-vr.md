@@ -37,7 +37,10 @@ Look at the disc on a PC:
 - **Every recording, in recording order, as one continuous programme.** A recording you
   erased on the recorder is gone here too.
 - **Pause, seek, hold-to-scrub and [D-pad seek](../playback/controls.md#d-pad-seek)**
-  work as they do for a `.mpg`, and the on-screen clock runs.
+  work as they do for a `.mpg`, and the on-screen clock runs. As with a `.mpg`, the
+  total running time is an estimate from how fast the stream is going, so it can read
+  long for the first minute (a recorder's opening seconds are often a still screen) and
+  settles as the disc plays.
 - **Widescreen camcorder footage shows as 16:9.** Many camcorders mark a 16:9 recording as
   4:3 inside the video itself and record the real shape only in the disc's index. The
   core takes the shape from the index.

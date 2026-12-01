@@ -2907,7 +2907,7 @@ PGC pre/post execution.
 
 ---
 
-## DVD-VR recorder discs — 🔧 IMPLEMENTED 2026-09-19 (branch `feature/dvd-vr`), ⏳ HW-confirm pending
+## DVD-VR recorder discs — 🔧 IMPLEMENTED 2026-09-19, rebased 2026-12-01 (branch `feature/dvd-vr2`, unpushed); ✅ HIL with an image; ⏳ drive, joins, by ear
 
 Discs from set-top recorders and camcorders in **VR mode** (DVD-RW / DVD-RAM, rarely −R)
 carry `DVD_RTAV/VR_MANGR.IFO` + `VR_MOVIE.VRO` on a UDF-only filesystem, and almost
@@ -2920,11 +2920,13 @@ record: **`docs/dvd_vr.md`**. User page: `site/content/formats/dvd-vr.md`.
   `dvd_css` shape), so the core's existing linear path plays it. `main/support/dvd/dvd_udf.*`
   is a minimal Type-1 UDF reader; MiSTer's kernel has no `CONFIG_UDF_FS`, so a loop mount
   was not an option. `main/support/dvd/dvd_vr.*` ports pixelbeat dvd-vr's IFO walk.
-  Integration steps 43–48 are in `main/integration/INTEGRATION.md`.
+  Integration steps 66–71 (plus 49 and 64) are in `main/integration/INTEGRATION.md`. Since
+  the rebase the virtual stream is the read-ahead ring's source, like any image
+  (`docs/dvd_vr.md` §5).
 - **Proven:**
   - `tools/vr_fixture.py` builds synthetic images; `tools/check_vr_oracles.py` checks them
     against libudfread (`udfcat`) and dvd-vr;
-  - `main/tests/run_tests.sh --red` passes, with 13 mutations each caught by its own
+  - `main/tests/run_tests.sh --red` passes, with 18 VR mutations each caught by its own
     assertion;
   - **on real recorder data**, the archive.org MTV `DVD_RTAV` IFO (6 recordings), our
     parse matches dvd-vr exactly — and over a **genisoimage-built ISO of the real files**
@@ -2946,15 +2948,14 @@ record: **`docs/dvd_vr.md`**. User page: `site/content/formats/dvd-vr.md`.
   - VAT (−R VR) and sparable (packet-written −RW) UDF, which are refused by name;
   - CPRM recordings, which are skipped with a notice;
   - the support-bundle chord on a VR disc.
-- **⏳ Next step, the HW round:**
-  1. **Control:** the archive.org VRO renamed `.mpg`, on the pre-change Main.
-  2. A VR **image** on the new Main: order, erased recordings absent, seek, and the joins
-     (`reanchors`, `disp_lag`, `av_drift`).
-  3. A DVD-Video ISO and a CSS disc unregressed.
-  4. A physical VR disc if one turns up.
-
-  ⚠ There is still no real VR **disc image** (with its UDF) in hand. The shopping list's
-  row #16 is the vehicle.
+- **✅ HIL, rig 236, 2026-12-01** (a user's private one-recording LPCM disc, as an image;
+  `docs/dvd_vr.md` §7): served bytes = the VRO's on the host; on the board picture, HUD
+  clock, pause and seek work, 0 lates / 0 drops, audio clock and sync equal to a flat-LPCM
+  `.vob` control; a DVD-Video ISO unregressed.
+- **⏳ Next step:** push and PR `feature/dvd-vr2` when the maintainer asks. Then, on
+  hardware: the audio by ear (the capture card was not cabled), a multi-recording image
+  for the joins (the archive.org MTV VRO), a physical VR disc plus a DVD-Video disc as its
+  control, and a mixed-record-mode disc (shopping list row #16).
 
 ---
 
