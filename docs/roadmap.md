@@ -639,9 +639,12 @@ in `CONF_STR`. Design: `docs/cdda.md` "`.cue` sheets". ⛔ CHD still not support
   pre-existing one-pixel shift on the Progressive raster.
 - [ ] Follow-on (not started, discussed 2026-11-28): **Analog H Offset**, a sync-relative raster
   shift (Jotego-style CRT centring). It moves hsync against the active window by a small ±N px,
-  so it works with Overscan Off and is lossless (no crop, no resampling). It is a separate row from
-  the in-border `H Position` and combines with it: the offset centres the raster, overscan shrinks
-  inside it. Analog only, and inert at Center (HDMI goes through ascal on DE and must stay
+  so it works with Overscan Off and is lossless (no crop, no resampling). **It replaces the
+  in-border `H Position`; retire that row in the same change** (decided 2026-11-30). For centring a
+  picture on a CRT the two do the same job, and the offset also works at Off. In-border H Position
+  only wins on displays that auto-centre (scalers and capture, not the CRTs this targets) and in
+  range at 15 %. Its status bits `O[71:68]` then go unused, with no `v,N` bump. Keep the in-border
+  `V Position` until a vertical offset exists. Analog only, and inert at Center (HDMI goes through ascal on DE and must stay
   bit-identical). To check: the burst follows sync in the composite/S-Video encoder, and the range
   stays inside the 138-clock blanking. Probably < 100 ALM. A vertical offset is harder and deferred
   until asked for: the composite-sync half-line/equalising structure, line-21 captions pinned to

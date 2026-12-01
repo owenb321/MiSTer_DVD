@@ -334,7 +334,8 @@ patterns (1-px white frame on the picture edges, grid, circle), measured by boun
   setting and raster per step. That is rejected: the whole pipeline (ascal/HDMI, captions,
   overlays, Standard Convert) assumes 27 MHz, and vertically there is no equivalent. A
   sync-relative position shift, however, is lossless and works at Off. It is queued as **Analog H
-  Offset** in `docs/roadmap.md`. The border here is video black (Y 16) inside active video, not
+  Offset** in `docs/roadmap.md`, and it will replace the in-border `H Position` (decided 2026-11-30:
+  for centring, the two are redundant). The border here is video black (Y 16) inside active video, not
   blanking: the timing is identical to Off.
 
 ## 13. The geometry is a table (2026-11-28, by user decision)
