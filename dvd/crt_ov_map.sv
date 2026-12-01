@@ -62,6 +62,23 @@
  * 6 at 5/6, 18 at 5/8, 0 at 3/4. bench/dvd/crt_ov_map_tb.sv T10 co-simulates the two real
  * modules against each other in both fields and on the frame path.
  *
+ * ★ OVERSCAN (2026-11-28, docs/overscan.md). The two walks are generalised with the forward
+ * scalers:
+ *   - vertical: the (N, D, bot) pair of dvd/disp_vscale.sv replaces `ratio`. The remainder
+ *     counts units of 1/(2D) line (step 2(N-D), wrap 2D, bottom-field phase N-D when `vs_bot`),
+ *     and the nearest tap is k+1 at r >= D, which is exactly where disp_vscale's clamped weight
+ *     reaches 128. Legacy pairs give the sixtieths walk above step for step.
+ *   - horizontal: `hextra` (hdst - hsrc, negative under a downscale) is replaced by `hcon_w`
+ *     (the content width, W') and `h_org` (its first column, the left border). The rounding
+ *     Bresenham seeds at h_pos == h_org and may advance 2 per column (hsrc < 2*hcon). In
+ *     overscan mode (h_org != 0 or hcon_w != hdst_w_in: `h_ovs`) a column outside
+ *     [h_org, h_org + hcon_w) maps to 0xFFF, so a highlight or menu art never draws in the
+ *     border; outside it the legacy right-edge clamp is kept bit for bit.
+ *   - raw context: `raw_dx` shifts the unmapped query, so a raw dialogue subtitle follows the
+ *     picture's H Position (it is 0 unless overscan).
+ * bench/dvd/crt_ov_map_tb.sv T11/T12 co-simulate the overscan geometries against the real
+ * scalers and the legacy geometries against main's module (bench/dvd/ref/crt_ov_map_ref.sv).
+ *
  * PASS-THROUGH: with letterbox_en/crop_en low the outputs are combinational copies of
  * the inputs — bit-identical to the pre-mapper wiring (HDMI and CRT-Fit unaffected).
  */
@@ -75,7 +92,9 @@ module crt_ov_map (
     input  wire        letterbox_en,   // CRT Letterbox active (disp_vscale_en)
     input  wire        crop_en,        // CRT Crop OR SIF fill active (analog_crop | sif_hfill_eff)
     input  wire        interlaced,     // CRT 480i: v_pos = absolute frame line, +2 per field line
-    input  wire  [1:0] ratio,          // disp_vscale's ratio: 0 = 3/4, 1 = 5/6, 2 = 5/8
+    input  wire [10:0] vs_num,         // disp_vscale's pair: N source lines onto ...
+    input  wire [10:0] vs_den,         //   ... D output lines
+    input  wire        vs_bot,         //   bottom field starts (N-D)/(2D) of a line in
 
     /* DVD-FORK FIX (SIF analog fill): invert the addrgen 2x line repeat (vscale_mode==2).
      * The forward walk (resample_addrgen, v_step=128, rounded) maps output line i to
@@ -96,7 +115,10 @@ module crt_ov_map (
      * resample_addrgen/disp_hstretch): window origin, width, and stretch surplus */
     input  wire [11:0] hcrop_x0,       // hcrop_mb*16 (96 for 720-wide)
     input  wire [11:0] hsrc_w,         // cropped line width (528 for 720-wide)
-    input  wire [11:0] hextra,         // hdst - hsrc (192 for 720-wide)
+    input  wire [11:0] hcon_w,         // content columns on the raster (720 legacy; W' overscan)
+    input  wire [11:0] h_org,          // first content column (0 legacy; the left border)
+    input  wire [11:0] hdst_w_in,      // raster line width (outputs per line)
+    input  wire signed [11:0] raw_dx,  // the raw context's x shift (0 unless overscan)
 
     /* raster-space query position (x already SP_QX_ADJ lead-compensated) */
     input  wire [11:0] h_pos_in,
@@ -112,28 +134,29 @@ module crt_ov_map (
 
     reg  [11:0] v_q;        // last seen v_pos (change detector)
     reg  [11:0] ly;         // Bresenham base line k (absolute source frame line)
-    reg  [5:0]  lr;         // Bresenham remainder 0..59, sixtieths of a source line (disp_vscale's)
-    wire [5:0]  l_frac  = (ratio == 2'd1) ? 6'd12 : (ratio == 2'd2) ? 6'd36 : 6'd20;
-    wire [6:0]  l_sum   = {1'b0, lr} + {1'b0, l_frac};
-    wire [5:0]  l_phase = (ratio == 2'd1) ? 6'd6 : (ratio == 2'd2) ? 6'd18 : 6'd0;
+    reg  [11:0] lr;         // Bresenham remainder 0..2D-1, units of 1/(2D) line (disp_vscale's)
+    wire [11:0] l_step  = {vs_num - vs_den, 1'b0};
+    wire [11:0] l_wrap  = {vs_den, 1'b0};
+    wire [12:0] l_sum   = {1'b0, lr} + {1'b0, l_step};
+    wire [11:0] l_phase = vs_bot ? {1'b0, vs_num - vs_den} : 12'd0;
     reg         ly_valid;   // inside the content band with a valid walk
 
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            v_q <= 12'hFFF; ly <= 12'd0; lr <= 6'd0; ly_valid <= 1'b0;
+            v_q <= 12'hFFF; ly <= 12'd0; lr <= 12'd0; ly_valid <= 1'b0;
         end else begin
             v_q <= v_pos_in;
             if (v_pos_in != v_q) begin
                 if ((v_pos_in == v_bar) || (interlaced && (v_pos_in == v_bar + 12'd1))) begin
                     /* band start (per-field in 480i: each parity re-arms at its first line) */
                     ly       <= v_pos_in - v_bar;   // source line 0 (or 1 = odd field)
-                    lr       <= (v_pos_in == v_bar) ? 6'd0 : l_phase;   // a bottom field's phase
+                    lr       <= (v_pos_in == v_bar) ? 12'd0 : l_phase;  // a bottom field's phase
                     ly_valid <= 1'b1;
                 end else if (ly_valid && (v_pos_in == v_q + vstep) &&
                              ((v_pos_in - v_bar) < v_band)) begin
                     /* next line of the same scan: advance (k,r) as disp_vscale does */
-                    if (l_sum >= 7'd60) begin lr <= l_sum[5:0] - 6'd60; ly <= ly + (vstep << 1); end
-                    else                begin lr <= l_sum[5:0];         ly <= ly + vstep;          end
+                    if (l_sum >= {1'b0, l_wrap}) begin lr <= l_sum[11:0] - l_wrap; ly <= ly + (vstep << 1); end
+                    else                         begin lr <= l_sum[11:0];          ly <= ly + vstep;          end
                 end else begin
                     /* left the band (bottom bar / blanking / field jump): invalidate until
                      * the next band start so a stale walk can never be queried */
@@ -143,21 +166,23 @@ module crt_ov_map (
         end
     end
 
-    /* nearest tap: k+1 from half a line on (r >= 30); at 3/4 that is the old k+1 at f = 2/3 */
-    wire [11:0] ly_eff = ly + ((lr >= 6'd30) ? vstep : 12'd0);
+    /* nearest tap: k+1 from half a line on (r >= D); at 3/4 that is the old k+1 at f = 2/3 */
+    wire [11:0] ly_eff = ly + ((lr >= {1'b0, vs_den}) ? vstep : 12'd0);
 
     /* ---------------- horizontal: inverse crop resample (per displayed column) ----------------
-     * Rounding Bresenham: cx after j columns = floor((j*hsrc_w + hdst_w/2)/hdst_w) = the
-     * nearest source tap disp_hstretch shows at column j (see the header). hdst_w is derived
-     * here rather than added as a port, so emu.sv's geometry wiring is unchanged. */
-    wire [12:0] hdst_w = {1'b0, hsrc_w} + {1'b0, hextra};    // 720 for the 528+192 case
+     * Rounding Bresenham: cx after c content columns = floor((c*hsrc_w + hcon_w/2)/hcon_w) =
+     * the nearest source tap disp_hstretch shows at column h_org + c (see the header). Under
+     * a downscale (hsrc_w > hcon_w, at most 2:1) a column can advance the source by 2. */
+    wire [12:0] hcon13 = {1'b0, hcon_w};
+    wire        h_ovs  = (h_org != 12'd0) || (hcon_w != hdst_w_in);   // a border exists
 
     reg  [11:0] h_q;        // last seen h_pos (change detector)
     reg  [11:0] cx;         // source column (0-based inside the crop window)
     reg  [12:0] cacc;       // rounding Bresenham error term (units of display columns)
 
-    wire [12:0] cacc_plus = cacc + {1'b0, hsrc_w};
-    wire        cstep     = (cacc_plus >= hdst_w);
+    wire [13:0] cacc_plus = {1'b0, cacc} + {2'b0, hsrc_w};
+    wire        cstep2    = (cacc_plus >= {hcon13, 1'b0});
+    wire        cstep     = (cacc_plus >= {1'b0, hcon13});
 
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
@@ -165,15 +190,17 @@ module crt_ov_map (
         end else begin
             h_q <= h_pos_in;
             if (h_pos_in != h_q) begin
-                if (h_pos_in == 12'd0) begin
-                    /* line start: column 0 shows source column 0; seed the error term at
-                     * half a display column so the walk rounds rather than truncates */
-                    cx <= 12'd0; cacc <= {1'b0, hdst_w[12:1]};
+                if (h_pos_in == h_org) begin
+                    /* content start: its first column shows source column 0; seed the error
+                     * term at half a display column so the walk rounds rather than truncates */
+                    cx <= 12'd0; cacc <= {1'b0, hcon_w[11:1]};
                 end else begin
-                    cacc <= cstep ? (cacc_plus - hdst_w) : cacc_plus;
+                    cacc <= cstep2 ? (cacc_plus[12:0] - {hcon13[11:0], 1'b0})
+                          : cstep  ? (cacc_plus[12:0] - hcon13) : cacc_plus[12:0];
                     /* clamp at the window's last column (blanking / right-edge guard; the
                      * active line lands on hsrc_w-1 exactly at the last display column) */
-                    if (cstep && ((cx + 12'd1) < hsrc_w)) cx <= cx + 12'd1;
+                    if (cstep2 && ((cx + 12'd2) < hsrc_w))      cx <= cx + 12'd2;
+                    else if (cstep && ((cx + 12'd1) < hsrc_w))  cx <= cx + 12'd1;
                 end
             end
         end
@@ -195,7 +222,9 @@ module crt_ov_map (
     wire [11:0] q_y_v2x  = (q_y_pre == 12'hFFF) ? 12'hFFF : v2x_clmp;
 
     assign q_y_out = v2x_en ? q_y_v2x : q_y_pre;
-    assign q_x_out = crop_en ? (hcrop_x0 + cx) : h_pos_in;
+    /* overscan: the border columns map nowhere (0xFFF is outside every DAREA / button rect) */
+    wire        h_out  = h_ovs && ((h_pos_in < h_org) || (h_pos_in >= h_org + hcon_w));
+    assign q_x_out = crop_en ? (h_out ? 12'hFFF : (hcrop_x0 + cx)) : (h_pos_in - raw_dx);
 
 endmodule
 /* not truncated */

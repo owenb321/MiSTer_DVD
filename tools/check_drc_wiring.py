@@ -37,7 +37,8 @@ from check_dac_dither_wiring import conf_rows_bits                              
 
 BITS = {61, 62}
 ROW = ',Dynamic Range,Normal,Full,Night'
-FLAGS = "{3'd0,eng_last_err_w,3'd0,drc_capped_w,dts_dynf_w,dts_active_w,cb_tables_ok,~cb_busy}"
+# [15:13] are overscan's (docs/overscan.md): ovs_bad and disp_vscale's synced {f_late, q_ovf}
+FLAGS = "{ovs_bad,vs_flags_sys,eng_last_err_w,3'd0,drc_capped_w,dts_dynf_w,dts_active_w,cb_tables_ok,~cb_busy}"
 
 
 def conn(body, port):

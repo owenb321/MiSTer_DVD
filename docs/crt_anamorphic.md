@@ -14,6 +14,10 @@ Anamorphic 16:9 DVDs are stored as 720×480 with the picture horizontally squeez
 tall/thin. Two independent axes fix it — a **vertical downscale** (Letterbox) or a
 **horizontal crop** (Crop) — selected by **`O[4:3] CRT Aspect` (Auto / Fit / Letterbox / Crop)**.
 
+> **Overscan composes with all three (2026-11-28):** the picture each mode produces is shrunk
+> uniformly inside a black border on analog rigs. The scalers and `crt_ov_map` were generalised
+> for it (exact (N, D) pairs, downscale + border). See `docs/overscan.md`.
+
 ## 1. The three modes
 
 | Mode | Operation | Result on the 4:3 CRT |

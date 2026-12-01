@@ -149,10 +149,12 @@ def run(txt, verbose=True):
        'CONF_STR has H1D2P6,Save State (hidden with no DVD-Video, greyed with Disc Menus off)')
     hp = connections(em, 'hps_io')
     mm = norm((hp or {}).get('status_menumask'))
-    ok(re.fullmatch(r"\{13'd0,status\[1\],~(\w+),interlaced_eff\}", mm or '') is not None,
-       "hps_io.status_menumask = {13'd0, status[1], ~<dvd_video net>, interlaced_eff}"
+    # bit 3 (2026-11-28) hides Overscan's positions at Off (docs/overscan.md)
+    MM = r"\{12'd0,\(status\[67:64\]==4'd0\)&\(status\[79:76\]==4'd0\),status\[1\],~(\w+),interlaced_eff\}"
+    ok(re.fullmatch(MM, mm or '') is not None,
+       "hps_io.status_menumask = {12'd0, (status[67:64] == 4'd0) & (status[79:76] == 4'd0), status[1], ~<dvd_video net>, interlaced_eff}"
        + ('' if mm else '   got: None'))
-    dv = re.fullmatch(r"\{13'd0,status\[1\],~(\w+),interlaced_eff\}", mm or '')
+    dv = re.fullmatch(MM, mm or '')
     pin(rd, 'dvd_iso_reader', 'dvd_video', dv.group(1) if dv else 'rdr_dvd_video_w')
     for n, b in (('save', 55), ('load', 56)):
         ok(re.search(r'\bss_%s_q\s*<=\s*status\[%d\]\s*;' % (n, b), em) is not None and

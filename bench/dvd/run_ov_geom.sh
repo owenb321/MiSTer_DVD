@@ -221,10 +221,17 @@ emu_red "M9 act_h_eff back to the raster resolution" \
 #       window). idle_logo is picked deliberately: it is the one a reader is most likely
 #       to think of as idle-only and therefore exempt.
 emu_red "M10 idle_logo loses .act_w_i" \
-  "s|    \.act_w_i        (act_w_eff),||"
+  "s|    \.act_w_i        (ov_aw),||"
 
 # M11 — the vertical fill transform dropped, so an interlaced SIF disc mid-debounce (line
 #       repeat ON, 240p verdict not yet latched) would anchor to 240 on a 480-line window.
+# Overscan (docs/overscan.md): the overlays are boxed into the shrunk picture
+emu_red "M12 overscan box: the HUD keeps the raster x" \
+  "s|wire \[11:0\] ov_hx = ovs_ok_h ? (ov_h_gen - ovs_padl) : ov_h_gen;|wire [11:0] ov_hx = ov_h_gen;|"
+emu_red "M13 overscan box: the legacy height lost" \
+  "s|wire \[11:0\] ov_ah = ovs_ok_v ? ovs_hpic : act_h_eff;|wire [11:0] ov_ah = ovs_hpic;|"
+emu_red "M14 the seek bar keeps the raster v" \
+  "s|    \.v_pos      (ov_vy),|    .v_pos      (core_v_pos),|"
 emu_red "M11 vsz_eff drops the 2x line-repeat transform" \
   "s|wire \[13:0\] vsz_eff   = sif_v2x_eff ? {vsz_s2\[12:0\], 1'b0} : vsz_s2;|wire [13:0] vsz_eff   = vsz_s2;|"
 

@@ -623,6 +623,39 @@ in `CONF_STR`. Design: `docs/cdda.md` "`.cue` sheets". ⛔ CHD still not support
 > **top gap confirmed = exact chapters/PTT (7/7 discs); interactive GPRM-counter/NVTMR promoted
 > above parental on measured prevalence (3/7 game discs).** Phase 3 = close gaps in that order.
 
+### 🔧 Overscan compensation for CRTs (`feature/overscan`, `docs/overscan.md`)
+
+- [x] Geometry unit, scalers (downscale + border, exact (N, D) pairs), overlay inverses, subtitle
+  anchor, `emu.sv` / `mpeg2video` wiring, OSD (`H Overscan`, `V Overscan`, each Off/1–15 %; `H Position`, `V Position` ±7), manual.
+  Sim-gated (`run_ovs_geom`, `run_hstretch`, `run_vscale_ab`, `run_subpic` T12/T13,
+  `run_sub_anchor`, `check_overscan_wiring.py`, all `--red`).
+- [x] Full build (timing PASS on the pinned seed, clk_dec 90.27 MHz at −40 °C) and HIL on rig 236:
+  every level/position/aspect/PAL/SIF/Progressive exact, overlays follow, HDMI-only inert, 0 lates
+  (`docs/overscan.md` §11); range widened (§14) and separate H/V (§15), HIL re-run on
+  `dev-overscan3`: unequal H/V exact.
+- [x] The maintainer's CRT check (2026-11-30): 11 %/11 % and H 11 % / V Off both right; settings
+  persist.
+- [ ] PR. Follow-ups: word 26 [15:13] in Main's JSON; the
+  pre-existing one-pixel shift on the Progressive raster.
+- [ ] Follow-on (not started, discussed 2026-11-28): **Analog H Offset**, a sync-relative raster
+  shift (Jotego-style CRT centring). It moves hsync against the active window by a small ±N px,
+  so it works with Overscan Off and is lossless (no crop, no resampling). **It replaces the
+  in-border `H Position`; retire that row in the same change** (decided 2026-11-30). For centring a
+  picture on a CRT the two do the same job, and the offset also works at Off. In-border H Position
+  only wins on displays that auto-centre (scalers and capture, not the CRTs this targets) and in
+  range at 15 %. Its status bits `O[71:68]` then go unused, with no `v,N` bump. Keep the in-border
+  `V Position` until a vertical offset exists. Analog only, and inert at Center (HDMI goes through ascal on DE and must stay
+  bit-identical). To check: the burst follows sync in the composite/S-Video encoder, and the range
+  stays inside the 138-clock blanking. Probably < 100 ALM. A vertical offset is harder and deferred
+  until asked for: the composite-sync half-line/equalising structure, line-21 captions pinned to
+  line 21, and the field-parity / strict first-field logic all key on raster line counts. Porch or
+  sync changes can only MOVE the picture, never shrink it (fixed 27 MHz dot clock). The only
+  resample-free horizontal shrink is a faster dot clock, rejected here (`docs/overscan.md`).
+- [ ] Follow-on (not started): set-top **zoom/pan** (2×). Reuses the horizontal walk (Crop + a
+  narrower window; the pan seam is an initial (k, f8, facc) at prime) and the inverses; needs a
+  **vertical upscale** in `disp_vscale` (output outrunning input), its own change. Idea to bench
+  first: 2× via the addrgen's line repeat + ½ blends (`docs/overscan.md` §2 D4).
+
 ### ✅ Issue #176: cell commands with buttons up run at the displayed cell end (MERGED PR #179)
 
 Shipped and HIL-confirmed: the HIL regression suite vs `main` (14 checks, 0 regressions,

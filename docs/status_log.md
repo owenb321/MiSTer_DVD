@@ -20,6 +20,43 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
 
 ---
 
+## Overscan compensation for CRTs (2026-11-28)
+
+**State:** ✅ HIL on rig 236 (2026-11-28, build `DVD_overscan_20261128_1535`, timing PASS: clk_dec
+90.27 MHz at −40 °C): every level, position, aspect mode, PAL, SIF and Progressive exact on the
+raster; subtitles, menus, HUD follow; HDMI-only inert; 0 lates. Re-run on `dev-overscan3`
+(separate H/V): exact; `hil_suite` 0 regressions. ✅ the maintainer's CRT check (2026-11-30, `dev-overscan3`, S-Video): 11 %/11 % with the tube's V size matched to its H overscan keeps the aspect; after recalibrating V size in the service menu, H 11 % / V Off with H Position Left 1 shows the whole picture with the aspect right. Saved settings (bits ≥ 64) persist across a core reload on our Main. Ready for a PR; unpushed on
+`feature/overscan`.
+Design, equations, decisions and every gate: **`docs/overscan.md`**.
+
+- **What:** OSD `Overscan` Off / 1–15 % (O[67:64], the first status bits ≥ 64 this core uses)
+  shrinks the picture uniformly inside a black border on the native analog raster; `H Position` /
+  `V Position` (O[71:68] / O[75:72], ±7 fixed steps, hidden at Off) move it inside the border.
+  (First built as Off/2.5/5/7.5 % and ±3; widened after the maintainer's CRT still overscanned at
+  7.5 %, `docs/overscan.md` §14; then split into `H Overscan` `O[67:64]` / `V Overscan` `O[79:76]`
+  for a set whose height is set in its service menu but whose width is not, §15.) Analog rigs only
+  (`analog_want`); the HDMI mirror shows the border, as it shows Letterbox.
+- **Why not a sync shift:** NTSC 480i has ~0 lines of room above the picture (line-21 captions at
+  261) and ~1 below; the front porch is 15 dots and the back porch holds the burst. A CRT's scan
+  size cannot be changed from the signal at all.
+- **How:** `dvd/ovs_geom.sv` computes the whole geometry on `clk_sys` and commits it atomically
+  (`gen` toggle, captured in clk_dec by `mpeg2video`). `disp_hstretch` downscales and pads,
+  `disp_vscale` takes exact per-scan (N, D) pairs, `crt_ov_map` and `sub_anchor` invert/anchor the
+  same geometry, the HUD/seek bar/logo are translated into the box. Every rewrite was A/B'd against a
+  frozen copy of `main`'s module (`bench/dvd/ref/`), cycle-exact for the two scalers.
+- **Cost (Phase 4 fit, before the wiring):** +177 ALM by entity, 0 M10K, −2 DSP; `sub_anchor` then
+  went back to a multiply (its divider cost ~80 ALM for one DSP). clk_dec −40 °C 88.84 → 86.89 MHz.
+- **Found on the way, not defects:** `disp_hstretch`/`disp_vscale` do not honour a low `clk_en`
+  (tied 1 by `mpeg2video`); `crt_ov_map` reinterprets its remainder at once on a mid-walk ratio
+  change, the new walk keeps the old pair's units until the next band start (neither matches the
+  forward scaler there).
+- **Full build:** +316 ALM by entity at first; the geometry then became a table (`docs/overscan.md`
+  §13, by user decision): `ovs_geom` 267 → 149 ALM, so ~+200 ALM, +1 M10K, −1 DSP in all; SEED 7
+  (clk_dec 91.93/91.59, clk_mem 97.73/100.63). An unlisted raster falls back to off (HIL: 720×400).
+- **Found on the rig, pre-existing:** the Progressive raster starts the picture one pixel right
+  (the control build too). Word 26 [15:13] needs a Main change to appear in the JSON.
+- **Next:** the PR. Open items: `docs/overscan.md` §12.
+
 ## The `Load Video` row names what is mounted (2026-11-25)
 
 **State:** ✅ HW, MERGED PR #207 (maintainer, rig 236, 2026-11-25: THE_FORCE_AWAKENS in the drive shows

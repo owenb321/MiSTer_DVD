@@ -113,7 +113,7 @@ module pause_still_tb;
   wire       vs_wr, hs_in_almost_full;
   disp_vscale disp_vscale (
     .clk(clk), .clk_en(1'b1), .rst(rst),
-    .vscale_en(lb != 0), .vscale_ratio(2'd0), .scan_start(scan_start), .scan_half(scan_half),
+    .vscale_en(lb != 0), .vs_num((2'd0) == 2'd1 ? 11'd6 : (2'd0) == 2'd2 ? 11'd8 : 11'd4), .vs_den(((2'd0) == 2'd1 || (2'd0) == 2'd2) ? 11'd5 : 11'd3), .vs_bot((2'd0) == 2'd1 || (2'd0) == 2'd2), .scan_start(scan_start), .scan_half(scan_half),
     .in_y(px_y), .in_u(px_u), .in_v(px_v), .in_osd(px_osd),
     .in_pos(px_position), .in_wr(px_wr_en), .in_almost_full(px_wr_almost_full),
     .out_y(vs_y), .out_u(vs_u), .out_v(vs_v), .out_osd(vs_osd),
@@ -125,7 +125,7 @@ module pause_still_tb;
   wire       hs_wr, pq_wr_almost_full;
   disp_hstretch disp_hstretch (
     .clk(clk), .clk_en(1'b1), .rst(rst),
-    .hcrop_en(1'b0), .hsrc_width(12'd128), .hdst_width(12'd128),
+    .hcrop_en(1'b0), .hsrc_width(12'd128), .hdst_width(12'd128), .hcon_width(12'd128), .hpad_l(12'd0),
     .in_y(vs_y), .in_u(vs_u), .in_v(vs_v), .in_osd(vs_osd),
     .in_pos(vs_pos), .in_wr(vs_wr), .in_almost_full(hs_in_almost_full),
     .out_y(hs_y), .out_u(hs_u), .out_v(hs_v), .out_osd(hs_osd),

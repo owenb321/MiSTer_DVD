@@ -97,26 +97,38 @@ if [ "${1:-}" = "--red" ]; then
   if mutate M4_row1_on_fields 's/(e_line_second \&\& scan_frame) ? ROW_1_COL_0/e_line_second ? ROW_1_COL_0/'; then
     run mut_M4_row1_on_fields M4_row1_on_fields fail +case=field_lb
   else fail=1; fi
-  # M5: the 5/6 step off by one sixtieth (drift down the picture)
-  if mutate M5_r1_step "s/(scan_ratio == 2'd1) ? 6'd12/(scan_ratio == 2'd1) ? 6'd13/"; then
-    run mut_M5_r1_step M5_r1_step_frame fail +case=frame_r +ratio=1 +lines=480
-    run mut_M5_r1_step M5_r1_step_r2 pass +case=frame_r +ratio=2 +lines=360   # other ratios untouched
+  # Exact-string mutation (python), for anchors full of brackets and ampersands.
+  mutate_lit() {  # mutate_lit <name> <old> <new>
+    local dst="$OUT/mut_$1.sv"
+    python3 - "$dst" "$2" "$3" <<'PYEOF' || { echo "  FAIL  mutation $1 did not apply (anchor moved)" >&2; return 1; }
+import sys
+s = open('dvd/disp_vscale.sv').read()
+if s.count(sys.argv[2]) != 1:
+    sys.exit(1)
+open(sys.argv[1], 'w').write(s.replace(sys.argv[2], sys.argv[3]))
+PYEOF
+    build "mut_$1" "$dst"
+  }
+  # M5: the step one unit of 1/(2D) high (drift down the picture); Fit never steps
+  if mutate_lit M5_step_high "scan_step <= {pq_num0 - pq_den0, 1'b0};" "scan_step <= {pq_num0 - pq_den0, 1'b1};"; then
+    run mut_M5_step_high M5_step_high_frame fail +case=frame_r +ratio=1 +lines=480
+    run mut_M5_step_high M5_step_high_fit pass +case=frame_fit
   else fail=1; fi
   # M6: no bottom-field phase (the bob the plan fixes); the frame path never uses it
-  if mutate M6_no_bot_phase "s/: (h_pos == ROW_1_COL_0) ? bot_phase : 6'd0;/: 6'd0;/"; then
+  if mutate_lit M6_no_bot_phase ": ((h_pos == ROW_1_COL_0) && pq_bot0) ? {1'b0, pq_num0 - pq_den0} : 12'd0;" ": 12'd0;"; then
     run mut_M6_no_bot_phase M6_no_bot_phase fail +case=field_r +ratio=1 +lines=240
     run mut_M6_no_bot_phase M6_no_bot_phase_frame pass +case=frame_r +ratio=1 +lines=480
   else fail=1; fi
-  # M7: the head follows the LIVE ratio instead of the scan's (a mid-scan change tears)
-  if mutate M7_live_ratio "s/scan_ratio <= h_ratio;/scan_ratio <= vscale_ratio;/"; then
-    run mut_M7_live_ratio M7_live_ratio fail +case=rtoggle
+  # M7: the head follows the LIVE pair instead of the scan's queued one (a mid-scan change tears)
+  if mutate_lit M7_live_pair "scan_step <= {pq_num0 - pq_den0, 1'b0};" "scan_step <= {vs_num - vs_den, 1'b0};"; then
+    run mut_M7_live_pair M7_live_pair fail +case=rtoggle
   else fail=1; fi
   # M8: weight without its rounding term (every non-integer blend lands one LSB low)
-  if mutate M8_weight_floor "s/\* 14'd273 + 14'd32;/* 14'd273;/"; then
+  if mutate_lit M8_weight_floor "wire [19:0] wd_div  = {next_r, 8'd0} + {9'd0, scan_den};" "wire [19:0] wd_div  = {next_r, 8'd0};"; then
     run mut_M8_weight_floor M8_weight_floor fail +case=field_r +ratio=2 +lines=180
   else fail=1; fi
-  # M9: ratio 0 given a bottom phase (3/4 must stay bit-identical in this change)
-  if mutate M9_r0_phase "s/(h_ratio == 2'd2) ? 6'd18 : 6'd0;/(h_ratio == 2'd2) ? 6'd18 : 6'd10;/"; then
+  # M9: every pair given a bottom phase (3/4 must stay bit-identical: its vs_bot is 0)
+  if mutate_lit M9_r0_phase "((h_pos == ROW_1_COL_0) && pq_bot0)" "(h_pos == ROW_1_COL_0)"; then
     run mut_M9_r0_phase M9_r0_phase fail +case=field_lb
   else fail=1; fi
   score

@@ -8,6 +8,9 @@ sections stay as the record. ⏳ By eye on a CRT, save state, a by-ear check, `h
 conversion Off.
 **Files:** `dvd/std_rate.sv` (unity and slow only), `dvd/emu.sv`, `dvd/pal_detect.sv` (`valid`), `dvd/dvd_audio_decode.sv`
 (`nco_fs_out`), `dvd/disp_vscale.sv`, `dvd/crt_ov_map.sv`, `dvd/sub_anchor.sv`, `dvd/resample_addrgen.v`.
+**Overscan (2026-11-28):** `disp_vscale`'s ratios became exact (N, D) pairs and `sub_anchor` a
+general anchor; Standard Convert's ratios are the pairs (6,5,1) / (8,5,1) and its anchors main's
+exact constants, bit-identical (`docs/overscan.md` §7–§9).
 **Gates:** `bench/dvd/run_std_rate.sh --red`, `run_vscale_frame.sh --red`, `run_sub_anchor.sh --red`,
 `run_field_phase.sh --red`, `run_p240.sh --red`, `tools/check_std_convert_wiring.py`.
 

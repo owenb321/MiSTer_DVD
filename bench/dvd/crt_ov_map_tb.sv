@@ -65,10 +65,17 @@
  *       the q_row_base walker rejects the non-{+2,+4} step and goes STALE for the
  *       rest of the field (>=1 mismatch demanded), recovering at the next field
  *       top — this is WHY emu commits the context select on av_refresh_tick only.
+ *   T12 Overscan rewrite, legacy (docs/overscan.md): main's frozen module
+ *       (bench/dvd/ref/crt_ov_map_ref.sv) shadows the main instance through T1..T10 and
+ *       must agree every cycle.
+ *   T13 Overscan co-sim: the real disp_vscale on (N, D) pairs (Fit, Letterbox, Standard
+ *       Convert, an odd pair; frame and both fields) and the real disp_hstretch
+ *       downscaling / upscaling into a border (incl. near 2:1 and a Crop window origin)
+ *       against the inverse; border columns map to 0xFFF; raw_dx shifts the raw query.
  *
  * Build:
  *   iverilog -g2012 -D__IVERILOG__ -I rtl/mpeg2 -o bench/dvd/crt_ov_map_sim \
- *     dvd/crt_ov_map.sv dvd/disp_hstretch.sv dvd/disp_vscale.sv \
+ *     dvd/crt_ov_map.sv bench/dvd/ref/crt_ov_map_ref.sv dvd/disp_hstretch.sv dvd/disp_vscale.sv \
  *     dvd/spu_decode.sv rtl/mpeg2/wrappers.v rtl/mpeg2/fwft.v rtl/mpeg2/xfifo_sc.v \
  *     rtl/mpeg2/xilinx_fifo_dc.v bench/dvd/crt_ov_map_tb.sv
  *   vvp bench/dvd/crt_ov_map_sim
@@ -90,6 +97,10 @@ module crt_ov_map_tb;
     // 528->720), so these are regs, not localparams; set_geom() pulses rst_n so both the
     // stretcher's phase divider and the mapper's walk re-arm on the new numbers.
     reg [11:0] P_HSRC = 12'd528, P_HDST = 12'd720, P_HX0 = 12'd96, P_HEXTRA = 12'd192;
+    // overscan (T11): content width and left border; legacy = the full line, no border
+    reg [11:0] P_HCON = 12'd720, P_HPADL = 12'd0;
+    integer    HCON = 720, HPADL = 0;
+    reg signed [11:0] raw_dx_tb = 12'sd0;
     integer    HSRC = 528, HDST = 720, HX0 = 96;
     localparam FWD_CAP = 1024;         // forward-capture depth (>= any hdst used here)
 
@@ -110,12 +121,34 @@ module crt_ov_map_tb;
 
     crt_ov_map dut (
         .clk(clk), .rst_n(rst_n),
+        .letterbox_en(letterbox_en), .crop_en(crop_en), .interlaced(interlaced),
+        .vs_num(11'd4), .vs_den(11'd3), .vs_bot(1'b0),
+        .v2x_en(v2x_en), .v_src_max(v_src_max),
+        .v_bar(P_VBAR), .v_band(P_VBAND),
+        .hcrop_x0(P_HX0), .hsrc_w(P_HSRC),
+        .hcon_w(P_HCON), .h_org(P_HPADL), .hdst_w_in(P_HDST), .raw_dx(raw_dx_tb),
+        .h_pos_in(h_pos_in), .v_pos_in(v_pos_in),
+        .q_x_out(q_x_out), .q_y_out(q_y_out)
+    );
+
+    // T12: main's module (bench/dvd/ref/crt_ov_map_ref.sv) shadows this instance through every
+    // legacy test (T1-T10); on legacy geometry the two must agree every cycle. dut10 is NOT
+    // shadowed: when T10 changes its ratio mid-walk, main's remainder (sixtieths) is read in the
+    // new ratio while the new one (units of 1/(2D)) keeps the old pair's, so the two differ until
+    // the next band start re-arms the walk. Neither matches the forward scaler there (it takes a
+    // new ratio from the next scan), so it is a transient, not a regression; T10 itself proves
+    // dut10 exact against the real disp_vscale at every legacy ratio.
+    wire [11:0] rq_x, rq_y;
+    reg         t12_on = 1'b0;
+    integer     t12_err = 0;
+    crt_ov_map_ref ref0 (
+        .clk(clk), .rst_n(rst_n),
         .letterbox_en(letterbox_en), .crop_en(crop_en), .interlaced(interlaced), .ratio(2'd0),
         .v2x_en(v2x_en), .v_src_max(v_src_max),
         .v_bar(P_VBAR), .v_band(P_VBAND),
         .hcrop_x0(P_HX0), .hsrc_w(P_HSRC), .hextra(P_HEXTRA),
         .h_pos_in(h_pos_in), .v_pos_in(v_pos_in),
-        .q_x_out(q_x_out), .q_y_out(q_y_out)
+        .q_x_out(rq_x), .q_y_out(rq_y)
     );
 
     // ------------------------------------------------------------------
@@ -131,7 +164,7 @@ module crt_ov_map_tb;
     disp_hstretch hstretch (
         .clk(clk), .clk_en(1'b1), .rst(rst_n),
         .hcrop_en(1'b1),
-        .hsrc_width(P_HSRC), .hdst_width(P_HDST),
+        .hsrc_width(P_HSRC), .hdst_width(P_HDST), .hcon_width(P_HCON), .hpad_l(P_HPADL),
         .in_y(hs_in_y), .in_u(hs_in_u), .in_v(8'd0), .in_osd(8'd0),
         .in_pos(hs_in_pos), .in_wr(hs_in_wr), .in_almost_full(hs_in_af),
         .out_y(hs_out_y), .out_u(hs_out_u), .out_v(), .out_osd(),
@@ -163,7 +196,7 @@ module crt_ov_map_tb;
 
     disp_vscale vscale (
         .clk(clk), .clk_en(1'b1), .rst(rst_n),
-        .vscale_en(1'b1), .vscale_ratio(2'd0), .scan_start(1'b0), .scan_half(1'b0),
+        .vscale_en(1'b1), .vs_num((2'd0) == 2'd1 ? 11'd6 : (2'd0) == 2'd2 ? 11'd8 : 11'd4), .vs_den(((2'd0) == 2'd1 || (2'd0) == 2'd2) ? 11'd5 : 11'd3), .vs_bot((2'd0) == 2'd1 || (2'd0) == 2'd2), .scan_start(1'b0), .scan_half(1'b0),
         .in_y(vs_in_y), .in_u(8'd0), .in_v(8'd0), .in_osd(8'd0),
         .in_pos(vs_in_pos), .in_wr(vs_in_wr), .in_almost_full(vs_in_af),
         .out_y(vs_out_y), .out_u(), .out_v(), .out_osd(),
@@ -186,6 +219,13 @@ module crt_ov_map_tb;
     // The inverse must name that same line at the matching raster position. No closed form.
     // ------------------------------------------------------------------
     reg  [1:0]  r10 = 2'd1;
+    // the pair both modules see: the legacy ratio's, unless T11 sets one directly
+    reg         p10_on = 1'b0;
+    reg  [10:0] p10_n = 11'd4, p10_d = 11'd3;
+    reg         p10_b = 1'b0;
+    wire [10:0] n10 = p10_on ? p10_n : (r10 == 2'd1) ? 11'd6 : (r10 == 2'd2) ? 11'd8 : 11'd4;
+    wire [10:0] d10 = p10_on ? p10_d : ((r10 == 2'd1) || (r10 == 2'd2)) ? 11'd5 : 11'd3;
+    wire        b10 = p10_on ? p10_b : ((r10 == 2'd1) || (r10 == 2'd2));
     reg         i10 = 1'b1;
     reg  [11:0] bar10 = 12'd0, band10 = 12'd480;
     reg         v10_wr = 0;
@@ -197,7 +237,7 @@ module crt_ov_map_tb;
     wire [11:0] q10_y;
     disp_vscale vscale10 (
         .clk(clk), .clk_en(1'b1), .rst(rst_n),
-        .vscale_en(1'b1), .vscale_ratio(r10), .scan_start(1'b0), .scan_half(1'b0),
+        .vscale_en(1'b1), .vs_num(n10), .vs_den(d10), .vs_bot(b10), .scan_start(1'b0), .scan_half(1'b0),
         .in_y(v10_y), .in_u(8'd0), .in_v(8'd0), .in_osd(8'd0),
         .in_pos(v10_pos), .in_wr(v10_wr), .in_almost_full(v10_af),
         .out_y(v10_out_y), .out_u(), .out_v(), .out_osd(),
@@ -205,13 +245,22 @@ module crt_ov_map_tb;
     );
     crt_ov_map dut10 (
         .clk(clk), .rst_n(rst_n),
-        .letterbox_en(1'b1), .crop_en(1'b0), .interlaced(i10), .ratio(r10),
+        .letterbox_en(1'b1), .crop_en(1'b0), .interlaced(i10),
+        .vs_num(n10), .vs_den(d10), .vs_bot(b10),
         .v2x_en(1'b0), .v_src_max(12'd575),
         .v_bar(bar10), .v_band(band10),
-        .hcrop_x0(P_HX0), .hsrc_w(P_HSRC), .hextra(P_HEXTRA),
+        .hcrop_x0(P_HX0), .hsrc_w(P_HSRC),
+        .hcon_w(P_HCON), .h_org(P_HPADL), .hdst_w_in(P_HDST), .raw_dx(12'sd0),
         .h_pos_in(h_pos_in), .v_pos_in(v_pos_in),
         .q_x_out(), .q_y_out(q10_y)
     );
+    always @(posedge clk)
+        if (t12_on && rst_n && ({q_x_out, q_y_out} !== {rq_x, rq_y})) begin
+            if (t12_err < 10)
+                $display("T12 FAIL t=%0t: x %0d/%0d y %0d/%0d (new/main)",
+                         $time, q_x_out, rq_x, q_y_out, rq_y);
+            t12_err = t12_err + 1;
+        end
     integer v10_line = -1;
     integer v10_tag [0:511];
     always @(posedge clk)
@@ -380,10 +429,82 @@ module crt_ov_map_tb;
         begin
             HSRC = s; HDST = d; HX0 = x0;
             P_HSRC = s[11:0]; P_HDST = d[11:0]; P_HX0 = x0[11:0]; P_HEXTRA = (d - s);
+            HCON = d; HPADL = 0; P_HCON = d[11:0]; P_HPADL = 12'd0;
             @(negedge clk) rst_n = 0;
             repeat (4) @(negedge clk);
             rst_n = 1;
             repeat (20) @(negedge clk);      // 8-step divider + margin
+        end
+    endtask
+    // overscan geometry: hsrc -> hcon content columns at h_org = padl, in a hdst line
+    task automatic set_geom_ovs(input integer sw, input integer d, input integer c,
+                                input integer p, input integer x0);
+        begin
+            HSRC = sw; HDST = d; HX0 = x0; HCON = c; HPADL = p;
+            P_HSRC = sw[11:0]; P_HDST = d[11:0]; P_HX0 = x0[11:0]; P_HEXTRA = (d - sw);
+            P_HCON = c[11:0]; P_HPADL = p[11:0];
+            @(negedge clk) rst_n = 0;
+            repeat (4) @(negedge clk);
+            rst_n = 1;
+            repeat (20) @(negedge clk);
+        end
+    endtask
+    // the nearest tap disp_hstretch shows at content column cc: floor((cc*hsrc + hcon/2)/hcon)
+    function automatic integer ovs_near(input integer cc);
+        ovs_near = (cc * HSRC + HCON / 2) / HCON;
+    endfunction
+    // output lines disp_vscale gives for L source lines through (N, D) at phase ph
+    function automatic integer ovs_lines(input integer N, input integer D, input integer ph,
+                                         input integer L);
+        integer i, n;
+        begin
+            n = 0;
+            for (i = 0; i < 2048; i = i + 1)
+                if ((ph + i * 2 * N) / (2 * D) + 1 <= L - 1) n = n + 1;
+            ovs_lines = n;
+        end
+    endfunction
+    task automatic t11_pair(input [8*12-1:0] lbl, input integer N, input integer D,
+                            input integer bar, input integer L, input integer frame);
+        begin
+            p10_on = 1'b1; p10_n = N; p10_d = D; p10_b = 1'b1;
+            bar10 = bar; band10 = D; i10 = ~frame;
+            if (frame) begin
+                t10_scan(ROW_0_COL_0, L, 1); t10_check(lbl, 0, 1, ovs_lines(N, D, 0, L));
+            end else begin
+                t10_scan(ROW_0_COL_0, L, 0); t10_check(lbl, 0, 0, ovs_lines(N, D, 0, L));
+                t10_scan(ROW_1_COL_0, L, 0); t10_check(lbl, 1, 0, ovs_lines(N, D, N - D, L));
+            end
+        end
+    endtask
+    task automatic t11_h(input integer sw, input integer d, input integer c, input integer p,
+                         input integer x0);
+        integer k, e;
+        begin
+            set_geom_ovs(sw, d, c, p, x0);
+            send_hs_line(0);
+            if (fwd_n !== HDST) begin
+                errors = errors + 1;
+                $display("T13 FAIL %0d->%0d@%0d: forward emitted %0d px, want %0d", sw, c, p, fwd_n, HDST);
+            end
+            crop_en = 1;
+            for (k = 0; k < HDST + 40; k = k + 1) begin
+                step_h(k[11:0]);
+                if (k >= p && k < p + c) begin
+                    e = HX0 + fwd_map[k];
+                    if (fwd_map[k] !== ovs_near(k - p)) begin
+                        errors = errors + 1;
+                        if (errors < 60) $display("T13 FAIL %0d->%0d@%0d: forward tap at x=%0d is %0d, closed form %0d",
+                                                  sw, c, p, k, fwd_map[k], ovs_near(k - p));
+                    end
+                end else e = 12'hFFF;
+                if (q_x_out !== e[11:0]) begin
+                    errors = errors + 1;
+                    if (errors < 60) $display("T13 FAIL %0d->%0d@%0d: display x=%0d mapped to %0d, want %0d",
+                                              sw, c, p, k, q_x_out, e);
+                end
+            end
+            crop_en = 0;
         end
     endtask
 
@@ -415,6 +536,7 @@ module crt_ov_map_tb;
         repeat (4) @(negedge clk);
         rst_n = 1;
         repeat (4) @(negedge clk);
+        t12_on = 1'b1;
 
         // ==============================================================
         // T1a — Crop co-sim at a small geometry (128 -> 192, MB_WIDTH 12):
@@ -953,6 +1075,47 @@ module crt_ov_map_tb;
         t10_scan(ROW_0_COL_0, 120, 0); t10_check("3/4 top",    0, 0, 90);
         t10_scan(ROW_1_COL_0, 120, 0); t10_check("3/4 bottom", 1, 0, 90);
         $display("T10 conversion ratios forward/inverse co-sim: %s", (errors != err0) ? "FAIL" : "PASS");
+
+        // ==============================================================
+        // T12 — main's module shadowed T1..T10 (legacy geometry throughout)
+        // ==============================================================
+        t12_on = 1'b0;
+        if (t12_err) errors = errors + t12_err;
+        $display("T12 legacy geometry equals main's crt_ov_map every cycle: %s", t12_err ? "FAIL" : "PASS");
+
+        // ==============================================================
+        // T13 — overscan: the real scalers against the inverse
+        // ==============================================================
+        err0 = errors;
+        // vertical: (N, D) pairs, frame and both fields (8-bit tags: partial scans)
+        t11_pair("ovs Fit 5%",   480, 456, 12, 240, 1);
+        t11_pair("ovs Fit 5%f",  480, 456, 12, 120, 0);
+        t11_pair("ovs Fit 7.5",  480, 444, 18, 120, 0);
+        t11_pair("ovs LB 2.5%",  480, 352, 64, 240, 1);
+        t11_pair("ovs LB 2.5f",  480, 352, 64, 120, 0);
+        t11_pair("ovs LB 7.5f",  480, 334, 72, 120, 0);
+        t11_pair("ovs SC LB 5",  576, 342, 68, 240, 1);
+        t11_pair("ovs SC Fit5",  576, 456, 12, 120, 0);
+        t11_pair("ovs odd pair", 517, 259, 10, 240, 1);
+        p10_on = 1'b0;
+        // horizontal: downscale / upscale with a border (8-bit tags: hsrc <= 256)
+        t11_h(240, 256, 234, 11, 0);     // a downscale, border both sides
+        t11_h(240, 256, 234,  0, 0);     //   all of it on the right
+        t11_h(240, 256, 234, 22, 0);     //   all of it on the left
+        t11_h(200, 256, 120, 60, 0);     // near 2:1: the walk advances 2
+        t11_h(128, 256, 234,  9, 0);     // an upscale with a border (Crop / SIF + overscan)
+        t11_h(176, 256, 234, 11, 40);    // Crop + overscan: the window origin is kept
+        // raw context: the unmapped query follows the H position
+        crop_en = 0; raw_dx_tb = -12'sd6;
+        for (i = 0; i < 40; i = i + 1) begin
+            step_h(i[11:0] + 12'd100);
+            if (q_x_out !== i[11:0] + 12'd106) begin
+                errors = errors + 1;
+                $display("T13 FAIL raw_dx: x=%0d gave %0d, want %0d", i + 100, q_x_out, i + 106);
+            end
+        end
+        raw_dx_tb = 12'sd0;
+        $display("T13 overscan forward/inverse co-sim: %s", (errors != err0) ? "FAIL" : "PASS");
 
         if (errors) begin $display("crt_ov_map_tb: FAIL (%0d errors)", errors); $fatal(1); end
         $display("crt_ov_map_tb: ALL TESTS PASS");

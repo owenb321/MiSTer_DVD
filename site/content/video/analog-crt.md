@@ -137,7 +137,8 @@ widescreen, letterboxed or pan-and-scan TV, and Crop shows the pan-and-scan ones
 set-top player does. Some discs author those wide and low, with long lines running almost
 to the edges of the frame, so a CRT's overscan can cut off their ends or their bottom line.
 That is the disc, not the setting. If it happens, **Auto** or **Letterbox** shows the disc's
-other subtitles, which usually sit well inside the screen.
+other subtitles, which usually sit well inside the screen. [Overscan](#overscan-if-your-set-hides-the-pictures-edges) can also
+bring the ends into view.
 
 For movies, **Auto never selects Crop** — it chooses between Letterbox and Fit, and Crop
 is a deliberate manual choice. Disc menus can override that choice, as described below.
@@ -321,6 +322,54 @@ opposite patterns. On a progressive picture the pattern flips every frame.
 HDMI is completely unaffected by this setting. Like Analog CSync, it applies to the direct
 analog path (`vga_scaler=0`). With `vga_scaler=1` or direct video the setting does
 nothing.
+
+## Overscan — if your set hides the picture's edges
+
+**Analog / CRT page → `H Overscan` and `V Overscan` → `Off` (default) / `1%` … `15%`, then
+`H Position` and `V Position`.**
+
+A CRT draws the picture slightly larger than its screen, so a few percent of every edge is
+hidden behind the bezel: overscan. DVDs are authored for that, and most of the time you lose
+nothing that matters. But sets vary, and on some the hidden band takes the edge of a
+subtitle, a menu button or the clock, often more on one side than the other. A consumer set
+usually only lets you adjust this in its service menu.
+
+`H Overscan` and `V Overscan` shrink the picture's width and height by the amounts you pick,
+and put a black border around it. Set them to the **same value** and the picture keeps its exact
+shape. Set them differently when your set hides more in one direction than the other, for
+example when its height is already right from its service menu but it has no width control: then
+shrink only the width, and accept that the picture becomes slightly narrower than the disc
+intended to get the sides back. The output is still the same native 480i or 576i
+signal (or 240p, or 31 kHz progressive): the picture is scaled smaller inside it, nothing
+about the sync changes.
+
+- The percentage is how much smaller that dimension gets, so `10%` leaves about 5 % of black at
+  each edge. Step up until the edges you were missing come into view. Consumer sets commonly
+  hide somewhere between 5 % and 15 %.
+- `H Position` and `V Position` then move the shrunk picture inside its border, up to seven
+  steps each way, for a set that hides more on one side. A step is 4 pixels across, or 4
+  lines down (2 on each field) on 480i/576i and 2 lines on 240p or progressive output.
+  They are hidden while both Overscan rows are `Off`. The picture stops when it reaches the edge of the
+  border, so at small sizes the last steps do nothing.
+- It works with every `Analog Aspect` mode. Letterbox shrinks its black bars along with the
+  picture; Crop shrinks the cropped picture.
+- The transport bar, seek bar and idle logo stay inside the shrunk picture. Menu highlights
+  stay on their buttons.
+- **Subtitles stay sharp and at their authored size,** moved to sit on the shrunk picture.
+  They are therefore up to 15 % larger compared with the picture than the disc intended, as on
+  a player that does not scale subtitles. A very wide subtitle can reach into the border.
+- To see exactly where your set's edges are, play a test pattern with a one-pixel white frame
+  round the picture. [`tools/make_overscan_pattern.py`](https://github.com/owenb321/MiSTer_DVD/blob/main/tools/make_overscan_pattern.py)
+  writes NTSC, PAL and VCD-size patterns as `.mpg` files (it needs `ffmpeg`). Load one with
+  `Load Video` and raise the sizes until all four sides of the frame are visible.
+
+!!! note "Analog rigs only, and HDMI shows the border too"
+
+    Overscan applies only when `MiSTer.ini` sets up the analog output (`vga_scaler=0` with
+    `composite_sync`, `ypbpr` or `vga_sog`, or `direct_video`): see
+    [Turning it on](#turning-it-on). On an HDMI-only setup the option does nothing. On an
+    analog rig the shrunk picture is the core's one raster, so a display connected to HDMI at
+    the same time shows the border as well — as it shows Letterbox's bars.
 
 ## Known limitations
 
