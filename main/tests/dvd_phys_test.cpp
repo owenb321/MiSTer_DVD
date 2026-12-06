@@ -57,6 +57,8 @@ static int  fake_disc_ready   = 0;   // the drive reports a disc ready
 static int  fake_disc_is_dvd  = 1;   // ...and it is DVD-Video
 static int  fake_disc_is_vcd  = 0;   // ...or (if not DVD-Video) a VCD/SVCD
 static int  fake_disc_is_cdda = 0;   // ...or an audio CD (all mutually exclusive)
+static int  fake_disc_is_cdi  = 0;   // ...or a CD-i Digital Video disc (issue #205)
+static const char *fake_cdi_label = "TOP_GUN";   // its probe's label; NULL = unusable
 static int  fake_launch_busy  = 0;   // an MGL launch is pending
 static int  probe_calls       = 0;   // how often we READ the disc (either probe)
 static int  vcd_close_calls   = 0;   // how often dvd_vcd_close() ran
@@ -103,6 +105,15 @@ char is_dvd() { return 1; }
 int  dvd_video_probe(int) { probe_calls++; return fake_disc_is_dvd; }
 int  dvd_vcd_probe(int) { probe_calls++; return fake_disc_is_vcd; }
 int  cd_audio_probe(int) { probe_calls++; return fake_disc_is_cdda; }
+static int cdi_probe_calls = 0;
+int  dvd_cdi_probe(int, char *label, size_t n)
+{
+    probe_calls++; cdi_probe_calls++;
+    if (n) label[0] = 0;
+    if (!fake_disc_is_cdi) return 0;
+    if (fake_cdi_label) snprintf(label, n, "%s", fake_cdi_label);
+    return 1;
+}
 // The disc's volume label for the OSD load row ([18]). NULL = unusable (missing or
 // generic), so the module must fall back to naming the kind of disc.
 static const char *fake_label = "TEST_DISC";
@@ -216,7 +227,7 @@ static void run_for(int seconds)
 
 static void reset_counters(void)
 {
-    probe_calls = mount_calls = reset_asserts = vcd_close_calls = 0; last_mount[0] = 0;
+    probe_calls = mount_calls = reset_asserts = vcd_close_calls = cdi_probe_calls = 0; last_mount[0] = 0;
     toc_uploads = 0;
 }
 
@@ -276,14 +287,14 @@ int main(void)
     check("[6] upload attempted once",       toc_uploads, 1);
 
     printf("=== [7] an AUDIO CD now mounts (it did not before) ===\n");
-    // eject the DVD, then present an audio CD. All three detectors run: the DVD
-    // and VCD walks reject it, cd_audio_probe() claims it.
+    // eject the DVD, then present an audio CD. All four detectors run: the DVD,
+    // VCD and CD-i probes reject it, cd_audio_probe() claims it.
     fake_disc_ready = 0; run_for(NOTICE_WINDOW_S);
     reset_counters();
     fake_disc_is_dvd = 0; fake_disc_is_vcd = 0; fake_disc_is_cdda = 1;
     fake_disc_ready = 1;
     run_for(30);
-    check("[7] disc reads over half a minute (three detectors, once each)", probe_calls, 3);
+    check("[7] disc reads over half a minute (four detectors, once each)", probe_calls, 4);
     check("[7] mounts the audio CD",   mount_calls, 1);
     check("[7] via the SAME sentinel", !strcmp(last_mount, DVD_PHYS_SENTINEL), 1);
     check("[7] pushes the track table", toc_uploads, 1);
@@ -294,7 +305,7 @@ int main(void)
     fake_disc_is_dvd = 0; fake_disc_is_vcd = 0; fake_disc_is_cdda = 0;
     fake_disc_ready = 1;
     run_for(30);
-    check("[7b] disc reads over half a minute (three detectors, once each)", probe_calls, 3);
+    check("[7b] disc reads over half a minute (four detectors, once each)", probe_calls, 4);
     check("[7b] does not mount", mount_calls, 0);
 
     printf("=== [8] a slow drive probe must back off ===\n");
@@ -376,6 +387,25 @@ int main(void)
     if (strcmp(last_mount, DVD_PHYS_VCD_SENTINEL)) {
         printf("  FAIL [11] mounted %s, want the VCD sentinel\n", last_mount); errs++;
     } else printf("  ok   [11] mounted the VCD sentinel\n");
+    check("[11] a VCD is not asked the CD-i question", cdi_probe_calls, 0);
+
+    // --------------------------------------------------------------- [11b]
+    // A CD-i Digital Video disc (issue #205): no ISO9660 VCD tree, so dvd_vcd_probe()
+    // refuses it, and it was "not mounting" until dvd_cdi_probe(). It must ride the
+    // VCD source (the .cue route's CDI/2352 has since issue #188) and must be claimed
+    // BEFORE the audio-CD probe, which would otherwise never be reached anyway.
+    printf("=== [11b] a CD-i Digital Video disc mounts via the VCD sentinel ===\n");
+    fake_disc_ready = 0; run_for(NOTICE_WINDOW_S);
+    reset_counters();
+    fake_disc_is_dvd = 0; fake_disc_is_vcd = 0; fake_disc_is_cdi = 1; fake_disc_ready = 1;
+    run_for(NOTICE_WINDOW_S);
+    check("[11b] CD-i: disc reads (DVD, VCD, CD-i; not the audio CD probe)", probe_calls, 3);
+    check("[11b] CD-i: mounts", mount_calls, 1);
+    check("[11b] CD-i: mounted the VCD sentinel", !strcmp(last_mount, DVD_PHYS_VCD_SENTINEL), 1);
+    check("[11b] CD-i: named by its own probe's label", !strcmp(dvd_phys_label(), "TOP_GUN"), 1);
+    fake_disc_ready = 0; run_for(NOTICE_WINDOW_S);
+    fake_disc_is_cdi = 0; fake_disc_is_vcd = 1;
+    fake_disc_ready = 1; run_for(NOTICE_WINDOW_S);   // back to [11]'s mounted VCD for [12]
 
     // ---------------------------------------------------------------- [12]
     // Ejecting a mounted VCD/SVCD must release ITS OWN source, not just
@@ -475,28 +505,33 @@ int main(void)
     // be chosen BEFORE the mount, because the hook inside user_io_file_mount() reads
     // it there; and an audio CD, which has no ISO9660 volume, is never read for one.
     printf("=== [18] the load row's name for the disc, set before the mount ===\n");
-    struct { int dvd, vcd, cdda; const char *lab; const char *want; int reads; } lc[] = {
-        { 1, 0, 0, "TEST_DISC", "TEST_DISC",         1 },
-        { 1, 0, 0, 0,           "DVD in drive",      1 },
-        { 0, 1, 0, "MY_VCD",    "MY_VCD",            1 },
-        { 0, 1, 0, 0,           "Video CD in drive", 1 },
-        { 0, 0, 1, "IGNORED",   "Audio CD in drive", 0 },
+    struct { int dvd, vcd, cdda, cdi; const char *lab; const char *want; int reads; } lc[] = {
+        { 1, 0, 0, 0, "TEST_DISC", "TEST_DISC",         1 },
+        { 1, 0, 0, 0, 0,           "DVD in drive",      1 },
+        { 0, 1, 0, 0, "MY_VCD",    "MY_VCD",            1 },
+        { 0, 1, 0, 0, 0,           "Video CD in drive", 1 },
+        { 0, 0, 1, 0, "IGNORED",   "Audio CD in drive", 0 },
+        // CD-i: named from its probe's READ CD of the label, never a READ(10)
+        { 0, 0, 0, 1, "TOP_GUN",   "TOP_GUN",           0 },
+        { 0, 0, 0, 1, 0,           "Video CD in drive", 0 },
     };
     for (unsigned i = 0; i < sizeof(lc) / sizeof(lc[0]); i++)
     {
         fake_disc_ready = 0; run_for(NOTICE_WINDOW_S);
         fake_disc_is_dvd = lc[i].dvd; fake_disc_is_vcd = lc[i].vcd; fake_disc_is_cdda = lc[i].cdda;
+        fake_disc_is_cdi = lc[i].cdi; fake_cdi_label = lc[i].lab;
         fake_label = lc[i].lab; label_reads = 0; label_at_mount[0] = 0;
         fake_disc_ready = 1; run_for(NOTICE_WINDOW_S);
         char what[80];
         snprintf(what, sizeof(what), "[18] %s, label %s: named at the mount",
-                 lc[i].dvd ? "DVD" : lc[i].vcd ? "VCD" : "CD-DA", lc[i].lab ? "usable" : "unusable");
+                 lc[i].dvd ? "DVD" : lc[i].vcd ? "VCD" : lc[i].cdi ? "CD-i" : "CD-DA", lc[i].lab ? "usable" : "unusable");
         check(what, !strcmp(label_at_mount, lc[i].want), 1);
         if (strcmp(label_at_mount, lc[i].want)) printf("       got \"%s\", want \"%s\"\n", label_at_mount, lc[i].want);
-        snprintf(what, sizeof(what), "[18] %s: label reads", lc[i].dvd ? "DVD" : lc[i].vcd ? "VCD" : "CD-DA");
+        snprintf(what, sizeof(what), "[18] %s: label reads", lc[i].dvd ? "DVD" : lc[i].vcd ? "VCD" : lc[i].cdi ? "CD-i" : "CD-DA");
         check(what, label_reads, lc[i].reads);
     }
-    fake_disc_is_dvd = 1; fake_disc_is_vcd = 0; fake_disc_is_cdda = 0; fake_label = "TEST_DISC";
+    fake_disc_is_dvd = 1; fake_disc_is_vcd = 0; fake_disc_is_cdda = 0; fake_disc_is_cdi = 0;
+    fake_label = "TEST_DISC"; fake_cdi_label = "TOP_GUN";
 
     printf("\n=== dvd_phys tests: %d error(s) ===\n", errs);
     if (errs) { printf("FAILED\n"); return 1; }

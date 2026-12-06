@@ -93,6 +93,9 @@ static int test_ioctl(int, unsigned long req, void *arg)
 	return -1;
 }
 
+// dvd_cdi_probe() names a CD-i disc through dvd_mountname_from_pvd(); this test
+// never reaches it (dvd_cdi_test.cpp does, with the real module), so a stub.
+int dvd_mountname_from_pvd(const uint8_t *, char *out, size_t n) { if (n) out[0] = 0; return 0; }
 #include "dvd_vcd_detect.cpp"
 
 // ------------------------------------------------------------ dvd_vcd_open()/read()

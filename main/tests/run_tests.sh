@@ -1023,11 +1023,44 @@ if [ "$RED" -eq 1 ]; then
     # dvd_phys never asks the disc: every disc would read "DVD in drive"
     red_case dvd_phys.cpp dvd_phys_test.cpp \
         "label usable: named at the mount" \
-        's/^\tif (!(is_dvd_video || is_vcd) || !dvd_volume_label(fd, drive_label, sizeof(drive_label)))$/\tif (1)/' phys-label-unread
+        's/^\telse if (!(is_dvd_video || is_vcd) || !dvd_volume_label(fd, drive_label, sizeof(drive_label)))$/\telse if (1)/' phys-label-unread
     # an audio CD read for a label it cannot have (a READ(10) the drive must fail)
     red_case dvd_phys.cpp dvd_phys_test.cpp \
         "CD-DA: label reads" \
-        's/^\tif (!(is_dvd_video || is_vcd) || !dvd_volume_label(/\tif (!dvd_volume_label(/' phys-label-cdda-read
+        's/^\telse if (!(is_dvd_video || is_vcd) || !dvd_volume_label(/\telse if (!dvd_volume_label(/' phys-label-cdda-read
+    # ---- physical CD-i Digital Video (issue #205) ---------------------------
+    # the label alone: every CD-i GAME would auto-mount and play black
+    red_case dvd_vcd_detect.cpp dvd_cdi_test.cpp \
+        "FAIL \[2\] CD-i game: not a movie" \
+        's/^\tif (!found) return 0;$/\t(void)found;/' cdi-no-mpeg
+    # any sector opening 00 00 01 BA: a Form 1 file that happens to would pass
+    red_case dvd_vcd_detect.cpp dvd_cdi_test.cpp \
+        "FAIL \[4\] Form 1" \
+        's/^\tif (!(raw\[18\] \& 0x20)) return 0;$/\t;/' cdi-no-form2
+    # record type 1 without the identifier: an ISO9660 PVD would read as CD-i
+    red_case dvd_vcd_detect.cpp dvd_cdi_test.cpp \
+        "FAIL \[5\] CD001 at sector 16" \
+        's/if (lab\[0\] != 1 || memcmp(lab + 1, "CD-I ", 5)) return 0;/if (lab[0] != 1) return 0;/' cdi-no-label-id
+    # sampled to the leadout, not the span dvd_vcd_open() serves
+    red_case dvd_vcd_detect.cpp dvd_cdi_test.cpp \
+        "FAIL \[7\] MPEG only in the CD-DA" \
+        's/if (!(e.cdte_ctrl \& CDROM_DATA_TRACK)) { end = e.cdte_addr.lba; break; }/;/' cdi-span-to-leadout
+    # one scratched sector ends its whole sample run
+    red_case dvd_vcd_detect.cpp dvd_cdi_test.cpp \
+        "FAIL \[8\] first sector of the run unreadable" \
+        's/if (cdi_read_raw(fd, at + i, raw)) continue;/if (cdi_read_raw(fd, at + i, raw)) break;/' cdi-scratch-ends-run
+    # probed but not mounted: the field report itself
+    red_case dvd_phys.cpp dvd_phys_test.cpp \
+        "FAIL \[11b\] CD-i: mounts" \
+        's/^\tif (is_cdi) is_vcd = 1;$/\t;/' phys-cdi-unwired
+    # mounted but named generically although the label was read
+    red_case dvd_phys.cpp dvd_phys_test.cpp \
+        "FAIL \[11b\] CD-i: named by its own probe" \
+        's/"%s", cdi_label\[0\] ? cdi_label : "Video CD in drive");/"%s", "Video CD in drive");/' phys-cdi-label-dropped
+    # the OSD name refuses a CD-i disc label
+    red_case dvd_mountname.cpp dvd_mountname_test.cpp \
+        "FAIL \[1\] a CD-i disc label is usable" \
+        's/ \&\& memcmp(pvd + 1, "CD-I ", 5)//' mn-cdi-label
     echo
 fi
 

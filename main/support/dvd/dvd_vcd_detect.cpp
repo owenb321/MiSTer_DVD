@@ -2,10 +2,13 @@
 
 #include <stdint.h>
 #include <string.h>
+#include <limits.h>          // INT_MAX -- CDSL_CURRENT expands to it via <linux/cdrom.h>
 #include <sys/ioctl.h>
+#include <linux/cdrom.h>
 #include <scsi/sg.h>
 
 #include "dvd_vcd_detect.h"
+#include "dvd_mountname.h"
 
 // Read one 2048-byte data sector with READ(10) -- the same call
 // dvd_detect.cpp's dvd_video_probe() uses. The drive's block layer
@@ -73,4 +76,128 @@ int dvd_vcd_probe(int fd)
 		}
 	}
 	return 0;
+}
+
+// ---------------------------------------------------------------------------
+// CD-i Digital Video (issue #205)
+// ---------------------------------------------------------------------------
+
+// READ CD (0xBE) of ONE raw sector: expected type "any", cdb[9]=0xF8 = sync +
+// header + subheader + user data + EDC/ECC, 2352 bytes -- the CDB dvd_vcd.cpp's
+// scsi_read_cd() sends, so a drive that serves the movie serves the probe.
+// READ(10) is NOT enough here, for two reasons: it cannot return a Form 2 sector
+// at all (the MPEG), and a drive may refuse it outright on a disc whose TOC says
+// CD-i.
+static int cdi_read_raw(int fd, uint32_t lba, uint8_t *raw)
+{
+	uint8_t cdb[12] = { 0xBE, 0x00,
+		(uint8_t)(lba >> 24), (uint8_t)(lba >> 16), (uint8_t)(lba >> 8), (uint8_t)lba,
+		0, 0, 1, 0xF8, 0, 0 };
+	uint8_t sense[32];
+	struct sg_io_hdr io;
+	memset(&io, 0, sizeof(io));
+	io.interface_id = 'S';
+	io.dxfer_direction = SG_DXFER_FROM_DEV;
+	io.cmd_len = sizeof(cdb);
+	io.cmdp = cdb;
+	io.dxfer_len = DVD_CDI_RAW;
+	io.dxferp = raw;
+	io.sbp = sense;
+	io.mx_sb_len = sizeof(sense);
+	io.timeout = 5000;
+	if (ioctl(fd, SG_IO, &io) < 0) return -1;
+	if (io.status || io.host_status || io.driver_status) return -1;
+	return 0;
+}
+
+// The span dvd_vcd_open() will serve: the first data track through the last
+// consecutive data track (ending at a CD-DA track or the leadout). Same walk,
+// so the probe samples exactly what would play. -> 0 and [*lba, *lba + *len).
+static int cdi_span(int fd, int *lba, int *len)
+{
+	struct cdrom_tochdr hdr;
+	struct cdrom_tocentry e;
+	if (ioctl(fd, CDROMREADTOCHDR, &hdr) < 0) return -1;
+	int t = hdr.cdth_trk0, start = -1;
+	for (; t <= hdr.cdth_trk1; t++)
+	{
+		memset(&e, 0, sizeof(e));
+		e.cdte_track = t;
+		e.cdte_format = CDROM_LBA;
+		if (ioctl(fd, CDROMREADTOCENTRY, &e) < 0) return -1;
+		if (e.cdte_ctrl & CDROM_DATA_TRACK) { start = e.cdte_addr.lba; break; }
+	}
+	if (start < 0) return -1;
+	int end = -1;
+	for (t++; t <= hdr.cdth_trk1; t++)
+	{
+		memset(&e, 0, sizeof(e));
+		e.cdte_track = t;
+		e.cdte_format = CDROM_LBA;
+		if (ioctl(fd, CDROMREADTOCENTRY, &e) < 0) return -1;
+		if (!(e.cdte_ctrl & CDROM_DATA_TRACK)) { end = e.cdte_addr.lba; break; }
+	}
+	if (end < 0)
+	{
+		memset(&e, 0, sizeof(e));
+		e.cdte_track = CDROM_LEADOUT;
+		e.cdte_format = CDROM_LBA;
+		if (ioctl(fd, CDROMREADTOCENTRY, &e) < 0) return -1;
+		end = e.cdte_addr.lba;
+	}
+	if (end <= start) return -1;
+	*lba = start;
+	*len = end - start;
+	return 0;
+}
+
+// One MPEG sector of a CD-i Digital Video (or Video CD) stream: Mode 2, Form 2
+// (subheader submode bit 5), and its user data opens with an MPEG pack start
+// code -- each such sector carries exactly one pack. Raw layout: 12 sync, 4
+// header (mode at 15), 8 subheader (submode at 18), user data from 24.
+int dvd_cdi_mpeg_sector(const uint8_t *raw)
+{
+	if (raw[15] != 2) return 0;
+	if (!(raw[18] & 0x20)) return 0;
+	return raw[24] == 0x00 && raw[25] == 0x00 && raw[26] == 0x01 && raw[27] == 0xBA;
+}
+
+int dvd_cdi_probe(int fd, char *label, size_t n)
+{
+	static uint8_t raw[DVD_CDI_RAW];
+	if (label && n) label[0] = 0;
+
+	// The CD-i disc label (Green Book): record type 1, "CD-I ", at the sector an
+	// ISO9660 PVD would occupy, keeping the PVD's field offsets.
+	if (cdi_read_raw(fd, 16, raw)) return 0;
+	const uint8_t *lab = raw + 24;
+	if (lab[0] != 1 || memcmp(lab + 1, "CD-I ", 5)) return 0;
+
+	// A CD-i disc is not yet a movie: every CD-i GAME carries the same label, and
+	// docs/physical_disc.md's rule is that no console disc auto-mounts as a movie.
+	// So look for the MPEG itself. A feature film is MPEG for nearly all of its
+	// length (HFRO: application data and a 10 s intro in the first ~5,200 of
+	// ~330,000 sectors, docs/vcd_svcd.md §3b), so short runs at 1/4, 1/2 and 3/4
+	// of the span land in it. A game with Digital Video clips may pass too, and
+	// then it has MPEG to play. Bounded: 3 seeks, at most 48 sector reads, once
+	// per insertion (dvd_phys.cpp's probed_unrecognized latch).
+	int span_lba, span_len;
+	if (cdi_span(fd, &span_lba, &span_len)) return 0;
+	int found = 0;
+	for (int q = 1; q <= DVD_CDI_SAMPLES && !found; q++)
+	{
+		int at = span_lba + (int)((int64_t)span_len * q / (DVD_CDI_SAMPLES + 1));
+		for (int i = 0; i < DVD_CDI_RUN && !found; i++)
+		{
+			if (at + i >= span_lba + span_len) break;
+			if (cdi_read_raw(fd, at + i, raw)) continue;   // a scratch: try the next
+			found = dvd_cdi_mpeg_sector(raw);
+		}
+	}
+	if (!found) return 0;
+
+	// The label sector again for the OSD name (the buffer now holds a sample).
+	if (label && n && !cdi_read_raw(fd, 16, raw))
+		dvd_mountname_from_pvd(raw + 24, label, n);
+	return 1;
 }
