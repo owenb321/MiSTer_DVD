@@ -52,7 +52,10 @@ film in sync, holding the logo's last picture for about a third of a second in b
 same happens wherever one MPEG stream ends and another begins, for example between the
 movie tracks of a disc played as one through its `.cue`.
 
-Their `.cue` sheets name the track **`CDI/2352`**, and they are accepted like a VCD's.
+Their `.cue` sheets name the track **`CDI/2352`**, and they are accepted like a VCD's. The
+original discs also play from a [USB drive](physical-discs.md#video-cd-super-video-cd-from-the-drive).
+The player checks that a CD-i disc actually holds a movie before it plays it, so a CD-i game
+in the drive is left alone.
 
 ## Limitations
 

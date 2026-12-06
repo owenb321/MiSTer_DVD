@@ -329,6 +329,35 @@ read with the MPEG-1 layout; the RTL's SCR decode was also checked against indep
 decoders on 37 HFRO packs and 1,805 SVCD packs), `flush_ctl_tb` [12]/[12b], `tools/check_lin_junction_wiring.py --red`
 (11 miswirings), `main/tests/run_tests.sh --red` (`cue-cdi-not-served`).
 
+**Physical CD-i discs (issue #205, 2026-12-06).** The drive refused them: `dvd_vcd_probe()`
+needs `CD001` and a root `MPEGAV`/`MPEG2`, and a CD-i disc carries a **CD-i disc label**
+(`\x01CD-I \x01`, the PVD's field offsets) at sector 16 and no such tree. A reporter's
+*Top Gun* CD-i DV disc logged `not DVD-Video, VCD/SVCD or an audio CD -- not mounting` on
+v0.11.0, while the White Book VCD of the same film played. `dvd_cdi_probe()`
+(`main/support/dvd/dvd_vcd_detect.cpp`) now accepts the disc, and it mounts through
+`DVD_PHYS_VCD_SENTINEL`, the source the `.cue` route has used since #188. No RTL change.
+- **Label read with READ CD (0xBE, raw 2352), not READ(10).** A drive may refuse READ(10)
+  on a disc whose TOC says CD-i, and READ(10) cannot return Form 2 sectors at all. The OSD
+  name is taken from that same read (`dvd_mountname_from_pvd()` accepts `CD-I `), not from
+  `dvd_volume_label()`'s READ(10).
+- **The label is not enough: MPEG is required.** Every CD-i game carries the same label, and
+  `docs/physical_disc.md`'s rule is that no console disc auto-mounts as a movie. The probe
+  reads 16-sector runs at ¼, ½ and ¾ of the span `dvd_vcd_open()` will serve (same TOC
+  walk: first data track up to a CD-DA track or the leadout). It accepts on the first Mode 2
+  **Form 2** sector whose user data opens `00 00 01 BA`. HFRO's MPEG runs from sector 5,218
+  of ~330,000 (table above), so all three points sit deep in the movie. A Form 1 sector with
+  the same bytes does not count (application files can hold stray start codes, as HFRO's do).
+  A game with Digital Video clips can pass, and then it has MPEG to play. Cost: 3 seeks and
+  ≤ 50 READ CDs, once per insertion, only on a disc that already has the CD-i label.
+- **Order:** DVD-Video, VCD/SVCD, CD-i, audio CD. A White Book VCD is never asked the CD-i
+  question.
+- Gates: `main/tests/dvd_cdi_test.cpp` (8 arms), `dvd_phys_test` [11b]/[18],
+  `dvd_mountname_test` [1]; 8 `--red` mutations (`cdi-*`, `phys-cdi-*`, `mn-cdi-label`).
+- ⏳ **HW:** rig, using a CD-R burned raw (`MODE2_RAW`) from the HFRO rip; then the reporter's
+  *Top Gun*. The sample points have not yet been checked against a second CD-i title's
+  layout. A disc whose movie fills less than the middle half would be refused, and the log
+  says so (`not mounting`).
+
 **Known limitations / next steps:**
 - ⏳ A build to the reporter: their Italian disc may differ (e.g. a segment per chapter;
   the fix makes no assumption about the count). Ask them for `tools/vcd_timeline.py`'s output.

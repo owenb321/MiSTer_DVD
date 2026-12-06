@@ -119,6 +119,11 @@ Check, in order:
 3. The core was reloaded after adding that — the Main is chosen at core load
 4. The drive is a USB optical drive that enumerates on the MiSTer
 
+If all of that is right, look in `/tmp/dvd_report.log`. A line ending `-- not mounting`
+means the player read the disc and found nothing it plays on it: it is not a DVD-Video,
+Video CD, Super Video CD, CD-i Digital Video or audio CD. Game and PC discs land here.
+Releases up to **v0.11.0** also refused CD-i Digital Video movie discs this way.
+
 See [Physical discs](../formats/physical-discs.md).
 
 ### The disc will not eject

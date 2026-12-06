@@ -50,8 +50,8 @@ A scratch over the disc's navigation data is read around: when a sector of a men
 chapter file can't be read, the same sector of its backup copy is used instead (see
 [Troubleshooting](../reference/troubleshooting.md#a-scratched-disc-has-no-menus-or-chapters)).
 
-This also plays a physical **[Video CD or Super Video CD](vcd-svcd.md)** from the same
-drive — see the next section, since it needs none of the CSS/libdvdcss steps below.
+This also plays a physical **[Video CD or Super Video CD](vcd-svcd.md)**, or a CD-i Digital
+Video disc, from the same drive — see the next section, since it needs none of the CSS/libdvdcss steps below.
 
 ## Video CD / Super Video CD from the drive
 
@@ -62,6 +62,11 @@ like a DVD-Video disc.
 The same one-track limitation as a [ripped VCD/SVCD image](vcd-svcd.md) applies: a
 multi-movie disc, or a disc with CD-DA audio tracks after the video, plays only the first
 data track.
+
+Philips' earlier **[CD-i Digital Video](vcd-svcd.md#cd-i-digital-video-discs)** movie discs,
+labelled "Compact Disc Digital Video", play from the drive in the same way. Before mounting
+one, the player reads a few places on the disc to check that it holds a movie, which adds a
+moment to the start. A CD-i game disc is not mounted.
 
 ## 3. libdvdcss
 

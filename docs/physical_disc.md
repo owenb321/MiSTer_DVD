@@ -266,7 +266,8 @@ matches most of the optical-console library, including several systems MiSTer ru
 | PlayStation, Saturn, Sega CD, Neo Geo CD, CD32/CDTV, ao486 | yes | no (`SYSTEM.CNF`, `IP.BIN`, …) | no |
 | PC Engine CD / TurboGrafx-CD | no (custom, CD-DA + data) | — | no |
 | 3DO | no (Opera FS) | — | no |
-| CD-i | yes (XA) | no | no |
+| CD-i game | no (CD-i disc label `CD-I `, same offsets) | no | no: `dvd_cdi_probe()` finds no MPEG |
+| CD-i Digital Video (issue #205) | no (CD-i disc label) | no | **yes, via `dvd_cdi_probe()`**: label + a Form 2 MPEG pack sampled at ¼/½/¾ of the data span; mounts through the VCD sentinel |
 | Video CD / SVCD | yes | no (`VCD/`, `MPEGAV/`) | **yes — via `dvd_vcd_probe()`, a second module; see below** |
 | GameCube, Wii, Xbox | no (proprietary; XDVDFS starts at sector 32) | — | no |
 | audio CD | READ(10) fails outright | — | no |

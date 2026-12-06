@@ -20,6 +20,22 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
 
 ---
 
+## Physical CD-i Digital Video discs mount from the drive (issue #205, 2026-12-06)
+
+**State:** 🔧 branch `feature/cdi-physical`, Main only; `main/tests --red` green. ⏳ HW: a raw
+CD-R of the HFRO rip on the rig, then the reporter's *Top Gun*.
+
+**Report.** v0.11.0, Apple SuperDrive: the CD-i Digital Video *Top Gun* logged
+`not DVD-Video, VCD/SVCD or an audio CD -- not mounting`. The White Book VCD of the same film
+played. **Cause:** `dvd_vcd_probe()` needs an ISO9660 PVD (`CD001`) and `MPEGAV`/`MPEG2`. A
+CD-i disc has a CD-i disc label (`CD-I `) at sector 16. Playback itself already worked: the
+`.cue` route has served `CDI/2352` through the VCD source since #188, HW-confirmed.
+**Fix:** `dvd_cdi_probe()` reads the label with READ CD and requires a Form 2 MPEG pack
+sampled at ¼/½/¾ of the data span, so CD-i games stay refused. The disc mounts through the
+VCD sentinel. Detail, rationale and limits: `docs/vcd_svcd.md` §3b "Physical CD-i discs".
+**Next step:** burn the HFRO `.bin` raw to CD-R, confirm sector 16 reads `CD-I `, then HIL:
+it mounts, plays through the intro junction, and VCD/DVD/audio CD are unchanged.
+
 ## Overscan compensation for CRTs (2026-11-28)
 
 **State:** ✅ HIL on rig 236 (2026-11-28, build `DVD_overscan_20261128_1535`, timing PASS: clk_dec
