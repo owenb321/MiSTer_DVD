@@ -353,10 +353,27 @@ v0.11.0, while the White Book VCD of the same film played. `dvd_cdi_probe()`
   question.
 - Gates: `main/tests/dvd_cdi_test.cpp` (8 arms), `dvd_phys_test` [11b]/[18],
   `dvd_mountname_test` [1]; 8 `--red` mutations (`cdi-*`, `phys-cdi-*`, `mn-cdi-label`).
-- ⏳ **HW:** rig, using a CD-R burned raw (`MODE2_RAW`) from the HFRO rip; then the reporter's
-  *Top Gun*. The sample points have not yet been checked against a second CD-i title's
-  layout. A disc whose movie fills less than the middle half would be refused, and the log
-  says so (`not mounting`).
+- ✅ **HW (rig, 2026-12-11):** a CD-R burned raw from HFRO disc 1 (cdrdao, `CD_I` +
+  `TRACK MODE2_RAW`, `generic-mmc-raw`) in a Dell DW316. The control (v0.11.0 Main + core)
+  logs `not DVD-Video, VCD/SVCD or an audio CD -- not mounting`, the reporter's exact line on
+  a different drive. The fix logs `CD-i Digital Video on /dev/sr0 -- mounting`, then plays
+  the intro card and the film, MP2 at 44.1 kHz, 0 lates / 0 drops, `av_drift` +15 ms. The
+  kernel's own READ(10) of the disc fails with ASC 0x64 (illegal mode for this track), so
+  reading the label with READ CD is not optional. Sample points: both HFRO images have
+  16/16 MPEG sectors at all three points (an offline mirror of the probe). ⏳ The reporter's
+  *Top Gun*, a second title's layout.
+- ⚠ **Found on HW: a transient `UNSUPPORTED IMAGE` and a slow start from the drive.** In 3 of
+  4 drive runs the warning showed from ~23 s until the intro card appeared, at ~43-59 s, then
+  cleared itself (`video_live` retracts it). The same image from the SD card (`.cue`) never
+  showed it and reached the intro card in ~13 s. The drive is not the bottleneck: raw READ
+  CD of the 4,300-sector preamble takes 5.6 s (10.3x) on the rig. So delivery between the
+  read-ahead ring and the core runs at a fraction of the drive's rate on some runs, and the
+  ~10 MB of CD-i application data before the first picture is streamed continuously enough
+  to fill `emu.sv`'s 20 s `IMG_WD` window (it pauses only on stalls of > 0.5 s). Not yet
+  instrumented: the ring has no throughput counters. Next step: log the worker's burst
+  rate and the poll thread's service rate during a drive mount, and check a White Book VCD
+  from the drive for the same slow start (its preamble is short, so only the delay would
+  show, not the warning).
 
 **Known limitations / next steps:**
 - ⏳ A build to the reporter: their Italian disc may differ (e.g. a segment per chapter;
