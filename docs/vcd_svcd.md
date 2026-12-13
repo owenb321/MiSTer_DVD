@@ -405,7 +405,21 @@ v0.11.0, while the White Book VCD of the same film played. `dvd_cdi_probe()`
     ~24 s until the film started as the storm ended, and **no `UNSUPPORTED IMAGE` in any
     frame** (the earlier runs showed it from ~23 s). Then steady play: 0 drops, `av_drift`
     within ±21 ms. `vid_err` 1024 and `lates` 514 were all accrued during the storm and
-    stayed frozen in play. ⏳ Unreproduced:
+    stayed frozen in play.
+  - **A swap nobody saw (found in the regression round, 2026-12-12).** A CD-i film swapped
+    quickly for an audio CD: no scan saw the tray open (scans skip the drive while the
+    read-ahead worker is mid-read, and the spin-up's NOT READY is now held), every scan saw
+    "disc OK", and the 32 MB ring, **~3.5 min of a 1x CD** (25 s of DVD), kept playing the
+    film, refilled from the audio CD's sectors. First fix: tear down when
+    `CDROM_MEDIA_CHANGED` reads 1. **On HW that looped:** the flag was set again after
+    every mount of the audio CD with nothing moved, so the disc was torn down and remounted
+    every scan (the core reset each time). Final fix: the flag is a hint; the Main
+    compares a **TOC fingerprint** (first/last track + leadout LBA, taken at the insertion
+    edge) and tears down only a *different* disc. An unreadable TOC (busy drive) keeps the
+    suspicion for the next scan. Gates: `dvd_phys_test` [22]-[22d], 4 red mutations
+    (`phys-swap-*`). ✅ HW: CD-i film → audio CD swap logged `TOC differs`, one teardown,
+    one mount, the CD played; the CD-i disc then sat mounted ~8 min with no teardown; the
+    fingerprint reads the same twice per disc (CD-i CD-R 1/1/288,450; audio CD 1/12/198,790). ⏳ Unreproduced:
     three early runs raced to block ~14,144 and played audio only (`vid_err`); not seen since.
 
 **Known limitations / next steps:**

@@ -1194,6 +1194,10 @@ disc type, not just CD-i:
   tell", and the scan retries (up to 30) before latching `-- not mounting`.
 - `CDS_DRIVE_NOT_READY` while a disc is mounted holds it for up to 180 s; tray open / no
   disc still unmounts at once.
+- A mounted disc whose kernel media-change flag is set AND whose TOC fingerprint (first/last
+  track + leadout) differs from the one taken at its insertion is a removal, so a quick swap
+  that no scan saw as an open tray still unmounts. The flag alone is not trusted: on the
+  rig it re-set after every audio CD mount and looped teardowns.
 - Two scans of ≥ 1 s within 180 s of an insertion make the Main push EXT_BUS 0x7E bit 0
   (`dvd/host_flags.sv`); the core shows `DRIVE BUSY` and holds its `UNSUPPORTED IMAGE`
   watchdog. The bit decays in 3 s without a refresh, so stock Main = no change.

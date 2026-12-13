@@ -45,7 +45,11 @@ probe, holding a mount through NOT READY, and a core-drawn `DRIVE BUSY` (EXT_BUS
 `dvd/host_flags.sv`) that also holds the watchdog. A Main `InfoMessage` was built first and
 rejected on HW (clipped by later OSD updates). Detail: `docs/vcd_svcd.md` §3b, "The slow
 start was udev"; `docs/physical_disc.md` "A busy drive".
-**Next step:** regression round (physical VCD, DVD, audio CD), build to the reporter.
+**A swap no scan saw** (found in the regression round): a quick CD-i → audio CD swap left
+the ring (~3.5 min of a 1x CD) playing the film off the new disc. Now a set media-change
+flag plus a different TOC fingerprint is a removal; the flag alone looped teardowns on HW.
+✅ HW. Detail: `docs/vcd_svcd.md` §3b.
+**Next step:** finish the regression round (physical VCD, DVD, audio CD), build to the reporter.
 
 ## Overscan compensation for CRTs (2026-11-28)
 
