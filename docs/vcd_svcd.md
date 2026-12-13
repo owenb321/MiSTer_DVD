@@ -430,6 +430,32 @@ v0.11.0, while the White Book VCD of the same film played. `dvd_cdi_probe()`
     `dev-cdiphys3`). ⏳ HW for the 12 s hold. Not tested: a physical White Book VCD (no
     disc to hand; it shares the CD-i's VCD source and the probe order is unchanged). ⏳ Unreproduced:
     three early runs raced to block ~14,144 and played audio only (`vid_err`); not seen since.
+  - **A drive that reads zeros (rig, 2026-12-12/13).** After hours of tests the rig's drive
+    (and/or the much-handled CD-R) began answering READ CD with the right sync and header,
+    **every byte after the header zero, and GOOD status**. Two modes, both seen from a
+    standalone script with no build involved: (1) a read that *starts* at LBA 16 is blank,
+    one starting at 15 is not, and 16 then reads fine; (2) whole ranges flip between blank
+    and clean within seconds. Not the read speed (`CDROM_SELECT_SPEED` A/B: no change); the
+    core is not at fault (the same film plays from the `.cue` on SD on the same build).
+    Effects and fixes:
+    - The probe refused the CD-i disc on a cold start (the label read blank).
+      `cdi_read_label()` re-reads a blank label starting at 15, and still blank returns
+      "could not read" (-1, retried next scan), never "not CD-i"; also used for the OSD name.
+      Gates: `dvd_cdi_test` [10]/[10b], red `cdi-stale16-*`.
+    - Three cold starts ended in `UNSUPPORTED IMAGE` (`vid_err` 1792, pickups 0): the blank
+      frames had GOOD status, so the ring's retry (failed reads only) let them straight
+      through to the decoder. Likely also the unreproduced "audio only" runs above. Now
+      `vcd_src_read()` re-reads every blank frame from the drive (`heal_blank_frames()`):
+      a 250 ms pause, then a read starting **one sector early** (mode 1), up to 4 re-reads,
+      at most 12 per source call (~3 s), then served as read with a log line
+      (`DVD_VCD: sector N still blank ... served as read`; a healed one logs
+      `clean on re-read N`). Cost on a good disc: none. The HFRO image has **0**
+      blank-payload frames of 288,450, and a VCD's empty sectors are Form 2 with a non-zero
+      subheader, so a real blank frame is rare. Drive source only; an image source is never
+      re-read. Gates: `dvd_vcd_test` [14a]-[14f], 5 red mutations (`vcd-blank-*`).
+      ⏳ HW: not yet seen to heal a bad stretch on the rig (the drive read clean when the
+      build was ready). DVD reads (READ(10) through libdvdcss) never showed this, and are
+      not covered.
 
 **Known limitations / next steps:**
 - ⏳ A build to the reporter: their Italian disc may differ (e.g. a segment per chapter;

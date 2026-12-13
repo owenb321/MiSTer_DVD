@@ -51,6 +51,12 @@ flag plus a different TOC fingerprint is a removal; the flag alone looped teardo
 ✅ HW. Detail: `docs/vcd_svcd.md` §3b.
 Regression round ✅ (audio CD, encrypted DVD, CD-i; no White Book VCD disc to hand).
 `DRIVE BUSY` blinked on HW with a 3 s core decay; raised to 12 s (`dev-cdiphys3`).
+**A drive that reads zeros** (2026-12-13): the rig's drive began returning blank payloads
+(right header, zeros, GOOD status), so a cold start refused the disc or ended in
+`UNSUPPORTED IMAGE`. The core was cleared (the `.cue` plays on the same build). Now a blank
+label is re-read and is never a verdict, and the VCD drive source re-reads blank frames
+(one sector early, bounded budget). Gates green; ⏳ HW heal not observed. Detail:
+`docs/vcd_svcd.md` §3b.
 **Next step:** HW-check the 12 s hold (no blink), then a build to the reporter.
 
 ## Overscan compensation for CRTs (2026-11-28)

@@ -36,12 +36,32 @@ static int vcd_src_read(void *buf, uint32_t lba, uint32_t cnt);
 #define VCD_BURST_MAX   16
 #define VCD_TIMEOUT_MS  3000
 
+// A frame the drive hands back BLANK -- its sync and header right, every byte after
+// the header (16..2351: subheader, data, EDC/ECC) zero -- with GOOD status. The
+// rig's drive did this for seconds at a time on a CD-R of a CD-i film (2026-12-13):
+// whole ranges flipped between blank and clean within seconds, independent of the
+// build, while the same film played from SD. Served as read, the blank frames
+// starved the decoder and cold starts ended in UNSUPPORTED IMAGE (docs/vcd_svcd.md
+// §3b "A drive that reads zeros"). A real disc almost never holds such a frame: the
+// CD-i image has 0 of 288,450, and a VCD's empty sectors are Form 2 with a non-zero
+// subheader. So a blank frame is re-read, after a pause, starting ONE SECTOR EARLY
+// (the drive's other blank mode: a read that STARTS at LBA 16 came back blank,
+// one starting at 15 did not), and only after VCD_BLANK_TRIES re-reads is it served
+// as it is. VCD_BLANK_BUDGET bounds the re-reads of one source call, so a disc that
+// really is blank in places costs a bounded wait, never a stall.
+#ifndef VCD_BLANK_PAUSE_MS
+#define VCD_BLANK_PAUSE_MS 250
+#endif
+#define VCD_BLANK_TRIES     4    // re-reads of one blank frame
+#define VCD_BLANK_BUDGET   12    // re-reads per vcd_src_read() call (~3 s of pauses)
+
 static dvd_vcd_track g_trk;
 static int           g_fd   = -1;
 static int           g_open = 0;
 static char          g_dev[16] = {0};
 static uint8_t      *g_scratch = 0;      // VCD_BURST_MAX frames
 static int           g_readfail = 0;     // rate-limited logging
+static int           g_blanklog = 0;     // rate-limited logging
 // A non-drive source (dvd_vcd_open_source). NULL = the drive.
 static dvd_vcd_frames_fn g_src_rd = 0;
 static void        (*g_src_close)(void) = 0;
@@ -144,6 +164,42 @@ static int read_frames(int lba, int count, uint8_t *dst)
 	return 0;
 }
 #endif
+
+// 1 when everything after the 16-byte sync + header is zero (see VCD_BLANK_*).
+static int frame_blank(const uint8_t *p)
+{
+	for (int i = 16; i < DVD_VCD_RAW; i++)
+		if (p[i]) return 0;
+	return 1;
+}
+
+// Re-read the blank frames of a window just read from the drive, within `*budget`.
+static void heal_blank_frames(int lba, int count, uint8_t *dst, int *budget)
+{
+	static uint8_t two[2 * DVD_VCD_RAW];
+	for (int i = 0; i < count; i++)
+	{
+		uint8_t *p = dst + (size_t)i * DVD_VCD_RAW;
+		if (!frame_blank(p)) continue;
+
+		int t = 0, healed = 0;
+		while (t < VCD_BLANK_TRIES && *budget > 0)
+		{
+			if (VCD_BLANK_PAUSE_MS) usleep(VCD_BLANK_PAUSE_MS * 1000);
+			t++; (*budget)--;
+			int at = lba + i > 0 ? lba + i - 1 : 0;   // one sector early
+			read_frames(at, lba + i - at + 1, two);
+			const uint8_t *q = two + (size_t)(lba + i - at) * DVD_VCD_RAW;
+			if (!frame_blank(q)) { memcpy(p, q, DVD_VCD_RAW); healed = 1; break; }
+		}
+		if (g_blanklog < 20)
+		{
+			g_blanklog++;
+			if (healed) printf("DVD_VCD: sector %d read back blank -- clean on re-read %d\n", lba + i, t);
+			else        printf("DVD_VCD: sector %d still blank after %d re-read(s) -- served as read\n", lba + i, t);
+		}
+	}
+}
 
 // ---------------------------------------------------------------- open / close
 
@@ -293,6 +349,7 @@ int dvd_vcd_open(void)
 	g_fd = fd;
 	g_open = 1;
 	g_readfail = 0;
+	g_blanklog = 0;
 	snprintf(g_dev, sizeof(g_dev), "%s", dev);
 
 	printf("DVD_VCD: track %d, %d sectors, %llu-byte virtual image\n",
@@ -342,6 +399,7 @@ void dvd_vcd_close(void)
 	g_open = 0;
 	g_dev[0] = 0;
 	g_readfail = 0;
+	g_blanklog = 0;
 }
 
 // ---------------------------------------------------------------- the read hook
@@ -362,6 +420,7 @@ static int vcd_src_read(void *buf, uint32_t lba, uint32_t cnt)
 	// so the core still gets a full block.
 	if (b1 > size) { memset(out, 0, (size_t)(b1 - b0)); b1 = size; }
 
+	int budget = VCD_BLANK_BUDGET;   // blank-frame re-reads left for this call
 	uint64_t b = b0;
 	while (b < b1)
 	{
@@ -377,7 +436,11 @@ static int vcd_src_read(void *buf, uint32_t lba, uint32_t cnt)
 		if (frames < 1)             frames = 1;
 
 		if (g_src_rd) g_src_rd(g_trk.lba + frame, frames, g_scratch);
-		else          read_frames(g_trk.lba + frame, frames, g_scratch);
+		else
+		{
+			read_frames(g_trk.lba + frame, frames, g_scratch);
+			heal_blank_frames(g_trk.lba + frame, frames, g_scratch, &budget);
+		}
 
 		size_t avail = (size_t)frames * DVD_VCD_RAW - off;
 		size_t want  = (size_t)(b1 - b);

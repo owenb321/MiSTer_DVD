@@ -122,17 +122,32 @@ static uint8_t disc_byte(int lba, int off)
 {
 	return (uint8_t)((lba * 7u + off * 31u + (off >> 8) * 13u) & 0xFF);
 }
-static int g_frames_read = 0, g_max_burst = 0;
+static int g_frames_read = 0, g_max_burst = 0, g_reads = 0;
+// The drive's blank frames (sync + header right, the rest zero, GOOD status):
+//   g_blank_lba / g_blank_left  that LBA reads blank for the next N reads that cover it
+//   g_blank_start               that LBA reads blank whenever a read STARTS at it
+//   g_blank_lo..hi              every LBA in the range reads blank, always (a real
+//                               blank stretch the re-read must give up on)
+static int g_blank_lba = -1, g_blank_left = 0, g_blank_start = -1;
+static int g_blank_lo = -1, g_blank_hi = -1;
 static int read_frames(int lba, int count, uint8_t *dst)
 {
+	g_reads++;
 	g_frames_read += count;
 	if (count > g_max_burst) g_max_burst = count;
 	for (int i = 0; i < count; i++)
+	{
+		int l = lba + i;
+		int blank = (l >= g_blank_lo && l <= g_blank_hi) ||
+		            (l == g_blank_start && i == 0);
+		if (l == g_blank_lba && g_blank_left > 0) { g_blank_left--; blank = 1; }
 		for (int o = 0; o < DVD_VCD_RAW; o++)
-			dst[(size_t)i * DVD_VCD_RAW + o] = disc_byte(lba + i, o);
+			dst[(size_t)i * DVD_VCD_RAW + o] = (blank && o >= 16) ? 0 : disc_byte(l, o);
+	}
 	return 0;
 }
 #define DVD_VCD_TEST 1
+#define VCD_BLANK_PAUSE_MS 0
 #include "dvd_vcd.cpp"
 #include "dvd_readahead.cpp"
 
@@ -381,6 +396,58 @@ int main(void)
 		uint64_t tail_off = size - last_b0;
 		check("[12f] the byte just past EOF is zero-filled",
 		      win[tail_off] == 0 ? 1 : 0, 1);
+
+		// ======================================================== blank frames
+		// [14] the drive's blank frames (VCD_BLANK_*). Window: 8 blocks at block 0,
+		// i.e. disc frames 200..206 (g_trk.lba 200).
+		{
+			auto window_ok = [&](uint32_t lba0) {
+				uint8_t w[8 * 2048];
+				if (dvd_vcd_read(w, lba0, 8) != 8) return 0;
+				for (int i = 0; i < 8 * 2048; i++)
+				{
+					uint64_t b = (uint64_t)lba0 * 2048 + i;
+					if (w[i] != disc_byte(g_trk.lba + (int)(b / DVD_VCD_RAW), (int)(b % DVD_VCD_RAW)))
+						return 0;
+				}
+				return 1;
+			};
+
+			g_reads = 0;
+			check("[14a] a clean window is served", window_ok(0), 1);
+			check("[14a] ...with no re-read", g_reads, 1);
+
+			g_blank_lba = 203; g_blank_left = 1; g_reads = 0;
+			check("[14b] a frame blank once is clean after a re-read", window_ok(0), 1);
+			check("[14b] ...one re-read", g_reads, 2);
+
+			g_blank_lba = 203; g_blank_left = 3; g_reads = 0;
+			check("[14c] blank three times: still healed", window_ok(0), 1);
+			g_blank_lba = -1; g_blank_left = 0;
+
+			// block 8 = byte 16384 = frame 6: this window's read starts at disc frame 206
+			g_blank_start = 206; g_reads = 0;
+			check("[14d] blank when a read STARTS at it: healed by a re-read one sector early",
+			      window_ok(8), 1);
+			g_blank_start = -1;
+
+			// a frame that is blank for good: served as read, after VCD_BLANK_TRIES
+			g_blank_lo = g_blank_hi = 204; g_reads = 0;
+			{
+				uint8_t w[8 * 2048];
+				check("[14e] a frame blank for good is still served", dvd_vcd_read(w, 0, 8), 8);
+			}
+			check("[14e] ...after exactly 4 re-reads", g_reads, 1 + 4);
+
+			// the whole window blank: the re-reads of one call are capped
+			g_blank_lo = 200; g_blank_hi = 206; g_reads = 0;
+			{
+				uint8_t w[8 * 2048];
+				check("[14f] a blank window is still served", dvd_vcd_read(w, 0, 8), 8);
+			}
+			check("[14f] ...within the per-call budget (12 re-reads)", g_reads, 1 + 12);
+			g_blank_lo = g_blank_hi = -1;
+		}
 
 		free(g_scratch); g_scratch = 0; g_open = 0;
 	}

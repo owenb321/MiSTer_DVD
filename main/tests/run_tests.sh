@@ -657,6 +657,34 @@ if [ "$RED" -eq 1 ]; then
         "s/memset(out, 0, (size_t)(b1 - b0)); //" \
         vcd-eof-not-zeroed
 
+    # Blank frames (VCD_BLANK_*, docs/vcd_svcd.md §3b "A drive that reads zeros"):
+    # the drive's GOOD-status all-zero payloads, served as read, starved the decoder.
+    red_case dvd_vcd.cpp dvd_vcd_test.cpp \
+        "FAIL \[14b\] a frame blank once" \
+        's/^\t\t\theal_blank_frames(g_trk.lba + frame, frames, g_scratch, \&budget);$//' \
+        vcd-blank-unhealed
+    # re-read the blank frame itself: the drive's "a read STARTING here is blank" mode
+    # never heals (LBA 16 on the rig)
+    red_case dvd_vcd.cpp dvd_vcd_test.cpp \
+        "FAIL \[14d\] blank when a read STARTS" \
+        's/int at = lba + i > 0 ? lba + i - 1 : 0;/int at = lba + i;/' \
+        vcd-blank-no-lead
+    # no per-call budget: a really blank stretch costs 4 paused re-reads per frame
+    red_case dvd_vcd.cpp dvd_vcd_test.cpp \
+        "FAIL \[14f\] ...within the per-call budget" \
+        's/ \&\& \*budget > 0)/)/' \
+        vcd-blank-unbounded
+    # give up after the first re-read: the rig's blank stretches outlast one
+    red_case dvd_vcd.cpp dvd_vcd_test.cpp \
+        "FAIL \[14c\] blank three times" \
+        's/^#define VCD_BLANK_TRIES     4 /#define VCD_BLANK_TRIES     1 /' \
+        vcd-blank-one-try
+    # "blank" judged on the whole frame: the sync is never zero, nothing is re-read
+    red_case dvd_vcd.cpp dvd_vcd_test.cpp \
+        "FAIL \[14b\] a frame blank once" \
+        's/for (int i = 16; i < DVD_VCD_RAW; i++)/for (int i = 0; i < DVD_VCD_RAW; i++)/' \
+        vcd-blank-whole-frame
+
     # dvd_phys.cpp's dispatch: mount every recognized disc via the DVD-Video
     # sentinel. A VCD/SVCD would then take the CSS-decrypt path (which
     # dvd_css_open() would fail on a disc with no VIDEO_TS) instead of the

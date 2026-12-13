@@ -47,6 +47,12 @@ transcode. See [Compatibility](compatibility.md).
 Note this message is only raised after about 20 seconds of actual streaming, so it is not
 what you will see from slow media.
 
+From a **physical CD** (a Video CD or CD-i Digital Video disc) that has played before, it
+can mean the drive is reading the disc badly: some drives return empty data from a worn or
+much-handled CD-R without reporting an error. The player re-reads such sectors for a few
+seconds before giving up on them. Eject and reinsert the disc, or clean it. If the same
+disc plays as an image file, the drive or the disc is the cause.
+
 For a **`.wav`** it means something more specific, and appears immediately: the file is not
 16-bit stereo PCM at 44.1 or 48 kHz. Mono, 24-bit, floating-point and 96 kHz files are
 refused rather than played as noise, and compressed audio (MP3, FLAC, AAC) is not supported
