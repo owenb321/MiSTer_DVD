@@ -420,7 +420,15 @@ v0.11.0, while the White Book VCD of the same film played. `dvd_cdi_probe()`
     suspicion for the next scan. Gates: `dvd_phys_test` [22]-[22d], 4 red mutations
     (`phys-swap-*`). ✅ HW: CD-i film → audio CD swap logged `TOC differs`, one teardown,
     one mount, the CD played; the CD-i disc then sat mounted ~8 min with no teardown; the
-    fingerprint reads the same twice per disc (CD-i CD-R 1/1/288,450; audio CD 1/12/198,790). ⏳ Unreproduced:
+    fingerprint reads the same twice per disc (CD-i CD-R 1/1/288,450; audio CD 1/12/198,790).
+  - ✅ **Regression round (rig, 2026-12-12, Main `d49d4f1d`):** audio CD (cold start, and
+    after the unseen swap) plays; audio CD → encrypted DVD (TFA) swap: `TOC differs`, one
+    mount, menu decrypts and plays; DVD → CD-i with the tray seen open: `disc removed`, one
+    mount, `DRIVE BUSY` from 31 s, film at ~87 s, 0 drops. ⚠ That run showed `DRIVE BUSY`
+    **blinking** (3 of 12 frames missing): a 2-7 s probe blocks the Main's 1 Hz refresh, and
+    the core's decay was 3 s. Raised to 12 s (`host_flags_tb` [H8], red R12;
+    `dev-cdiphys3`). ⏳ HW for the 12 s hold. Not tested: a physical White Book VCD (no
+    disc to hand; it shares the CD-i's VCD source and the probe order is unchanged). ⏳ Unreproduced:
     three early runs raced to block ~14,144 and played audio only (`vid_err`); not seen since.
 
 **Known limitations / next steps:**

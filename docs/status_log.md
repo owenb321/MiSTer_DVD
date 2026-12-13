@@ -49,7 +49,9 @@ start was udev"; `docs/physical_disc.md` "A busy drive".
 the ring (~3.5 min of a 1x CD) playing the film off the new disc. Now a set media-change
 flag plus a different TOC fingerprint is a removal; the flag alone looped teardowns on HW.
 ✅ HW. Detail: `docs/vcd_svcd.md` §3b.
-**Next step:** finish the regression round (physical VCD, DVD, audio CD), build to the reporter.
+Regression round ✅ (audio CD, encrypted DVD, CD-i; no White Book VCD disc to hand).
+`DRIVE BUSY` blinked on HW with a 3 s core decay; raised to 12 s (`dev-cdiphys3`).
+**Next step:** HW-check the 12 s hold (no blink), then a build to the reporter.
 
 ## Overscan compensation for CRTs (2026-11-28)
 
