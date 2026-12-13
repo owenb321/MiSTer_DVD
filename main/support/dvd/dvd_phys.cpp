@@ -590,6 +590,28 @@ void dvd_phys_tick(void)
 	// re-locks after each media change on its own schedule.
 	drive_never_lock(fd);
 
+	// ★ A disc SWAPPED under a disc we play is a removal too, even when no scan saw
+	// the tray open. HW-found 2026-12-12 (CD-i film -> audio CD): the scan skips
+	// the drive while the read-ahead worker is mid-read (above), and a NOT READY
+	// spin-up is now held rather than torn down (busy_since), so a quick swap can
+	// leave every scan seeing "disc OK" -- and the ring keeps feeding the old film
+	// with sectors read off the NEW disc. The kernel's media-change flag is the
+	// definitive signal: CDROM_MEDIA_CHANGED reads 1 once per change since the last
+	// ioctl caller asked (the kernel's own event poll sets it), and nothing else in
+	// the Main asks. Consumed at each insertion edge below, so a 1 here is a change
+	// AFTER the disc we mounted went in. (Whether udev's blkid storm on the SAME
+	// disc can set it is checked on the rig: see docs/vcd_svcd.md §3b.)
+	if (mounted && prev_ready && ioctl(fd, CDROM_MEDIA_CHANGED, CDSL_CURRENT) > 0)
+	{
+		phys_log("DVD_PHYS: the disc was changed while playing it (media change; the "
+		         "open tray was not seen) -- unmount + reset to idle");
+		close(fd);
+		busy_since = 0;
+		prev_ready = 0;            // the next scan is this new disc's insertion edge
+		teardown_to_idle(now);
+		return;
+	}
+
 	// An insertion edge clears the "somebody else has the slot" latch: putting a
 	// disc in is a deliberate act, and the auto-mount is the only way to play one.
 	// A disc that was ALREADY sitting in the drive does not get to take the slot
@@ -599,6 +621,9 @@ void dvd_phys_tick(void)
 	{
 		foreign = 0; probed_unrecognized = 0; unread_retries = 0;
 		log_drive_identity(fd, dev);
+		// This insertion IS the change the kernel flagged: consume it, so the check
+		// above fires only for a change after the disc we are about to mount.
+		ioctl(fd, CDROM_MEDIA_CHANGED, CDSL_CURRENT);
 	}
 	prev_ready = 1;
 

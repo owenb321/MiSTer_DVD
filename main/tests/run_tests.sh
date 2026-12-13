@@ -1107,6 +1107,15 @@ if [ "$RED" -eq 1 ]; then
     red_case dvd_phys.cpp dvd_phys_test.cpp \
         "FAIL \[21\] fast again" \
         's/^\t\tif (busy_flag_sent) { send_host_flags(0); busy_flag_sent = 0; }$/\t\tbusy_flag_sent = 0;/' phys-busy-no-clear
+    # ---- a disc swapped unseen (HW 2026-12-12: CD-i film -> audio CD) ---------
+    # no media-change check: the ring plays the old film off the new disc
+    red_case dvd_phys.cpp dvd_phys_test.cpp \
+        "FAIL \[22\] swapped: torn down" \
+        's/^\tif (mounted \&\& prev_ready \&\& ioctl(fd, CDROM_MEDIA_CHANGED, CDSL_CURRENT) > 0)$/\tif (0)/' phys-swap-unseen
+    # the insertion's own flag not consumed: every fresh mount is torn down again
+    red_case dvd_phys.cpp dvd_phys_test.cpp \
+        "FAIL \[22b\] the insertion's own flag: no teardown" \
+        's/^\t\tioctl(fd, CDROM_MEDIA_CHANGED, CDSL_CURRENT);$/\t\t;/' phys-swap-edge-unconsumed
     # probed but not mounted: the field report itself
     red_case dvd_phys.cpp dvd_phys_test.cpp \
         "FAIL \[11b\] CD-i: mounts" \

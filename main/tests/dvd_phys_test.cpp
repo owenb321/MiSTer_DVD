@@ -84,6 +84,7 @@ static int eject_errno       = 0;   // CDROMEJECT fails with this (0 = it works)
 static int clear_lock_calls  = 0;   // CDROM_CLEAR_OPTIONS(CDO_LOCK) seen
 static int clears_at_mount   = -1;  // clear_lock_calls when the drive was last mounted
 static int unlock_calls      = 0;   // CDROM_LOCKDOOR(0) seen on the scan fd
+static int fake_media_changed = 0;  // the kernel's one-shot CDROM_MEDIA_CHANGED flag
 static int sg_n              = 0;   // SG_IO commands seen on the eject fd...
 static unsigned char sg_cdb[8][2];  // ...each as (opcode, byte 4)
 #define open(path, flags) test_open(path, flags)
@@ -206,6 +207,10 @@ static int test_ioctl_impl(int fd, unsigned long req, uintptr_t arg)
     if (req == CDROM_CLEAR_OPTIONS && arg == CDO_LOCK) clear_lock_calls++;
     if (fd == 99 && req == CDROM_LOCKDOOR && arg == 0) unlock_calls++;
     if (req == CDROM_GET_CAPABILITY) return CDC_OPEN_TRAY | CDC_LOCK;
+    if (fd == 99 && req == CDROM_MEDIA_CHANGED)
+    {
+        int was = fake_media_changed; fake_media_changed = 0; return was;   // read once
+    }
     if (fd == 98 && req == CDROMEJECT)
     {
         eject_ioctls++; mounts_at_eject = mount_calls;
@@ -645,6 +650,29 @@ int main(void)
     fake_probe_ms = 2500; run_for(30);
     check("[21d] mid-film slow scans: never busy", busy_sends, 0);
     fake_probe_ms = 0;
+
+    // ---------------------------------------------------------------- [22]
+    // HW-found 2026-12-12: a CD-i film swapped for an audio CD. No scan saw the tray
+    // open (the read-ahead skip, then the NOT READY hold), every scan saw "disc OK",
+    // and the ring went on playing the film off the new disc's sectors. The kernel's
+    // media-change flag says the disc is not the one we mounted.
+    printf("=== [22] a disc swapped unseen is a removal (CDROM_MEDIA_CHANGED) ===\n");
+    fake_disc_ready = 0; run_for(NOTICE_WINDOW_S);
+    reset_counters();
+    fake_media_changed = 1;                                   // the insertion sets it...
+    fake_disc_ready = 1; run_for(4 * NOTICE_WINDOW_S);        // ...mounted, and kept
+    check("[22b] the insertion's own flag: no teardown", reset_asserts, 0);
+    check("[22b] ...mounted once", mount_calls, 1);
+    reset_counters();
+    fake_media_changed = 1;                                   // swapped, tray never seen open
+    run_for(NOTICE_WINDOW_S);
+    check("[22] swapped: torn down", vcd_close_calls + (reset_asserts > 0), 2);
+    run_for(2 * NOTICE_WINDOW_S);
+    check("[22] ...and the new disc probed", probe_calls > 0, 1);
+    check("[22] ...and mounted (unmount + mount)", mount_calls == 2 && !strcmp(last_mount, DVD_PHYS_SENTINEL), 1);
+    reset_counters();
+    run_for(3 * NOTICE_WINDOW_S);
+    check("[22] ...once (no teardown loop)", reset_asserts + mount_calls, 0);
 
     printf("\n=== dvd_phys tests: %d error(s) ===\n", errs);
     if (errs) { printf("FAILED\n"); return 1; }
