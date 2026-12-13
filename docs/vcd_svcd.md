@@ -453,8 +453,9 @@ v0.11.0, while the White Book VCD of the same film played. `dvd_cdi_probe()`
       blank-payload frames of 288,450, and a VCD's empty sectors are Form 2 with a non-zero
       subheader, so a real blank frame is rare. Drive source only; an image source is never
       re-read. Gates: `dvd_vcd_test` [14a]-[14f], 5 red mutations (`vcd-blank-*`).
-      ⏳ HW: not yet seen to heal a bad stretch on the rig (the drive read clean when the
-      build was ready). DVD reads (READ(10) through libdvdcss) never showed this, and are
+      HW (Main `89855d0e`): 3 cold starts from the drive play (~670 pickups, 0 drops,
+      `vid_err` 1024), no blank frame logged, so no cost on a healthy drive. ⏳ Not yet
+      seen to heal a bad stretch (the drive read clean by then). DVD reads (READ(10) through libdvdcss) never showed this, and are
       not covered.
 
 **Known limitations / next steps:**
