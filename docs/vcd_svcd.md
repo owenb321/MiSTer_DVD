@@ -387,7 +387,8 @@ v0.11.0, while the White Book VCD of the same film played. `dvd_cdi_probe()`
     `DVD_PHYS_SCAN_MAX_S` + 8 s after the last slow scan, then a 0. `transport_hud` shows
     popup type 13 `DRIVE BUSY` (outranks and preempts `UNSUPPORTED IMAGE`, shows in menus),
     and `emu.sv` holds the `img_unplayable` watchdog while it is up. The flag decays in the
-    core 3 s after the last refresh, so a crashed or stock Main never leaves it stuck (stock
+    core 12 s after the last refresh (3 s at first: on HW the popup blinked out
+    while one 2-7 s probe blocked the Main's refresh), so a crashed or stock Main never leaves it stuck (stock
     Main never sends 0x7E). **Rejected:** a Main `InfoMessage` (built first, commit 8515e8eb):
     on HW later OSD updates clipped it to a corner box, and it pins MENU_INFO, the issue #48
     MGL-freeze hazard. **Not done:** stopping udev's blkid (a system rule outside the core's

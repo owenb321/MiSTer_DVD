@@ -20,7 +20,12 @@
 // Nothing is answered: the core does not take the reply bus (EXT_BUS[32]).
 module host_flags #(
     parameter [15:0] CMD  = 16'h007E,
-    parameter [26:0] HOLD = 27'd81_000_000   // ~3 s at clk_sys (27 MHz)
+    // 12 s at clk_sys (27 MHz). Longer than any probe that blocks the Main's poll
+    // loop during udev's storm (2-7 s measured): at 3 s the popup blinked out and
+    // the watchdog hold dropped between refreshes (rig, 2026-12-12). The Main
+    // CLEARS the flag explicitly when the drive recovers, so this only bounds how
+    // long a dead Main can leave it up.
+    parameter [28:0] HOLD = 29'd324_000_000
 ) (
     input  wire        clk,
     input  wire        rst_n,
@@ -31,17 +36,17 @@ module host_flags #(
 );
     reg        first;                        // the next strobe is the command word
     reg        active;                       // this transaction is ours
-    reg [26:0] tmr;                          // decay: cycles left of the last refresh
+    reg [28:0] tmr;                          // decay: cycles left of the last refresh
 
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             first      <= 1'b1;
             active     <= 1'b0;
-            tmr        <= 27'd0;
+            tmr        <= 29'd0;
             drive_busy <= 1'b0;
         end else begin
             // decay first: a data word on this same cycle overrides it below
-            if (tmr != 27'd0)  tmr <= tmr - 27'd1;
+            if (tmr != 29'd0)  tmr <= tmr - 29'd1;
             else               drive_busy <= 1'b0;
 
             if (!io_enable) begin
@@ -54,7 +59,7 @@ module host_flags #(
                 end else if (active) begin
                     active     <= 1'b0;          // one data word per transaction
                     drive_busy <= io_din[0];
-                    tmr        <= io_din[0] ? HOLD : 27'd0;
+                    tmr        <= io_din[0] ? HOLD : 29'd0;
                 end
             end
         end

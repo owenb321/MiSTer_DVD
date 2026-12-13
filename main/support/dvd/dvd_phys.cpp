@@ -108,7 +108,7 @@ static uint64_t toc_fingerprint(int fd)
 // DVD_PHYS_INSERT_WINDOW_S of the disc arriving (a slow read mid-film is a scratch,
 // and the ring absorbs it). Re-sent every second until DVD_PHYS_BUSY_SHOW_S after the
 // last slow scan: on the rig the backed-off scans came 12-14 s apart (10 s period + a
-// 2-3 s probe). The core lets the flag decay ~3 s after the last refresh, so a Main
+// 2-3 s probe). The core lets the flag decay 12 s after the last refresh, so a Main
 // that stops sending cannot leave it stuck; one clear is still sent at the end.
 #define DVD_PHYS_BUSY_MSG_MS     1000
 #define DVD_PHYS_INSERT_WINDOW_S 180
@@ -137,7 +137,7 @@ static void busy_msg_pump(time_t now)
 		return;
 	}
 	static time_t last = 0;
-	if (now != last || !busy_flag_sent)   // ~1 Hz; the core holds it ~3 s
+	if (now != last || !busy_flag_sent)   // ~1 Hz; the core holds it 12 s
 	{
 		last = now;
 		send_host_flags(DVD_HOSTFLAG_DRIVE_BUSY);

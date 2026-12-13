@@ -1200,7 +1200,7 @@ disc type, not just CD-i:
   rig it re-set after every audio CD mount and looped teardowns.
 - Two scans of ≥ 1 s within 180 s of an insertion make the Main push EXT_BUS 0x7E bit 0
   (`dvd/host_flags.sv`); the core shows `DRIVE BUSY` and holds its `UNSUPPORTED IMAGE`
-  watchdog. The bit decays in 3 s without a refresh, so stock Main = no change.
+  watchdog. The bit decays in 12 s without a refresh, so stock Main = no change.
 
 Full story, the rejected `InfoMessage`, gates and HW status: `docs/vcd_svcd.md` §3b
 "The slow start was udev".

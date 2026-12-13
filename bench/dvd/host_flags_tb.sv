@@ -8,6 +8,8 @@
 //   [H5] another command's data word (0x7A, the telemetry) is not ours
 //   [H6] one data word per transaction: a second word is ignored
 //   [H7] reset clears it
+//   [H8] the SHIPPED hold outlasts the Main's longest measured poll-loop stall
+//        (7 s on the rig): at 3 s the popup blinked out during udev's storm
 //
 // Run by bench/dvd/run_drive_busy.sh.
 `timescale 1ns/1ps
@@ -20,9 +22,13 @@ module host_flags_tb;
     integer errors = 0;
 
     localparam HOLD = 200;
-    host_flags #(.HOLD(27'd200)) dut (
+    host_flags #(.HOLD(29'd200)) dut (
         .clk(clk), .rst_n(rst_n), .io_enable(io_enable), .io_strobe(io_strobe),
         .io_din(io_din), .drive_busy(busy));
+    // the default parameters, as emu.sv instantiates it
+    wire busy_dflt;
+    host_flags dflt (.clk(clk), .rst_n(rst_n), .io_enable(1'b0), .io_strobe(1'b0),
+        .io_din(16'd0), .drive_busy(busy_dflt));
 
     task strobe(input [15:0] w);
         begin
@@ -74,6 +80,8 @@ module host_flags_tb;
         xact(16'h007E, 16'h0001, 1, 0);
         rst_n = 0; @(posedge clk); #1; rst_n = 1; @(posedge clk); #1;
         check("[H7] reset clears it", busy, 1'b0);
+
+        check("[H8] default HOLD >= 8 s at 27 MHz", dflt.HOLD >= 29'd216_000_000, 1'b1);
 
         if (errors) $fatal(1, "HOST_FLAGS_TB: %0d FAILED", errors);
         $display("HOST_FLAGS_TB: ALL TESTS PASSED");
