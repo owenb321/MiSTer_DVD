@@ -538,7 +538,19 @@ v0.11.0, while the White Book VCD of the same film played. `dvd_cdi_probe()`
     `video_live` HIGH at least `MOUNT_SETTLE` (~2.4 ms) after it raises no re-align and
     no fallback flush. The settle time skips the old content's stale HIGH and closes the
     window even if `video_live` never drops. Gate: `run_mode_realign.sh --red` (arms
-    [18]-[20], mutations W1-W4, each failing exactly its arms). ⏳ HW.
+    [18]-[20], mutations W1-W4, each failing exactly its arms). ✅ HW (rig, 2026-12-13,
+    core `dev-cdiphys4` + Main `ee26a40c`, Interlaced): the CD-i CD-R from the drive, cold
+    start: mounted at 9 s, film start 4249 logged, the card **whole** at 288p ~9 s later
+    and held; t4000 `.bin` whole, then the film. Regressions vs the control core
+    `dev-cdiphys3` on the same schedule: the HFRO `.cue` from its start (same `lates`,
+    514 = 514, both pass the card and reach the film), a mid-film Video Output
+    Interlaced → Progressive → Interlaced round trip keeps decoding (pickups climb through
+    both edges, as on the control), and a DVD (BBB menu) on Interlaced plus the same round
+    trip: 0 lates, 0 drops.
+    ⚠ **Open, pre-existing (both cores):** at 240p, `mister.py shot` often returns a
+    frame lit only in its top ~30 rows, black below (4 of 14 shots of mid-film scenes;
+    the control showed it at the junction and after a toggle too). Not known whether
+    the output shows it or only the screenshot (ascal's input buffer); check on a CRT.
 
 **Known limitations / next steps:**
 - ⏳ A build to the reporter: their Italian disc may differ (e.g. a segment per chapter;

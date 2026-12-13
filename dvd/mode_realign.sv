@@ -103,9 +103,10 @@
  * to re-align. The native 240p/288p verdict (pal_detect's `sif`) is exactly such an
  * edge: mount_arm latches the file's FIRST sequence header at once, which on an
  * Interlaced/analog rig flips p240_eff a few ms after streaming starts. docs/mpeg1.md
- * had assumed that edge "lands inside the mount flush window"; it never did. Every VCD
+ * had assumed that edge "lands inside the mount flush window"; it never did. A SIF file
  * on an interlaced rig re-aligned to the reader's linear block at its start and dropped
- * whatever the decoder had not yet parsed. That cost a normal VCD its first GOP, unseen.
+ * whatever the decoder had not yet parsed. For a normal VCD that is the start of its first
+ * GOP, unseen (inferred from the mechanism, not measured on a VCD).
  * It cost a CD-i Digital Video intro (one 352x288 sequence header, one I + one P
  * picture, then ~10 s of audio-only sectors) the rest of its only picture: the card
  * froze cut off at the reader's 2048-byte block boundary, green below, until the film.

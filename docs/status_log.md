@@ -69,10 +69,12 @@ the reader and flushed; the intro has one sequence header, so nothing re-locked 
 film. Progressive showed it whole; the 33-bit wrap was refuted by a timestamp-shifted copy.
 Fixed by the mount window in `mode_realign` (`run_mode_realign.sh --red`). The `DRIVE BUSY`
 blink mid-insert is fixed too (held while the core waits on the ring). Detail:
-`docs/vcd_svcd.md` §3b. ⏳ HW for all three (`dev-cdiphys4`).
-**Next step:** HIL the `dev-cdiphys4` core + Main `ffd8e98e`: CD-i fast start shows the card
-whole on Interlaced, a VCD on Interlaced, a mid-title Video Output change still re-aligns;
-then a build to the reporter. Deferred: a `/run/udev/rules.d` rule skipping blkid on `sr*`.
+`docs/vcd_svcd.md` §3b. ✅ HW (`dev-cdiphys4` + Main `ee26a40c`): drive cold start on
+Interlaced logs film start 4249 and shows the card whole; `.cue`, mid-film Video Output
+round trip and a DVD match the control core. ⏳ the `DRIVE BUSY` ring hold (the insert
+did not slow the scans). ⚠ Open, both cores: 240p screenshots often lit only in the top
+~30 rows (output or capture unknown).
+**Next step:** a build to the reporter (`dev-cdiphys4`); check the 240p strip by eye. Deferred: a `/run/udev/rules.d` rule skipping blkid on `sr*`.
 
 ## Overscan compensation for CRTs (2026-11-28)
 
