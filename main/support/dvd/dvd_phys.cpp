@@ -54,6 +54,23 @@ static int    foreign = 0;
 static int    prev_ready = 0;      // the drive reported a disc ready on the last scan
 static int    probed_unrecognized = 0; // this disc was probed and is none of the
                                         // recognized types (DVD-Video / VCD / SVCD)
+// A probe that could not READ the disc is not a verdict (dvd_cdi_probe() -> -1).
+// Asked again on later scans, up to DVD_PHYS_UNREAD_RETRIES per insertion, then
+// latched like any refusal so an unreadable disc is not read forever.
+// ⚠ Rig, 2026-12-12: a CD-i disc that went in while the core ran was refused for
+// good. udev's blkid spent ~90 s failing READ(10)s on it (ASC 0x64) and the probe's
+// READ CD failed inside that window. At the backed-off scan period (up to
+// DVD_PHYS_SCAN_MAX_S) 30 retries cover ~5 minutes.
+#define DVD_PHYS_UNREAD_RETRIES 30
+static int    unread_retries = 0;
+// A drive that answers NOT READY while it holds a disc is BUSY, not empty. While we
+// play from it that is not a removal: the rig's drive said so for minutes under the
+// same blkid storm, and the scan tore playback down mid-film and remounted it.
+// Only NO_DISC / TRAY_OPEN (or a drive that vanished) is a removal at once; NOT
+// READY becomes one after DVD_PHYS_BUSY_HOLD_S, so a drive stuck busy for good
+// still returns the core to idle.
+#define DVD_PHYS_BUSY_HOLD_S 180
+static time_t busy_since = 0;
 
 // ---------------------------------------------------------------------------
 // The one teardown path: unmount, drop the CSS session, reset the core to idle
@@ -130,8 +147,9 @@ static void phys_log(const char *fmt, ...)
 // test can stub at link time, but a real /dev/srN cannot be faked (a regular file
 // opens fine and then fails CDROM_DRIVE_STATUS). Nothing else is conditional.
 #ifndef DVD_PHYS_TEST
-static int open_ready_drive(char *out, int out_sz)
+static int open_ready_drive(char *out, int out_sz, int *busy)
 {
+	*busy = 0;
 	for (int i = 0; i < 8; i++)
 	{
 		char path[16];
@@ -144,6 +162,7 @@ static int open_ready_drive(char *out, int out_sz)
 			if (out && out_sz > 0) { strncpy(out, path, out_sz - 1); out[out_sz - 1] = 0; }
 			return fd;   // caller closes
 		}
+		if (status == CDS_DRIVE_NOT_READY) *busy = 1;
 		close(fd);
 	}
 	return -1;
@@ -422,7 +441,8 @@ void dvd_phys_tick(void)
 
 	unsigned t0 = now_ms();
 	char dev[16] = {0};
-	int fd = open_ready_drive(dev, sizeof(dev));
+	int busy = 0;
+	int fd = open_ready_drive(dev, sizeof(dev), &busy);
 	unsigned took = now_ms() - t0;
 
 	if (took >= DVD_PHYS_SLOW_MS)
@@ -445,8 +465,33 @@ void dvd_phys_tick(void)
 		         took, scan_period);
 	}
 
+	// NOT READY: a disc is in, the drive is busy. Nothing changes -- prev_ready
+	// included, or the end of the busy spell would look like a fresh insertion
+	// (and re-arm the probe latches it just set). With nothing of ours mounted,
+	// that is all; with a disc WE are playing, hold rather than tear down (see
+	// busy_since).
+	if (fd < 0 && busy && !mounted) return;
+	if (fd < 0 && busy)
+	{
+		if (!busy_since)
+		{
+			busy_since = now;
+			phys_log("DVD_PHYS: drive busy (not ready) while playing -- holding, "
+			         "not a removal (up to %ds)", DVD_PHYS_BUSY_HOLD_S);
+		}
+		if (now - busy_since < DVD_PHYS_BUSY_HOLD_S) return;
+		phys_log("DVD_PHYS: drive not ready for %ds -- treating the disc as removed",
+		         DVD_PHYS_BUSY_HOLD_S);
+	}
+	if (fd >= 0 && busy_since)
+	{
+		phys_log("DVD_PHYS: drive ready again after %lds", (long)(now - busy_since));
+		busy_since = 0;
+	}
+
 	if (fd < 0)
 	{
+		busy_since = 0;
 		int was_ready = prev_ready;
 		prev_ready = 0;
 
@@ -486,7 +531,7 @@ void dvd_phys_tick(void)
 	// verdict, so this costs one ioctl and reads nothing off the disc.
 	if (!prev_ready)
 	{
-		foreign = 0; probed_unrecognized = 0;
+		foreign = 0; probed_unrecognized = 0; unread_retries = 0;
 		log_drive_identity(fd, dev);
 	}
 	prev_ready = 1;
@@ -528,7 +573,9 @@ void dvd_phys_tick(void)
 	// plays through the VCD source (the .cue route has done so since issue #188),
 	// so it IS a VCD from here on; is_cdi only names it in the log and the OSD.
 	char cdi_label[sizeof(drive_label)];
-	int is_cdi = !is_dvd_video && !is_vcd && dvd_cdi_probe(fd, cdi_label, sizeof(cdi_label));
+	// -1 = could not read the disc (a busy drive), which is not a "no".
+	int cdi = (!is_dvd_video && !is_vcd) ? dvd_cdi_probe(fd, cdi_label, sizeof(cdi_label)) : 0;
+	int is_cdi = cdi > 0;
 	if (is_cdi) is_vcd = 1;
 	int is_audio_cd = !is_dvd_video && !is_vcd && cd_audio_probe(fd);
 	// The OSD load row's name for this disc (dvd_mountname.h), read while the probe
@@ -542,14 +589,27 @@ void dvd_phys_tick(void)
 		snprintf(drive_label, sizeof(drive_label), "%s",
 		         is_dvd_video ? "DVD in drive" : is_vcd ? "Video CD in drive" : "Audio CD in drive");
 	close(fd);
+	if (!is_dvd_video && !is_vcd && !is_audio_cd && cdi < 0 &&
+	    unread_retries < DVD_PHYS_UNREAD_RETRIES)
+	{
+		// Could not read it yet: no verdict, no latch -- the next scan asks again.
+		if (!unread_retries++)
+			phys_log("DVD_PHYS: disc on %s could not be read yet (drive busy?) -- "
+			         "will retry", dev);
+		return;
+	}
 	if (!is_dvd_video && !is_vcd && !is_audio_cd)
 	{
 		// Say so once per insertion. Without this, "I put a disc in and nothing
 		// happened" has no record at all, and the two explanations -- we rejected
 		// it, or we never saw it -- look identical from the outside.
 		probed_unrecognized = 1;
-		phys_log("DVD_PHYS: disc on %s is not DVD-Video, VCD/SVCD, CD-i Digital Video or an audio CD "
-		         "-- not mounting", dev);
+		if (cdi < 0)
+			phys_log("DVD_PHYS: disc on %s could not be read after %d tries -- not mounting",
+			         dev, unread_retries + 1);
+		else
+			phys_log("DVD_PHYS: disc on %s is not DVD-Video, VCD/SVCD, CD-i Digital Video or an audio CD "
+			         "-- not mounting", dev);
 		return;
 	}
 

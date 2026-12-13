@@ -30,6 +30,9 @@ int dvd_vcd_probe(int fd);
 // the .cue route has served CDI/2352 tracks that way since issue #188.
 // On success `label` (n bytes, may be NULL) gets the disc's volume identifier
 // via dvd_mountname_from_pvd(), or "" when it is unusable.
+// -> 1 a CD-i movie, 0 not one (a verdict), -1 COULD NOT TELL: the label, the TOC
+// or every sample failed to read for a reason other than the drive refusing the
+// command (ILLEGAL REQUEST). A busy drive is not a verdict; the caller retries.
 #define DVD_CDI_RAW      2352
 #define DVD_CDI_SAMPLES  3
 #define DVD_CDI_RUN      16

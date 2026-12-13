@@ -11,10 +11,13 @@
 //   [3] MPEG at only one of the three sample points -> 1
 //   [4] a pack start in a FORM 1 sector is not MPEG -> 0
 //   [5] an ISO9660 PVD (a VCD, a data CD) is not a CD-i label -> 0
-//   [6] the drive refuses READ CD -> 0
+//   [6] the drive refuses READ CD (ILLEGAL REQUEST) -> 0, a verdict
+//   [6b] the drive is NOT READY (busy) -> -1, no verdict: the caller retries
+//   [6c] the label reads but no sample does -> -1
 //   [7] the samples stay inside the span dvd_vcd_open() serves (a trailing CD-DA
 //       track is not sampled), and the probe's reads are bounded
 //   [8] a scratched sample sector is skipped, the next one in the run tried
+//   [9] a CD-i game whose sample reads are refused is still a verdict (0)
 //
 // Build with main/tests/run_tests.sh.
 
@@ -41,7 +44,8 @@ static int disc_len = 330000;           // the data span (HFRO is ~330,000 secto
 static int disc_audio_after = 0;        // >0: a CD-DA track 2 of this many sectors
 static int mpeg_lo = 5218, mpeg_hi = 330000;   // [lo, hi): Form 2 MPEG packs
 static int mpeg_form1 = 0;              // the "MPEG" sectors claim Form 1 instead
-static int readcd_ok = 1;               // the drive answers READ CD at all
+static int readcd_ok = 1;               // 1 READ CD works, 0 REFUSED, -1 NOT READY
+static int samples_fail = 0;            // every read but sector 16's: 0 fine, 2 REFUSED, -1 NOT READY
 static int bad_lba = -1;                // one unreadable sector
 static int reads = 0, max_lba_read = -1;
 
@@ -72,9 +76,20 @@ static int test_ioctl(int, unsigned long req, void *arg)
     {
         struct sg_io_hdr *io = (struct sg_io_hdr *)arg;
         uint8_t *cdb = (uint8_t *)io->cmdp;
-        if (cdb[0] != 0xBE || !readcd_ok) return -1;
+        if (cdb[0] != 0xBE) return -1;
         if (cdb[9] != 0xF8 || io->dxfer_len != 2352 || cdb[8] != 1) return -1;
         int lba = (cdb[2] << 24) | (cdb[3] << 16) | (cdb[4] << 8) | cdb[5];
+        int fail = readcd_ok != 1 ? readcd_ok : (lba != 16 && samples_fail) ? (samples_fail == 2 ? 0 : samples_fail) : 1;
+        if (fail != 1)
+        {
+            // CHECK CONDITION, fixed-format sense: ILLEGAL REQUEST or NOT READY
+            uint8_t *s = (uint8_t *)io->sbp;
+            memset(s, 0, io->mx_sb_len);
+            s[0] = 0x70; s[2] = fail == 0 ? 0x05 : 0x02; s[7] = 10;
+            io->status = 0x02; io->sb_len_wr = 18;
+            reads++;
+            return 0;
+        }
         reads++;
         if (lba > max_lba_read) max_lba_read = lba;
         if (lba == bad_lba || lba >= disc_len + disc_audio_after) { io->status = 2; return 0; }
@@ -105,7 +120,7 @@ unsigned char charfont[256][8];   // dvd_mountname.cpp's font target (staged hea
 static void reset_disc(void)
 {
     disc_sig = "CD-I "; disc_len = 330000; disc_audio_after = 0;
-    mpeg_lo = 5218; mpeg_hi = 330000; mpeg_form1 = 0; readcd_ok = 1; bad_lba = -1;
+    mpeg_lo = 5218; mpeg_hi = 330000; mpeg_form1 = 0; readcd_ok = 1; samples_fail = 0; bad_lba = -1;
     reads = 0; max_lba_read = -1;
 }
 
@@ -148,7 +163,16 @@ int main(void)
 
     printf("=== [6] the drive refuses READ CD ===\n");
     reset_disc(); readcd_ok = 0;
-    check("[6] no READ CD: not mounted", dvd_cdi_probe(7, lab, sizeof(lab)), 0);
+    check("[6] READ CD refused: a verdict, not CD-i", dvd_cdi_probe(7, lab, sizeof(lab)), 0);
+
+    printf("=== [6b] the drive is busy (NOT READY) ===\n");
+    reset_disc(); readcd_ok = -1;
+    check("[6b] NOT READY: no verdict", dvd_cdi_probe(7, lab, sizeof(lab)), -1);
+
+    printf("=== [6c] the label reads, no sample does ===\n");
+    reset_disc(); samples_fail = -1;
+    check("[6c] every sample NOT READY: no verdict", dvd_cdi_probe(7, lab, sizeof(lab)), -1);
+    check("[6c] ...no label handed out", lab[0], 0);
 
     printf("=== [7] samples stay inside the data span ===\n");
     reset_disc(); disc_len = 200000; disc_audio_after = 100000;
@@ -162,6 +186,10 @@ int main(void)
     mpeg_lo = at1; mpeg_hi = at1 + 2; bad_lba = at1;
     check("[8] first sector of the run unreadable, the next is MPEG", dvd_cdi_probe(7, lab, sizeof(lab)), 1);
 
+    printf("=== [9] a CD-i game whose samples are refused ===\n");
+    // Refused (ILLEGAL REQUEST) sample reads are answers: no MPEG came back.
+    reset_disc(); samples_fail = 2;
+    check("[9] samples refused: a verdict, not a movie", dvd_cdi_probe(7, lab, sizeof(lab)), 0);
     printf("\n=== dvd_cdi tests: %d error(s) ===\n", errs);
     if (errs) { printf("FAILED\n"); return 1; }
     printf("PASS\n");

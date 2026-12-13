@@ -88,6 +88,12 @@ int dvd_vcd_probe(int fd)
 // READ(10) is NOT enough here, for two reasons: it cannot return a Form 2 sector
 // at all (the MPEG), and a drive may refuse it outright on a disc whose TOC says
 // CD-i.
+// -> 0 read, 1 REFUSED (the drive answered ILLEGAL REQUEST: this command or
+// sector will never read), -1 anything else -- NOT READY, a timeout, a transport
+// error. ⚠ The difference is the whole of the retry rule in dvd_cdi_probe(): on
+// the rig a CD-i disc that went in while the core ran was refused for good,
+// because udev's blkid hammered the drive with failing READ(10)s for ~90 s and
+// the probe's READ CD failed inside that window.
 static int cdi_read_raw(int fd, uint32_t lba, uint8_t *raw)
 {
 	uint8_t cdb[12] = { 0xBE, 0x00,
@@ -106,8 +112,13 @@ static int cdi_read_raw(int fd, uint32_t lba, uint8_t *raw)
 	io.mx_sb_len = sizeof(sense);
 	io.timeout = 5000;
 	if (ioctl(fd, SG_IO, &io) < 0) return -1;
-	if (io.status || io.host_status || io.driver_status) return -1;
-	return 0;
+	if (!io.status && !io.host_status && !io.driver_status) return 0;
+	if (io.status == 0x02 && io.sb_len_wr >= 3)   // CHECK CONDITION with sense
+	{
+		int key = (sense[0] & 0x7E) == 0x72 ? (sense[1] & 0x0F) : (sense[2] & 0x0F);
+		if (key == 0x05) return 1;                  // ILLEGAL REQUEST
+	}
+	return -1;
 }
 
 // The span dvd_vcd_open() will serve: the first data track through the last
@@ -169,7 +180,10 @@ int dvd_cdi_probe(int fd, char *label, size_t n)
 
 	// The CD-i disc label (Green Book): record type 1, "CD-I ", at the sector an
 	// ISO9660 PVD would occupy, keeping the PVD's field offsets.
-	if (cdi_read_raw(fd, 16, raw)) return 0;
+	// Every "could not read" is -1, not 0: dvd_phys.cpp latches a 0 until the
+	// disc is ejected, and asks again on the next scan after a -1.
+	int r = cdi_read_raw(fd, 16, raw);
+	if (r) return r > 0 ? 0 : -1;
 	const uint8_t *lab = raw + 24;
 	if (lab[0] != 1 || memcmp(lab + 1, "CD-I ", 5)) return 0;
 
@@ -182,19 +196,22 @@ int dvd_cdi_probe(int fd, char *label, size_t n)
 	// then it has MPEG to play. Bounded: 3 seeks, at most 48 sector reads, once
 	// per insertion (dvd_phys.cpp's probed_unrecognized latch).
 	int span_lba, span_len;
-	if (cdi_span(fd, &span_lba, &span_len)) return 0;
-	int found = 0;
+	if (cdi_span(fd, &span_lba, &span_len)) return -1;   // its label just read: transient
+	int found = 0, answered = 0;
 	for (int q = 1; q <= DVD_CDI_SAMPLES && !found; q++)
 	{
 		int at = span_lba + (int)((int64_t)span_len * q / (DVD_CDI_SAMPLES + 1));
 		for (int i = 0; i < DVD_CDI_RUN && !found; i++)
 		{
 			if (at + i >= span_lba + span_len) break;
-			if (cdi_read_raw(fd, at + i, raw)) continue;   // a scratch: try the next
-			found = dvd_cdi_mpeg_sector(raw);
+			r = cdi_read_raw(fd, at + i, raw);
+			if (r < 0) continue;   // a scratch, or a busy drive: try the next
+			answered = 1;
+			if (!r) found = dvd_cdi_mpeg_sector(raw);
 		}
 	}
-	if (!found) return 0;
+	// No sample read at all says nothing about the disc: ask again later.
+	if (!found) return answered ? 0 : -1;
 
 	// The label sector again for the OSD name (the buffer now holds a sample).
 	if (label && n && !cdi_read_raw(fd, 16, raw))

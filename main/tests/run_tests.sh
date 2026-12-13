@@ -1032,7 +1032,7 @@ if [ "$RED" -eq 1 ]; then
     # the label alone: every CD-i GAME would auto-mount and play black
     red_case dvd_vcd_detect.cpp dvd_cdi_test.cpp \
         "FAIL \[2\] CD-i game: not a movie" \
-        's/^\tif (!found) return 0;$/\t(void)found;/' cdi-no-mpeg
+        's/^\tif (!found) return answered ? 0 : -1;$/\t(void)found;/' cdi-no-mpeg
     # any sector opening 00 00 01 BA: a Form 1 file that happens to would pass
     red_case dvd_vcd_detect.cpp dvd_cdi_test.cpp \
         "FAIL \[4\] Form 1" \
@@ -1048,7 +1048,40 @@ if [ "$RED" -eq 1 ]; then
     # one scratched sector ends its whole sample run
     red_case dvd_vcd_detect.cpp dvd_cdi_test.cpp \
         "FAIL \[8\] first sector of the run unreadable" \
-        's/if (cdi_read_raw(fd, at + i, raw)) continue;/if (cdi_read_raw(fd, at + i, raw)) break;/' cdi-scratch-ends-run
+        's/if (r < 0) continue;   \/\/ a scratch/if (r < 0) break;   \/\/ a scratch/' cdi-scratch-ends-run
+    # ---- a probe that could not READ is not a verdict (rig, 2026-12-12) -----
+    # a busy drive's failed label read taken as "not CD-i": refused until eject
+    red_case dvd_vcd_detect.cpp dvd_cdi_test.cpp \
+        "FAIL \[6b\] NOT READY" \
+        's/^\tif (r) return r > 0 ? 0 : -1;$/\tif (r) return 0;/' cdi-unread-is-no
+    # every sample unread taken as "no MPEG"
+    red_case dvd_vcd_detect.cpp dvd_cdi_test.cpp \
+        "FAIL \[6c\] every sample NOT READY" \
+        's/^\tif (!found) return answered ? 0 : -1;$/\tif (!found) return 0;/' cdi-samples-unread-is-no
+    # ILLEGAL REQUEST not told apart: a drive that refuses READ CD is asked forever
+    red_case dvd_vcd_detect.cpp dvd_cdi_test.cpp \
+        "FAIL \[6\] READ CD refused" \
+        's/^\t\tif (key == 0x05) return 1;  .*$/\t\t;/' cdi-refusal-is-unread
+    # the phys scan latches a -1 like a refusal
+    red_case dvd_phys.cpp dvd_phys_test.cpp \
+        "FAIL \[19\] unreadable 5 times" \
+        's/^\tif (!is_dvd_video \&\& !is_vcd \&\& !is_audio_cd \&\& cdi < 0 \&\&$/\tif (!is_dvd_video \&\& !is_vcd \&\& !is_audio_cd \&\& 0 \&\&/' phys-unread-latched
+    # ...or retries it for ever
+    red_case dvd_phys.cpp dvd_phys_test.cpp \
+        "FAIL \[19b\] asked exactly" \
+        's/^\t    unread_retries < DVD_PHYS_UNREAD_RETRIES)$/\t    1)/' phys-unread-unbounded
+    # a busy spell with nothing mounted reads as a fresh insertion: latches re-armed
+    red_case dvd_phys.cpp dvd_phys_test.cpp \
+        "FAIL \[19c\] still not asked again" \
+        's/^\tif (fd < 0 \&\& busy \&\& !mounted) return;$/\tif (fd < 0 \&\& !mounted) busy = 0;/' phys-busy-reinserts
+    # NOT READY mid-play is a removal: torn down and remounted (the rig's report)
+    red_case dvd_phys.cpp dvd_phys_test.cpp \
+        "FAIL \[20\] busy for a while" \
+        's/^\tif (fd < 0 \&\& busy)$/\tif (0)/' phys-busy-is-removal
+    # ...or held for ever
+    red_case dvd_phys.cpp dvd_phys_test.cpp \
+        "FAIL \[20b\] stuck busy" \
+        's/^\t\tif (now - busy_since < DVD_PHYS_BUSY_HOLD_S) return;$/\t\treturn;/' phys-busy-forever
     # probed but not mounted: the field report itself
     red_case dvd_phys.cpp dvd_phys_test.cpp \
         "FAIL \[11b\] CD-i: mounts" \
