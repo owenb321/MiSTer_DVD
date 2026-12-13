@@ -51,15 +51,14 @@ flag plus a different TOC fingerprint is a removal; the flag alone looped teardo
 ✅ HW. Detail: `docs/vcd_svcd.md` §3b.
 Regression round ✅ (audio CD, encrypted DVD, CD-i; no White Book VCD disc to hand).
 `DRIVE BUSY` blinked on HW with a 3 s core decay; raised to 12 s (`dev-cdiphys3`).
-**A drive that reads zeros** (2026-12-13): the rig's drive began returning blank payloads
-(right header, zeros, GOOD status), so a cold start refused the disc or ended in
-`UNSUPPORTED IMAGE`. The core was cleared (the `.cue` plays on the same build). Now a blank
-label is re-read and is never a verdict, and the VCD drive source re-reads blank frames
-(one sector early, bounded budget). Its first version broke a mid-core insert on HW
-(refused frames re-read too: 28 s waits; and a mount that raced udev's storm got a refused
-first frame and idled for good). Now only synced blanks are re-read, the CD-i probe waits
-for a readable first frame, and the source guards that frame. Gates green; ⏳ HW. Detail:
-`docs/vcd_svcd.md` §3b.
+**A drive that reads zeros** (2026-12-13): the rig's drive, after a far read then a few
+seconds idle (or the CD-i probe's own far samples), serves the start of the disc blank
+(right header, zeros, GOOD status) until a STOP+START UNIT, measured 4/4. That refused
+cold starts and fed blanks to the decoder (`UNSUPPORTED IMAGE`). Now the probe and the
+VCD drive source re-read blank frames and respin the disc once; refused frames are not
+re-read (a first version did, and broke a mid-core insert: 28 s waits), and the core
+never gets a blank/refused first frame (it decides the mount from block 0). Gates green;
+⏳ HW. Detail: `docs/vcd_svcd.md` §3b.
 **Next step:** HW-check the 12 s hold (no blink), then a build to the reporter.
 
 ## Overscan compensation for CRTs (2026-11-28)

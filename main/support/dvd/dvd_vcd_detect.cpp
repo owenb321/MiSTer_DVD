@@ -141,6 +141,29 @@ static int cdi_payload_zero(const uint8_t *raw)
 	return 1;
 }
 
+// STOP then START UNIT (~3.2 s on the rig). MEASURED, 2026-12-13, the rig's Dell
+// DW316 with the CD-i CD-R: after a read far out on the disc (this probe's own
+// samples) or a few seconds idle, sectors near the START of the disc read blank
+// (header right, zeros after it, GOOD status) and stay blank; waiting does not cure
+// it, nor does a START UNIT alone; this does, 4 of 4 trials. docs/vcd_svcd.md §3b.
+static void cdi_respin(int fd)
+{
+	for (int start = 0; start <= 1; start++)
+	{
+		uint8_t cdb[6] = { 0x1B, 0, 0, 0, (uint8_t)start, 0 }, sense[32];
+		struct sg_io_hdr io;
+		memset(&io, 0, sizeof(io));
+		io.interface_id = 'S';
+		io.dxfer_direction = SG_DXFER_NONE;
+		io.cmd_len = sizeof(cdb);
+		io.cmdp = cdb;
+		io.sbp = sense;
+		io.mx_sb_len = sizeof(sense);
+		io.timeout = 20000;
+		ioctl(fd, SG_IO, &io);
+	}
+}
+
 // Sector 16 (the disc label), as cdi_read_raw() returns it -- except that a
 // read the drive reports as GOOD but returns as zeros is not an answer.
 // ⚠ HW, 2026-12-12 (rig's Dell DW316, the CD-i CD-R, after a day of swaps): every
@@ -159,6 +182,11 @@ static int cdi_read_label(int fd, uint8_t *raw)
 	r = cdi_read_raw_n(fd, 15, 2, two);
 	if (r) return r;
 	memcpy(raw, two + DVD_CDI_RAW, DVD_CDI_RAW);
+	if (!cdi_payload_zero(raw)) return 0;
+	// Still blank: the drive's stuck mode (see cdi_respin), cured by a respin.
+	cdi_respin(fd);
+	r = cdi_read_raw(fd, 16, raw);
+	if (r) return r;
 	return cdi_payload_zero(raw) ? -1 : 0;
 }
 
@@ -259,8 +287,17 @@ int dvd_cdi_probe(int fd, char *label, size_t n)
 	// mount only once that frame reads as data. HW, 2026-12-13: the label read in a
 	// gap in udev's storm, the disc mounted, its first frame was refused, and the
 	// core sat at the idle logo for good. -1 = busy: the next scan asks again.
-	if (cdi_read_raw(fd, span_lba, raw) || !cdi_synced(raw) || cdi_payload_zero(raw))
+	// ⚠ Read right after the samples far out on the disc: exactly what leaves the
+	// rig's drive serving the start blank (cdi_respin), so a blank first frame is
+	// respun and read once more before it counts as busy.
+	if (cdi_read_raw(fd, span_lba, raw) || !cdi_synced(raw))
 		return -1;
+	if (cdi_payload_zero(raw))
+	{
+		cdi_respin(fd);
+		if (cdi_read_raw(fd, span_lba, raw) || !cdi_synced(raw) || cdi_payload_zero(raw))
+			return -1;
+	}
 
 	// The label sector again for the OSD name (the buffer now holds a sample).
 	if (label && n && !cdi_read_label(fd, raw))

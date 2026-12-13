@@ -661,7 +661,7 @@ if [ "$RED" -eq 1 ]; then
     # the drive's GOOD-status all-zero payloads, served as read, starved the decoder.
     red_case dvd_vcd.cpp dvd_vcd_test.cpp \
         "FAIL \[14b\] a frame blank once" \
-        's/^\t\t\theal_blank_frames(g_trk.lba + frame, frames, g_scratch, \&budget);$//' \
+        's/^\t\t\theal_blank_frames(g_trk.lba + frame, frames, g_scratch, \&h);$//' \
         vcd-blank-unhealed
     # re-read the blank frame itself: the drive's "a read STARTING here is blank" mode
     # never heals (LBA 16 on the rig)
@@ -672,13 +672,33 @@ if [ "$RED" -eq 1 ]; then
     # no per-call budget: a really blank stretch costs 4 paused re-reads per frame
     red_case dvd_vcd.cpp dvd_vcd_test.cpp \
         "FAIL \[14f\] ...within the per-call budget" \
-        's/ \&\& \*budget > 0)/)/' \
+        's/ \&\& h->budget > 0)/)/' \
         vcd-blank-unbounded
     # give up after the first re-read: the rig's blank stretches outlast one
     red_case dvd_vcd.cpp dvd_vcd_test.cpp \
         "FAIL \[14c\] blank three times" \
-        's/^#define VCD_BLANK_TRIES     4 /#define VCD_BLANK_TRIES     1 /' \
+        's/^#define VCD_BLANK_TRIES     3 /#define VCD_BLANK_TRIES     1 /' \
         vcd-blank-one-try
+    # never respin: the rig's stuck drive stays blank however often it is re-read
+    red_case dvd_vcd.cpp dvd_vcd_test.cpp \
+        "FAIL \[14i\] a stuck drive" \
+        's/^\t\t\tif (t == 1) respun = may_respin(h);$//' \
+        vcd-blank-no-respin
+    # a respin that did not help repeated every call: ~3 s per window on a disc
+    # that really is blank somewhere
+    red_case dvd_vcd.cpp dvd_vcd_test.cpp \
+        "FAIL \[14j\] a respin that did not help" \
+        's/^\t\tif (respun \&\& !healed) g_respin_off = VCD_RESPIN_OFF;$//' \
+        vcd-respin-repeated
+    # the probe's stuck-drive cure, label and first frame
+    red_case dvd_vcd_detect.cpp dvd_cdi_test.cpp \
+        "FAIL \[12\] stuck from the start" \
+        's/^\t\/\/ Still blank: the drive.s stuck mode (see cdi_respin), cured by a respin.$/\treturn -1;/' \
+        cdi-label-no-respin
+    red_case dvd_vcd_detect.cpp dvd_cdi_test.cpp \
+        "FAIL \[12b\] stuck by the samples" \
+        's/^\t\tcdi_respin(fd);$/\t\t;/' \
+        cdi-first-no-respin
     # "blank" judged on the whole frame: the sync is never zero, nothing is re-read
     red_case dvd_vcd.cpp dvd_vcd_test.cpp \
         "FAIL \[14b\] a frame blank once" \
@@ -693,13 +713,13 @@ if [ "$RED" -eq 1 ]; then
     # keep re-reading after the drive starts refusing
     red_case dvd_vcd.cpp dvd_vcd_test.cpp \
         "FAIL \[14h\] ...one re-read, then no more" \
-        's/^\t\t\tif (!frame_synced(q)) { \*budget = 0; break; }$//' \
+        's/^\t\t\tif (!frame_synced(q)) { h->budget = 0; break; }$//' \
         vcd-blank-refused-continues
     # the span's first frame served refused: the core takes the disc for a flat
     # file and never plays it
     red_case dvd_vcd.cpp dvd_vcd_test.cpp \
         "FAIL \[15a\] first frame refused 3 times" \
-        's/^\t\t\tif (frame == 0) first_frame_guard(g_scratch);$//' \
+        's/^\t\t\tif (frame == 0) first_frame_guard(g_scratch, \&h);$//' \
         vcd-first-unguarded
     red_case dvd_vcd.cpp dvd_vcd_test.cpp \
         "FAIL \[15b\] ...after exactly 10 re-reads" \
@@ -1188,7 +1208,7 @@ if [ "$RED" -eq 1 ]; then
     # mount a CD-i disc whose first frame the drive does not serve yet
     red_case dvd_vcd_detect.cpp dvd_cdi_test.cpp \
         "FAIL \[11\] first frame refused" \
-        's/^\tif (cdi_read_raw(fd, span_lba, raw) || !cdi_synced(raw) || cdi_payload_zero(raw))$/\tif (0)/' \
+        's/^\tif (cdi_read_raw(fd, span_lba, raw) || !cdi_synced(raw))$/\tif (0)/' \
         cdi-first-frame-unchecked
     red_case dvd_vcd_detect.cpp dvd_cdi_test.cpp \
         "FAIL \[11b\] first frame blank" \

@@ -50,6 +50,11 @@ static int bad_lba = -1;                // one unreadable sector
 static int stale16 = 0;                 // a read STARTING at 16 returns zeros (GOOD status);
                                         // 2: so does sector 16 in any read
 static int blank0 = 0;                  // sector 0 reads GOOD with header only (zeros)
+static int stuck = 0;                   // the rig's stuck drive: sectors near the START
+                                        // (< 50000) read blank until a STOP+START UNIT;
+                                        // far ones still read (MEASURED, 2026-12-13)
+static int stuck_after_far = 0;         // ...and it gets stuck after a read past LBA 50000
+static int respins = 0;
 static int reads = 0, max_lba_read = -1;
 
 static void fill_sector(int lba, uint8_t *raw)
@@ -79,6 +84,12 @@ static int test_ioctl(int, unsigned long req, void *arg)
     {
         struct sg_io_hdr *io = (struct sg_io_hdr *)arg;
         uint8_t *cdb = (uint8_t *)io->cmdp;
+        if (cdb[0] == 0x1B)                 // START STOP UNIT: the START cures it
+        {
+            if (io->dxfer_direction != SG_DXFER_NONE) return -1;
+            if (cdb[4] & 1) { respins++; stuck = 0; }
+            return 0;
+        }
         if (cdb[0] != 0xBE) return -1;
         int k = cdb[8];
         if (cdb[9] != 0xF8 || k < 1 || io->dxfer_len != 2352u * k) return -1;
@@ -96,6 +107,7 @@ static int test_ioctl(int, unsigned long req, void *arg)
         }
         reads++;
         if (lba > max_lba_read) max_lba_read = lba;
+        if (stuck_after_far && lba > 50000) { stuck_after_far = 0; stuck = 1; }
         if (lba == bad_lba || lba >= disc_len + disc_audio_after) { io->status = 2; return 0; }
         for (int i = 0; i < k; i++)
         {
@@ -104,6 +116,7 @@ static int test_ioctl(int, unsigned long req, void *arg)
             if (lba + i == 16 && (stale16 == 2 || (stale16 && lba == 16)))
                 memset(s + 16, 0, 2352 - 16);       // header right, payload zeros
             if (lba + i == 0 && blank0) memset(s + 16, 0, 2352 - 16);
+            if (stuck && lba + i < 50000) memset(s + 16, 0, 2352 - 16);
         }
         return 0;
     }
@@ -132,7 +145,7 @@ static void reset_disc(void)
 {
     disc_sig = "CD-I "; disc_len = 330000; disc_audio_after = 0;
     mpeg_lo = 5218; mpeg_hi = 330000; mpeg_form1 = 0; readcd_ok = 1; samples_fail = 0; bad_lba = -1;
-    stale16 = 0; blank0 = 0;
+    stale16 = 0; blank0 = 0; stuck = 0; stuck_after_far = 0; respins = 0;
     reads = 0; max_lba_read = -1;
 }
 
@@ -217,6 +230,17 @@ int main(void)
     check("[11] first frame refused: no verdict, retried", dvd_cdi_probe(7, lab, sizeof(lab)), -1);
     reset_disc(); blank0 = 1;
     check("[11b] first frame blank: no verdict, retried", dvd_cdi_probe(7, lab, sizeof(lab)), -1);
+
+    printf("=== [12] the rig's stuck drive (2026-12-13): blank until a respin ===\n");
+    reset_disc(); stuck = 1;
+    check("[12] stuck from the start: the label is respun, CD-i", dvd_cdi_probe(7, lab, sizeof(lab)), 1);
+    check("[12] ...one respin", respins, 1);
+    // the real trigger: the probe's own samples far out leave the start blank
+    reset_disc(); stuck_after_far = 1;
+    check("[12b] stuck by the samples: the first frame is respun, CD-i", dvd_cdi_probe(7, lab, sizeof(lab)), 1);
+    check("[12b] ...one respin", respins, 1);
+    reset_disc();
+    check("[12c] a healthy drive is never respun", dvd_cdi_probe(7, lab, sizeof(lab)) == 1 && respins == 0, 1);
 
     printf("\n=== dvd_cdi tests: %d error(s) ===\n", errs);
     if (errs) { printf("FAILED\n"); return 1; }

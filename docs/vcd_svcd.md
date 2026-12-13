@@ -430,47 +430,56 @@ v0.11.0, while the White Book VCD of the same film played. `dvd_cdi_probe()`
     `dev-cdiphys3`). ⏳ HW for the 12 s hold. Not tested: a physical White Book VCD (no
     disc to hand; it shares the CD-i's VCD source and the probe order is unchanged). ⏳ Unreproduced:
     three early runs raced to block ~14,144 and played audio only (`vid_err`); not seen since.
-  - **A drive that reads zeros (rig, 2026-12-12/13).** After hours of tests the rig's drive
-    (and/or the much-handled CD-R) began answering READ CD with the right sync and header,
-    **every byte after the header zero, and GOOD status**. Two modes, both seen from a
-    standalone script with no build involved: (1) a read that *starts* at LBA 16 is blank,
-    one starting at 15 is not, and 16 then reads fine; (2) whole ranges flip between blank
-    and clean within seconds. Not the read speed (`CDROM_SELECT_SPEED` A/B: no change); the
-    core is not at fault (the same film plays from the `.cue` on SD on the same build).
-    Effects and fixes:
-    - The probe refused the CD-i disc on a cold start (the label read blank).
-      `cdi_read_label()` re-reads a blank label starting at 15, and still blank returns
-      "could not read" (-1, retried next scan), never "not CD-i"; also used for the OSD name.
-      Gates: `dvd_cdi_test` [10]/[10b], red `cdi-stale16-*`.
-    - Three cold starts ended in `UNSUPPORTED IMAGE` (`vid_err` 1792, pickups 0): the blank
-      frames had GOOD status, so the ring's retry (failed reads only) let them straight
-      through to the decoder. Likely also the unreproduced "audio only" runs above. Now
-      `vcd_src_read()` re-reads every blank frame from the drive (`heal_blank_frames()`):
-      a 250 ms pause, then a read starting **one sector early** (mode 1), up to 4 re-reads,
-      at most 12 per source call (~3 s), then served as read with a log line in
-      `/tmp/dvd_report.log` (`DVD_VCD: sector N still blank, served as read`; a healed one logs
-      `clean on re-read N`; the Main's stdout is `/dev/console`, seen by no one). Cost on a good disc: none. The HFRO image has **0**
-      blank-payload frames of 288,450, and a VCD's empty sectors are Form 2 with a non-zero
-      subheader, so a real blank frame is rare. Drive source only; an image source is never
-      re-read. Gates: `dvd_vcd_test` [14a]-[14f], 5 red mutations (`vcd-blank-*`).
-      HW (Main `89855d0e`): 3 cold starts from the drive play (~670 pickups, 0 drops,
-      `vid_err` 1024), no blank frame logged, so no cost on a healthy drive. ⏳ Not yet
-      seen to heal a bad stretch (the drive read clean by then).
-    - ⚠ **That first version broke a mid-core insert (HW, 2026-12-13).** It took a
-      frame the drive *refused* (zero-filled by `read_frames()`, sync and all) for blank,
-      so in udev's storm every refusal drew 4 more refused re-reads: the core waited
-      **28 s** for one window. Worse, and older than the re-read: the CD-i label read in
-      a gap in the storm, the disc mounted, its **first frame** was refused, and the
-      core, which decides raw-CD vs flat file from block 0 alone (`raw2352`,
-      `dvd_iso_reader.sv`), sat at the idle logo for good with no message. Fixes:
-      "blank" now requires the CD sync (a READ frame), and a refused re-read ends that
-      call's re-reads (`dvd_vcd_test` [14g]/[14h]); `dvd_cdi_probe()` returns -1 (busy,
-      ask again) until the span's first frame reads with a sync and a payload
-      ([11]/[11b]); and the VCD source re-reads the span's first frame, refused or
-      blank, up to 10 × 500 ms before serving it (`first_frame_guard()`, [15a]-[15c]).
-      6 more red mutations (`vcd-blank-refused-*`, `vcd-first-*`, `cdi-first-frame-*`).
-      Unreadable-sector lines now also reach `/tmp/dvd_report.log`. DVD reads (READ(10) through libdvdcss) never showed this, and are
-      not covered.
+  - **A drive that reads zeros (rig, 2026-12-12/13).** The rig's drive (Dell DW316, USB)
+    with the CD-i CD-R answers READ CD with the right sync and header, **every byte after
+    the header zero, and GOOD status**; READ(10) and `CDROMREADRAW` do the same. Not the
+    build: the same film plays from the `.cue` on SD. **MEASURED (2026-12-13, scripts on
+    the rig):**
+    - **The stuck mode.** After a read far out on the disc then ~6 s idle (4 of 4
+      trials), or right after the CD-i probe's own MPEG samples at ¼/½/¾, sectors near
+      the **start** of the disc read blank and **stay** blank; far sectors still read.
+      Reading continuously keeps it healthy (15 s polled at 0.5 s: clean). Waiting does
+      not cure it (40 s), nor does a START UNIT alone, nor SET CD SPEED (refused, sense
+      `02/04/01` "becoming ready"). **A STOP then START UNIT cures it, 4 of 4, ~3.2 s.**
+      (The earlier reading, "ranges flip between blank and clean within seconds", was
+      this mode seen through reads that happened to keep the drive busy or not.)
+    - **The start-LBA mode.** A read that *starts* at LBA 16 is blank, one starting at
+      15 is not.
+
+    What it broke, and the fixes:
+    - The probe refused the disc on a cold start (the label read blank), and once the
+      first-frame check below existed, every cold start: the check reads LBA 0 right
+      after the far samples, which is the trigger. `cdi_read_label()` re-reads a blank
+      label from 15, then respins (`cdi_respin()`) and reads once more; the first-frame
+      check respins once on a blank frame. Still blank = "could not read" (-1, retried
+      next scan), never "not CD-i". Gates: `dvd_cdi_test` [10]/[10b], [11]/[11b],
+      [12]-[12c]; red `cdi-stale16-*`, `cdi-first-*`, `cdi-label-no-respin`.
+    - Cold starts ended in `UNSUPPORTED IMAGE` (`vid_err` 1792, pickups 0): the blank
+      frames had GOOD status, so they went straight to the decoder. Now
+      `vcd_src_read()` heals each blank frame (`heal_blank_frames()`): an immediate
+      re-read starting **one sector early**, then **one respin per call** and a re-read,
+      then served as read with a log line in `/tmp/dvd_report.log` (`DVD_VCD: sector N
+      ...`; the Main's stdout is `/dev/console`, seen by no one). A respin that did not
+      help switches respins off for 256 calls, so a disc that really is blank somewhere
+      costs one respin, not ~3 s per window. ≤ 12 re-reads per call. Cost on a good
+      disc: none: the HFRO image has **0** blank-payload frames of 288,450, and a VCD's
+      empty sectors are Form 2 with a non-zero subheader. Drive source only.
+      Gates: `dvd_vcd_test` [14a]-[14j]; red `vcd-blank-*`, `vcd-respin-repeated`.
+    - ⚠ **A first version broke a mid-core insert (HW, 2026-12-13).** It re-read with
+      250 ms pauses (no respin) and took a frame the drive *refused* (zero-filled by
+      `read_frames()`, sync and all) for blank, so in udev's storm each refusal drew 4
+      more refused re-reads: the core waited **28 s** for one window. Worse, and older
+      than the re-read: the label read in a gap in the storm, the disc mounted, its
+      **first frame** was refused, and the core, which decides raw-CD vs flat file from
+      block 0 alone (`raw2352`, `dvd_iso_reader.sv`), sat at the idle logo for good with
+      no message. Now "blank" requires the CD sync, a refused re-read ends that call's
+      re-reads ([14g]/[14h]), `dvd_cdi_probe()` waits (-1) until the span's first frame
+      reads ([11]/[11b]), and the source re-reads the span's first frame, refused or
+      blank, up to 10 × 500 ms (respinning once if blank) before serving it
+      (`first_frame_guard()`, [15a]-[15c]); red `vcd-first-*`.
+    - ⏳ HW for the respin build. DVD reads (READ(10) through libdvdcss) never showed
+      this and are not covered. Whether other drives have the stuck mode is unknown; the
+      fix only acts on GOOD-status blank frames, which a working drive never returns.
 
 **Known limitations / next steps:**
 - ⏳ A build to the reporter: their Italian disc may differ (e.g. a segment per chapter;

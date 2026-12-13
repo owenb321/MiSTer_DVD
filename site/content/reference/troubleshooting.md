@@ -49,8 +49,8 @@ what you will see from slow media.
 
 From a **physical CD** (a Video CD or CD-i Digital Video disc) that has played before, it
 can mean the drive is reading the disc badly: some drives return empty data from a worn or
-much-handled CD-R without reporting an error. The player re-reads such sectors for a few
-seconds before giving up on them. Eject and reinsert the disc, or clean it. If the same
+much-handled CD-R without reporting an error. The player re-reads such sectors, and
+restarts the disc once (a pause of about three seconds) before giving up on them. Eject and reinsert the disc, or clean it. If the same
 disc plays as an image file, the drive or the disc is the cause.
 
 For a **`.wav`** it means something more specific, and appears immediately: the file is not

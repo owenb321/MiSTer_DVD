@@ -138,6 +138,9 @@ static int g_blank_lo = -1, g_blank_hi = -1;
 //                               (-1 left = always)
 //   g_refuse_from               from this read on (1-based), every frame is refused
 static int g_fail_lba = -1, g_fail_left = 0, g_refuse_from = 0;
+// The rig's stuck drive: frames in [g_stuck_lo, g_stuck_hi] read blank until a respin.
+static int g_stuck_lo = -1, g_stuck_hi = -1, g_respins = 0;
+static int drive_respin(void) { g_respins++; g_stuck_lo = g_stuck_hi = -1; return 0; }
 static int read_frames(int lba, int count, uint8_t *dst)
 {
 	g_reads++;
@@ -147,6 +150,7 @@ static int read_frames(int lba, int count, uint8_t *dst)
 	{
 		int l = lba + i;
 		int blank = (l >= g_blank_lo && l <= g_blank_hi) ||
+		            (l >= g_stuck_lo && l <= g_stuck_hi) ||
 		            (l == g_blank_start && i == 0);
 		if (l == g_blank_lba && g_blank_left > 0) { g_blank_left--; blank = 1; }
 		int refused = g_refuse_from && g_reads >= g_refuse_from;
@@ -157,7 +161,6 @@ static int read_frames(int lba, int count, uint8_t *dst)
 	return 0;
 }
 #define DVD_VCD_TEST 1
-#define VCD_BLANK_PAUSE_MS 0
 #define VCD_FIRST_PAUSE_MS 0
 #include "dvd_vcd.cpp"
 #include "dvd_readahead.cpp"
@@ -428,9 +431,10 @@ int main(void)
 			check("[14a] a clean window is served", window_ok(0), 1);
 			check("[14a] ...with no re-read", g_reads, 1);
 
-			g_blank_lba = 203; g_blank_left = 1; g_reads = 0;
+			g_blank_lba = 203; g_blank_left = 1; g_reads = 0; g_respins = 0;
 			check("[14b] a frame blank once is clean after a re-read", window_ok(0), 1);
 			check("[14b] ...one re-read", g_reads, 2);
+			check("[14b] ...and no respin", g_respins, 0);
 
 			g_blank_lba = 203; g_blank_left = 3; g_reads = 0;
 			check("[14c] blank three times: still healed", window_ok(0), 1);
@@ -442,22 +446,37 @@ int main(void)
 			      window_ok(8), 1);
 			g_blank_start = -1;
 
+			// the rig's stuck drive: blank until a respin, which the source does once
+			g_stuck_lo = 206; g_stuck_hi = 213; g_reads = 0; g_respins = 0; g_respin_off = 0;
+			check("[14i] a stuck drive: respun, every frame served right", window_ok(8), 1);
+			check("[14i] ...one respin", g_respins, 1);
+
 			// a frame that is blank for good: served as read, after VCD_BLANK_TRIES
-			g_blank_lo = g_blank_hi = 204; g_reads = 0;
+			g_blank_lo = g_blank_hi = 204; g_reads = 0; g_respins = 0; g_respin_off = 0;
 			{
 				uint8_t w[8 * 2048];
 				check("[14e] a frame blank for good is still served", dvd_vcd_read(w, 0, 8), 8);
 			}
-			check("[14e] ...after exactly 4 re-reads", g_reads, 1 + 4);
+			check("[14e] ...after exactly 3 re-reads", g_reads, 1 + 3);
+			check("[14e] ...one respin", g_respins, 1);
+			// that respin did not help: the next calls do not respin again
+			{
+				uint8_t w[8 * 2048];
+				dvd_vcd_read(w, 0, 8);
+			}
+			check("[14j] a respin that did not help is not repeated next call", g_respins, 1);
+			g_respin_off = 0;
 
 			// the whole window blank: the re-reads of one call are capped. Block 8 =
 			// frames 206..213, clear of the span's first frame (its own guard, [15]).
-			g_blank_lo = 206; g_blank_hi = 213; g_reads = 0;
+			g_blank_lo = 206; g_blank_hi = 213; g_reads = 0; g_respins = 0; g_respin_off = 0;
 			{
 				uint8_t w[8 * 2048];
 				check("[14f] a blank window is still served", dvd_vcd_read(w, 8, 8), 8);
 			}
 			check("[14f] ...within the per-call budget (12 re-reads)", g_reads, 1 + 12);
+			check("[14f] ...and one respin per call", g_respins, 1);
+			g_respin_off = 0;
 
 			// a re-read the drive REFUSES ends the re-reads: it is busy, not blank
 			g_refuse_from = 2; g_reads = 0;
@@ -494,9 +513,9 @@ int main(void)
 			check("[15b] ...after exactly 10 re-reads", g_reads, 1 + 10);
 			g_fail_lba = -1; g_fail_left = 0;
 
-			g_blank_lba = 200; g_blank_left = 6; g_reads = 0;
+			g_blank_lba = 200; g_blank_left = 6; g_reads = 0; g_respin_off = 0;
 			check("[15c] first frame blank past the blank re-reads: served right", window_ok(0), 1);
-			g_blank_lba = -1; g_blank_left = 0;
+			g_blank_lba = -1; g_blank_left = 0; g_respin_off = 0;
 		}
 
 		free(g_scratch); g_scratch = 0; g_open = 0;
