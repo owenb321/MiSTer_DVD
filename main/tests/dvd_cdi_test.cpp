@@ -49,6 +49,7 @@ static int samples_fail = 0;            // every read but sector 16's: 0 fine, 2
 static int bad_lba = -1;                // one unreadable sector
 static int stale16 = 0;                 // a read STARTING at 16 returns zeros (GOOD status);
                                         // 2: so does sector 16 in any read
+static int blank0 = 0;                  // sector 0 reads GOOD with header only (zeros)
 static int reads = 0, max_lba_read = -1;
 
 static void fill_sector(int lba, uint8_t *raw)
@@ -102,6 +103,7 @@ static int test_ioctl(int, unsigned long req, void *arg)
             fill_sector(lba + i, s);
             if (lba + i == 16 && (stale16 == 2 || (stale16 && lba == 16)))
                 memset(s + 16, 0, 2352 - 16);       // header right, payload zeros
+            if (lba + i == 0 && blank0) memset(s + 16, 0, 2352 - 16);
         }
         return 0;
     }
@@ -130,14 +132,15 @@ static void reset_disc(void)
 {
     disc_sig = "CD-I "; disc_len = 330000; disc_audio_after = 0;
     mpeg_lo = 5218; mpeg_hi = 330000; mpeg_form1 = 0; readcd_ok = 1; samples_fail = 0; bad_lba = -1;
-    stale16 = 0;
+    stale16 = 0; blank0 = 0;
     reads = 0; max_lba_read = -1;
 }
 
 int main(void)
 {
     char lab[64];
-    const int max_reads = 2 + DVD_CDI_SAMPLES * DVD_CDI_RUN;   // label twice + every sample
+    const int max_reads = 3 + DVD_CDI_SAMPLES * DVD_CDI_RUN;   // label twice + every sample
+                                                               // + the span's first frame
 
     printf("=== [1] a CD-i Digital Video disc (HFRO's layout) ===\n");
     reset_disc();
@@ -149,7 +152,7 @@ int main(void)
     reset_disc(); mpeg_lo = mpeg_hi = 0;
     check("[2] CD-i game: not a movie", dvd_cdi_probe(7, lab, sizeof(lab)), 0);
     check("[2] CD-i game: no label handed out", lab[0], 0);
-    check("[2] every sample read, and no more", reads, max_reads - 1);
+    check("[2] every sample read, and no more", reads, max_reads - 2);
 
     printf("=== [3] MPEG at only one sample point ===\n");
     for (int q = 1; q <= DVD_CDI_SAMPLES; q++)
@@ -206,6 +209,14 @@ int main(void)
     check("[10] ...and named from the re-read", strcmp(lab, "TOP_GUN"), 0);
     reset_disc(); stale16 = 2;
     check("[10b] sector 16 zeros every way: no verdict, retried", dvd_cdi_probe(7, lab, sizeof(lab)), -1);
+
+    printf("=== [11] a movie whose first frame the drive will not serve yet (rig, 2026-12-13) ===\n");
+    // The core decides the mount from the span's first frame; mounted while it is
+    // refused or blank, the disc never plays. No verdict: the next scan asks again.
+    reset_disc(); bad_lba = 0;
+    check("[11] first frame refused: no verdict, retried", dvd_cdi_probe(7, lab, sizeof(lab)), -1);
+    reset_disc(); blank0 = 1;
+    check("[11b] first frame blank: no verdict, retried", dvd_cdi_probe(7, lab, sizeof(lab)), -1);
 
     printf("\n=== dvd_cdi tests: %d error(s) ===\n", errs);
     if (errs) { printf("FAILED\n"); return 1; }

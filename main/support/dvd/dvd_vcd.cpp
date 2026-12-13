@@ -55,6 +55,17 @@ static int vcd_src_read(void *buf, uint32_t lba, uint32_t cnt);
 #define VCD_BLANK_TRIES     4    // re-reads of one blank frame
 #define VCD_BLANK_BUDGET   12    // re-reads per vcd_src_read() call (~3 s of pauses)
 
+// The span's FIRST frame decides the whole mount: dvd_iso_reader.sv reads block 0
+// once and takes the raw-CD path only if the CD sync is there. Served blank or
+// zero-filled, the core takes it for a flat file and the disc never plays, with no
+// message (HW, 2026-12-13, a mount that raced udev's storm). So that one frame is
+// re-read, unreadable or blank, for up to VCD_FIRST_TRIES x VCD_FIRST_PAUSE_MS
+// (~5 s) before it is served as it is, with a log line.
+#ifndef VCD_FIRST_PAUSE_MS
+#define VCD_FIRST_PAUSE_MS 500
+#endif
+#define VCD_FIRST_TRIES    10
+
 static dvd_vcd_track g_trk;
 static int           g_fd   = -1;
 static int           g_open = 0;
@@ -132,6 +143,15 @@ static int ioctl_read_raw(int fd, int lba, uint8_t *dst)
 	return 0;
 }
 
+// The sector lines also go to /tmp/dvd_report.log, beside the DVD_PHYS lines a user
+// pastes: the Main's stdout is /dev/console on a MiSTer, seen by no one.
+static void vcd_log(const char *msg, int lba, int t)
+{
+	printf("DVD_VCD: sector %d %s %d\n", lba, msg, t);
+	FILE *f = fopen("/tmp/dvd_report.log", "a");
+	if (f) { fprintf(f, "DVD_VCD: sector %d %s %d\n", lba, msg, t); fclose(f); }
+}
+
 // Read `count` CONSECUTIVE disc sectors, clamped to the track by the caller.
 #ifdef DVD_VCD_TEST
 // The host test supplies its own, filling each frame from its disc LBA so
@@ -158,25 +178,32 @@ static int read_frames(int lba, int count, uint8_t *dst)
 		if (g_readfail < 10)
 		{
 			g_readfail++;
-			printf("DVD_VCD: sector %d unreadable -- zero-filled\n", lba + i);
+			vcd_log("unreadable, zero-filled (sync too); read attempts:", lba + i, 2);
 		}
 	}
 	return 0;
 }
 #endif
 
-// The blank-frame lines also go to /tmp/dvd_report.log, beside the DVD_PHYS lines a user
-// pastes: the Main's stdout is /dev/console on a MiSTer, seen by no one.
-static void blank_log(const char *msg, int lba, int t)
+// 1 when the 12-byte CD sync is there: the drive READ the frame. read_frames()
+// zero-fills a frame it could not read, sync and all.
+static int frame_synced(const uint8_t *p)
 {
-	printf("DVD_VCD: sector %d %s %d\n", lba, msg, t);
-	FILE *f = fopen("/tmp/dvd_report.log", "a");
-	if (f) { fprintf(f, "DVD_VCD: sector %d %s %d\n", lba, msg, t); fclose(f); }
+	if (p[0] || p[11]) return 0;
+	for (int i = 1; i <= 10; i++)
+		if (p[i] != 0xFF) return 0;
+	return 1;
 }
 
-// 1 when everything after the 16-byte sync + header is zero (see VCD_BLANK_*).
+// 1 for the drive's BLANK frame: read (sync there), everything after the 16-byte
+// sync + header zero (see VCD_BLANK_*). An unreadable, zero-filled frame is NOT
+// blank: re-reading what the drive refuses only multiplies its refusals. HW,
+// 2026-12-13: a CD-i disc put in while the core ran, udev's storm, every read
+// refused -- each refused frame drew 4 more refused re-reads, the core waited 28 s
+// for one window, and the disc never played.
 static int frame_blank(const uint8_t *p)
 {
+	if (!frame_synced(p)) return 0;
 	for (int i = 16; i < DVD_VCD_RAW; i++)
 		if (p[i]) return 0;
 	return 1;
@@ -199,15 +226,33 @@ static void heal_blank_frames(int lba, int count, uint8_t *dst, int *budget)
 			int at = lba + i > 0 ? lba + i - 1 : 0;   // one sector early
 			read_frames(at, lba + i - at + 1, two);
 			const uint8_t *q = two + (size_t)(lba + i - at) * DVD_VCD_RAW;
+			// refused now: the drive is busy, not blank -- stop re-reading this call
+			if (!frame_synced(q)) { *budget = 0; break; }
 			if (!frame_blank(q)) { memcpy(p, q, DVD_VCD_RAW); healed = 1; break; }
 		}
 		if (g_blanklog < 20)
 		{
 			g_blanklog++;
-			if (healed) blank_log("read back blank -- clean on re-read", lba + i, t);
-			else        blank_log("still blank, served as read; re-reads:", lba + i, t);
+			if (healed) vcd_log("read back blank -- clean on re-read", lba + i, t);
+			else        vcd_log("still blank, served as read; re-reads:", lba + i, t);
 		}
 	}
+}
+
+// See VCD_FIRST_*. `p` holds the span's first frame as read; re-read it in place.
+static void first_frame_guard(uint8_t *p)
+{
+	int t = 0;
+	while (t < VCD_FIRST_TRIES && (!frame_synced(p) || frame_blank(p)))
+	{
+		if (VCD_FIRST_PAUSE_MS) usleep(VCD_FIRST_PAUSE_MS * 1000);
+		t++;
+		read_frames(g_trk.lba, 1, p);
+	}
+	if (t)
+		vcd_log(frame_synced(p) && !frame_blank(p)
+		            ? "(the first) read on re-read" : "(the first) still unreadable, served as read; re-reads:",
+		        g_trk.lba, t);
 }
 
 // ---------------------------------------------------------------- open / close
@@ -449,6 +494,7 @@ static int vcd_src_read(void *buf, uint32_t lba, uint32_t cnt)
 		{
 			read_frames(g_trk.lba + frame, frames, g_scratch);
 			heal_blank_frames(g_trk.lba + frame, frames, g_scratch, &budget);
+			if (frame == 0) first_frame_guard(g_scratch);
 		}
 
 		size_t avail = (size_t)frames * DVD_VCD_RAW - off;

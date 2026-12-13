@@ -126,6 +126,14 @@ static int cdi_read_raw(int fd, uint32_t lba, uint8_t *raw)
 	return cdi_read_raw_n(fd, lba, 1, raw);
 }
 
+// The 12-byte CD sync is there.
+static int cdi_synced(const uint8_t *raw)
+{
+	if (raw[0] || raw[11]) return 0;
+	for (int i = 1; i <= 10; i++) if (raw[i] != 0xFF) return 0;
+	return 1;
+}
+
 // Everything after the header (subheader, user data, EDC) is zero.
 static int cdi_payload_zero(const uint8_t *raw)
 {
@@ -245,6 +253,14 @@ int dvd_cdi_probe(int fd, char *label, size_t n)
 	}
 	// No sample read at all says nothing about the disc: ask again later.
 	if (!found) return answered ? 0 : -1;
+
+	// A movie, but is the drive serving it yet? The core decides the whole mount
+	// from the span's FIRST frame (the CD sync, dvd_iso_reader.sv's raw2352), so
+	// mount only once that frame reads as data. HW, 2026-12-13: the label read in a
+	// gap in udev's storm, the disc mounted, its first frame was refused, and the
+	// core sat at the idle logo for good. -1 = busy: the next scan asks again.
+	if (cdi_read_raw(fd, span_lba, raw) || !cdi_synced(raw) || cdi_payload_zero(raw))
+		return -1;
 
 	// The label sector again for the OSD name (the buffer now holds a sample).
 	if (label && n && !cdi_read_label(fd, raw))

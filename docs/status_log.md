@@ -55,7 +55,10 @@ Regression round ✅ (audio CD, encrypted DVD, CD-i; no White Book VCD disc to h
 (right header, zeros, GOOD status), so a cold start refused the disc or ended in
 `UNSUPPORTED IMAGE`. The core was cleared (the `.cue` plays on the same build). Now a blank
 label is re-read and is never a verdict, and the VCD drive source re-reads blank frames
-(one sector early, bounded budget). Gates green; ⏳ HW heal not observed. Detail:
+(one sector early, bounded budget). Its first version broke a mid-core insert on HW
+(refused frames re-read too: 28 s waits; and a mount that raced udev's storm got a refused
+first frame and idled for good). Now only synced blanks are re-read, the CD-i probe waits
+for a readable first frame, and the source guards that frame. Gates green; ⏳ HW. Detail:
 `docs/vcd_svcd.md` §3b.
 **Next step:** HW-check the 12 s hold (no blink), then a build to the reporter.
 

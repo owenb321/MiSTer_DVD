@@ -684,6 +684,27 @@ if [ "$RED" -eq 1 ]; then
         "FAIL \[14b\] a frame blank once" \
         's/for (int i = 16; i < DVD_VCD_RAW; i++)/for (int i = 0; i < DVD_VCD_RAW; i++)/' \
         vcd-blank-whole-frame
+    # a REFUSED (zero-filled, no sync) frame taken for blank: each refusal draws 4
+    # more refused re-reads (HW 2026-12-13: a 28 s wait in udev's storm)
+    red_case dvd_vcd.cpp dvd_vcd_test.cpp \
+        "FAIL \[14g\] ...and not re-read" \
+        's/^\tif (!frame_synced(p)) return 0;$//' \
+        vcd-blank-refused-reread
+    # keep re-reading after the drive starts refusing
+    red_case dvd_vcd.cpp dvd_vcd_test.cpp \
+        "FAIL \[14h\] ...one re-read, then no more" \
+        's/^\t\t\tif (!frame_synced(q)) { \*budget = 0; break; }$//' \
+        vcd-blank-refused-continues
+    # the span's first frame served refused: the core takes the disc for a flat
+    # file and never plays it
+    red_case dvd_vcd.cpp dvd_vcd_test.cpp \
+        "FAIL \[15a\] first frame refused 3 times" \
+        's/^\t\t\tif (frame == 0) first_frame_guard(g_scratch);$//' \
+        vcd-first-unguarded
+    red_case dvd_vcd.cpp dvd_vcd_test.cpp \
+        "FAIL \[15b\] ...after exactly 10 re-reads" \
+        's/^#define VCD_FIRST_TRIES    10$/#define VCD_FIRST_TRIES    3/' \
+        vcd-first-tries
 
     # dvd_phys.cpp's dispatch: mount every recognized disc via the DVD-Video
     # sentinel. A VCD/SVCD would then take the CSS-decrypt path (which
@@ -1164,6 +1185,15 @@ if [ "$RED" -eq 1 ]; then
     red_case dvd_phys.cpp dvd_phys_test.cpp \
         "FAIL \[11b\] CD-i: mounts" \
         's/^\tif (is_cdi) is_vcd = 1;$/\t;/' phys-cdi-unwired
+    # mount a CD-i disc whose first frame the drive does not serve yet
+    red_case dvd_vcd_detect.cpp dvd_cdi_test.cpp \
+        "FAIL \[11\] first frame refused" \
+        's/^\tif (cdi_read_raw(fd, span_lba, raw) || !cdi_synced(raw) || cdi_payload_zero(raw))$/\tif (0)/' \
+        cdi-first-frame-unchecked
+    red_case dvd_vcd_detect.cpp dvd_cdi_test.cpp \
+        "FAIL \[11b\] first frame blank" \
+        's/ || cdi_payload_zero(raw))$/)/' \
+        cdi-first-frame-blank-ok
     # mounted but named generically although the label was read
     red_case dvd_phys.cpp dvd_phys_test.cpp \
         "FAIL \[11b\] CD-i: named by its own probe" \

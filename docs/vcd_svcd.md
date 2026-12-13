@@ -455,7 +455,21 @@ v0.11.0, while the White Book VCD of the same film played. `dvd_cdi_probe()`
       re-read. Gates: `dvd_vcd_test` [14a]-[14f], 5 red mutations (`vcd-blank-*`).
       HW (Main `89855d0e`): 3 cold starts from the drive play (~670 pickups, 0 drops,
       `vid_err` 1024), no blank frame logged, so no cost on a healthy drive. ⏳ Not yet
-      seen to heal a bad stretch (the drive read clean by then). DVD reads (READ(10) through libdvdcss) never showed this, and are
+      seen to heal a bad stretch (the drive read clean by then).
+    - ⚠ **That first version broke a mid-core insert (HW, 2026-12-13).** It took a
+      frame the drive *refused* (zero-filled by `read_frames()`, sync and all) for blank,
+      so in udev's storm every refusal drew 4 more refused re-reads: the core waited
+      **28 s** for one window. Worse, and older than the re-read: the CD-i label read in
+      a gap in the storm, the disc mounted, its **first frame** was refused, and the
+      core, which decides raw-CD vs flat file from block 0 alone (`raw2352`,
+      `dvd_iso_reader.sv`), sat at the idle logo for good with no message. Fixes:
+      "blank" now requires the CD sync (a READ frame), and a refused re-read ends that
+      call's re-reads (`dvd_vcd_test` [14g]/[14h]); `dvd_cdi_probe()` returns -1 (busy,
+      ask again) until the span's first frame reads with a sync and a payload
+      ([11]/[11b]); and the VCD source re-reads the span's first frame, refused or
+      blank, up to 10 × 500 ms before serving it (`first_frame_guard()`, [15a]-[15c]).
+      6 more red mutations (`vcd-blank-refused-*`, `vcd-first-*`, `cdi-first-frame-*`).
+      Unreadable-sector lines now also reach `/tmp/dvd_report.log`. DVD reads (READ(10) through libdvdcss) never showed this, and are
       not covered.
 
 **Known limitations / next steps:**

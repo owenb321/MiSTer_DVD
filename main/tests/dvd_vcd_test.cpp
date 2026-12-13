@@ -120,6 +120,9 @@ static int test_open(const char *, int) { return 7; }
 #include "dvd_vcd.h"
 static uint8_t disc_byte(int lba, int off)
 {
+	// a real 12-byte CD sync: the source tells a READ frame from a refused
+	// (zero-filled) one by it
+	if (off < 12) return (off == 0 || off == 11) ? 0x00 : 0xFF;
 	return (uint8_t)((lba * 7u + off * 31u + (off >> 8) * 13u) & 0xFF);
 }
 static int g_frames_read = 0, g_max_burst = 0, g_reads = 0;
@@ -130,6 +133,11 @@ static int g_frames_read = 0, g_max_burst = 0, g_reads = 0;
 //                               blank stretch the re-read must give up on)
 static int g_blank_lba = -1, g_blank_left = 0, g_blank_start = -1;
 static int g_blank_lo = -1, g_blank_hi = -1;
+// REFUSED frames, which the real read_frames() zero-fills sync and all:
+//   g_fail_lba / g_fail_left    that LBA is refused by the next N reads that cover it
+//                               (-1 left = always)
+//   g_refuse_from               from this read on (1-based), every frame is refused
+static int g_fail_lba = -1, g_fail_left = 0, g_refuse_from = 0;
 static int read_frames(int lba, int count, uint8_t *dst)
 {
 	g_reads++;
@@ -141,13 +149,16 @@ static int read_frames(int lba, int count, uint8_t *dst)
 		int blank = (l >= g_blank_lo && l <= g_blank_hi) ||
 		            (l == g_blank_start && i == 0);
 		if (l == g_blank_lba && g_blank_left > 0) { g_blank_left--; blank = 1; }
+		int refused = g_refuse_from && g_reads >= g_refuse_from;
+		if (l == g_fail_lba && g_fail_left) { refused = 1; if (g_fail_left > 0) g_fail_left--; }
 		for (int o = 0; o < DVD_VCD_RAW; o++)
-			dst[(size_t)i * DVD_VCD_RAW + o] = (blank && o >= 16) ? 0 : disc_byte(l, o);
+			dst[(size_t)i * DVD_VCD_RAW + o] = refused ? 0 : (blank && o >= 16) ? 0 : disc_byte(l, o);
 	}
 	return 0;
 }
 #define DVD_VCD_TEST 1
 #define VCD_BLANK_PAUSE_MS 0
+#define VCD_FIRST_PAUSE_MS 0
 #include "dvd_vcd.cpp"
 #include "dvd_readahead.cpp"
 
@@ -439,14 +450,53 @@ int main(void)
 			}
 			check("[14e] ...after exactly 4 re-reads", g_reads, 1 + 4);
 
-			// the whole window blank: the re-reads of one call are capped
-			g_blank_lo = 200; g_blank_hi = 206; g_reads = 0;
+			// the whole window blank: the re-reads of one call are capped. Block 8 =
+			// frames 206..213, clear of the span's first frame (its own guard, [15]).
+			g_blank_lo = 206; g_blank_hi = 213; g_reads = 0;
 			{
 				uint8_t w[8 * 2048];
-				check("[14f] a blank window is still served", dvd_vcd_read(w, 0, 8), 8);
+				check("[14f] a blank window is still served", dvd_vcd_read(w, 8, 8), 8);
 			}
 			check("[14f] ...within the per-call budget (12 re-reads)", g_reads, 1 + 12);
-			g_blank_lo = g_blank_hi = -1;
+
+			// a re-read the drive REFUSES ends the re-reads: it is busy, not blank
+			g_refuse_from = 2; g_reads = 0;
+			{
+				uint8_t w[8 * 2048];
+				check("[14h] blank, then refused: still served", dvd_vcd_read(w, 8, 8), 8);
+			}
+			check("[14h] ...one re-read, then no more this call", g_reads, 2);
+			g_blank_lo = g_blank_hi = -1; g_refuse_from = 0;
+
+			// a frame the drive REFUSED (zero-filled, no sync) is not re-read here:
+			// read_frames() already retried it, and more only multiplies the refusals
+			// (HW 2026-12-13: a 28 s wait for one window in udev's storm)
+			g_fail_lba = 203; g_fail_left = -1; g_reads = 0;
+			{
+				uint8_t w[8 * 2048];
+				check("[14g] a refused frame is served zero-filled", dvd_vcd_read(w, 0, 8), 8);
+			}
+			check("[14g] ...and not re-read", g_reads, 1);
+			g_fail_lba = -1; g_fail_left = 0;
+
+			// ================================================ the span's first frame
+			// [15] the core decides the mount from it (raw2352): re-read it, refused
+			// or blank, for up to VCD_FIRST_TRIES.
+			g_fail_lba = 200; g_fail_left = 3; g_reads = 0;
+			check("[15a] first frame refused 3 times: served right", window_ok(0), 1);
+			check("[15a] ...after 3 re-reads", g_reads, 1 + 3);
+
+			g_fail_lba = 200; g_fail_left = -1; g_reads = 0;
+			{
+				uint8_t w[8 * 2048];
+				check("[15b] first frame refused for good: still served", dvd_vcd_read(w, 0, 8), 8);
+			}
+			check("[15b] ...after exactly 10 re-reads", g_reads, 1 + 10);
+			g_fail_lba = -1; g_fail_left = 0;
+
+			g_blank_lba = 200; g_blank_left = 6; g_reads = 0;
+			check("[15c] first frame blank past the blank re-reads: served right", window_ok(0), 1);
+			g_blank_lba = -1; g_blank_left = 0;
 		}
 
 		free(g_scratch); g_scratch = 0; g_open = 0;
