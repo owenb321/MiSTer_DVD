@@ -21,6 +21,7 @@
 #include <scsi/sg.h>         // SG_IO -- the eject fallback that bypasses the cdrom layer
 #include <dirent.h>
 #include <stdlib.h>
+#include <stdint.h>
 
 #include "dvd_phys.h"
 #include "dvd_detect.h"
@@ -72,6 +73,25 @@ static int    unread_retries = 0;
 // still returns the core to idle.
 #define DVD_PHYS_BUSY_HOLD_S 180
 static time_t busy_since = 0;
+
+// The disc we mounted, as its TOC says: first/last track and the leadout LBA.
+// 0 = not read. A swap is a different fingerprint, never just the kernel's
+// media-change flag (see the swap check in dvd_phys_tick()).
+static uint64_t disc_fp = 0;
+static int      swap_suspect = 0;     // flag seen, fingerprint not yet readable
+static uint64_t toc_fingerprint(int fd)
+{
+	struct cdrom_tochdr h;
+	struct cdrom_tocentry e;
+	memset(&h, 0, sizeof(h));
+	memset(&e, 0, sizeof(e));
+	if (ioctl(fd, CDROMREADTOCHDR, &h) < 0) return 0;
+	e.cdte_track  = CDROM_LEADOUT;
+	e.cdte_format = CDROM_LBA;
+	if (ioctl(fd, CDROMREADTOCENTRY, &e) < 0) return 0;
+	return ((uint64_t)h.cdth_trk0 << 40) | ((uint64_t)h.cdth_trk1 << 32) |
+	       (uint32_t)e.cdte_addr.lba | (1ull << 48);   // bit 48: never 0 when read
+}
 
 // "DRIVE BUSY": say on screen why nothing is happening. On a CD-i disc put in while
 // the core runs, udev's blkid holds the drive for 60-90 s (the storm above): the film
@@ -594,22 +614,30 @@ void dvd_phys_tick(void)
 	// the tray open. HW-found 2026-12-12 (CD-i film -> audio CD): the scan skips
 	// the drive while the read-ahead worker is mid-read (above), and a NOT READY
 	// spin-up is now held rather than torn down (busy_since), so a quick swap can
-	// leave every scan seeing "disc OK" -- and the ring keeps feeding the old film
-	// with sectors read off the NEW disc. The kernel's media-change flag is the
-	// definitive signal: CDROM_MEDIA_CHANGED reads 1 once per change since the last
-	// ioctl caller asked (the kernel's own event poll sets it), and nothing else in
-	// the Main asks. Consumed at each insertion edge below, so a 1 here is a change
-	// AFTER the disc we mounted went in. (Whether udev's blkid storm on the SAME
-	// disc can set it is checked on the rig: see docs/vcd_svcd.md §3b.)
-	if (mounted && prev_ready && ioctl(fd, CDROM_MEDIA_CHANGED, CDSL_CURRENT) > 0)
+	// leave every scan seeing "disc OK" -- and the ring (~3.5 min of a 1x CD) keeps
+	// feeding the old film with sectors read off the NEW disc.
+	// ⚠ The kernel's CDROM_MEDIA_CHANGED flag is only the HINT. Trusted alone it
+	// tore an audio CD down every scan (rig, 2026-12-12: set again after each mount
+	// although nothing moved) -- a teardown/remount loop. So a set flag makes us
+	// compare the disc's TOC fingerprint with the one taken at its insertion, and
+	// only a DIFFERENT disc is a removal. A fingerprint that cannot be read (a busy
+	// drive) keeps the suspicion for the next scan instead of deciding.
+	if (mounted && prev_ready &&
+	    (swap_suspect || ioctl(fd, CDROM_MEDIA_CHANGED, CDSL_CURRENT) > 0))
 	{
-		phys_log("DVD_PHYS: the disc was changed while playing it (media change; the "
-		         "open tray was not seen) -- unmount + reset to idle");
-		close(fd);
-		busy_since = 0;
-		prev_ready = 0;            // the next scan is this new disc's insertion edge
-		teardown_to_idle(now);
-		return;
+		uint64_t fp = toc_fingerprint(fd);
+		swap_suspect = !fp;
+		if (fp && disc_fp && fp != disc_fp)
+		{
+			phys_log("DVD_PHYS: the disc was changed while playing it (TOC differs; the "
+			         "open tray was not seen) -- unmount + reset to idle");
+			close(fd);
+			busy_since = 0;
+			prev_ready = 0;            // the next scan is this new disc's insertion edge
+			teardown_to_idle(now);
+			return;
+		}
+		if (fp && !disc_fp) disc_fp = fp;   // the insertion's read failed: adopt this one
 	}
 
 	// An insertion edge clears the "somebody else has the slot" latch: putting a
@@ -621,9 +649,11 @@ void dvd_phys_tick(void)
 	{
 		foreign = 0; probed_unrecognized = 0; unread_retries = 0;
 		log_drive_identity(fd, dev);
-		// This insertion IS the change the kernel flagged: consume it, so the check
-		// above fires only for a change after the disc we are about to mount.
+		// This insertion IS the change the kernel flagged: consume it, and record
+		// which disc this is (0 = unreadable now; adopted on a later scan).
 		ioctl(fd, CDROM_MEDIA_CHANGED, CDSL_CURRENT);
+		disc_fp = toc_fingerprint(fd);
+		swap_suspect = 0;
 	}
 	prev_ready = 1;
 

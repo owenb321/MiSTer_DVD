@@ -85,6 +85,8 @@ static int clear_lock_calls  = 0;   // CDROM_CLEAR_OPTIONS(CDO_LOCK) seen
 static int clears_at_mount   = -1;  // clear_lock_calls when the drive was last mounted
 static int unlock_calls      = 0;   // CDROM_LOCKDOOR(0) seen on the scan fd
 static int fake_media_changed = 0;  // the kernel's one-shot CDROM_MEDIA_CHANGED flag
+static int fake_leadout = 300000;   // the disc in the drive, as its TOC says
+static int fake_toc_fail = 0;       // READ TOC fails (a busy drive)
 static int sg_n              = 0;   // SG_IO commands seen on the eject fd...
 static unsigned char sg_cdb[8][2];  // ...each as (opcode, byte 4)
 #define open(path, flags) test_open(path, flags)
@@ -210,6 +212,16 @@ static int test_ioctl_impl(int fd, unsigned long req, uintptr_t arg)
     if (fd == 99 && req == CDROM_MEDIA_CHANGED)
     {
         int was = fake_media_changed; fake_media_changed = 0; return was;   // read once
+    }
+    if (fd == 99 && req == CDROMREADTOCHDR)
+    {
+        if (fake_toc_fail) return -1;
+        struct cdrom_tochdr *h = (struct cdrom_tochdr *)arg; h->cdth_trk0 = 1; h->cdth_trk1 = 1;
+    }
+    if (fd == 99 && req == CDROMREADTOCENTRY)
+    {
+        if (fake_toc_fail) return -1;
+        ((struct cdrom_tocentry *)arg)->cdte_addr.lba = fake_leadout;
     }
     if (fd == 98 && req == CDROMEJECT)
     {
@@ -663,7 +675,21 @@ int main(void)
     fake_disc_ready = 1; run_for(4 * NOTICE_WINDOW_S);        // ...mounted, and kept
     check("[22b] the insertion's own flag: no teardown", reset_asserts, 0);
     check("[22b] ...mounted once", mount_calls, 1);
+    // [22c] the HW loop: the flag set again with the SAME disc in (an audio CD,
+    // after every mount) must not tear it down.
     reset_counters();
+    for (int i = 0; i < 4; i++) { fake_media_changed = 1; run_for(NOTICE_WINDOW_S); }
+    check("[22c] flag set, same disc: never torn down", reset_asserts + vcd_close_calls, 0);
+    check("[22c] ...never remounted", mount_calls, 0);
+    // [22d] a swap while the TOC cannot be read yet is decided once it can
+    fake_toc_fail = 1; fake_leadout = 123456; fake_media_changed = 1;
+    run_for(3 * NOTICE_WINDOW_S);
+    check("[22d] TOC unreadable: no verdict yet", reset_asserts, 0);
+    fake_toc_fail = 0; run_for(NOTICE_WINDOW_S);
+    check("[22d] ...readable, a different disc: torn down", reset_asserts > 0, 1);
+    run_for(2 * NOTICE_WINDOW_S);                             // the new disc mounts
+    reset_counters();
+    fake_leadout = 222222;                                    // a different disc
     fake_media_changed = 1;                                   // swapped, tray never seen open
     run_for(NOTICE_WINDOW_S);
     check("[22] swapped: torn down", vcd_close_calls + (reset_asserts > 0), 2);

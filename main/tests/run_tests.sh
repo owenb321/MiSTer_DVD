@@ -1108,14 +1108,22 @@ if [ "$RED" -eq 1 ]; then
         "FAIL \[21\] fast again" \
         's/^\t\tif (busy_flag_sent) { send_host_flags(0); busy_flag_sent = 0; }$/\t\tbusy_flag_sent = 0;/' phys-busy-no-clear
     # ---- a disc swapped unseen (HW 2026-12-12: CD-i film -> audio CD) ---------
-    # no media-change check: the ring plays the old film off the new disc
+    # no swap verdict: the ring plays the old film off the new disc
     red_case dvd_phys.cpp dvd_phys_test.cpp \
         "FAIL \[22\] swapped: torn down" \
-        's/^\tif (mounted \&\& prev_ready \&\& ioctl(fd, CDROM_MEDIA_CHANGED, CDSL_CURRENT) > 0)$/\tif (0)/' phys-swap-unseen
-    # the insertion's own flag not consumed: every fresh mount is torn down again
+        's/^\t\tif (fp \&\& disc_fp \&\& fp != disc_fp)$/\t\tif (0)/' phys-swap-unseen
+    # the flag trusted alone: the HW teardown/remount loop on an audio CD
     red_case dvd_phys.cpp dvd_phys_test.cpp \
-        "FAIL \[22b\] the insertion's own flag: no teardown" \
-        's/^\t\tioctl(fd, CDROM_MEDIA_CHANGED, CDSL_CURRENT);$/\t\t;/' phys-swap-edge-unconsumed
+        "FAIL \[22c\] flag set, same disc: never torn down" \
+        's/^\t\tif (fp \&\& disc_fp \&\& fp != disc_fp)$/\t\tif (1)/' phys-swap-flag-trusted
+    # no fingerprint at the insertion: the first swap adopts the new disc as ours
+    red_case dvd_phys.cpp dvd_phys_test.cpp \
+        "FAIL \[22\] swapped: torn down" \
+        's/^\t\tdisc_fp = toc_fingerprint(fd);$/\t\tdisc_fp = 0;/' phys-swap-no-fp
+    # an unreadable TOC forgets the suspicion: the swap is never decided
+    red_case dvd_phys.cpp dvd_phys_test.cpp \
+        "FAIL \[22d\] ...readable, a different disc: torn down" \
+        's/^\t\tswap_suspect = !fp;$/\t\tswap_suspect = 0;/' phys-swap-suspect-dropped
     # probed but not mounted: the field report itself
     red_case dvd_phys.cpp dvd_phys_test.cpp \
         "FAIL \[11b\] CD-i: mounts" \
