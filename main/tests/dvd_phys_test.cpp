@@ -160,6 +160,8 @@ void dvd_vcd_close(void) { vcd_close_calls++; }
 int  dvd_launch_ui_busy(void) { return fake_launch_busy; }
 static int fake_ra_busy = 0;       // the read-ahead worker is mid-read
 int  dvd_ra_source_busy(void) { return fake_ra_busy; }
+static long fake_ra_wait = 0;      // how long the core has been waiting on the ring
+long dvd_ra_wait_ms(void) { return fake_ra_wait; }
 
 // What a mount HOOK sees: user_io_file_mount() runs them inside itself, so
 // dvd_phys_device() must already name the drive by then (dvd_sstate keys a
@@ -655,6 +657,40 @@ int main(void)
     fake_probe_ms = 2500; fake_disc_ready = 1; run_for(1);
     fake_probe_ms = 0; run_for(3 * NOTICE_WINDOW_S);
     check("[21b] a single slow scan: never busy", busy_sends, 0);
+
+    // [21c] HW-found 2026-12-13: once mounted, the scan is skipped while the ring
+    // reads, so the slow scans stopped refreshing the message and it lapsed between
+    // 27 s and 53 s while the core sat waiting on the drive.
+    printf("=== [21c] DRIVE BUSY held while the core waits on the ring ===\n");
+    fake_disc_ready = 0; run_for(NOTICE_WINDOW_S);
+    core_busy = 0;
+    fake_probe_ms = 2500; fake_disc_ready = 1; run_for(30);   // raised, and mounted
+    check("[21c] raised by the slow scans", core_busy, 1);
+    fake_probe_ms = 0; fake_ra_busy = 1; fake_ra_wait = 3000; // scans skipped; core waits
+    {
+        int lapsed = 0;
+        for (int i = 0; i < 3 * DVD_PHYS_BUSY_SHOW_S; i++) { run_for(1); if (!core_busy) lapsed++; }
+        check("[21c] held through the wait (no blink)", lapsed, 0);
+    }
+    fake_ra_wait = 0; run_for(2 * DVD_PHYS_BUSY_SHOW_S);
+    check("[21c] the wait over: cleared", core_busy, 0);
+    fake_ra_busy = 0;
+
+    printf("=== [21f] a short wait (the drive's normal pace) does not hold it ===\n");
+    fake_disc_ready = 0; run_for(NOTICE_WINDOW_S);
+    fake_probe_ms = 2500; fake_disc_ready = 1; run_for(30);
+    fake_probe_ms = 0; fake_ra_busy = 1; fake_ra_wait = 200;
+    run_for(2 * DVD_PHYS_BUSY_SHOW_S);
+    check("[21f] 200 ms waits: cleared", core_busy, 0);
+    fake_ra_busy = 0; fake_ra_wait = 0;
+
+    printf("=== [21e] a ring wait alone never raises it (a cold start's spin-up) ===\n");
+    fake_disc_ready = 0; run_for(NOTICE_WINDOW_S);
+    fake_disc_ready = 1; run_for(NOTICE_WINDOW_S);            // in, fast, mounted
+    busy_sends = 0;
+    fake_ra_busy = 1; fake_ra_wait = 3000; run_for(30);
+    check("[21e] waits with no message up: never busy", busy_sends, 0);
+    fake_ra_busy = 0; fake_ra_wait = 0; run_for(2 * DVD_PHYS_BUSY_SHOW_S);
 
     printf("=== [21d] a slow drive long after the insertion is not \"busy\" ===\n");
     run_for(DVD_PHYS_INSERT_WINDOW_S);

@@ -1184,6 +1184,32 @@ if [ "$RED" -eq 1 ]; then
     red_case dvd_phys.cpp dvd_phys_test.cpp \
         "FAIL \[21\] fast again" \
         's/^\t\tif (busy_flag_sent) { send_host_flags(0); busy_flag_sent = 0; }$/\t\tbusy_flag_sent = 0;/' phys-busy-no-clear
+    # ---- DRIVE BUSY held by the ring's waits (HW 2026-12-13: blinked at 27-53 s) --
+    # not extended: the skipped scans let it lapse while the core waits on the drive
+    red_case dvd_phys.cpp dvd_phys_test.cpp \
+        "FAIL \[21c\] held through the wait" \
+        '/^\tif (busy_msg_until \&\& mounted \&\& dvd_ra_wait_ms() >= DVD_PHYS_BUSY_MSG_MS)$/{n;s/.*/\t\t;/}' \
+        phys-busy-ring-unheld
+    # a ring wait raises it: every cold start's spin-up flashes DRIVE BUSY
+    red_case dvd_phys.cpp dvd_phys_test.cpp \
+        "FAIL \[21e\] waits with no message up" \
+        's/^\tif (busy_msg_until \&\& mounted \&\& dvd_ra_wait_ms() >= DVD_PHYS_BUSY_MSG_MS)$/\tif (mounted \&\& dvd_ra_wait_ms() >= DVD_PHYS_BUSY_MSG_MS)/' \
+        phys-busy-ring-raises
+    # any wait at all: the drive's normal 140 ms pace keeps it up for good
+    red_case dvd_phys.cpp dvd_phys_test.cpp \
+        "FAIL \[21f\] 200 ms waits" \
+        's/^\tif (busy_msg_until \&\& mounted \&\& dvd_ra_wait_ms() >= DVD_PHYS_BUSY_MSG_MS)$/\tif (busy_msg_until \&\& mounted \&\& dvd_ra_wait_ms() > 0)/' \
+        phys-busy-ring-any-wait
+    # the ring never reports a wait
+    red_case dvd_readahead.cpp dvd_readahead_test.cpp \
+        "FAIL dvd_ra_wait_ms saw the stall" \
+        's/^\tlong ms = waiting ? ra_ms_since(\&wait_t0) : 0;$/\tlong ms = 0;/' \
+        ra-wait-unreported
+    # ...or one that is over
+    red_case dvd_readahead.cpp dvd_readahead_test.cpp \
+        "FAIL dvd_ra_wait_ms is 0 once served" \
+        's/^\tlong ms = waiting ? ra_ms_since(\&wait_t0) : 0;$/\tlong ms = ra_ms_since(\&wait_t0);/' \
+        ra-wait-stale
     # ---- a disc swapped unseen (HW 2026-12-12: CD-i film -> audio CD) ---------
     # no swap verdict: the ring plays the old film off the new disc
     red_case dvd_phys.cpp dvd_phys_test.cpp \

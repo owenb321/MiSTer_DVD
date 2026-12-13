@@ -89,12 +89,15 @@ static long now_ms(void)
 // Main's shape: a request for `lba` is serviced when ready, else deferred to the
 // next poll pass (here: 1 ms later). Returns the number of passes deferred, or -1
 // if it never became ready within `limit_ms`.
+static long max_wait_seen = 0;     // the longest dvd_ra_wait_ms() seen mid-wait
 static int serve(uint8_t *win, uint32_t lba, uint32_t n, long limit_ms)
 {
 	long t0 = now_ms();
 	int deferred = 0;
 	while (!dvd_ra_ready(lba, n))
 	{
+		long w = dvd_ra_wait_ms();
+		if (w > max_wait_seen) max_wait_seen = w;
 		if (now_ms() - t0 > limit_ms) return -1;
 		deferred++;
 		usleep(1000);
@@ -144,7 +147,8 @@ int main(void)
 	printf("[2] a stall longer than the lead is felt (control for [1])\n");
 	reset_src();
 	per_call_ms = 1;
-	stall_at = 1000; stall_ms = 600;           // past RA_STEADY windows of streaming
+	stall_at = 1000; stall_ms = 600;
+	max_wait_seen = 0;           // past RA_STEADY windows of streaming
 	dvd_ra_start(fake_src, 100000);
 	{
 		int late = 0;
@@ -155,6 +159,8 @@ int main(void)
 		}
 		check("the core waited at least once", late > 0, 1);
 		check("...and the wait was logged", log_n > 0, 1);
+		check("dvd_ra_wait_ms saw the stall mid-wait", max_wait_seen >= 400, 1);
+		check("dvd_ra_wait_ms is 0 once served", dvd_ra_wait_ms(), 0);
 	}
 	dvd_ra_stop();
 
