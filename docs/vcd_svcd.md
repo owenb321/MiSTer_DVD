@@ -477,7 +477,10 @@ v0.11.0, while the White Book VCD of the same film played. `dvd_cdi_probe()`
       reads ([11]/[11b]), and the source re-reads the span's first frame, refused or
       blank, up to 10 × 500 ms (respinning once if blank) before serving it
       (`first_frame_guard()`, [15a]-[15c]); red `vcd-first-*`.
-    - ⏳ HW for the respin build. DVD reads (READ(10) through libdvdcss) never showed
+    - HW, respin build (Main `b5b24321`): 5 cold starts mount at 1.2 s and play, no
+      blank frame logged; first picture at 15.3 s, **the same as the control Main
+      `8e2a6488`** (15.3 s, A/B on the same drive state; the morning's 7.5 s starts were
+      a faster drive state, both builds). ⏳ The mid-core insert on the respin build. DVD reads (READ(10) through libdvdcss) never showed
       this and are not covered. Whether other drives have the stuck mode is unknown; the
       fix only acts on GOOD-status blank frames, which a working drive never returns.
 
