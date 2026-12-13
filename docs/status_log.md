@@ -72,9 +72,9 @@ blink mid-insert is fixed too (held while the core waits on the ring). Detail:
 `docs/vcd_svcd.md` §3b. ✅ HW (`dev-cdiphys4` + Main `ee26a40c`): drive cold start on
 Interlaced logs film start 4249 and shows the card whole; `.cue`, mid-film Video Output
 round trip and a DVD match the control core. ⏳ the `DRIVE BUSY` ring hold (the insert
-did not slow the scans). ⚠ Open, both cores: 240p screenshots often lit only in the top
-~30 rows (output or capture unknown).
-**Next step:** a build to the reporter (`dev-cdiphys4`); check the 240p strip by eye. Deferred: a `/run/udev/rules.d` rule skipping blkid on `sr*`.
+did not slow the scans). The 240p shots lit only in their top ~30 rows were the rig's
+NTSC analog setting with a PAL disc, not a defect.
+**Next step:** a build to the reporter (`dev-cdiphys4`). Deferred: a `/run/udev/rules.d` rule skipping blkid on `sr*`.
 
 ## Overscan compensation for CRTs (2026-11-28)
 

@@ -547,10 +547,12 @@ v0.11.0, while the White Book VCD of the same film played. `dvd_cdi_probe()`
     Interlaced → Progressive → Interlaced round trip keeps decoding (pickups climb through
     both edges, as on the control), and a DVD (BBB menu) on Interlaced plus the same round
     trip: 0 lates, 0 drops.
-    ⚠ **Open, pre-existing (both cores):** at 240p, `mister.py shot` often returns a
-    frame lit only in its top ~30 rows, black below (4 of 14 shots of mid-film scenes;
-    the control showed it at the junction and after a toggle too). Not known whether
-    the output shows it or only the screenshot (ascal's input buffer); check on a CRT.
+    At 240p, `mister.py shot` often returned a frame lit only in its top ~30 rows,
+    black below (4 of 14 mid-film shots; the control core too). Explained by the
+    maintainer: the rig's analog output was set to NTSC and HFRO is PAL. Not a
+    defect of this change. The re-align edge comes from `p240_eff`
+    (`interlaced_eff & sif`), not from PAL/NTSC, so a PAL analog run takes the same
+    path through the mount window.
 
 **Known limitations / next steps:**
 - ⏳ A build to the reporter: their Italian disc may differ (e.g. a segment per chapter;
