@@ -22,10 +22,11 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
 
 ## Physical CD-i Digital Video discs mount from the drive (issue #205, 2026-12-06)
 
-**State:** 🔧 branch `feature/cdi-physical`, Main only; `main/tests --red` green. ✅ HW on the
-rig (2026-12-11): a raw CD-R of HFRO disc 1 mounts and plays where v0.11.0 refuses it. ⚠ a
-transient `UNSUPPORTED IMAGE` in 3 of 4 drive runs (slow preamble delivery, not the drive;
-`docs/vcd_svcd.md` §3b). ⏳ the reporter's *Top Gun*.
+**State:** 🔧 branch `feature/cdi-physical`, Main + a small core change (`DRIVE BUSY`);
+`main/tests --red` and `run_drive_busy.sh --red` green. ✅ HW on the rig (2026-12-11): a raw
+CD-R of HFRO disc 1 mounts and plays where v0.11.0 refuses it. ✅ HW (2026-12-12): a disc
+closed in while the core runs now mounts after udev's storm instead of being refused.
+⏳ the `DRIVE BUSY` popup and watchdog hold on HW; ⏳ the reporter's *Top Gun*.
 
 **Report.** v0.11.0, Apple SuperDrive: the CD-i Digital Video *Top Gun* logged
 `not DVD-Video, VCD/SVCD or an audio CD -- not mounting`. The White Book VCD of the same film
@@ -35,9 +36,16 @@ CD-i disc has a CD-i disc label (`CD-I `) at sector 16. Playback itself already 
 **Fix:** `dvd_cdi_probe()` reads the label with READ CD and requires a Form 2 MPEG pack
 sampled at ¼/½/¾ of the data span, so CD-i games stay refused. The disc mounts through the
 VCD sentinel. Detail, rationale and limits: `docs/vcd_svcd.md` §3b "Physical CD-i discs".
-**Next step:** find why the drive delivers the preamble slowly on some runs (instrument the
-read-ahead ring). Then a regression round (physical VCD, DVD, audio CD) and a build to the
-reporter.
+**The slow start (2026-12-12)** was udev, not the read-ahead ring: stock MiSTer's blkid
+rule fails READ(10) on a newly inserted CD-i disc for 60-90 s and holds `/dev/sr0`, so the
+film started late, `UNSUPPORTED IMAGE` fired over a disc that then played, the OSD lagged,
+and a disc inserted mid-storm could be refused for good. Fixed by retrying an unreadable
+probe, holding a mount through NOT READY, and a core-drawn `DRIVE BUSY` (EXT_BUS 0x7E,
+`dvd/host_flags.sv`) that also holds the watchdog. A Main `InfoMessage` was built first and
+rejected on HW (clipped by later OSD updates). Detail: `docs/vcd_svcd.md` §3b, "The slow
+start was udev"; `docs/physical_disc.md` "A busy drive".
+**Next step:** HW-check `DRIVE BUSY` (insert during the core, then a cold start shows
+nothing), regression round (physical VCD, DVD, audio CD), build to the reporter.
 
 ## Overscan compensation for CRTs (2026-11-28)
 

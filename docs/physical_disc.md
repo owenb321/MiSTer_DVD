@@ -1183,6 +1183,24 @@ DVD's 10.08 Mb/s peak mux rate.
 - The `EBUSY` holder walk skips the eject's own descriptor; any `-- that is US` line is a
   real leak.
 
+## A busy drive: retry, hold, `DRIVE BUSY` (issue #205 follow-up, 2026-12-12)
+
+Found with a CD-i CD-R closed in while the core ran: stock MiSTer's udev blkid rule reads
+the new disc, every READ(10) fails (ASC 0x64), and a udevd worker holds `/dev/sr0` for
+60-90 s. Our scans then take 1-17 s each. Three rules in `dvd_phys.cpp` apply to **every**
+disc type, not just CD-i:
+
+- A probe whose reads all failed for a reason other than ILLEGAL REQUEST is "could not
+  tell", and the scan retries (up to 30) before latching `-- not mounting`.
+- `CDS_DRIVE_NOT_READY` while a disc is mounted holds it for up to 180 s; tray open / no
+  disc still unmounts at once.
+- Two scans of ≥ 1 s within 180 s of an insertion make the Main push EXT_BUS 0x7E bit 0
+  (`dvd/host_flags.sv`); the core shows `DRIVE BUSY` and holds its `UNSUPPORTED IMAGE`
+  watchdog. The bit decays in 3 s without a refresh, so stock Main = no change.
+
+Full story, the rejected `InfoMessage`, gates and HW status: `docs/vcd_svcd.md` §3b
+"The slow start was udev".
+
 ## Drive region tool (`main/Scripts/set_dvd_region.sh`)
 
 A drive with **no region set** refuses the CSS title-key ioctl, so libdvdcss cracks every

@@ -57,6 +57,10 @@ original discs also play from a [USB drive](physical-discs.md#video-cd-super-vid
 The player checks that a CD-i disc actually holds a movie before it plays it, so a CD-i game
 in the drive is left alone.
 
+Put a CD-i disc in the drive **before** loading the core. Inserted while the core runs, it
+keeps the drive busy for a minute or two: `DRIVE BUSY` shows, and the film starts once
+the drive is free (see [Troubleshooting](../reference/troubleshooting.md#drive-busy)).
+
 ## Limitations
 
 VCD support is deliberately basic playback, the reason being: **it came

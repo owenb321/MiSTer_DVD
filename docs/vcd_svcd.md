@@ -362,18 +362,43 @@ v0.11.0, while the White Book VCD of the same film played. `dvd_cdi_probe()`
   reading the label with READ CD is not optional. Sample points: both HFRO images have
   16/16 MPEG sectors at all three points (an offline mirror of the probe). ⏳ The reporter's
   *Top Gun*, a second title's layout.
-- ⚠ **Found on HW: a transient `UNSUPPORTED IMAGE` and a slow start from the drive.** In 3 of
-  4 drive runs the warning showed from ~23 s until the intro card appeared, at ~43-59 s, then
-  cleared itself (`video_live` retracts it). The same image from the SD card (`.cue`) never
-  showed it and reached the intro card in ~13 s. The drive is not the bottleneck: raw READ
-  CD of the 4,300-sector preamble takes 5.6 s (10.3x) on the rig. So delivery between the
-  read-ahead ring and the core runs at a fraction of the drive's rate on some runs, and the
-  ~10 MB of CD-i application data before the first picture is streamed continuously enough
-  to fill `emu.sv`'s 20 s `IMG_WD` window (it pauses only on stalls of > 0.5 s). Not yet
-  instrumented: the ring has no throughput counters. Next step: log the worker's burst
-  rate and the poll thread's service rate during a drive mount, and check a White Book VCD
-  from the drive for the same slow start (its preamble is short, so only the delay would
-  show, not the warning).
+- **The slow start was udev, not the ring (2026-12-12).** In 3 of 4 early drive runs
+  `UNSUPPORTED IMAGE` showed from ~23 s until the intro card at ~43-59 s; the `.cue` from SD
+  reached the card in ~13 s, and raw READ CD of the preamble runs at 10.3x. **Cause:** a CD-i
+  disc put in while the core runs triggers stock MiSTer's
+  `/lib/udev/rules.d/60-persistent-storage.rules`, whose builtin blkid reads the disc with
+  READ(10). Every one fails with ASC 0x64 (~37 kernel errors over 60-90 s) while a udevd
+  worker sits in D state holding `/dev/sr0`. The drive serialises commands, so our scan's
+  open + `CDROM_DRIVE_STATUS` took 1-17 s (each one stalls `user_io_poll()`, so the OSD lags
+  too) and the ring got a trickle. A core reload with the disc already in sends no uevent:
+  no errors, a normal start. Three changes:
+  - **A busy drive is not a verdict.** `cdi_read_raw()` returns 1 only for sense key 0x05
+    (ILLEGAL REQUEST, a real refusal) and -1 for anything else (NOT READY, a medium error);
+    `dvd_cdi_probe()` returns -1 when no read answered. `dvd_phys.cpp` then retries the
+    whole scan (`DVD_PHYS_UNREAD_RETRIES` = 30) instead of latching "not mounting". Without
+    this, a disc inserted during the storm was refused for good.
+  - **NOT READY mid-play is not a removal.** `CDS_DRIVE_NOT_READY` while mounted holds the
+    mount for up to `DVD_PHYS_BUSY_HOLD_S` = 180 s; `CDS_TRAY_OPEN`/`NO_DISC` (a real eject)
+    still tear down at once. With nothing mounted, a busy spell changes nothing, so it cannot
+    re-arm the probe latches as a fresh insertion.
+  - **`DRIVE BUSY` on screen, drawn by the core.** A second scan of ≥ 1 s within 180 s of an
+    insertion (one slow scan is a spin-up) makes the Main send EXT_BUS command **0x7E**
+    (`dvd/host_flags.sv`, bit 0 = drive busy) about once a second, until
+    `DVD_PHYS_SCAN_MAX_S` + 8 s after the last slow scan, then a 0. `transport_hud` shows
+    popup type 13 `DRIVE BUSY` (outranks and preempts `UNSUPPORTED IMAGE`, shows in menus),
+    and `emu.sv` holds the `img_unplayable` watchdog while it is up. The flag decays in the
+    core 3 s after the last refresh, so a crashed or stock Main never leaves it stuck (stock
+    Main never sends 0x7E). **Rejected:** a Main `InfoMessage` (built first, commit 8515e8eb):
+    on HW later OSD updates clipped it to a corner box, and it pins MENU_INFO, the issue #48
+    MGL-freeze hazard. **Not done:** stopping udev's blkid (a system rule outside the core's
+    files; the Main cannot stop it without editing the user's rootfs).
+  - Gates: `bench/dvd/run_drive_busy.sh --red` (`host_flags_tb`, `transport_hud_tb` T14x,
+    `tools/check_drive_busy_wiring.py`; 11 mutations), `main/tests/run_tests.sh --red`
+    (`dvd_cdi_test` [6]-[6c]/[9], `dvd_phys_test` [19]-[21d]).
+  - ✅ HW (rig, 2026-12-12, Main only): a disc closed in while the core ran mounted after the
+    storm (~10 s after the drive answered) where it was refused before; an eject still
+    tears down at once. ⏳ the core-drawn popup and the watchdog hold on HW. ⏳ Unreproduced:
+    three early runs raced to block ~14,144 and played audio only (`vid_err`); not seen since.
 
 **Known limitations / next steps:**
 - ⏳ A build to the reporter: their Italian disc may differ (e.g. a segment per chapter;

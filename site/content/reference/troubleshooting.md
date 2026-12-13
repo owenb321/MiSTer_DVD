@@ -52,6 +52,20 @@ For a **`.wav`** it means something more specific, and appears immediately: the 
 refused rather than played as noise, and compressed audio (MP3, FLAC, AAC) is not supported
 at all. Convert with, for example, `ffmpeg -i in.flac -ac 2 -ar 44100 -c:a pcm_s16le out.wav`.
 
+### `DRIVE BUSY`
+
+The disc drive is answering slowly, and the player is waiting for it. This happens with a
+**CD-i Digital Video** disc put in while the core is already running: the MiSTer's own
+system checks the new disc and keeps the drive busy for a minute or two. The menu can feel
+sluggish during that time too. The film then starts by itself, and `UNSUPPORTED IMAGE` is
+held back while `DRIVE BUSY` is showing.
+
+To avoid the wait, put the disc in **before** loading the core. A disc that is already in
+the drive when the core loads starts in a few seconds.
+
+If `DRIVE BUSY` comes up with other discs, or never goes away, please
+[send a report](reporting-a-bug.md).
+
 ### `Cannot play this CUE sheet`
 
 The player read a [`.cue` sheet](../getting-started/loading.md#playing-a-cue) and could not
