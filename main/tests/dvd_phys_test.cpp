@@ -134,14 +134,25 @@ int  dvd_volume_label(int, char *out, size_t n)
 static int toc_uploads = 0;
 void dvd_cdda_toc_upload(void)  { toc_uploads++; }
 void dvd_css_close(void) {}
-// The "Disc drive busy" notice ([21]): counted, and its text kept.
-static int  info_msgs = 0;
-static char last_info[256] = {0};
-void InfoMessage(const char *m, int = 2000, const char * = 0)
+// The drive_busy flag to the core ([21]): a fake of the EXT_BUS 0x7E transaction,
+// modelled as the core's host_flags sees it -- the command, then one data word.
+static uint16_t xfer_cmd = 0;
+static int      xfer_words = 0;
+static int      core_busy = 0;        // the flag as the core last latched it
+static int      busy_sends = 0;       // 0x7E transactions carrying bit 0 set
+static int      flag_xacts = 0;       // every 0x7E transaction
+static uint16_t spi_uio_cmd_cont(uint16_t cmd) { xfer_cmd = cmd; xfer_words = 0; return 0; }
+static uint16_t spi_w(uint16_t w)
 {
-    info_msgs++;
-    snprintf(last_info, sizeof(last_info), "%s", m ? m : "");
+    if (xfer_cmd == 0x7E && xfer_words++ == 0)
+    {
+        flag_xacts++;
+        core_busy = w & 1;
+        if (w & 1) busy_sends++;
+    }
+    return 0;
 }
+static void DisableIO(void) { xfer_cmd = 0; }
 void dvd_vcd_close(void) { vcd_close_calls++; }
 int  dvd_launch_ui_busy(void) { return fake_launch_busy; }
 static int fake_ra_busy = 0;       // the read-ahead worker is mid-read
@@ -607,39 +618,32 @@ int main(void)
     // Asked for after the same rig session: while udev's blkid holds the drive the
     // film starts late and the OSD stalls, with nothing on screen to say why. A
     // drive that stays slow just after a disc went in raises "Disc drive busy".
-    printf("=== [21] a drive slow after an insertion says so on screen ===\n");
+    printf("=== [21] a drive slow after an insertion tells the core (DRIVE BUSY) ===\n");
     fake_probe_ms = 0;
     fake_disc_ready = 0; run_for(NOTICE_WINDOW_S);
     fake_disc_ready = 1; run_for(NOTICE_WINDOW_S);            // in, mounted, settled
     fake_disc_ready = 0; run_for(NOTICE_WINDOW_S);            // out
-    info_msgs = 0; last_info[0] = 0;
+    busy_sends = flag_xacts = 0; core_busy = 0;
     fake_probe_ms = 2500; fake_disc_ready = 1; run_for(30);   // in, and the drive is slow
-    check("[21] notice raised", info_msgs > 0, 1);
-    check("[21] ...it says the drive is busy", strstr(last_info, "Disc drive busy") != 0, 1);
+    check("[21] the core is told: busy", core_busy, 1);
+    check("[21] ...refreshed, not sent once (the core decays it ~3 s)", busy_sends >= 10, 1);
     fake_probe_ms = 0; run_for(2 * DVD_PHYS_BUSY_SHOW_S);
-    info_msgs = 0; run_for(NOTICE_WINDOW_S);
-    check("[21] fast again: the notice stops", info_msgs, 0);
+    check("[21] fast again: the core is told it is clear", core_busy, 0);
+    flag_xacts = 0; run_for(NOTICE_WINDOW_S);
+    check("[21] ...and then left alone", flag_xacts, 0);
 
     printf("=== [21b] one slow scan (a spin-up) is not worth a notice ===\n");
     fake_disc_ready = 0; run_for(NOTICE_WINDOW_S);
-    info_msgs = 0;
+    busy_sends = 0;
     fake_probe_ms = 2500; fake_disc_ready = 1; run_for(1);
     fake_probe_ms = 0; run_for(3 * NOTICE_WINDOW_S);
-    check("[21b] a single slow scan: no notice", info_msgs, 0);
-
-    printf("=== [21c] not during an MGL launch (issue #48) ===\n");
-    fake_disc_ready = 0; run_for(NOTICE_WINDOW_S);
-    info_msgs = 0; fake_launch_busy = 1;
-    fake_probe_ms = 2500; fake_disc_ready = 1; run_for(30);
-    check("[21c] launch pending: no notice", info_msgs, 0);
-    fake_launch_busy = 0; fake_probe_ms = 0; run_for(2 * DVD_PHYS_BUSY_SHOW_S);
+    check("[21b] a single slow scan: never busy", busy_sends, 0);
 
     printf("=== [21d] a slow drive long after the insertion is not \"busy\" ===\n");
     run_for(DVD_PHYS_INSERT_WINDOW_S);
-    info_msgs = 0;
+    busy_sends = 0;
     fake_probe_ms = 2500; run_for(30);
-    check("[21d] mid-film slow scans: no notice", info_msgs, 0);
-
+    check("[21d] mid-film slow scans: never busy", busy_sends, 0);
     fake_probe_ms = 0;
 
     printf("\n=== dvd_phys tests: %d error(s) ===\n", errs);

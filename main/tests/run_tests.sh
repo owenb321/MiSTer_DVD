@@ -1082,19 +1082,19 @@ if [ "$RED" -eq 1 ]; then
     red_case dvd_phys.cpp dvd_phys_test.cpp \
         "FAIL \[20b\] stuck busy" \
         's/^\t\tif (now - busy_since < DVD_PHYS_BUSY_HOLD_S) return;$/\t\treturn;/' phys-busy-forever
-    # ---- "Disc drive busy" (asked for after the same session) ----------------
-    # never raised: the 60-90 s wait stays unexplained
+    # ---- DRIVE BUSY: the flag to the core (asked for after the same session) --
+    # never raised: the 60-90 s wait stays unexplained, UNSUPPORTED IMAGE comes up
     red_case dvd_phys.cpp dvd_phys_test.cpp \
-        "FAIL \[21\] notice raised" \
+        "FAIL \[21\] the core is told: busy" \
         's/^\t\tbusy_msg_until = now + DVD_PHYS_BUSY_SHOW_S;$/\t\t;/' phys-busy-msg-never
+    # sent once, not refreshed: the core lets it decay after ~3 s
+    red_case dvd_phys.cpp dvd_phys_test.cpp \
+        "FAIL \[21\] ...refreshed" \
+        's/^\tif (now != last || !busy_flag_sent)   \/\/ ~1 Hz; the core holds it ~3 s$/\tif (!busy_flag_sent)/' phys-busy-msg-once
     # on the first slow scan: every spin-up from idle flashes it
     red_case dvd_phys.cpp dvd_phys_test.cpp \
         "FAIL \[21b\] a single slow scan" \
         's/^\t    ++slow_since_insert >= 2)$/\t    ++slow_since_insert >= 1)/' phys-busy-msg-spinup
-    # raised during an MGL launch: pins MENU_INFO and freezes it (issue #48)
-    red_case dvd_phys.cpp dvd_phys_test.cpp \
-        "FAIL \[21c\] launch pending" \
-        's/^\tif (dvd_launch_ui_busy()) return;$/\t;/' phys-busy-msg-mgl
     # any slow scan at all, however long after the disc went in
     red_case dvd_phys.cpp dvd_phys_test.cpp \
         "FAIL \[21d\] mid-film slow scans" \
@@ -1102,7 +1102,11 @@ if [ "$RED" -eq 1 ]; then
     # kept up for ever once raised
     red_case dvd_phys.cpp dvd_phys_test.cpp \
         "FAIL \[21\] fast again" \
-        's/^\tif (now >= busy_msg_until) { busy_msg_until = 0; return; }$/\t;/' phys-busy-msg-sticky
+        's/^\tif (busy_msg_until \&\& now >= busy_msg_until) busy_msg_until = 0;$/\t;/' phys-busy-msg-sticky
+    # never cleared: left to the core's decay
+    red_case dvd_phys.cpp dvd_phys_test.cpp \
+        "FAIL \[21\] fast again" \
+        's/^\t\tif (busy_flag_sent) { send_host_flags(0); busy_flag_sent = 0; }$/\t\tbusy_flag_sent = 0;/' phys-busy-no-clear
     # probed but not mounted: the field report itself
     red_case dvd_phys.cpp dvd_phys_test.cpp \
         "FAIL \[11b\] CD-i: mounts" \

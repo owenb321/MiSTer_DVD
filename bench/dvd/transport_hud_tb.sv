@@ -40,6 +40,7 @@ module transport_hud_tb;
     reg         ab_evt = 0;
     reg [1:0]   ab_state = 0;
     reg         img_warn = 0;      // Phase-2: unplayable image
+    reg         busy_warn = 0;     // the Main says the optical drive is busy (0x7E)
     reg         aud_warn = 0;      // Phase-2: unsupported audio format
     reg         vts_evt  = 0;      // Phase-2: title-VTS notice pulse
     reg  [7:0]  vts_no   = 8'd0;
@@ -91,7 +92,7 @@ module transport_hud_tb;
         .stop_on(stop_on),
         .aspct_evt(aspct_evt), .aspct_analog(aspct_analog), .aspct_val(aspct_val),
         .ab_evt(ab_evt), .ab_state(ab_state),
-        .img_warn(img_warn), .aud_warn(aud_warn),
+        .img_warn(img_warn), .aud_warn(aud_warn), .busy_warn(busy_warn),
         .vts_evt(vts_evt), .vts_no(vts_no),
         .seek_evt(seek_evt), .seek_fwd(seek_fwd),
         .link_evt(link_evt), .link_pgcn(link_pgcn),
@@ -369,6 +370,44 @@ module transport_hud_tb;
         @(posedge clk);
         if (dut.pop_vis !== 1'b0) begin errors = errors+1; $display("  FAIL T14c image popup did not clear"); end
         else $display("  ok  T14c image popup cleared");
+
+        // ------------------------------------------------------------------
+        // T14x: "DRIVE BUSY" (rig, 2026-12-12: a CD-i disc put in while the core
+        // ran; udev held the drive ~90 s and UNSUPPORTED IMAGE came up over a disc
+        // that then played). Persistent, menu-proof, and it OUTRANKS the image
+        // warning -- a busy drive is why there is no picture yet.
+        // ------------------------------------------------------------------
+        busy_warn = 1;
+        repeat (60) @(posedge clk);
+        check_popup("T14xa busy text", "DRIVE BUSY~~~~~~~~~~~~~~~~~~~~~~");
+        menu_active = 1;
+        repeat (10) @(posedge clk);
+        if (dut.pop_vis !== 1'b1) begin errors = errors+1; $display("  FAIL T14xb busy popup hidden in menu"); end
+        else $display("  ok  T14xb busy popup survives menu");
+        menu_active = 0;
+        img_warn = 1;                      // already showing busy: the image must not take it
+        repeat (2100) @(posedge clk);
+        repeat (60) @(posedge clk);
+        check_popup("T14xc busy>image", "DRIVE BUSY~~~~~~~~~~~~~~~~~~~~~~");
+        busy_warn = 0;                     // drive free: the image warning may speak
+        repeat (2100) @(posedge clk);
+        repeat (60) @(posedge clk);
+        check_popup("T14xd image back", "UNSUPPORTED IMAGE~~~~~~~~~~~~~~~");
+        // ...and busy preempts it MID-SHOW. Judged on pop_type a few cycles in, not
+        // on the rendered plane: read_line waits out a formatter pass, which is
+        // longer than the shrunk SHOW_TICKS, so the image popup would have expired
+        // on its own by then and a missing preemption would pass.
+        img_warn = 1;
+        @(posedge clk); wait (dut.pop_type == 4'd5 && dut.pop_tmr > 27'd1500);
+        busy_warn = 1;
+        repeat (4) @(posedge clk);
+        if (dut.pop_type !== 4'd13) begin errors = errors+1; $display("  FAIL T14xe busy did not preempt the image popup"); end
+        else $display("  ok  T14xe busy preempts the image popup mid-show");
+        busy_warn = 0; img_warn = 0;
+        repeat (2100) @(posedge clk);
+        @(posedge clk);
+        if (dut.pop_vis !== 1'b0) begin errors = errors+1; $display("  FAIL T14xf busy popup did not clear"); end
+        else $display("  ok  T14xf busy popup cleared");
 
         // ------------------------------------------------------------------
         // T15: unsupported audio — and image OUTRANKS it (root-cause order)

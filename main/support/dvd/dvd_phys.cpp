@@ -31,7 +31,7 @@
 #include "dvd_launch.h"
 #include "dvd_readahead.h"
 #include "../../user_io.h"   // user_io_file_mount(), is_dvd()
-#include "../../menu.h"      // InfoMessage() -- the "drive busy" notice
+#include "../../spi.h"       // the drive_busy flag to the core (EXT_BUS 0x7E)
 
 // Poll cadence: a full SCSI probe every tick would hammer the drive, so gate the
 // scan to ~1 Hz. The optical drive can sit NOT_READY for a second or two while it
@@ -73,37 +73,55 @@ static int    unread_retries = 0;
 #define DVD_PHYS_BUSY_HOLD_S 180
 static time_t busy_since = 0;
 
-// "Disc drive busy": say on screen why nothing is happening. On a CD-i disc put in
-// while the core runs, udev's blkid holds the drive for 60-90 s (the storm above):
-// the film starts late and every scan stalls the OSD for 1-3 s. A drive that is
-// slow to answer this soon after a disc went in is that, or something like it, and
-// the user deserves to know it is not hung.
+// "DRIVE BUSY": say on screen why nothing is happening. On a CD-i disc put in while
+// the core runs, udev's blkid holds the drive for 60-90 s (the storm above): the film
+// starts late, every scan stalls the OSD for 1-3 s, and the core's UNSUPPORTED IMAGE
+// watchdog (20 s of streaming, no picture) expired on the trickle of data the drive
+// still delivered. A drive this slow this soon after a disc went in is that, or
+// something like it.
+// The CORE draws the message: this pushes drive_busy over EXT_BUS 0x7E
+// (dvd/host_flags.sv), and the core shows "DRIVE BUSY" in its HUD and holds that
+// watchdog while it is up. ⚠ An InfoMessage() was tried first and did not survive
+// on the rig: it drew correctly, then later OSD updates clipped it to a corner.
 // ⚠ TWO slow scans, not one: a drive spinning up from idle answers one scan slowly
 // (1-2 s on the rig), and that is not worth a notice. Only inside
 // DVD_PHYS_INSERT_WINDOW_S of the disc arriving (a slow read mid-film is a scratch,
-// and the ring absorbs it). Re-raised every second until DVD_PHYS_BUSY_SHOW_S after
-// the last slow scan, which spans the backed-off scan period.
+// and the ring absorbs it). Re-sent every second until DVD_PHYS_BUSY_SHOW_S after the
+// last slow scan: on the rig the backed-off scans came 12-14 s apart (10 s period + a
+// 2-3 s probe). The core lets the flag decay ~3 s after the last refresh, so a Main
+// that stops sending cannot leave it stuck; one clear is still sent at the end.
 #define DVD_PHYS_BUSY_MSG_MS     1000
 #define DVD_PHYS_INSERT_WINDOW_S 180
-#define DVD_PHYS_BUSY_SHOW_S     (DVD_PHYS_SCAN_MAX_S + 2)
-#define DVD_PHYS_BUSY_MSG        "Disc drive busy\n\nThe system is still reading\nthe disc. It will play\nwhen the drive is ready."
+#define DVD_PHYS_BUSY_SHOW_S     (DVD_PHYS_SCAN_MAX_S + 8)   // a backed-off scan + a 3 s probe
+#define UIO_DVD_HOSTFLAGS        0x7E   // must match dvd/host_flags.sv CMD
+#define DVD_HOSTFLAG_DRIVE_BUSY  0x0001
 static int    prev_present = 0;     // a disc was in the drive (ready OR busy) last scan
 static time_t inserted_at = 0;      // when it went in (or the first scan saw it)
 static int    slow_since_insert = 0;
 static time_t busy_msg_until = 0;
+static int    busy_flag_sent = 0;   // the core was last told "busy"
 
-// ⚠ InfoMessage() pins MENU_INFO, which freezes an MGL launch in flight (issue #48,
-// docs/mgl_launch.md): hold the notice off while one runs, as dvd_hdmi_audio does.
+static void send_host_flags(uint16_t flags)
+{
+	spi_uio_cmd_cont(UIO_DVD_HOSTFLAGS);
+	spi_w(flags);
+	DisableIO();
+}
+
 static void busy_msg_pump(time_t now)
 {
-	if (!busy_msg_until) return;
-	if (now >= busy_msg_until) { busy_msg_until = 0; return; }
-	if (dvd_launch_ui_busy()) return;
+	if (busy_msg_until && now >= busy_msg_until) busy_msg_until = 0;
+	if (!busy_msg_until)
+	{
+		if (busy_flag_sent) { send_host_flags(0); busy_flag_sent = 0; }
+		return;
+	}
 	static time_t last = 0;
-	if (now != last)                   // 2 s timeout bridges the 1 s cadence
+	if (now != last || !busy_flag_sent)   // ~1 Hz; the core holds it ~3 s
 	{
 		last = now;
-		InfoMessage(DVD_PHYS_BUSY_MSG, 2000, "DVD");
+		send_host_flags(DVD_HOSTFLAG_DRIVE_BUSY);
+		busy_flag_sent = 1;
 	}
 }
 
@@ -489,7 +507,7 @@ void dvd_phys_tick(void)
 	{
 		if (!busy_msg_until)
 			phys_log("DVD_PHYS: drive still busy %lds after the disc went in (scan %u ms) -- "
-			         "showing \"Disc drive busy\"", (long)(now - inserted_at), took);
+			         "showing DRIVE BUSY", (long)(now - inserted_at), took);
 		busy_msg_until = now + DVD_PHYS_BUSY_SHOW_S;
 	}
 
