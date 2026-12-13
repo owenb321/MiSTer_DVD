@@ -165,6 +165,15 @@ static int read_frames(int lba, int count, uint8_t *dst)
 }
 #endif
 
+// The blank-frame lines also go to /tmp/dvd_report.log, beside the DVD_PHYS lines a user
+// pastes: the Main's stdout is /dev/console on a MiSTer, seen by no one.
+static void blank_log(const char *msg, int lba, int t)
+{
+	printf("DVD_VCD: sector %d %s %d\n", lba, msg, t);
+	FILE *f = fopen("/tmp/dvd_report.log", "a");
+	if (f) { fprintf(f, "DVD_VCD: sector %d %s %d\n", lba, msg, t); fclose(f); }
+}
+
 // 1 when everything after the 16-byte sync + header is zero (see VCD_BLANK_*).
 static int frame_blank(const uint8_t *p)
 {
@@ -195,8 +204,8 @@ static void heal_blank_frames(int lba, int count, uint8_t *dst, int *budget)
 		if (g_blanklog < 20)
 		{
 			g_blanklog++;
-			if (healed) printf("DVD_VCD: sector %d read back blank -- clean on re-read %d\n", lba + i, t);
-			else        printf("DVD_VCD: sector %d still blank after %d re-read(s) -- served as read\n", lba + i, t);
+			if (healed) blank_log("read back blank -- clean on re-read", lba + i, t);
+			else        blank_log("still blank, served as read; re-reads:", lba + i, t);
 		}
 	}
 }

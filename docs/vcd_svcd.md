@@ -447,9 +447,9 @@ v0.11.0, while the White Book VCD of the same film played. `dvd_cdi_probe()`
       through to the decoder. Likely also the unreproduced "audio only" runs above. Now
       `vcd_src_read()` re-reads every blank frame from the drive (`heal_blank_frames()`):
       a 250 ms pause, then a read starting **one sector early** (mode 1), up to 4 re-reads,
-      at most 12 per source call (~3 s), then served as read with a log line
-      (`DVD_VCD: sector N still blank ... served as read`; a healed one logs
-      `clean on re-read N`). Cost on a good disc: none. The HFRO image has **0**
+      at most 12 per source call (~3 s), then served as read with a log line in
+      `/tmp/dvd_report.log` (`DVD_VCD: sector N still blank, served as read`; a healed one logs
+      `clean on re-read N`; the Main's stdout is `/dev/console`, seen by no one). Cost on a good disc: none. The HFRO image has **0**
       blank-payload frames of 288,450, and a VCD's empty sectors are Form 2 with a non-zero
       subheader, so a real blank frame is rare. Drive source only; an image source is never
       re-read. Gates: `dvd_vcd_test` [14a]-[14f], 5 red mutations (`vcd-blank-*`).
