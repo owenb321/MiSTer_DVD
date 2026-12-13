@@ -397,7 +397,15 @@ v0.11.0, while the White Book VCD of the same film played. `dvd_cdi_probe()`
     (`dvd_cdi_test` [6]-[6c]/[9], `dvd_phys_test` [19]-[21d]).
   - ✅ HW (rig, 2026-12-12, Main only): a disc closed in while the core ran mounted after the
     storm (~10 s after the drive answered) where it was refused before; an eject still
-    tears down at once. ⏳ the core-drawn popup and the watchdog hold on HW. ⏳ Unreproduced:
+    tears down at once.
+  - ✅ HW (rig, 2026-12-12, `dev-cdiphys2`, SEED 9, 98 % ALM, timing PASS): **cold start**
+    (disc in before the core) plays by 8 s, scans 21-61 ms, no `DRIVE BUSY`. **Insert with
+    the core running:** udev's storm lasted ~95 s (37 ASC 0x64 errors); the Main logged
+    `showing DRIVE BUSY` at 24 s and 76 s; screenshots every ~4 s show `DRIVE BUSY` from
+    ~24 s until the film started as the storm ended, and **no `UNSUPPORTED IMAGE` in any
+    frame** (the earlier runs showed it from ~23 s). Then steady play: 0 drops, `av_drift`
+    within ±21 ms. `vid_err` 1024 and `lates` 514 were all accrued during the storm and
+    stayed frozen in play. ⏳ Unreproduced:
     three early runs raced to block ~14,144 and played audio only (`vid_err`); not seen since.
 
 **Known limitations / next steps:**

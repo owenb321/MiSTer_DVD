@@ -26,7 +26,8 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
 `main/tests --red` and `run_drive_busy.sh --red` green. ✅ HW on the rig (2026-12-11): a raw
 CD-R of HFRO disc 1 mounts and plays where v0.11.0 refuses it. ✅ HW (2026-12-12): a disc
 closed in while the core runs now mounts after udev's storm instead of being refused.
-⏳ the `DRIVE BUSY` popup and watchdog hold on HW; ⏳ the reporter's *Top Gun*.
+✅ HW (2026-12-12, `dev-cdiphys2`): `DRIVE BUSY` shows through the ~95 s storm, no
+`UNSUPPORTED IMAGE`, the film starts as it ends; a cold start shows nothing. ⏳ the reporter's *Top Gun*.
 
 **Report.** v0.11.0, Apple SuperDrive: the CD-i Digital Video *Top Gun* logged
 `not DVD-Video, VCD/SVCD or an audio CD -- not mounting`. The White Book VCD of the same film
@@ -44,8 +45,7 @@ probe, holding a mount through NOT READY, and a core-drawn `DRIVE BUSY` (EXT_BUS
 `dvd/host_flags.sv`) that also holds the watchdog. A Main `InfoMessage` was built first and
 rejected on HW (clipped by later OSD updates). Detail: `docs/vcd_svcd.md` §3b, "The slow
 start was udev"; `docs/physical_disc.md` "A busy drive".
-**Next step:** HW-check `DRIVE BUSY` (insert during the core, then a cold start shows
-nothing), regression round (physical VCD, DVD, audio CD), build to the reporter.
+**Next step:** regression round (physical VCD, DVD, audio CD), build to the reporter.
 
 ## Overscan compensation for CRTs (2026-11-28)
 
