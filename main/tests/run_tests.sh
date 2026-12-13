@@ -1062,6 +1062,14 @@ if [ "$RED" -eq 1 ]; then
     red_case dvd_vcd_detect.cpp dvd_cdi_test.cpp \
         "FAIL \[6\] READ CD refused" \
         's/^\t\tif (key == 0x05) return 1;  .*$/\t\t;/' cdi-refusal-is-unread
+    # a GOOD read of zeros taken as the answer: the rig's cold-start refusal
+    red_case dvd_vcd_detect.cpp dvd_cdi_test.cpp \
+        "FAIL \[10\] a read starting at 16 is zeros" \
+        's/^\tif (r || !cdi_payload_zero(raw)) return r;$/\treturn r;/' cdi-stale16-trusted
+    # zeros every way still a verdict: the disc is refused until it is ejected
+    red_case dvd_vcd_detect.cpp dvd_cdi_test.cpp \
+        "FAIL \[10b\] sector 16 zeros every way" \
+        's/^\treturn cdi_payload_zero(raw) ? -1 : 0;$/\treturn 0;/' cdi-stale16-verdict
     # the phys scan latches a -1 like a refusal
     red_case dvd_phys.cpp dvd_phys_test.cpp \
         "FAIL \[19\] unreadable 5 times" \
@@ -1090,7 +1098,7 @@ if [ "$RED" -eq 1 ]; then
     # sent once, not refreshed: the core lets it decay after ~3 s
     red_case dvd_phys.cpp dvd_phys_test.cpp \
         "FAIL \[21\] ...refreshed" \
-        's/^\tif (now != last || !busy_flag_sent)   \/\/ ~1 Hz; the core holds it ~3 s$/\tif (!busy_flag_sent)/' phys-busy-msg-once
+        's/^\tif (now != last || !busy_flag_sent)   \/\/ ~1 Hz; the core holds it 12 s$/\tif (!busy_flag_sent)/' phys-busy-msg-once
     # on the first slow scan: every spin-up from idle flashes it
     red_case dvd_phys.cpp dvd_phys_test.cpp \
         "FAIL \[21b\] a single slow scan" \

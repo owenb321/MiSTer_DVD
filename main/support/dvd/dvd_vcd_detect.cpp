@@ -94,11 +94,11 @@ int dvd_vcd_probe(int fd)
 // the rig a CD-i disc that went in while the core ran was refused for good,
 // because udev's blkid hammered the drive with failing READ(10)s for ~90 s and
 // the probe's READ CD failed inside that window.
-static int cdi_read_raw(int fd, uint32_t lba, uint8_t *raw)
+static int cdi_read_raw_n(int fd, uint32_t lba, int k, uint8_t *raw)
 {
 	uint8_t cdb[12] = { 0xBE, 0x00,
 		(uint8_t)(lba >> 24), (uint8_t)(lba >> 16), (uint8_t)(lba >> 8), (uint8_t)lba,
-		0, 0, 1, 0xF8, 0, 0 };
+		0, 0, (uint8_t)k, 0xF8, 0, 0 };
 	uint8_t sense[32];
 	struct sg_io_hdr io;
 	memset(&io, 0, sizeof(io));
@@ -106,7 +106,7 @@ static int cdi_read_raw(int fd, uint32_t lba, uint8_t *raw)
 	io.dxfer_direction = SG_DXFER_FROM_DEV;
 	io.cmd_len = sizeof(cdb);
 	io.cmdp = cdb;
-	io.dxfer_len = DVD_CDI_RAW;
+	io.dxfer_len = DVD_CDI_RAW * k;
 	io.dxferp = raw;
 	io.sbp = sense;
 	io.mx_sb_len = sizeof(sense);
@@ -119,6 +119,39 @@ static int cdi_read_raw(int fd, uint32_t lba, uint8_t *raw)
 		if (key == 0x05) return 1;                  // ILLEGAL REQUEST
 	}
 	return -1;
+}
+
+static int cdi_read_raw(int fd, uint32_t lba, uint8_t *raw)
+{
+	return cdi_read_raw_n(fd, lba, 1, raw);
+}
+
+// Everything after the header (subheader, user data, EDC) is zero.
+static int cdi_payload_zero(const uint8_t *raw)
+{
+	for (int i = 16; i < DVD_CDI_RAW; i++) if (raw[i]) return 0;
+	return 1;
+}
+
+// Sector 16 (the disc label), as cdi_read_raw() returns it -- except that a
+// read the drive reports as GOOD but returns as zeros is not an answer.
+// ⚠ HW, 2026-12-12 (rig's Dell DW316, the CD-i CD-R, after a day of swaps): every
+// READ CD that STARTED at LBA 16 returned a correct header and an all-zero
+// payload with GOOD status, so the probe refused the disc on a cold start. A
+// read starting at 15 returned the real label, and from then on 16 read fine by
+// any method -- as if the drive held a stale cache line keyed on the start LBA.
+// No real sector 16 is all zeros after its header (a label or a PVD), so: re-read
+// it from 15, and if that is zeros too, say "could not read" (-1, retried), never
+// "not CD-i".
+static int cdi_read_label(int fd, uint8_t *raw)
+{
+	static uint8_t two[2 * DVD_CDI_RAW];
+	int r = cdi_read_raw(fd, 16, raw);
+	if (r || !cdi_payload_zero(raw)) return r;
+	r = cdi_read_raw_n(fd, 15, 2, two);
+	if (r) return r;
+	memcpy(raw, two + DVD_CDI_RAW, DVD_CDI_RAW);
+	return cdi_payload_zero(raw) ? -1 : 0;
 }
 
 // The span dvd_vcd_open() will serve: the first data track through the last
@@ -182,7 +215,7 @@ int dvd_cdi_probe(int fd, char *label, size_t n)
 	// ISO9660 PVD would occupy, keeping the PVD's field offsets.
 	// Every "could not read" is -1, not 0: dvd_phys.cpp latches a 0 until the
 	// disc is ejected, and asks again on the next scan after a -1.
-	int r = cdi_read_raw(fd, 16, raw);
+	int r = cdi_read_label(fd, raw);
 	if (r) return r > 0 ? 0 : -1;
 	const uint8_t *lab = raw + 24;
 	if (lab[0] != 1 || memcmp(lab + 1, "CD-I ", 5)) return 0;
@@ -214,7 +247,7 @@ int dvd_cdi_probe(int fd, char *label, size_t n)
 	if (!found) return answered ? 0 : -1;
 
 	// The label sector again for the OSD name (the buffer now holds a sample).
-	if (label && n && !cdi_read_raw(fd, 16, raw))
+	if (label && n && !cdi_read_label(fd, raw))
 		dvd_mountname_from_pvd(raw + 24, label, n);
 	return 1;
 }

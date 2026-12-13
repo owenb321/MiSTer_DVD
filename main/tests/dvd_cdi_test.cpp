@@ -47,6 +47,8 @@ static int mpeg_form1 = 0;              // the "MPEG" sectors claim Form 1 inste
 static int readcd_ok = 1;               // 1 READ CD works, 0 REFUSED, -1 NOT READY
 static int samples_fail = 0;            // every read but sector 16's: 0 fine, 2 REFUSED, -1 NOT READY
 static int bad_lba = -1;                // one unreadable sector
+static int stale16 = 0;                 // a read STARTING at 16 returns zeros (GOOD status);
+                                        // 2: so does sector 16 in any read
 static int reads = 0, max_lba_read = -1;
 
 static void fill_sector(int lba, uint8_t *raw)
@@ -77,7 +79,8 @@ static int test_ioctl(int, unsigned long req, void *arg)
         struct sg_io_hdr *io = (struct sg_io_hdr *)arg;
         uint8_t *cdb = (uint8_t *)io->cmdp;
         if (cdb[0] != 0xBE) return -1;
-        if (cdb[9] != 0xF8 || io->dxfer_len != 2352 || cdb[8] != 1) return -1;
+        int k = cdb[8];
+        if (cdb[9] != 0xF8 || k < 1 || io->dxfer_len != 2352u * k) return -1;
         int lba = (cdb[2] << 24) | (cdb[3] << 16) | (cdb[4] << 8) | cdb[5];
         int fail = readcd_ok != 1 ? readcd_ok : (lba != 16 && samples_fail) ? (samples_fail == 2 ? 0 : samples_fail) : 1;
         if (fail != 1)
@@ -93,7 +96,13 @@ static int test_ioctl(int, unsigned long req, void *arg)
         reads++;
         if (lba > max_lba_read) max_lba_read = lba;
         if (lba == bad_lba || lba >= disc_len + disc_audio_after) { io->status = 2; return 0; }
-        fill_sector(lba, (uint8_t *)io->dxferp);
+        for (int i = 0; i < k; i++)
+        {
+            uint8_t *s = (uint8_t *)io->dxferp + 2352 * i;
+            fill_sector(lba + i, s);
+            if (lba + i == 16 && (stale16 == 2 || (stale16 && lba == 16)))
+                memset(s + 16, 0, 2352 - 16);       // header right, payload zeros
+        }
         return 0;
     }
     if (req == CDROMREADTOCHDR)
@@ -121,6 +130,7 @@ static void reset_disc(void)
 {
     disc_sig = "CD-I "; disc_len = 330000; disc_audio_after = 0;
     mpeg_lo = 5218; mpeg_hi = 330000; mpeg_form1 = 0; readcd_ok = 1; samples_fail = 0; bad_lba = -1;
+    stale16 = 0;
     reads = 0; max_lba_read = -1;
 }
 
@@ -190,6 +200,13 @@ int main(void)
     // Refused (ILLEGAL REQUEST) sample reads are answers: no MPEG came back.
     reset_disc(); samples_fail = 2;
     check("[9] samples refused: a verdict, not a movie", dvd_cdi_probe(7, lab, sizeof(lab)), 0);
+    printf("=== [10] the drive returns sector 16 as zeros (rig, 2026-12-12) ===\n");
+    reset_disc(); stale16 = 1;
+    check("[10] a read starting at 16 is zeros: re-read from 15, CD-i", dvd_cdi_probe(7, lab, sizeof(lab)), 1);
+    check("[10] ...and named from the re-read", strcmp(lab, "TOP_GUN"), 0);
+    reset_disc(); stale16 = 2;
+    check("[10b] sector 16 zeros every way: no verdict, retried", dvd_cdi_probe(7, lab, sizeof(lab)), -1);
+
     printf("\n=== dvd_cdi tests: %d error(s) ===\n", errs);
     if (errs) { printf("FAILED\n"); return 1; }
     printf("PASS\n");
