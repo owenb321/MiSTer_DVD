@@ -2,6 +2,7 @@
 
 #include <stdint.h>
 #include <string.h>
+#include <stdlib.h>          // qsort
 #include <limits.h>          // INT_MAX -- CDSL_CURRENT expands to it via <linux/cdrom.h>
 #include <sys/ioctl.h>
 #include <linux/cdrom.h>
@@ -146,8 +147,10 @@ static int cdi_payload_zero(const uint8_t *raw)
 // samples) or a few seconds idle, sectors near the START of the disc read blank
 // (header right, zeros after it, GOOD status) and stay blank; waiting does not cure
 // it, nor does a START UNIT alone; this does, 4 of 4 trials. docs/vcd_svcd.md §3b.
+static int g_cdi_respun;   // a respin happened in this dvd_cdi_probe() call
 static void cdi_respin(int fd)
 {
+	g_cdi_respun = 1;
 	for (int start = 0; start <= 1; start++)
 	{
 		uint8_t cdb[6] = { 0x1B, 0, 0, 0, (uint8_t)start, 0 }, sense[32];
@@ -231,6 +234,121 @@ static int cdi_span(int fd, int *lba, int *len)
 	return 0;
 }
 
+static uint32_t cdi_be32(const uint8_t *p)
+{
+	return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3];
+}
+
+// A sector read for the film-start walk below. -> 0 with the sector in raw, -1 when
+// it cannot be trusted: refused, unreadable, no sync, or blank (the stuck drive)
+// even after one respin. A blank sector AFTER this probe's one respin is taken as
+// really blank: the respin cured the rig's drive 4 of 4 times, and reads here stay
+// near the start of the disc, with no far read or idle to make it stick again.
+static int cdi_read_known(int fd, uint32_t lba, uint8_t *raw)
+{
+	if (cdi_read_raw(fd, lba, raw) || !cdi_synced(raw)) return -1;
+	if (!cdi_payload_zero(raw) || g_cdi_respun) return 0;
+	cdi_respin(fd);
+	if (cdi_read_raw(fd, lba, raw) || !cdi_synced(raw)) return -1;
+	return 0;
+}
+
+static int cdi_cmp_int(const void *a, const void *b)
+{
+	int x = *(const int *)a, y = *(const int *)b;
+	return x < y ? -1 : x > y;
+}
+
+// Where the film starts: the lowest-placed FILE on the disc whose first sector is an
+// MPEG sector. Everything in front of it is the CD-i player program (HFRO: sectors
+// 0-4248, ~18 s of black at the rig drive's ~230 sectors/s before the first
+// picture, as the core reads through it). MEASURED on HFRO disc 1: CDI/BUMPER.DAT
+// at 4249 is the intro and the disc's first MPEG sector; MPEGAV/MUSIC01.DAT at 5218
+// is the film; in between, 202 sectors of Form 1 data (NINTRO/PINTRO menu files).
+// So the start is read from the directory, not searched for by sampling: a sample
+// landing in that 202-sector gap would skip the intro, and with it the intro->film
+// junction (issue #188).
+// The CD-i file system (Green Book) has no root record in the disc label, only a
+// path table (size at label byte 136, BE; address at 148, BE). Its directory records
+// keep ISO9660's layout (extent BE at 6, name length at 32, name at 33).
+// -> the absolute LBA, or -1 with *why set: the caller then serves the span from its
+// first sector, exactly as before this existed. Bounds are this walk's own, not the
+// format's: past one, the walk gives up (and says so), never guesses.
+#define DVD_CDI_FS_PT_MAX    2048   // path table bytes: one sector
+#define DVD_CDI_FS_DIRS      64
+#define DVD_CDI_FS_DIR_SECS  8      // sectors per directory
+#define DVD_CDI_FS_FILES     512
+static int cdi_film_start(int fd, uint32_t pt_size, uint32_t pt_lba, int span_lba, int span_len,
+                          const char **why)
+{
+	static uint8_t raw[DVD_CDI_RAW];
+	static uint8_t pt[DVD_CDI_FS_PT_MAX];
+	static int     files[DVD_CDI_FS_FILES];
+	uint32_t dirs[DVD_CDI_FS_DIRS];
+	int nd = 0, nf = 0;
+
+	if (!pt_size) { *why = "no path table"; return -1; }
+	if (pt_size > DVD_CDI_FS_PT_MAX) { *why = "path table over one sector"; return -1; }
+	if (cdi_read_known(fd, pt_lba, raw)) { *why = "path table unreadable"; return -1; }
+	memcpy(pt, raw + 24, pt_size);
+	for (uint32_t i = 0; i + 8 <= pt_size;)
+	{
+		uint32_t nl = pt[i];
+		if (!nl || i + 8 + nl > pt_size) { *why = "path table malformed"; return -1; }
+		if (nd == DVD_CDI_FS_DIRS) { *why = "more directories than the walk holds"; return -1; }
+		dirs[nd++] = cdi_be32(pt + i + 2);
+		i += 8 + nl + (nl & 1);
+	}
+	if (!nd) { *why = "path table empty"; return -1; }
+
+	for (int d = 0; d < nd; d++)
+	{
+		int nsec = 1;
+		for (int s = 0; s < nsec; s++)
+		{
+			if (cdi_read_known(fd, dirs[d] + s, raw)) { *why = "a directory unreadable"; return -1; }
+			const uint8_t *u = raw + 24;
+			if (!s)
+			{
+				// The first record is the directory itself: its size says how many
+				// sectors the directory takes.
+				if (u[0] < 34) { *why = "a directory malformed"; return -1; }
+				uint32_t size = cdi_be32(u + 14);
+				nsec = (int)((size + 2047) / 2048);
+				if (nsec < 1) nsec = 1;
+				if (nsec > DVD_CDI_FS_DIR_SECS) { *why = "a directory over the walk's size"; return -1; }
+			}
+			for (int j = 0; j < 2048 && u[j];)
+			{
+				int len = u[j];
+				if (len < 34 || j + len > 2048) { *why = "a directory malformed"; return -1; }
+				int nl = u[j + 32];
+				if (33 + nl > len) { *why = "a directory malformed"; return -1; }
+				const uint8_t *name = u + j + 33;
+				int ext = (int)cdi_be32(u + j + 6);
+				j += len;
+				if (nl == 1 && name[0] <= 1) continue;               // itself, its parent
+				// A subdirectory's record is read like a file below: it opens with
+				// directory records, not MPEG, so it can never be taken as the start.
+				if (ext < span_lba || ext >= span_lba + span_len) continue;
+				if (nf == DVD_CDI_FS_FILES) { *why = "more files than the walk holds"; return -1; }
+				files[nf++] = ext;
+			}
+		}
+	}
+
+	// In disc order: the first file to open with MPEG is the start. Each read is near
+	// the start of the disc, one per record in front of the film (~12 on HFRO).
+	qsort(files, nf, sizeof(files[0]), cdi_cmp_int);
+	for (int f = 0; f < nf; f++)
+	{
+		if (cdi_read_known(fd, files[f], raw)) { *why = "a file's first sector unreadable"; return -1; }
+		if (dvd_cdi_mpeg_sector(raw)) return files[f];
+	}
+	*why = "no file opens with MPEG";
+	return -1;
+}
+
 // One MPEG sector of a CD-i Digital Video (or Video CD) stream: Mode 2, Form 2
 // (subheader submode bit 5), and its user data opens with an MPEG pack start
 // code -- each such sector carries exactly one pack. Raw layout: 12 sync, 4
@@ -242,10 +360,13 @@ int dvd_cdi_mpeg_sector(const uint8_t *raw)
 	return raw[24] == 0x00 && raw[25] == 0x00 && raw[26] == 0x01 && raw[27] == 0xBA;
 }
 
-int dvd_cdi_probe(int fd, char *label, size_t n)
+int dvd_cdi_probe(int fd, char *label, size_t n, int *start, const char **why)
 {
 	static uint8_t raw[DVD_CDI_RAW];
 	if (label && n) label[0] = 0;
+	if (start) *start = -1;
+	if (why) *why = "";
+	g_cdi_respun = 0;
 
 	// The CD-i disc label (Green Book): record type 1, "CD-I ", at the sector an
 	// ISO9660 PVD would occupy, keeping the PVD's field offsets.
@@ -255,6 +376,7 @@ int dvd_cdi_probe(int fd, char *label, size_t n)
 	if (r) return r > 0 ? 0 : -1;
 	const uint8_t *lab = raw + 24;
 	if (lab[0] != 1 || memcmp(lab + 1, "CD-I ", 5)) return 0;
+	uint32_t pt_size = cdi_be32(lab + 136), pt_lba = cdi_be32(lab + 148);
 
 	// A CD-i disc is not yet a movie: every CD-i GAME carries the same label, and
 	// docs/physical_disc.md's rule is that no console disc auto-mounts as a movie.
@@ -282,22 +404,31 @@ int dvd_cdi_probe(int fd, char *label, size_t n)
 	// No sample read at all says nothing about the disc: ask again later.
 	if (!found) return answered ? 0 : -1;
 
+	// Where the film starts (cdi_film_start): the core is handed the disc from there,
+	// so it does not read through the player program first. Unknown = the span's
+	// first sector, as before.
+	const char *no_start = "";
+	int first = cdi_film_start(fd, pt_size, pt_lba, span_lba, span_len, &no_start);
+	if (why) *why = no_start;
+	if (first < 0) first = span_lba;
+
 	// A movie, but is the drive serving it yet? The core decides the whole mount
-	// from the span's FIRST frame (the CD sync, dvd_iso_reader.sv's raw2352), so
+	// from the FIRST frame it is served (the CD sync, dvd_iso_reader.sv's raw2352), so
 	// mount only once that frame reads as data. HW, 2026-12-13: the label read in a
 	// gap in udev's storm, the disc mounted, its first frame was refused, and the
 	// core sat at the idle logo for good. -1 = busy: the next scan asks again.
 	// ⚠ Read right after the samples far out on the disc: exactly what leaves the
 	// rig's drive serving the start blank (cdi_respin), so a blank first frame is
 	// respun and read once more before it counts as busy.
-	if (cdi_read_raw(fd, span_lba, raw) || !cdi_synced(raw))
+	if (cdi_read_raw(fd, first, raw) || !cdi_synced(raw))
 		return -1;
 	if (cdi_payload_zero(raw))
 	{
 		cdi_respin(fd);
-		if (cdi_read_raw(fd, span_lba, raw) || !cdi_synced(raw) || cdi_payload_zero(raw))
+		if (cdi_read_raw(fd, first, raw) || !cdi_synced(raw) || cdi_payload_zero(raw))
 			return -1;
 	}
+	if (start) *start = first;
 
 	// The label sector again for the OSD name (the buffer now holds a sample).
 	if (label && n && !cdi_read_label(fd, raw))

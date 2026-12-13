@@ -36,7 +36,12 @@ int dvd_vcd_probe(int fd);
 #define DVD_CDI_RAW      2352
 #define DVD_CDI_SAMPLES  3
 #define DVD_CDI_RUN      16
-int dvd_cdi_probe(int fd, char *label, size_t n);
+// On 1, `start` (may be NULL) gets the absolute LBA the film starts at: the first
+// file on the disc that opens with MPEG, read from the CD-i directory, so the core
+// is not made to read through the player program in front of it (~18 s on HFRO).
+// When that cannot be told, it is the span's first sector, and `why` (may be NULL)
+// says why not ("" when it was found).
+int dvd_cdi_probe(int fd, char *label, size_t n, int *start, const char **why);
 int dvd_cdi_mpeg_sector(const uint8_t *raw);   // exposed for the host test
 
 #endif

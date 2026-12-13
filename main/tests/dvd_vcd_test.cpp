@@ -250,6 +250,21 @@ int main(void)
 	dvd_vcd_close();
 	check("[7f] closed",                     dvd_vcd_active(), 0);
 
+	// [7g] a CD-i film's start (dvd_vcd_set_start): served from there, the end kept,
+	// and used once -- the next open (another disc) starts at its track again.
+	dvd_vcd_set_start(4249);
+	check("[7g] open with a start hint",     dvd_vcd_open(), 0);
+	check("[7g] starts at the hint",         g_trk.lba, 4249);
+	check("[7g] ...ends at the leadout",     g_trk.lba + g_trk.len, fake_leadout);
+	check("[7g] size shrinks to match",      (long long)dvd_vcd_size(),
+	      (long long)(fake_leadout - 4249) * DVD_VCD_RAW);
+	dvd_vcd_close();
+	check("[7h] the hint is used once",      dvd_vcd_open() == 0 && g_trk.lba == 0, 1);
+	dvd_vcd_close();
+	dvd_vcd_set_start(fake_leadout);
+	check("[7i] a hint past the span: ignored", dvd_vcd_open() == 0 && g_trk.lba == 0 && g_trk.len == fake_leadout, 1);
+	dvd_vcd_close();
+
 	// [8] data track first, CD-DA audio tracks after: length must stop at the
 	// NEXT track, never run into the audio.
 	memset(&fake_hdr, 0, sizeof(fake_hdr));

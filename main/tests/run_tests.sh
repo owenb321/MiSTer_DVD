@@ -1234,12 +1234,75 @@ if [ "$RED" -eq 1 ]; then
     # mount a CD-i disc whose first frame the drive does not serve yet
     red_case dvd_vcd_detect.cpp dvd_cdi_test.cpp \
         "FAIL \[11\] first frame refused" \
-        's/^\tif (cdi_read_raw(fd, span_lba, raw) || !cdi_synced(raw))$/\tif (0)/' \
+        's/^\tif (cdi_read_raw(fd, first, raw) || !cdi_synced(raw))$/\tif (0)/' \
         cdi-first-frame-unchecked
     red_case dvd_vcd_detect.cpp dvd_cdi_test.cpp \
         "FAIL \[11b\] first frame blank" \
         's/ || cdi_payload_zero(raw))$/)/' \
         cdi-first-frame-blank-ok
+    # ---- where a CD-i film starts (the CD-i directory, 2026-12-13) ---------------
+    # never used: the core reads through the player program (~18 s on HFRO)
+    red_case dvd_vcd_detect.cpp dvd_cdi_test.cpp \
+        "FAIL \[13\] ...starts at the intro" \
+        's/^\tif (first < 0) first = span_lba;$/\tfirst = span_lba;/' cdi-start-unused
+    # walked in directory order, not disc order: the film found before the intro
+    red_case dvd_vcd_detect.cpp dvd_cdi_test.cpp \
+        "FAIL \[13b\] the film's directory walked first" \
+        's/^\tqsort(files, nf, sizeof(files\[0\]), cdi_cmp_int);$/\t;/' cdi-start-unsorted
+    # a blank read believed at once: the stuck drive's zeros parsed as the directory
+    red_case dvd_vcd_detect.cpp dvd_cdi_test.cpp \
+        "FAIL \[13e\] ...the walk respun once" \
+        's/^\tif (!cdi_payload_zero(raw) || g_cdi_respun) return 0;$/\treturn 0;/' cdi-start-no-respin
+    # a respin per blank sector: ~3 s each
+    red_case dvd_vcd_detect.cpp dvd_cdi_test.cpp \
+        "FAIL \[13m\] ...one respin" \
+        's/^\tif (!cdi_payload_zero(raw) || g_cdi_respun) return 0;$/\tif (!cdi_payload_zero(raw)) return 0;/' \
+        cdi-start-respin-each
+    # the first-frame check on the span's start, not the film's
+    red_case dvd_vcd_detect.cpp dvd_cdi_test.cpp \
+        "FAIL \[13f\] the film's first frame refused" \
+        's/^\tif (cdi_read_raw(fd, first, raw) || !cdi_synced(raw))$/\tif (cdi_read_raw(fd, span_lba, raw) || !cdi_synced(raw))/' \
+        cdi-start-frame-unchecked
+    # each bound truncated silently instead of giving up
+    red_case dvd_vcd_detect.cpp dvd_cdi_test.cpp \
+        "FAIL \[13h\]" \
+        's/^\tif (pt_size > DVD_CDI_FS_PT_MAX) { \*why = "path table over one sector"; return -1; }$/\tif (pt_size > DVD_CDI_FS_PT_MAX) pt_size = DVD_CDI_FS_PT_MAX;/' \
+        cdi-start-pt-truncated
+    red_case dvd_vcd_detect.cpp dvd_cdi_test.cpp \
+        "FAIL \[13i\] a directory over" \
+        's/if (nsec > DVD_CDI_FS_DIR_SECS) { \*why = "a directory over the walk.s size"; return -1; }/if (nsec > DVD_CDI_FS_DIR_SECS) nsec = DVD_CDI_FS_DIR_SECS;/' \
+        cdi-start-dir-truncated
+    red_case dvd_vcd_detect.cpp dvd_cdi_test.cpp \
+        "FAIL \[13j\] more files" \
+        's/if (nf == DVD_CDI_FS_FILES) { \*why = "more files than the walk holds"; return -1; }/if (nf == DVD_CDI_FS_FILES) continue;/' \
+        cdi-start-files-truncated
+    red_case dvd_vcd_detect.cpp dvd_cdi_test.cpp \
+        "FAIL \[13l\] more directories" \
+        's/if (nd == DVD_CDI_FS_DIRS) { \*why = "more directories than the walk holds"; return -1; }/if (nd == DVD_CDI_FS_DIRS) break;/' \
+        cdi-start-dirs-truncated
+    # an unreadable file in front of the film skipped, not a reason to give up
+    red_case dvd_vcd_detect.cpp dvd_cdi_test.cpp \
+        "FAIL \[13d3\] a file in front" \
+        's/if (cdi_read_known(fd, files\[f\], raw)) { \*why = "a file.s first sector unreadable"; return -1; }/if (cdi_read_known(fd, files[f], raw)) continue;/' \
+        cdi-start-unread-file-skipped
+    # the mount never hands the start over / a VCD mounted later inherits it
+    red_case dvd_phys.cpp dvd_phys_test.cpp \
+        "FAIL \[11b\] CD-i: the source starts at the film" \
+        's/^\t\tdvd_vcd_set_start(is_cdi ? cdi_start : -1);$/\t\t;/' phys-cdi-start-unwired
+    red_case dvd_phys.cpp dvd_phys_test.cpp \
+        "FAIL \[11b\] a VCD after it" \
+        's/^\t\tdvd_vcd_set_start(is_cdi ? cdi_start : -1);$/\t\tif (is_cdi) dvd_vcd_set_start(cdi_start);/' \
+        phys-cdi-start-inherited
+    # the source ignores it, keeps it for the next disc, or takes one past the span
+    red_case dvd_vcd.cpp dvd_vcd_test.cpp \
+        "FAIL \[7g\] starts at the hint" \
+        's/^\tif (hint > g_trk.lba \&\& hint < g_trk.lba + g_trk.len)$/\tif (0)/' vcd-start-ignored
+    red_case dvd_vcd.cpp dvd_vcd_test.cpp \
+        "FAIL \[7h\] the hint is used once" \
+        's/^\tg_start_hint = -1;   \/\/ once.*$/\t;/' vcd-start-kept
+    red_case dvd_vcd.cpp dvd_vcd_test.cpp \
+        "FAIL \[7i\] a hint past the span" \
+        's/^\tif (hint > g_trk.lba \&\& hint < g_trk.lba + g_trk.len)$/\tif (hint > g_trk.lba)/' vcd-start-unbounded
     # mounted but named generically although the label was read
     red_case dvd_phys.cpp dvd_phys_test.cpp \
         "FAIL \[11b\] CD-i: named by its own probe" \

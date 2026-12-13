@@ -332,8 +332,13 @@ static int find_vcd_device(char *out, int outsz)
 static int find_vcd_device(char *out, int outsz);
 #endif
 
+static int g_start_hint = -1;
+void dvd_vcd_set_start(int lba) { g_start_hint = lba; }
+
 int dvd_vcd_open(void)
 {
+	int hint = g_start_hint;
+	g_start_hint = -1;   // once: a later mount (another disc) never inherits it
 	struct cdrom_tochdr hdr;
 	struct cdrom_tocentry e;
 
@@ -435,6 +440,16 @@ int dvd_vcd_open(void)
 		printf("DVD_VCD: degenerate track length\n");
 		close(fd);
 		return -1;
+	}
+
+	// A CD-i film's start (dvd_vcd_set_start): served from there, the span's end
+	// unchanged. The core sees a shorter image whose first frame is the film's.
+	if (hint > g_trk.lba && hint < g_trk.lba + g_trk.len)
+	{
+		printf("DVD_VCD: serving from LBA %d, %d sectors in (the film's start)\n",
+		       hint, hint - g_trk.lba);
+		g_trk.len -= hint - g_trk.lba;
+		g_trk.lba  = hint;
 	}
 
 	g_scratch = (uint8_t *)malloc((size_t)VCD_BURST_MAX * DVD_VCD_RAW);

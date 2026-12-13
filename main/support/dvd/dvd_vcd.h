@@ -56,6 +56,11 @@ uint64_t dvd_vcd_image_size(const dvd_vcd_track *trk);
 // seconds on a drive that is still spinning up -- call this from the MOUNT
 // path, never a poll tick.
 int  dvd_vcd_open(void);
+// Where the NEXT dvd_vcd_open() starts serving, as an absolute disc LBA: the film's
+// first sector on a CD-i Digital Video disc (dvd_cdi_probe()), so the core is not
+// handed the player program in front of it. Used once and then forgotten; -1, or
+// an LBA outside the span, = the span's first sector.
+void dvd_vcd_set_start(int lba);
 
 // A second source: the same raw image, with its 2352-byte sectors supplied by
 // `rd` instead of the drive -- a .cue sheet's data-track span (dvd_cue.cpp).

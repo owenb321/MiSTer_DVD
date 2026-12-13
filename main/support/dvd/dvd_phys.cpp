@@ -705,7 +705,10 @@ void dvd_phys_tick(void)
 	// so it IS a VCD from here on; is_cdi only names it in the log and the OSD.
 	char cdi_label[sizeof(drive_label)];
 	// -1 = could not read the disc (a busy drive), which is not a "no".
-	int cdi = (!is_dvd_video && !is_vcd) ? dvd_cdi_probe(fd, cdi_label, sizeof(cdi_label)) : 0;
+	int cdi_start = -1;
+	const char *cdi_why = "";
+	int cdi = (!is_dvd_video && !is_vcd) ?
+	          dvd_cdi_probe(fd, cdi_label, sizeof(cdi_label), &cdi_start, &cdi_why) : 0;
 	int is_cdi = cdi > 0;
 	if (is_cdi) is_vcd = 1;
 	int is_audio_cd = !is_dvd_video && !is_vcd && cd_audio_probe(fd);
@@ -762,6 +765,19 @@ void dvd_phys_tick(void)
 	// dvd_phys_device() which drive to read. Set afterwards, every hook saw no
 	// device (HW-found 2026-09-26 on the shelved save-state branch: a physical disc
 	// could never be saved). Cleared again if the mount fails.
+	// A CD-i film is served from its own first sector, past the player program
+	// (dvd_cdi_probe(); ~18 s of black on HFRO otherwise). Every VCD mount sets
+	// the hint, so it is never left over from an earlier disc.
+	if (is_vcd)
+	{
+		dvd_vcd_set_start(is_cdi ? cdi_start : -1);
+		if (is_cdi && cdi_why[0])
+			phys_log("DVD_PHYS: CD-i film start not found (%s) -- playing from the disc's "
+			         "first sector", cdi_why);
+		else if (is_cdi)
+			phys_log("DVD_PHYS: CD-i film starts at sector %d -- skipping the player program",
+			         cdi_start);
+	}
 	snprintf(mounted_dev, sizeof(mounted_dev), "%s", dev);
 	if (user_io_file_mount(sentinel, 0))
 	{

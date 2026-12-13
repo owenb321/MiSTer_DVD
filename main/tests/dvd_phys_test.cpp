@@ -112,13 +112,19 @@ int  dvd_video_probe(int) { probe_calls++; return fake_disc_is_dvd; }
 int  dvd_vcd_probe(int) { probe_calls++; return fake_disc_is_vcd; }
 int  cd_audio_probe(int) { probe_calls++; return fake_disc_is_cdda; }
 static int cdi_probe_calls = 0;
-int  dvd_cdi_probe(int, char *label, size_t n)
+static int  fake_cdi_start = -1;      // where the probe says the film starts
+static const char *fake_cdi_why = "";
+static int  vcd_start_hint = -2;      // the last dvd_vcd_set_start(); -2 = never called
+void dvd_vcd_set_start(int lba) { vcd_start_hint = lba; }
+int  dvd_cdi_probe(int, char *label, size_t n, int *start, const char **why)
 {
     probe_calls++; cdi_probe_calls++;
     if (n) label[0] = 0;
+    *start = -1; *why = "";
     if (fake_cdi_unread > 0) { fake_cdi_unread--; return -1; }   // a busy drive: no verdict
     if (!fake_disc_is_cdi) return 0;
     if (fake_cdi_label) snprintf(label, n, "%s", fake_cdi_label);
+    *start = fake_cdi_start; *why = fake_cdi_why;
     return 1;
 }
 // The disc's volume label for the OSD load row ([18]). NULL = unusable (missing or
@@ -440,7 +446,9 @@ int main(void)
     fake_disc_ready = 0; run_for(NOTICE_WINDOW_S);
     reset_counters();
     fake_disc_is_dvd = 0; fake_disc_is_vcd = 0; fake_disc_is_cdi = 1; fake_disc_ready = 1;
+    fake_cdi_start = 4249;
     run_for(NOTICE_WINDOW_S);
+    check("[11b] CD-i: the source starts at the film (the probe's start)", vcd_start_hint, 4249);
     check("[11b] CD-i: disc reads (DVD, VCD, CD-i; not the audio CD probe)", probe_calls, 3);
     check("[11b] CD-i: mounts", mount_calls, 1);
     check("[11b] CD-i: mounted the VCD sentinel", !strcmp(last_mount, DVD_PHYS_VCD_SENTINEL), 1);
@@ -448,6 +456,8 @@ int main(void)
     fake_disc_ready = 0; run_for(NOTICE_WINDOW_S);
     fake_disc_is_cdi = 0; fake_disc_is_vcd = 1;
     fake_disc_ready = 1; run_for(NOTICE_WINDOW_S);   // back to [11]'s mounted VCD for [12]
+    check("[11b] a VCD after it: no CD-i start inherited", vcd_start_hint, -1);
+    fake_cdi_start = -1;
 
     // ---------------------------------------------------------------- [12]
     // Ejecting a mounted VCD/SVCD must release ITS OWN source, not just
