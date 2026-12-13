@@ -66,7 +66,9 @@ data track.
 Philips' earlier **[CD-i Digital Video](vcd-svcd.md#cd-i-digital-video-discs)** movie discs,
 labelled "Compact Disc Digital Video", play from the drive in the same way. Before mounting
 one, the player reads a few places on the disc to check that it holds a movie, which adds a
-moment to the start. A CD-i game disc is not mounted. Insert a CD-i disc before loading
+moment to the start. Playback then begins at the disc's first movie file (the opening
+warning card), skipping the program a CD-i player would load first. A CD-i game disc is not
+mounted. Insert a CD-i disc before loading
 the core: put in while the core runs, it shows `DRIVE BUSY` for a minute or two first.
 
 ## 3. libdvdcss

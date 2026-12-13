@@ -484,6 +484,62 @@ v0.11.0, while the White Book VCD of the same film played. `dvd_cdi_probe()`
       this and are not covered. Whether other drives have the stuck mode is unknown; the
       fix only acts on GOOD-status blank frames, which a working drive never returns.
 
+  - **`DRIVE BUSY` blinked in the middle of a mid-core insert (rig, 2026-12-13).** It
+    lapsed for under a second at ~27 s and came back at ~53 s. The message is raised by two
+    slow scans (≥ 1 s), but the scan is skipped while the core waits on the read-ahead
+    ring (`dvd_ra_source_busy()`), so nothing refreshed it. Now `dvd_phys_tick()` extends
+    a message that is **already up** while `dvd_ra_wait_ms()` (new,
+    `dvd_readahead.cpp`: how long the core's current request has waited on the ring) is
+    ≥ `DVD_PHYS_BUSY_MSG_MS`. A ring wait never *raises* the message: an ordinary slow
+    read on a healthy disc must not show it. Gates: `dvd_phys_test` [21c]/[21e]/[21f],
+    `dvd_readahead_test` [2]; red `phys-busy-ring-*`, `ra-wait-*`. ⏳ HW: the next
+    insert on the rig did not slow the scans at all (no message either build).
+  - **The film starts at its first file, past the player program (2026-12-13).** From a
+    cold start the rig took ~18 s before the first picture: the disc opens with the
+    CD-i player program and its audio (`CDI/ALL.RTF`), read at 1x and played as junk
+    or silence. `dvd_cdi_probe()` now walks the Green Book file system and hands
+    `dvd_vcd_open()` a start hint (`dvd_vcd_set_start()`, used once by the next open, then
+    cleared, so no later mount inherits it): the extent of the **lowest-addressed file whose
+    first sector is an MPEG pack** (`dvd_cdi_mpeg_sector()`), and the served span is
+    shortened to begin there. The disc label has no root record: the path table size and
+    address are at user-data bytes 136 and 148 (big-endian); directory records are ISO
+    layout (extent BE at 6, size BE at 14, name length 32, name 33). HFRO disc 1: path table
+    at 2268 (36 bytes); directories root 2269, `CDI` 2273, `MPEGAV` 5217; files
+    `ALL.RTF` 2326, **`BUMPER.DAT` 4249 (the warning card, the first MPEG)**,
+    `NINTRO`/`PINTRO` menus 5016-5216, `MPEGAV/MUSIC01.DAT` 5218 (the film). So playback
+    starts at the card, as the CD-i player does. Every bound is the spec-sized walk's
+    (path table ≤ 2048 bytes, 64 directories, 8 sectors per directory, 512 files), and
+    hitting any of them, or any unreadable/malformed record, gives up **visibly** (a
+    "film start not found (<why>)" line in `/tmp/dvd_report.log`) and plays from the
+    disc's first sector, the old behaviour. The first-frame check reads the hinted
+    sector. Drive route only: a `.cue`/`.bin` still plays the whole track (fast from SD).
+    Gates: `dvd_cdi_test` [13]-[13m], `dvd_vcd_test` [7g]-[7i], `dvd_phys_test` [11b];
+    red `cdi-start-*`, `cdi-*-truncated`, `phys-cdi-start-*`, `vcd-start-*`.
+  - **★ The fast start showed the card cut off: a CORE bug, not the Main's
+    (2026-12-13).** On the rig's Interlaced output the card froze after ~4 macroblock rows,
+    green below, until the film. Same with a trimmed `.bin` starting at 4000 or 4249, so
+    not the drive or the hint. What it was **not** (each measured): the demux (alone in
+    sim on the real sectors: all 13,085 video bytes out); the decoder (the ES decodes at
+    66 dB in `trick_decode_tb`); the 33-bit wrap (the intro's SCR is 2^33 − 33,596 and its
+    PTS 0 / 3600, but a copy with every SCR/PTS shifted by 2^32 cut identically); the
+    watchdog. **The tell:** the cut moved with the image's start offset and sat exactly at
+    a 2048-byte read-block boundary of the raw stream (decoding the ES truncated there
+    with ffmpeg matches the board to one macroblock). **The cause:** the intro is
+    352×288, so on a 15 kHz raster the native-288p verdict (`pal_detect` `sif`,
+    `p240_eff = interlaced_eff & sif`) flips on its first sequence header, a few ms after
+    streaming starts. `dvd/mode_realign.sv` took that edge for a mid-title Video Output
+    change: a reader re-align to `lin_blk` plus the flush trio. The decoder lost what it
+    had not parsed and needed a new sequence header, and this intro has exactly one (an
+    I and a P picture, then 760 audio-only sectors). `Video Output = Progressive` (no
+    edge) showed the card whole on the same build. By the same mechanism every VCD on an
+    interlaced rig loses the start of its first GOP, unseen (inferred, not measured on a VCD). `docs/mpeg1.md` had
+    claimed the verdict "lands inside the mount flush window"; it never did. **Fix:** the
+    *mount window* in `mode_realign` (its header): an edge between a mount and the first
+    `video_live` HIGH at least `MOUNT_SETTLE` (~2.4 ms) after it raises no re-align and
+    no fallback flush. The settle time skips the old content's stale HIGH and closes the
+    window even if `video_live` never drops. Gate: `run_mode_realign.sh --red` (arms
+    [18]-[20], mutations W1-W4, each failing exactly its arms). ⏳ HW.
+
 **Known limitations / next steps:**
 - ⏳ A build to the reporter: their Italian disc may differ (e.g. a segment per chapter;
   the fix makes no assumption about the count). Ask them for `tools/vcd_timeline.py`'s output.

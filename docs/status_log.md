@@ -59,7 +59,20 @@ VCD drive source re-read blank frames and respin the disc once; refused frames a
 re-read (a first version did, and broke a mid-core insert: 28 s waits), and the core
 never gets a blank/refused first frame (it decides the mount from block 0). Gates green;
 ⏳ HW. Detail: `docs/vcd_svcd.md` §3b.
-**Next step:** HW-check the 12 s hold (no blink), then a build to the reporter.
+**The film start and the cut card** (2026-12-13): a cold start spent ~18 s reading the CD-i
+player program. The drive route now starts at the first file whose first sector is MPEG
+(a Green Book path-table walk; HFRO: `BUMPER.DAT` at 4249, the warning card), and falls back
+visibly to the disc start. That start exposed a **core** bug: on an Interlaced raster the
+card froze cut off at a 2048-byte read-block boundary. Cause: the native-288p verdict on the
+file's first sequence header reached `dvd/mode_realign.sv` after the mount, which re-aligned
+the reader and flushed; the intro has one sequence header, so nothing re-locked until the
+film. Progressive showed it whole; the 33-bit wrap was refuted by a timestamp-shifted copy.
+Fixed by the mount window in `mode_realign` (`run_mode_realign.sh --red`). The `DRIVE BUSY`
+blink mid-insert is fixed too (held while the core waits on the ring). Detail:
+`docs/vcd_svcd.md` §3b. ⏳ HW for all three (`dev-cdiphys4`).
+**Next step:** HIL the `dev-cdiphys4` core + Main `ffd8e98e`: CD-i fast start shows the card
+whole on Interlaced, a VCD on Interlaced, a mid-title Video Output change still re-aligns;
+then a build to the reporter. Deferred: a `/run/udev/rules.d` rule skipping blkid on `sr*`.
 
 ## Overscan compensation for CRTs (2026-11-28)
 
