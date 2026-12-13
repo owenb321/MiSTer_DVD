@@ -31,6 +31,7 @@
 #include "dvd_launch.h"
 #include "dvd_readahead.h"
 #include "../../user_io.h"   // user_io_file_mount(), is_dvd()
+#include "../../menu.h"      // InfoMessage() -- the "drive busy" notice
 
 // Poll cadence: a full SCSI probe every tick would hammer the drive, so gate the
 // scan to ~1 Hz. The optical drive can sit NOT_READY for a second or two while it
@@ -71,6 +72,40 @@ static int    unread_retries = 0;
 // still returns the core to idle.
 #define DVD_PHYS_BUSY_HOLD_S 180
 static time_t busy_since = 0;
+
+// "Disc drive busy": say on screen why nothing is happening. On a CD-i disc put in
+// while the core runs, udev's blkid holds the drive for 60-90 s (the storm above):
+// the film starts late and every scan stalls the OSD for 1-3 s. A drive that is
+// slow to answer this soon after a disc went in is that, or something like it, and
+// the user deserves to know it is not hung.
+// ⚠ TWO slow scans, not one: a drive spinning up from idle answers one scan slowly
+// (1-2 s on the rig), and that is not worth a notice. Only inside
+// DVD_PHYS_INSERT_WINDOW_S of the disc arriving (a slow read mid-film is a scratch,
+// and the ring absorbs it). Re-raised every second until DVD_PHYS_BUSY_SHOW_S after
+// the last slow scan, which spans the backed-off scan period.
+#define DVD_PHYS_BUSY_MSG_MS     1000
+#define DVD_PHYS_INSERT_WINDOW_S 180
+#define DVD_PHYS_BUSY_SHOW_S     (DVD_PHYS_SCAN_MAX_S + 2)
+#define DVD_PHYS_BUSY_MSG        "Disc drive busy\n\nThe system is still reading\nthe disc. It will play\nwhen the drive is ready."
+static int    prev_present = 0;     // a disc was in the drive (ready OR busy) last scan
+static time_t inserted_at = 0;      // when it went in (or the first scan saw it)
+static int    slow_since_insert = 0;
+static time_t busy_msg_until = 0;
+
+// ⚠ InfoMessage() pins MENU_INFO, which freezes an MGL launch in flight (issue #48,
+// docs/mgl_launch.md): hold the notice off while one runs, as dvd_hdmi_audio does.
+static void busy_msg_pump(time_t now)
+{
+	if (!busy_msg_until) return;
+	if (now >= busy_msg_until) { busy_msg_until = 0; return; }
+	if (dvd_launch_ui_busy()) return;
+	static time_t last = 0;
+	if (now != last)                   // 2 s timeout bridges the 1 s cadence
+	{
+		last = now;
+		InfoMessage(DVD_PHYS_BUSY_MSG, 2000, "DVD");
+	}
+}
 
 // ---------------------------------------------------------------------------
 // The one teardown path: unmount, drop the CSS session, reset the core to idle
@@ -408,6 +443,7 @@ void dvd_phys_tick(void)
 	if (!is_dvd()) return;
 
 	time_t now = time(NULL);
+	busy_msg_pump(now);
 
 	// Release the eject reset pulse once it has been held briefly, so the idle screen
 	// (bouncing logo + OSD file picker) runs instead of the core sitting in reset.
@@ -444,6 +480,18 @@ void dvd_phys_tick(void)
 	int busy = 0;
 	int fd = open_ready_drive(dev, sizeof(dev), &busy);
 	unsigned took = now_ms() - t0;
+
+	int present = fd >= 0 || busy;
+	if (present && !prev_present) { inserted_at = now; slow_since_insert = 0; }
+	prev_present = present;
+	if (present && took >= DVD_PHYS_BUSY_MSG_MS && now - inserted_at < DVD_PHYS_INSERT_WINDOW_S &&
+	    ++slow_since_insert >= 2)
+	{
+		if (!busy_msg_until)
+			phys_log("DVD_PHYS: drive still busy %lds after the disc went in (scan %u ms) -- "
+			         "showing \"Disc drive busy\"", (long)(now - inserted_at), took);
+		busy_msg_until = now + DVD_PHYS_BUSY_SHOW_S;
+	}
 
 	if (took >= DVD_PHYS_SLOW_MS)
 	{

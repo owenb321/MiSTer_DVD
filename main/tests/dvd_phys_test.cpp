@@ -134,6 +134,14 @@ int  dvd_volume_label(int, char *out, size_t n)
 static int toc_uploads = 0;
 void dvd_cdda_toc_upload(void)  { toc_uploads++; }
 void dvd_css_close(void) {}
+// The "Disc drive busy" notice ([21]): counted, and its text kept.
+static int  info_msgs = 0;
+static char last_info[256] = {0};
+void InfoMessage(const char *m, int = 2000, const char * = 0)
+{
+    info_msgs++;
+    snprintf(last_info, sizeof(last_info), "%s", m ? m : "");
+}
 void dvd_vcd_close(void) { vcd_close_calls++; }
 int  dvd_launch_ui_busy(void) { return fake_launch_busy; }
 static int fake_ra_busy = 0;       // the read-ahead worker is mid-read
@@ -594,6 +602,45 @@ int main(void)
     fake_disc_ready = 0; run_for(NOTICE_WINDOW_S);
     check("[20c] no disc: torn down within the notice window", vcd_close_calls, 1);
     fake_disc_is_dvd = 1; fake_disc_is_cdi = 0;
+
+    // ---------------------------------------------------------------- [21]
+    // Asked for after the same rig session: while udev's blkid holds the drive the
+    // film starts late and the OSD stalls, with nothing on screen to say why. A
+    // drive that stays slow just after a disc went in raises "Disc drive busy".
+    printf("=== [21] a drive slow after an insertion says so on screen ===\n");
+    fake_probe_ms = 0;
+    fake_disc_ready = 0; run_for(NOTICE_WINDOW_S);
+    fake_disc_ready = 1; run_for(NOTICE_WINDOW_S);            // in, mounted, settled
+    fake_disc_ready = 0; run_for(NOTICE_WINDOW_S);            // out
+    info_msgs = 0; last_info[0] = 0;
+    fake_probe_ms = 2500; fake_disc_ready = 1; run_for(30);   // in, and the drive is slow
+    check("[21] notice raised", info_msgs > 0, 1);
+    check("[21] ...it says the drive is busy", strstr(last_info, "Disc drive busy") != 0, 1);
+    fake_probe_ms = 0; run_for(2 * DVD_PHYS_BUSY_SHOW_S);
+    info_msgs = 0; run_for(NOTICE_WINDOW_S);
+    check("[21] fast again: the notice stops", info_msgs, 0);
+
+    printf("=== [21b] one slow scan (a spin-up) is not worth a notice ===\n");
+    fake_disc_ready = 0; run_for(NOTICE_WINDOW_S);
+    info_msgs = 0;
+    fake_probe_ms = 2500; fake_disc_ready = 1; run_for(1);
+    fake_probe_ms = 0; run_for(3 * NOTICE_WINDOW_S);
+    check("[21b] a single slow scan: no notice", info_msgs, 0);
+
+    printf("=== [21c] not during an MGL launch (issue #48) ===\n");
+    fake_disc_ready = 0; run_for(NOTICE_WINDOW_S);
+    info_msgs = 0; fake_launch_busy = 1;
+    fake_probe_ms = 2500; fake_disc_ready = 1; run_for(30);
+    check("[21c] launch pending: no notice", info_msgs, 0);
+    fake_launch_busy = 0; fake_probe_ms = 0; run_for(2 * DVD_PHYS_BUSY_SHOW_S);
+
+    printf("=== [21d] a slow drive long after the insertion is not \"busy\" ===\n");
+    run_for(DVD_PHYS_INSERT_WINDOW_S);
+    info_msgs = 0;
+    fake_probe_ms = 2500; run_for(30);
+    check("[21d] mid-film slow scans: no notice", info_msgs, 0);
+
+    fake_probe_ms = 0;
 
     printf("\n=== dvd_phys tests: %d error(s) ===\n", errs);
     if (errs) { printf("FAILED\n"); return 1; }
