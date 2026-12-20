@@ -22,7 +22,7 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
 
 ## Physical CD-i Digital Video discs mount from the drive (issue #205, 2026-12-06)
 
-**State:** 🔧 branch `feature/cdi-physical`, Main + a small core change (`DRIVE BUSY`);
+**State:** ✅ MERGED (PR #212), Main + a small core change (`DRIVE BUSY`, the mount window); ⏳ the reporter's *Top Gun*;
 `main/tests --red` and `run_drive_busy.sh --red` green. ✅ HW on the rig (2026-12-11): a raw
 CD-R of HFRO disc 1 mounts and plays where v0.11.0 refuses it. ✅ HW (2026-12-12): a disc
 closed in while the core runs now mounts after udev's storm instead of being refused.
