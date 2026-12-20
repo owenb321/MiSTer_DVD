@@ -106,14 +106,18 @@ static uint64_t toc_fingerprint(int fd)
 // ⚠ TWO slow scans, not one: a drive spinning up from idle answers one scan slowly
 // (1-2 s on the rig), and that is not worth a notice. Only inside
 // DVD_PHYS_INSERT_WINDOW_S of the disc arriving (a slow read mid-film is a scratch,
-// and the ring absorbs it). Re-sent every second until DVD_PHYS_BUSY_SHOW_S after the
-// last slow scan, or the last second the core spent waiting on the read-ahead ring
-// (dvd_phys_tick: the scan is skipped while the ring reads): on the rig the
-// backed-off scans came 12-14 s apart (10 s period + a 2-3 s probe). The core lets the flag decay 12 s after the last refresh, so a Main
-// that stops sending cannot leave it stuck; one clear is still sent at the end.
+// and the ring absorbs it). Slow scans count only while NOTHING is mounted -- not
+// ours, not the user's file (`foreign`): with a picture up, a slow scan says nothing
+// about what the viewer sees. Re-sent every second until DVD_PHYS_BUSY_SHOW_S after
+// the last slow scan (on the rig the backed-off scans came 12-14 s apart: 10 s period
+// + a 2-3 s probe). Once mounted, the core's waits on the read-ahead ring decide
+// instead (dvd_phys_tick, DVD_PHYS_RING_HOLD_S). The core lets the flag decay 12 s
+// after the last refresh, so a Main that stops sending cannot leave it stuck; one
+// clear is still sent at the end.
 #define DVD_PHYS_BUSY_MSG_MS     1000
 #define DVD_PHYS_INSERT_WINDOW_S 180
 #define DVD_PHYS_BUSY_SHOW_S     (DVD_PHYS_SCAN_MAX_S + 8)   // a backed-off scan + a 3 s probe
+#define DVD_PHYS_RING_HOLD_S     3   // mounted: kept up this long after the core's last real wait
 #define UIO_DVD_HOSTFLAGS        0x7E   // must match dvd/host_flags.sv CMD
 #define DVD_HOSTFLAG_DRIVE_BUSY  0x0001
 static int    prev_present = 0;     // a disc was in the drive (ready OR busy) last scan
@@ -482,15 +486,32 @@ void dvd_phys_tick(void)
 	if (!is_dvd()) return;
 
 	time_t now = time(NULL);
-	// A message already up stays up while the core is still waiting on the drive.
-	// Once a disc is mounted the scan below is skipped while the read-ahead reads,
-	// and through the blkid storm it reads almost all the time, so the slow scans
-	// that raised the message stopped refreshing it: on the rig (2026-12-13) it
-	// lapsed between 27 s and 53 s after a CD-i insert while the ring logged 21
-	// waits of 0.5-7.4 s. This only EXTENDS: a ring wait never raises the message,
-	// so a spin-up at a cold start stays quiet (the two-slow-scans rule below).
-	if (busy_msg_until && mounted && dvd_ra_wait_ms() >= DVD_PHYS_BUSY_MSG_MS)
-		busy_msg_until = now + DVD_PHYS_BUSY_SHOW_S;
+	// Once a disc is MOUNTED, the message follows the core's own waits on the drive,
+	// not the scans. The core waiting >= 1 s on the read-ahead ring, inside the
+	// insert window, raises or holds it, and it clears DVD_PHYS_RING_HOLD_S after
+	// the last such wait. A slow scan while mounted does not raise it (below).
+	// ⚠ HW 2026-12-19 (PAL RGB, a CD-i CD-R cold-started a minute after it went in):
+	// the scans stayed slow (3.7 s) after the mount, two of them raised the message,
+	// and it sat over the playing warning card and the film for ~20 s at 25 fps with
+	// 0 lates, while the ring's waits were all 100-260 ms. Meanwhile the black start
+	// BEFORE the card, where the core waited 1.0-3.1 s at a time, showed nothing.
+	// ⚠ And the earlier HW round (2026-12-13): the scan is skipped while the ring
+	// reads, so through the blkid storm only the ring can say the core is still
+	// waiting (21 waits of 0.5-7.4 s; the message lapsed at 27-53 s).
+	// Accepted: a cold start whose spin-up stalls the core >= 1 s shows DRIVE BUSY
+	// for that wait + DVD_PHYS_RING_HOLD_S, on a screen that is black anyway.
+	if (mounted)
+	{
+		if (dvd_ra_wait_ms() >= DVD_PHYS_BUSY_MSG_MS && now - inserted_at < DVD_PHYS_INSERT_WINDOW_S)
+		{
+			if (!busy_msg_until)
+				phys_log("DVD_PHYS: the core has waited %ld ms on the drive %lds after the disc "
+				         "went in -- showing DRIVE BUSY", dvd_ra_wait_ms(), (long)(now - inserted_at));
+			busy_msg_until = now + DVD_PHYS_RING_HOLD_S;
+		}
+		else if (busy_msg_until > now + DVD_PHYS_RING_HOLD_S)
+			busy_msg_until = now + DVD_PHYS_RING_HOLD_S;   // raised before the mount: let it go
+	}
 	busy_msg_pump(now);
 
 	// Release the eject reset pulse once it has been held briefly, so the idle screen
@@ -532,8 +553,8 @@ void dvd_phys_tick(void)
 	int present = fd >= 0 || busy;
 	if (present && !prev_present) { inserted_at = now; slow_since_insert = 0; }
 	prev_present = present;
-	if (present && took >= DVD_PHYS_BUSY_MSG_MS && now - inserted_at < DVD_PHYS_INSERT_WINDOW_S &&
-	    ++slow_since_insert >= 2)
+	if (present && !mounted && !foreign && took >= DVD_PHYS_BUSY_MSG_MS &&
+	    now - inserted_at < DVD_PHYS_INSERT_WINDOW_S && ++slow_since_insert >= 2)
 	{
 		if (!busy_msg_until)
 			phys_log("DVD_PHYS: drive still busy %lds after the disc went in (scan %u ms) -- "

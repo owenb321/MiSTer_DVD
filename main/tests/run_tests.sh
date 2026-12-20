@@ -1171,35 +1171,58 @@ if [ "$RED" -eq 1 ]; then
     # on the first slow scan: every spin-up from idle flashes it
     red_case dvd_phys.cpp dvd_phys_test.cpp \
         "FAIL \[21b\] a single slow scan" \
-        's/^\t    ++slow_since_insert >= 2)$/\t    ++slow_since_insert >= 1)/' phys-busy-msg-spinup
+        's/ ++slow_since_insert >= 2)$/ ++slow_since_insert >= 1)/' phys-busy-msg-spinup
     # any slow scan at all, however long after the disc went in
     red_case dvd_phys.cpp dvd_phys_test.cpp \
-        "FAIL \[21d\] mid-film slow scans" \
-        's/now - inserted_at < DVD_PHYS_INSERT_WINDOW_S \&\&/1 \&\&/' phys-busy-msg-anytime
+        "FAIL \[21d\] slow scans past the window" \
+        's/now - inserted_at < DVD_PHYS_INSERT_WINDOW_S \&\& ++slow/1 \&\& ++slow/' phys-busy-msg-anytime
     # kept up for ever once raised
     red_case dvd_phys.cpp dvd_phys_test.cpp \
-        "FAIL \[21\] fast again" \
+        "FAIL \[21\] mounted, the core not waiting" \
         's/^\tif (busy_msg_until \&\& now >= busy_msg_until) busy_msg_until = 0;$/\t;/' phys-busy-msg-sticky
     # never cleared: left to the core's decay
     red_case dvd_phys.cpp dvd_phys_test.cpp \
-        "FAIL \[21\] fast again" \
+        "FAIL \[21\] mounted, the core not waiting" \
         's/^\t\tif (busy_flag_sent) { send_host_flags(0); busy_flag_sent = 0; }$/\t\tbusy_flag_sent = 0;/' phys-busy-no-clear
-    # ---- DRIVE BUSY held by the ring's waits (HW 2026-12-13: blinked at 27-53 s) --
-    # not extended: the skipped scans let it lapse while the core waits on the drive
+    # ---- DRIVE BUSY once mounted follows the core's waits (HW 2026-12-13, 2026-12-19) --
+    # a raise before the mount runs its full 18 s over the first picture
+    red_case dvd_phys.cpp dvd_phys_test.cpp \
+        "FAIL \[21\] mounted, the core not waiting" \
+        's/^\t\telse if (busy_msg_until > now + DVD_PHYS_RING_HOLD_S)$/\t\telse if (0)/' \
+        phys-busy-premount-lingers
+    # slow scans raise it while mounted: DRIVE BUSY over a playing film (the HW bug)
+    red_case dvd_phys.cpp dvd_phys_test.cpp \
+        "FAIL \[21g\] slow scans while mounted" \
+        's/if (present \&\& !mounted \&\& !foreign \&\& took/if (present \&\& !foreign \&\& took/' \
+        phys-busy-scan-mounted
+    # ...or while the user's own file plays
+    red_case dvd_phys.cpp dvd_phys_test.cpp \
+        "FAIL \[21i\] slow scans over the user's file" \
+        's/if (present \&\& !mounted \&\& !foreign \&\& took/if (present \&\& !mounted \&\& took/' \
+        phys-busy-scan-foreign
+    # a ring wait only extends (the old rule): the black start says nothing
+    red_case dvd_phys.cpp dvd_phys_test.cpp \
+        "FAIL \[21c\] raised by the core's wait" \
+        's/^\t\tif (dvd_ra_wait_ms() >= DVD_PHYS_BUSY_MSG_MS \&\& now - inserted_at < DVD_PHYS_INSERT_WINDOW_S)$/\t\tif (busy_msg_until \&\& dvd_ra_wait_ms() >= DVD_PHYS_BUSY_MSG_MS \&\& now - inserted_at < DVD_PHYS_INSERT_WINDOW_S)/' \
+        phys-busy-ring-extends-only
+    # not refreshed while the wait goes on: it blinks every ring hold
     red_case dvd_phys.cpp dvd_phys_test.cpp \
         "FAIL \[21c\] held through the wait" \
-        '/^\tif (busy_msg_until \&\& mounted \&\& dvd_ra_wait_ms() >= DVD_PHYS_BUSY_MSG_MS)$/{n;s/.*/\t\t;/}' \
+        's/^\t\t\tbusy_msg_until = now + DVD_PHYS_RING_HOLD_S;$/\t\t\tif (!busy_msg_until) busy_msg_until = now + DVD_PHYS_RING_HOLD_S;/' \
         phys-busy-ring-unheld
-    # a ring wait raises it: every cold start's spin-up flashes DRIVE BUSY
-    red_case dvd_phys.cpp dvd_phys_test.cpp \
-        "FAIL \[21e\] waits with no message up" \
-        's/^\tif (busy_msg_until \&\& mounted \&\& dvd_ra_wait_ms() >= DVD_PHYS_BUSY_MSG_MS)$/\tif (mounted \&\& dvd_ra_wait_ms() >= DVD_PHYS_BUSY_MSG_MS)/' \
-        phys-busy-ring-raises
+    # (No mutation of the raise's own hold value: the cap on the next line of
+    # dvd_phys_tick brings any hold back to DVD_PHYS_RING_HOLD_S the moment the wait
+    # ends, so it is equivalent. The cap itself is phys-busy-premount-lingers.)
     # any wait at all: the drive's normal 140 ms pace keeps it up for good
     red_case dvd_phys.cpp dvd_phys_test.cpp \
         "FAIL \[21f\] 200 ms waits" \
-        's/^\tif (busy_msg_until \&\& mounted \&\& dvd_ra_wait_ms() >= DVD_PHYS_BUSY_MSG_MS)$/\tif (busy_msg_until \&\& mounted \&\& dvd_ra_wait_ms() > 0)/' \
+        's/^\t\tif (dvd_ra_wait_ms() >= DVD_PHYS_BUSY_MSG_MS \&\& now/\t\tif (dvd_ra_wait_ms() > 0 \&\& now/' \
         phys-busy-ring-any-wait
+    # a ring wait at any time: every mid-film scratch says DRIVE BUSY
+    red_case dvd_phys.cpp dvd_phys_test.cpp \
+        "FAIL \[21d\] a ring wait past the window" \
+        's/MSG_MS \&\& now - inserted_at < DVD_PHYS_INSERT_WINDOW_S)$/MSG_MS)/' \
+        phys-busy-ring-anytime
     # the ring never reports a wait
     red_case dvd_readahead.cpp dvd_readahead_test.cpp \
         "FAIL dvd_ra_wait_ms saw the stall" \
