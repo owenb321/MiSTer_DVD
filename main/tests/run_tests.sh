@@ -657,6 +657,75 @@ if [ "$RED" -eq 1 ]; then
         "s/memset(out, 0, (size_t)(b1 - b0)); //" \
         vcd-eof-not-zeroed
 
+    # Blank frames (VCD_BLANK_*, docs/vcd_svcd.md §3b "A drive that reads zeros"):
+    # the drive's GOOD-status all-zero payloads, served as read, starved the decoder.
+    red_case dvd_vcd.cpp dvd_vcd_test.cpp \
+        "FAIL \[14b\] a frame blank once" \
+        's/^\t\t\theal_blank_frames(g_trk.lba + frame, frames, g_scratch, \&h);$//' \
+        vcd-blank-unhealed
+    # re-read the blank frame itself: the drive's "a read STARTING here is blank" mode
+    # never heals (LBA 16 on the rig)
+    red_case dvd_vcd.cpp dvd_vcd_test.cpp \
+        "FAIL \[14d\] blank when a read STARTS" \
+        's/int at = lba + i > 0 ? lba + i - 1 : 0;/int at = lba + i;/' \
+        vcd-blank-no-lead
+    # no per-call budget: a really blank stretch costs 4 paused re-reads per frame
+    red_case dvd_vcd.cpp dvd_vcd_test.cpp \
+        "FAIL \[14f\] ...within the per-call budget" \
+        's/ \&\& h->budget > 0)/)/' \
+        vcd-blank-unbounded
+    # give up after the first re-read: the rig's blank stretches outlast one
+    red_case dvd_vcd.cpp dvd_vcd_test.cpp \
+        "FAIL \[14c\] blank three times" \
+        's/^#define VCD_BLANK_TRIES     3 /#define VCD_BLANK_TRIES     1 /' \
+        vcd-blank-one-try
+    # never respin: the rig's stuck drive stays blank however often it is re-read
+    red_case dvd_vcd.cpp dvd_vcd_test.cpp \
+        "FAIL \[14i\] a stuck drive" \
+        's/^\t\t\tif (t == 1) respun = may_respin(h);$//' \
+        vcd-blank-no-respin
+    # a respin that did not help repeated every call: ~3 s per window on a disc
+    # that really is blank somewhere
+    red_case dvd_vcd.cpp dvd_vcd_test.cpp \
+        "FAIL \[14j\] a respin that did not help" \
+        's/^\t\tif (respun \&\& !healed) g_respin_off = VCD_RESPIN_OFF;$//' \
+        vcd-respin-repeated
+    # the probe's stuck-drive cure, label and first frame
+    red_case dvd_vcd_detect.cpp dvd_cdi_test.cpp \
+        "FAIL \[12\] stuck from the start" \
+        's/^\t\/\/ Still blank: the drive.s stuck mode (see cdi_respin), cured by a respin.$/\treturn -1;/' \
+        cdi-label-no-respin
+    red_case dvd_vcd_detect.cpp dvd_cdi_test.cpp \
+        "FAIL \[12b\] stuck by the samples" \
+        's/^\t\tcdi_respin(fd);$/\t\t;/' \
+        cdi-first-no-respin
+    # "blank" judged on the whole frame: the sync is never zero, nothing is re-read
+    red_case dvd_vcd.cpp dvd_vcd_test.cpp \
+        "FAIL \[14b\] a frame blank once" \
+        's/for (int i = 16; i < DVD_VCD_RAW; i++)/for (int i = 0; i < DVD_VCD_RAW; i++)/' \
+        vcd-blank-whole-frame
+    # a REFUSED (zero-filled, no sync) frame taken for blank: each refusal draws 4
+    # more refused re-reads (HW 2026-12-13: a 28 s wait in udev's storm)
+    red_case dvd_vcd.cpp dvd_vcd_test.cpp \
+        "FAIL \[14g\] ...and not re-read" \
+        's/^\tif (!frame_synced(p)) return 0;$//' \
+        vcd-blank-refused-reread
+    # keep re-reading after the drive starts refusing
+    red_case dvd_vcd.cpp dvd_vcd_test.cpp \
+        "FAIL \[14h\] ...one re-read, then no more" \
+        's/^\t\t\tif (!frame_synced(q)) { h->budget = 0; break; }$//' \
+        vcd-blank-refused-continues
+    # the span's first frame served refused: the core takes the disc for a flat
+    # file and never plays it
+    red_case dvd_vcd.cpp dvd_vcd_test.cpp \
+        "FAIL \[15a\] first frame refused 3 times" \
+        's/^\t\t\tif (frame == 0) first_frame_guard(g_scratch, \&h);$//' \
+        vcd-first-unguarded
+    red_case dvd_vcd.cpp dvd_vcd_test.cpp \
+        "FAIL \[15b\] ...after exactly 10 re-reads" \
+        's/^#define VCD_FIRST_TRIES    10$/#define VCD_FIRST_TRIES    3/' \
+        vcd-first-tries
+
     # dvd_phys.cpp's dispatch: mount every recognized disc via the DVD-Video
     # sentinel. A VCD/SVCD would then take the CSS-decrypt path (which
     # dvd_css_open() would fail on a disc with no VIDEO_TS) instead of the
@@ -1023,11 +1092,248 @@ if [ "$RED" -eq 1 ]; then
     # dvd_phys never asks the disc: every disc would read "DVD in drive"
     red_case dvd_phys.cpp dvd_phys_test.cpp \
         "label usable: named at the mount" \
-        's/^\tif (!(is_dvd_video || is_vcd) || !dvd_volume_label(fd, drive_label, sizeof(drive_label)))$/\tif (1)/' phys-label-unread
+        's/^\telse if (!(is_dvd_video || is_vcd) || !dvd_volume_label(fd, drive_label, sizeof(drive_label)))$/\telse if (1)/' phys-label-unread
     # an audio CD read for a label it cannot have (a READ(10) the drive must fail)
     red_case dvd_phys.cpp dvd_phys_test.cpp \
         "CD-DA: label reads" \
-        's/^\tif (!(is_dvd_video || is_vcd) || !dvd_volume_label(/\tif (!dvd_volume_label(/' phys-label-cdda-read
+        's/^\telse if (!(is_dvd_video || is_vcd) || !dvd_volume_label(/\telse if (!dvd_volume_label(/' phys-label-cdda-read
+    # ---- physical CD-i Digital Video (issue #205) ---------------------------
+    # the label alone: every CD-i GAME would auto-mount and play black
+    red_case dvd_vcd_detect.cpp dvd_cdi_test.cpp \
+        "FAIL \[2\] CD-i game: not a movie" \
+        's/^\tif (!found) return answered ? 0 : -1;$/\t(void)found;/' cdi-no-mpeg
+    # any sector opening 00 00 01 BA: a Form 1 file that happens to would pass
+    red_case dvd_vcd_detect.cpp dvd_cdi_test.cpp \
+        "FAIL \[4\] Form 1" \
+        's/^\tif (!(raw\[18\] \& 0x20)) return 0;$/\t;/' cdi-no-form2
+    # record type 1 without the identifier: an ISO9660 PVD would read as CD-i
+    red_case dvd_vcd_detect.cpp dvd_cdi_test.cpp \
+        "FAIL \[5\] CD001 at sector 16" \
+        's/if (lab\[0\] != 1 || memcmp(lab + 1, "CD-I ", 5)) return 0;/if (lab[0] != 1) return 0;/' cdi-no-label-id
+    # sampled to the leadout, not the span dvd_vcd_open() serves
+    red_case dvd_vcd_detect.cpp dvd_cdi_test.cpp \
+        "FAIL \[7\] MPEG only in the CD-DA" \
+        's/if (!(e.cdte_ctrl \& CDROM_DATA_TRACK)) { end = e.cdte_addr.lba; break; }/;/' cdi-span-to-leadout
+    # one scratched sector ends its whole sample run
+    red_case dvd_vcd_detect.cpp dvd_cdi_test.cpp \
+        "FAIL \[8\] first sector of the run unreadable" \
+        's/if (r < 0) continue;   \/\/ a scratch/if (r < 0) break;   \/\/ a scratch/' cdi-scratch-ends-run
+    # ---- a probe that could not READ is not a verdict (rig, 2026-12-12) -----
+    # a busy drive's failed label read taken as "not CD-i": refused until eject
+    red_case dvd_vcd_detect.cpp dvd_cdi_test.cpp \
+        "FAIL \[6b\] NOT READY" \
+        's/^\tif (r) return r > 0 ? 0 : -1;$/\tif (r) return 0;/' cdi-unread-is-no
+    # every sample unread taken as "no MPEG"
+    red_case dvd_vcd_detect.cpp dvd_cdi_test.cpp \
+        "FAIL \[6c\] every sample NOT READY" \
+        's/^\tif (!found) return answered ? 0 : -1;$/\tif (!found) return 0;/' cdi-samples-unread-is-no
+    # ILLEGAL REQUEST not told apart: a drive that refuses READ CD is asked forever
+    red_case dvd_vcd_detect.cpp dvd_cdi_test.cpp \
+        "FAIL \[6\] READ CD refused" \
+        's/^\t\tif (key == 0x05) return 1;  .*$/\t\t;/' cdi-refusal-is-unread
+    # a GOOD read of zeros taken as the answer: the rig's cold-start refusal
+    red_case dvd_vcd_detect.cpp dvd_cdi_test.cpp \
+        "FAIL \[10\] a read starting at 16 is zeros" \
+        's/^\tif (r || !cdi_payload_zero(raw)) return r;$/\treturn r;/' cdi-stale16-trusted
+    # zeros every way still a verdict: the disc is refused until it is ejected
+    red_case dvd_vcd_detect.cpp dvd_cdi_test.cpp \
+        "FAIL \[10b\] sector 16 zeros every way" \
+        's/^\treturn cdi_payload_zero(raw) ? -1 : 0;$/\treturn 0;/' cdi-stale16-verdict
+    # the phys scan latches a -1 like a refusal
+    red_case dvd_phys.cpp dvd_phys_test.cpp \
+        "FAIL \[19\] unreadable 5 times" \
+        's/^\tif (!is_dvd_video \&\& !is_vcd \&\& !is_audio_cd \&\& cdi < 0 \&\&$/\tif (!is_dvd_video \&\& !is_vcd \&\& !is_audio_cd \&\& 0 \&\&/' phys-unread-latched
+    # ...or retries it for ever
+    red_case dvd_phys.cpp dvd_phys_test.cpp \
+        "FAIL \[19b\] asked exactly" \
+        's/^\t    unread_retries < DVD_PHYS_UNREAD_RETRIES)$/\t    1)/' phys-unread-unbounded
+    # a busy spell with nothing mounted reads as a fresh insertion: latches re-armed
+    red_case dvd_phys.cpp dvd_phys_test.cpp \
+        "FAIL \[19c\] still not asked again" \
+        's/^\tif (fd < 0 \&\& busy \&\& !mounted) return;$/\tif (fd < 0 \&\& !mounted) busy = 0;/' phys-busy-reinserts
+    # NOT READY mid-play is a removal: torn down and remounted (the rig's report)
+    red_case dvd_phys.cpp dvd_phys_test.cpp \
+        "FAIL \[20\] busy for a while" \
+        's/^\tif (fd < 0 \&\& busy)$/\tif (0)/' phys-busy-is-removal
+    # ...or held for ever
+    red_case dvd_phys.cpp dvd_phys_test.cpp \
+        "FAIL \[20b\] stuck busy" \
+        's/^\t\tif (now - busy_since < DVD_PHYS_BUSY_HOLD_S) return;$/\t\treturn;/' phys-busy-forever
+    # ---- DRIVE BUSY: the flag to the core (asked for after the same session) --
+    # never raised: the 60-90 s wait stays unexplained, UNSUPPORTED IMAGE comes up
+    red_case dvd_phys.cpp dvd_phys_test.cpp \
+        "FAIL \[21\] the core is told: busy" \
+        's/^\t\tbusy_msg_until = now + DVD_PHYS_BUSY_SHOW_S;$/\t\t;/' phys-busy-msg-never
+    # sent once, not refreshed: the core lets it decay after ~3 s
+    red_case dvd_phys.cpp dvd_phys_test.cpp \
+        "FAIL \[21\] ...refreshed" \
+        's/^\tif (now != last || !busy_flag_sent)   \/\/ ~1 Hz; the core holds it 12 s$/\tif (!busy_flag_sent)/' phys-busy-msg-once
+    # on the first slow scan: every spin-up from idle flashes it
+    red_case dvd_phys.cpp dvd_phys_test.cpp \
+        "FAIL \[21b\] a single slow scan" \
+        's/ ++slow_since_insert >= 2)$/ ++slow_since_insert >= 1)/' phys-busy-msg-spinup
+    # any slow scan at all, however long after the disc went in
+    red_case dvd_phys.cpp dvd_phys_test.cpp \
+        "FAIL \[21d\] slow scans past the window" \
+        's/now - inserted_at < DVD_PHYS_INSERT_WINDOW_S \&\& ++slow/1 \&\& ++slow/' phys-busy-msg-anytime
+    # kept up for ever once raised
+    red_case dvd_phys.cpp dvd_phys_test.cpp \
+        "FAIL \[21\] mounted, the core not waiting" \
+        's/^\tif (busy_msg_until \&\& now >= busy_msg_until) busy_msg_until = 0;$/\t;/' phys-busy-msg-sticky
+    # never cleared: left to the core's decay
+    red_case dvd_phys.cpp dvd_phys_test.cpp \
+        "FAIL \[21\] mounted, the core not waiting" \
+        's/^\t\tif (busy_flag_sent) { send_host_flags(0); busy_flag_sent = 0; }$/\t\tbusy_flag_sent = 0;/' phys-busy-no-clear
+    # ---- DRIVE BUSY once mounted follows the core's waits (HW 2026-12-13, 2026-12-19) --
+    # a raise before the mount runs its full 18 s over the first picture
+    red_case dvd_phys.cpp dvd_phys_test.cpp \
+        "FAIL \[21\] mounted, the core not waiting" \
+        's/^\t\telse if (busy_msg_until > now + DVD_PHYS_RING_HOLD_S)$/\t\telse if (0)/' \
+        phys-busy-premount-lingers
+    # slow scans raise it while mounted: DRIVE BUSY over a playing film (the HW bug)
+    red_case dvd_phys.cpp dvd_phys_test.cpp \
+        "FAIL \[21g\] slow scans while mounted" \
+        's/if (present \&\& !mounted \&\& !foreign \&\& took/if (present \&\& !foreign \&\& took/' \
+        phys-busy-scan-mounted
+    # ...or while the user's own file plays
+    red_case dvd_phys.cpp dvd_phys_test.cpp \
+        "FAIL \[21i\] slow scans over the user's file" \
+        's/if (present \&\& !mounted \&\& !foreign \&\& took/if (present \&\& !mounted \&\& took/' \
+        phys-busy-scan-foreign
+    # a ring wait only extends (the old rule): the black start says nothing
+    red_case dvd_phys.cpp dvd_phys_test.cpp \
+        "FAIL \[21c\] raised by the core's wait" \
+        's/^\t\tif (dvd_ra_wait_ms() >= DVD_PHYS_BUSY_MSG_MS \&\& now - inserted_at < DVD_PHYS_INSERT_WINDOW_S)$/\t\tif (busy_msg_until \&\& dvd_ra_wait_ms() >= DVD_PHYS_BUSY_MSG_MS \&\& now - inserted_at < DVD_PHYS_INSERT_WINDOW_S)/' \
+        phys-busy-ring-extends-only
+    # not refreshed while the wait goes on: it blinks every ring hold
+    red_case dvd_phys.cpp dvd_phys_test.cpp \
+        "FAIL \[21c\] held through the wait" \
+        's/^\t\t\tbusy_msg_until = now + DVD_PHYS_RING_HOLD_S;$/\t\t\tif (!busy_msg_until) busy_msg_until = now + DVD_PHYS_RING_HOLD_S;/' \
+        phys-busy-ring-unheld
+    # (No mutation of the raise's own hold value: the cap on the next line of
+    # dvd_phys_tick brings any hold back to DVD_PHYS_RING_HOLD_S the moment the wait
+    # ends, so it is equivalent. The cap itself is phys-busy-premount-lingers.)
+    # any wait at all: the drive's normal 140 ms pace keeps it up for good
+    red_case dvd_phys.cpp dvd_phys_test.cpp \
+        "FAIL \[21f\] 200 ms waits" \
+        's/^\t\tif (dvd_ra_wait_ms() >= DVD_PHYS_BUSY_MSG_MS \&\& now/\t\tif (dvd_ra_wait_ms() > 0 \&\& now/' \
+        phys-busy-ring-any-wait
+    # a ring wait at any time: every mid-film scratch says DRIVE BUSY
+    red_case dvd_phys.cpp dvd_phys_test.cpp \
+        "FAIL \[21d\] a ring wait past the window" \
+        's/MSG_MS \&\& now - inserted_at < DVD_PHYS_INSERT_WINDOW_S)$/MSG_MS)/' \
+        phys-busy-ring-anytime
+    # the ring never reports a wait
+    red_case dvd_readahead.cpp dvd_readahead_test.cpp \
+        "FAIL dvd_ra_wait_ms saw the stall" \
+        's/^\tlong ms = waiting ? ra_ms_since(\&wait_t0) : 0;$/\tlong ms = 0;/' \
+        ra-wait-unreported
+    # ...or one that is over
+    red_case dvd_readahead.cpp dvd_readahead_test.cpp \
+        "FAIL dvd_ra_wait_ms is 0 once served" \
+        's/^\tlong ms = waiting ? ra_ms_since(\&wait_t0) : 0;$/\tlong ms = ra_ms_since(\&wait_t0);/' \
+        ra-wait-stale
+    # ---- a disc swapped unseen (HW 2026-12-12: CD-i film -> audio CD) ---------
+    # no swap verdict: the ring plays the old film off the new disc
+    red_case dvd_phys.cpp dvd_phys_test.cpp \
+        "FAIL \[22\] swapped: torn down" \
+        's/^\t\tif (fp \&\& disc_fp \&\& fp != disc_fp)$/\t\tif (0)/' phys-swap-unseen
+    # the flag trusted alone: the HW teardown/remount loop on an audio CD
+    red_case dvd_phys.cpp dvd_phys_test.cpp \
+        "FAIL \[22c\] flag set, same disc: never torn down" \
+        's/^\t\tif (fp \&\& disc_fp \&\& fp != disc_fp)$/\t\tif (1)/' phys-swap-flag-trusted
+    # no fingerprint at the insertion: the first swap adopts the new disc as ours
+    red_case dvd_phys.cpp dvd_phys_test.cpp \
+        "FAIL \[22\] swapped: torn down" \
+        's/^\t\tdisc_fp = toc_fingerprint(fd);$/\t\tdisc_fp = 0;/' phys-swap-no-fp
+    # an unreadable TOC forgets the suspicion: the swap is never decided
+    red_case dvd_phys.cpp dvd_phys_test.cpp \
+        "FAIL \[22d\] ...readable, a different disc: torn down" \
+        's/^\t\tswap_suspect = !fp;$/\t\tswap_suspect = 0;/' phys-swap-suspect-dropped
+    # probed but not mounted: the field report itself
+    red_case dvd_phys.cpp dvd_phys_test.cpp \
+        "FAIL \[11b\] CD-i: mounts" \
+        's/^\tif (is_cdi) is_vcd = 1;$/\t;/' phys-cdi-unwired
+    # mount a CD-i disc whose first frame the drive does not serve yet
+    red_case dvd_vcd_detect.cpp dvd_cdi_test.cpp \
+        "FAIL \[11\] first frame refused" \
+        's/^\tif (cdi_read_raw(fd, first, raw) || !cdi_synced(raw))$/\tif (0)/' \
+        cdi-first-frame-unchecked
+    red_case dvd_vcd_detect.cpp dvd_cdi_test.cpp \
+        "FAIL \[11b\] first frame blank" \
+        's/ || cdi_payload_zero(raw))$/)/' \
+        cdi-first-frame-blank-ok
+    # ---- where a CD-i film starts (the CD-i directory, 2026-12-13) ---------------
+    # never used: the core reads through the player program (~18 s on HFRO)
+    red_case dvd_vcd_detect.cpp dvd_cdi_test.cpp \
+        "FAIL \[13\] ...starts at the intro" \
+        's/^\tif (first < 0) first = span_lba;$/\tfirst = span_lba;/' cdi-start-unused
+    # walked in directory order, not disc order: the film found before the intro
+    red_case dvd_vcd_detect.cpp dvd_cdi_test.cpp \
+        "FAIL \[13b\] the film's directory walked first" \
+        's/^\tqsort(files, nf, sizeof(files\[0\]), cdi_cmp_int);$/\t;/' cdi-start-unsorted
+    # a blank read believed at once: the stuck drive's zeros parsed as the directory
+    red_case dvd_vcd_detect.cpp dvd_cdi_test.cpp \
+        "FAIL \[13e\] ...the walk respun once" \
+        's/^\tif (!cdi_payload_zero(raw) || g_cdi_respun) return 0;$/\treturn 0;/' cdi-start-no-respin
+    # a respin per blank sector: ~3 s each
+    red_case dvd_vcd_detect.cpp dvd_cdi_test.cpp \
+        "FAIL \[13m\] ...one respin" \
+        's/^\tif (!cdi_payload_zero(raw) || g_cdi_respun) return 0;$/\tif (!cdi_payload_zero(raw)) return 0;/' \
+        cdi-start-respin-each
+    # the first-frame check on the span's start, not the film's
+    red_case dvd_vcd_detect.cpp dvd_cdi_test.cpp \
+        "FAIL \[13f\] the film's first frame refused" \
+        's/^\tif (cdi_read_raw(fd, first, raw) || !cdi_synced(raw))$/\tif (cdi_read_raw(fd, span_lba, raw) || !cdi_synced(raw))/' \
+        cdi-start-frame-unchecked
+    # each bound truncated silently instead of giving up
+    red_case dvd_vcd_detect.cpp dvd_cdi_test.cpp \
+        "FAIL \[13h\]" \
+        's/^\tif (pt_size > DVD_CDI_FS_PT_MAX) { \*why = "path table over one sector"; return -1; }$/\tif (pt_size > DVD_CDI_FS_PT_MAX) pt_size = DVD_CDI_FS_PT_MAX;/' \
+        cdi-start-pt-truncated
+    red_case dvd_vcd_detect.cpp dvd_cdi_test.cpp \
+        "FAIL \[13i\] a directory over" \
+        's/if (nsec > DVD_CDI_FS_DIR_SECS) { \*why = "a directory over the walk.s size"; return -1; }/if (nsec > DVD_CDI_FS_DIR_SECS) nsec = DVD_CDI_FS_DIR_SECS;/' \
+        cdi-start-dir-truncated
+    red_case dvd_vcd_detect.cpp dvd_cdi_test.cpp \
+        "FAIL \[13j\] more files" \
+        's/if (nf == DVD_CDI_FS_FILES) { \*why = "more files than the walk holds"; return -1; }/if (nf == DVD_CDI_FS_FILES) continue;/' \
+        cdi-start-files-truncated
+    red_case dvd_vcd_detect.cpp dvd_cdi_test.cpp \
+        "FAIL \[13l\] more directories" \
+        's/if (nd == DVD_CDI_FS_DIRS) { \*why = "more directories than the walk holds"; return -1; }/if (nd == DVD_CDI_FS_DIRS) break;/' \
+        cdi-start-dirs-truncated
+    # an unreadable file in front of the film skipped, not a reason to give up
+    red_case dvd_vcd_detect.cpp dvd_cdi_test.cpp \
+        "FAIL \[13d3\] a file in front" \
+        's/if (cdi_read_known(fd, files\[f\], raw)) { \*why = "a file.s first sector unreadable"; return -1; }/if (cdi_read_known(fd, files[f], raw)) continue;/' \
+        cdi-start-unread-file-skipped
+    # the mount never hands the start over / a VCD mounted later inherits it
+    red_case dvd_phys.cpp dvd_phys_test.cpp \
+        "FAIL \[11b\] CD-i: the source starts at the film" \
+        's/^\t\tdvd_vcd_set_start(is_cdi ? cdi_start : -1);$/\t\t;/' phys-cdi-start-unwired
+    red_case dvd_phys.cpp dvd_phys_test.cpp \
+        "FAIL \[11b\] a VCD after it" \
+        's/^\t\tdvd_vcd_set_start(is_cdi ? cdi_start : -1);$/\t\tif (is_cdi) dvd_vcd_set_start(cdi_start);/' \
+        phys-cdi-start-inherited
+    # the source ignores it, keeps it for the next disc, or takes one past the span
+    red_case dvd_vcd.cpp dvd_vcd_test.cpp \
+        "FAIL \[7g\] starts at the hint" \
+        's/^\tif (hint > g_trk.lba \&\& hint < g_trk.lba + g_trk.len)$/\tif (0)/' vcd-start-ignored
+    red_case dvd_vcd.cpp dvd_vcd_test.cpp \
+        "FAIL \[7h\] the hint is used once" \
+        's/^\tg_start_hint = -1;   \/\/ once.*$/\t;/' vcd-start-kept
+    red_case dvd_vcd.cpp dvd_vcd_test.cpp \
+        "FAIL \[7i\] a hint past the span" \
+        's/^\tif (hint > g_trk.lba \&\& hint < g_trk.lba + g_trk.len)$/\tif (hint > g_trk.lba)/' vcd-start-unbounded
+    # mounted but named generically although the label was read
+    red_case dvd_phys.cpp dvd_phys_test.cpp \
+        "FAIL \[11b\] CD-i: named by its own probe" \
+        's/"%s", cdi_label\[0\] ? cdi_label : "Video CD in drive");/"%s", "Video CD in drive");/' phys-cdi-label-dropped
+    # the OSD name refuses a CD-i disc label
+    red_case dvd_mountname.cpp dvd_mountname_test.cpp \
+        "FAIL \[1\] a CD-i disc label is usable" \
+        's/ \&\& memcmp(pvd + 1, "CD-I ", 5)//' mn-cdi-label
     echo
 fi
 

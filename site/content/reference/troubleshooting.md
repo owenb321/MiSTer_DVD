@@ -47,10 +47,31 @@ transcode. See [Compatibility](compatibility.md).
 Note this message is only raised after about 20 seconds of actual streaming, so it is not
 what you will see from slow media.
 
+From a **physical CD** (a Video CD or CD-i Digital Video disc) that has played before, it
+can mean the drive is reading the disc badly: some drives return empty data from a worn or
+much-handled CD-R without reporting an error. The player re-reads such sectors, and
+restarts the disc once (a pause of about three seconds) before giving up on them. Eject and reinsert the disc, or clean it. If the same
+disc plays as an image file, the drive or the disc is the cause.
+
 For a **`.wav`** it means something more specific, and appears immediately: the file is not
 16-bit stereo PCM at 44.1 or 48 kHz. Mono, 24-bit, floating-point and 96 kHz files are
 refused rather than played as noise, and compressed audio (MP3, FLAC, AAC) is not supported
 at all. Convert with, for example, `ffmpeg -i in.flac -ac 2 -ar 44100 -c:a pcm_s16le out.wav`.
+
+### `DRIVE BUSY`
+
+The disc drive is answering slowly, and the player is waiting for it. This happens with a
+**CD-i Digital Video** disc put in while the core is already running: the MiSTer's own
+system checks the new disc and keeps the drive busy for a minute or two. The menu can feel
+sluggish during that time too. The film then starts by itself, and `UNSUPPORTED IMAGE` is
+held back while `DRIVE BUSY` is showing. The message can stay up for the first seconds of
+the film while the drive catches up, and goes away a few seconds after it does.
+
+To avoid the wait, put the disc in **before** loading the core. A disc that is already in
+the drive when the core loads starts in a few seconds.
+
+If `DRIVE BUSY` comes up with other discs, or never goes away, please
+[send a report](reporting-a-bug.md).
 
 ### `Cannot play this CUE sheet`
 
@@ -118,6 +139,11 @@ Check, in order:
 2. `MiSTer.ini` has a `[DVD]` section with `main=MiSTer_DVDcss`, at the end of the file
 3. The core was reloaded after adding that — the Main is chosen at core load
 4. The drive is a USB optical drive that enumerates on the MiSTer
+
+If all of that is right, look in `/tmp/dvd_report.log`. A line ending `-- not mounting`
+means the player read the disc and found nothing it plays on it: it is not a DVD-Video,
+Video CD, Super Video CD, CD-i Digital Video or audio CD. Game and PC discs land here.
+Releases up to **v0.11.0** also refused CD-i Digital Video movie discs this way.
 
 See [Physical discs](../formats/physical-discs.md).
 

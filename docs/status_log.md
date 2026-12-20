@@ -20,6 +20,65 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
 
 ---
 
+## Physical CD-i Digital Video discs mount from the drive (issue #205, 2026-12-06)
+
+**State:** ✅ MERGED (PR #212), Main + a small core change (`DRIVE BUSY`, the mount window); ⏳ the reporter's *Top Gun*;
+`main/tests --red` and `run_drive_busy.sh --red` green. ✅ HW on the rig (2026-12-11): a raw
+CD-R of HFRO disc 1 mounts and plays where v0.11.0 refuses it. ✅ HW (2026-12-12): a disc
+closed in while the core runs now mounts after udev's storm instead of being refused.
+✅ HW (2026-12-12, `dev-cdiphys2`): `DRIVE BUSY` shows through the ~95 s storm, no
+`UNSUPPORTED IMAGE`, the film starts as it ends; a cold start shows nothing. ⏳ the reporter's *Top Gun*.
+
+**Report.** v0.11.0, Apple SuperDrive: the CD-i Digital Video *Top Gun* logged
+`not DVD-Video, VCD/SVCD or an audio CD -- not mounting`. The White Book VCD of the same film
+played. **Cause:** `dvd_vcd_probe()` needs an ISO9660 PVD (`CD001`) and `MPEGAV`/`MPEG2`. A
+CD-i disc has a CD-i disc label (`CD-I `) at sector 16. Playback itself already worked: the
+`.cue` route has served `CDI/2352` through the VCD source since #188, HW-confirmed.
+**Fix:** `dvd_cdi_probe()` reads the label with READ CD and requires a Form 2 MPEG pack
+sampled at ¼/½/¾ of the data span, so CD-i games stay refused. The disc mounts through the
+VCD sentinel. Detail, rationale and limits: `docs/vcd_svcd.md` §3b "Physical CD-i discs".
+**The slow start (2026-12-12)** was udev, not the read-ahead ring: stock MiSTer's blkid
+rule fails READ(10) on a newly inserted CD-i disc for 60-90 s and holds `/dev/sr0`, so the
+film started late, `UNSUPPORTED IMAGE` fired over a disc that then played, the OSD lagged,
+and a disc inserted mid-storm could be refused for good. Fixed by retrying an unreadable
+probe, holding a mount through NOT READY, and a core-drawn `DRIVE BUSY` (EXT_BUS 0x7E,
+`dvd/host_flags.sv`) that also holds the watchdog. A Main `InfoMessage` was built first and
+rejected on HW (clipped by later OSD updates). Detail: `docs/vcd_svcd.md` §3b, "The slow
+start was udev"; `docs/physical_disc.md` "A busy drive".
+**A swap no scan saw** (found in the regression round): a quick CD-i → audio CD swap left
+the ring (~3.5 min of a 1x CD) playing the film off the new disc. Now a set media-change
+flag plus a different TOC fingerprint is a removal; the flag alone looped teardowns on HW.
+✅ HW. Detail: `docs/vcd_svcd.md` §3b.
+Regression round ✅ (audio CD, encrypted DVD, CD-i; no White Book VCD disc to hand).
+`DRIVE BUSY` blinked on HW with a 3 s core decay; raised to 12 s (`dev-cdiphys3`).
+**A drive that reads zeros** (2026-12-13): the rig's drive, after a far read then a few
+seconds idle (or the CD-i probe's own far samples), serves the start of the disc blank
+(right header, zeros, GOOD status) until a STOP+START UNIT, measured 4/4. That refused
+cold starts and fed blanks to the decoder (`UNSUPPORTED IMAGE`). Now the probe and the
+VCD drive source re-read blank frames and respin the disc once; refused frames are not
+re-read (a first version did, and broke a mid-core insert: 28 s waits), and the core
+never gets a blank/refused first frame (it decides the mount from block 0). Gates green;
+⏳ HW. Detail: `docs/vcd_svcd.md` §3b.
+**The film start and the cut card** (2026-12-13): a cold start spent ~18 s reading the CD-i
+player program. The drive route now starts at the first file whose first sector is MPEG
+(a Green Book path-table walk; HFRO: `BUMPER.DAT` at 4249, the warning card), and falls back
+visibly to the disc start. That start exposed a **core** bug: on an Interlaced raster the
+card froze cut off at a 2048-byte read-block boundary. Cause: the native-288p verdict on the
+file's first sequence header reached `dvd/mode_realign.sv` after the mount, which re-aligned
+the reader and flushed; the intro has one sequence header, so nothing re-locked until the
+film. Progressive showed it whole; the 33-bit wrap was refuted by a timestamp-shifted copy.
+Fixed by the mount window in `mode_realign` (`run_mode_realign.sh --red`). The `DRIVE BUSY`
+blink mid-insert is fixed too (held while the core waits on the ring). Detail:
+`docs/vcd_svcd.md` §3b. ✅ HW (`dev-cdiphys4` + Main `ee26a40c`): drive cold start on
+Interlaced logs film start 4249 and shows the card whole; `.cue`, mid-film Video Output
+round trip and a DVD match the control core. ✅ HW 2026-12-19 (PAL RGB): the card whole on
+the real analog output; `DRIVE BUSY` had sat ~20 s over a healthy film (slow scans after the
+mount), so once mounted it now follows the core's ≥ 1 s ring waits only (Main 2b188f46,
+`dvd_phys_test` [21g]/[21i]); on HW it shows on the black wait and the stalled card and
+clears when the waits stop. The blank-sector re-read is HW-confirmed in the same run. The 240p shots lit only in their top ~30 rows were the rig's
+NTSC analog setting with a PAL disc, not a defect.
+**Next step:** a build to the reporter (`dev-cdiphys4`). Deferred: a `/run/udev/rules.d` rule skipping blkid on `sr*`.
+
 ## Overscan compensation for CRTs (2026-11-28)
 
 **State:** ✅ HIL on rig 236 (2026-11-28, build `DVD_overscan_20261128_1535`, timing PASS: clk_dec

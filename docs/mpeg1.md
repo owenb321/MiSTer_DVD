@@ -443,8 +443,12 @@ moved together" true by construction. ⛔ **Do NOT drive the raster from the raw
 tap**: it has no plausibility bound and no hold, and a content-derived raster edge without
 them is precisely the self-feeding loop the reverted film-switch attempt died of
 (`docs/film_24p_plan.md` §13). ★ `mount_arm` latches the first plausible header of a file
-immediately, so for a VCD the verdict lands **inside the mount flush window, before
-`video_live`** — in practice there is no mid-title raster switch at all. Any later edge rides
+immediately, so for a VCD the verdict lands **before `video_live`**, a few ms after streaming
+starts. ⚠ Corrected 2026-12-13 (issue #205): this note used to say "inside the mount flush
+window", and that was never true. The edge reached `dvd/mode_realign.sv` after the mount and
+re-aligned the reader at the start of a SIF file on an interlaced rig, dropping whatever the
+decoder had not yet parsed (measured on a CD-i intro; for a VCD inferred from the mechanism). Since then `mode_realign`'s **mount window** ignores an edge that arrives before the
+mount's first picture (`docs/vcd_svcd.md` §3b, the CD-i intro card). Any later edge rides
 `dvd/mode_realign.sv` alongside `il_switch`, never straight into `flush_ctl`.
 
 ★ **No CONF_STR row, deliberately.** A menu entry re-rolls the pinned fitter SEED, and there
@@ -457,7 +461,10 @@ already receives the native 352×240 DE window.
 `jump_flush = jump_ack && ~keep_vbuf`; `mode_switch` and `seek_ack` are excluded. So a 240p
 engage flushes the VBUF exactly as a chapter skip does. The quantiser-matrix defect that
 reset exists for cannot apply here either: it bites content carrying exactly one sequence
-header (a menu still), and SIF content re-sends one every GOP.
+header (a menu still), and SIF content re-sends one every GOP. ⚠ Not all of it: a CD-i
+Digital Video intro is a SIF still with exactly one (issue #205). Its quantiser matrices are
+the defaults, so the soft-reset point still holds, but the "re-sends every GOP" premise is
+what let the start-of-file re-align above go unnoticed.
 
 **Gates — `bench/dvd/run_p240.sh` (11 GREEN arms), `--red` (14 mutations, all caught:
 M1 the ordering trap, M2 line repeat left on, M3 pixrep dropped, M4 raw-tap engage,

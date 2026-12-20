@@ -54,9 +54,13 @@
 
 // ---------------------------------------------------------------- fake world
 static int  fake_disc_ready   = 0;   // the drive reports a disc ready
+static int  fake_disc_busy    = 0;   // ...or, when not ready, NOT READY (a busy drive)
 static int  fake_disc_is_dvd  = 1;   // ...and it is DVD-Video
 static int  fake_disc_is_vcd  = 0;   // ...or (if not DVD-Video) a VCD/SVCD
 static int  fake_disc_is_cdda = 0;   // ...or an audio CD (all mutually exclusive)
+static int  fake_disc_is_cdi  = 0;   // ...or a CD-i Digital Video disc (issue #205)
+static const char *fake_cdi_label = "TOP_GUN";   // its probe's label; NULL = unusable
+static int  fake_cdi_unread   = 0;   // the CD-i probe cannot read the disc this many more times
 static int  fake_launch_busy  = 0;   // an MGL launch is pending
 static int  probe_calls       = 0;   // how often we READ the disc (either probe)
 static int  vcd_close_calls   = 0;   // how often dvd_vcd_close() ran
@@ -80,16 +84,20 @@ static int eject_errno       = 0;   // CDROMEJECT fails with this (0 = it works)
 static int clear_lock_calls  = 0;   // CDROM_CLEAR_OPTIONS(CDO_LOCK) seen
 static int clears_at_mount   = -1;  // clear_lock_calls when the drive was last mounted
 static int unlock_calls      = 0;   // CDROM_LOCKDOOR(0) seen on the scan fd
+static int fake_media_changed = 0;  // the kernel's one-shot CDROM_MEDIA_CHANGED flag
+static int fake_leadout = 300000;   // the disc in the drive, as its TOC says
+static int fake_toc_fail = 0;       // READ TOC fails (a busy drive)
 static int sg_n              = 0;   // SG_IO commands seen on the eject fd...
 static unsigned char sg_cdb[8][2];  // ...each as (opcode, byte 4)
 #define open(path, flags) test_open(path, flags)
 #define ioctl(fd, req, arg) test_ioctl(fd, req, arg)
 
 #define DVD_PHYS_TEST 1
-static int open_ready_drive(char *out, int out_sz)
+static int open_ready_drive(char *out, int out_sz, int *busy)
 {
     scan_calls++;
     fake_ms += fake_probe_ms;         // blocking I/O: the clock moves inside the call
+    *busy = !fake_disc_ready && fake_disc_busy;
     if (!fake_disc_ready) return -1;
     if (out && out_sz > 0) { strncpy(out, "/dev/sr0", out_sz - 1); out[out_sz-1] = 0; }
     return 99;                        // a token fd; close(99) is a harmless EBADF
@@ -103,6 +111,22 @@ char is_dvd() { return 1; }
 int  dvd_video_probe(int) { probe_calls++; return fake_disc_is_dvd; }
 int  dvd_vcd_probe(int) { probe_calls++; return fake_disc_is_vcd; }
 int  cd_audio_probe(int) { probe_calls++; return fake_disc_is_cdda; }
+static int cdi_probe_calls = 0;
+static int  fake_cdi_start = -1;      // where the probe says the film starts
+static const char *fake_cdi_why = "";
+static int  vcd_start_hint = -2;      // the last dvd_vcd_set_start(); -2 = never called
+void dvd_vcd_set_start(int lba) { vcd_start_hint = lba; }
+int  dvd_cdi_probe(int, char *label, size_t n, int *start, const char **why)
+{
+    probe_calls++; cdi_probe_calls++;
+    if (n) label[0] = 0;
+    *start = -1; *why = "";
+    if (fake_cdi_unread > 0) { fake_cdi_unread--; return -1; }   // a busy drive: no verdict
+    if (!fake_disc_is_cdi) return 0;
+    if (fake_cdi_label) snprintf(label, n, "%s", fake_cdi_label);
+    *start = fake_cdi_start; *why = fake_cdi_why;
+    return 1;
+}
 // The disc's volume label for the OSD load row ([18]). NULL = unusable (missing or
 // generic), so the module must fall back to naming the kind of disc.
 static const char *fake_label = "TEST_DISC";
@@ -119,10 +143,31 @@ int  dvd_volume_label(int, char *out, size_t n)
 static int toc_uploads = 0;
 void dvd_cdda_toc_upload(void)  { toc_uploads++; }
 void dvd_css_close(void) {}
+// The drive_busy flag to the core ([21]): a fake of the EXT_BUS 0x7E transaction,
+// modelled as the core's host_flags sees it -- the command, then one data word.
+static uint16_t xfer_cmd = 0;
+static int      xfer_words = 0;
+static int      core_busy = 0;        // the flag as the core last latched it
+static int      busy_sends = 0;       // 0x7E transactions carrying bit 0 set
+static int      flag_xacts = 0;       // every 0x7E transaction
+static uint16_t spi_uio_cmd_cont(uint16_t cmd) { xfer_cmd = cmd; xfer_words = 0; return 0; }
+static uint16_t spi_w(uint16_t w)
+{
+    if (xfer_cmd == 0x7E && xfer_words++ == 0)
+    {
+        flag_xacts++;
+        core_busy = w & 1;
+        if (w & 1) busy_sends++;
+    }
+    return 0;
+}
+static void DisableIO(void) { xfer_cmd = 0; }
 void dvd_vcd_close(void) { vcd_close_calls++; }
 int  dvd_launch_ui_busy(void) { return fake_launch_busy; }
 static int fake_ra_busy = 0;       // the read-ahead worker is mid-read
 int  dvd_ra_source_busy(void) { return fake_ra_busy; }
+static long fake_ra_wait = 0;      // how long the core has been waiting on the ring
+long dvd_ra_wait_ms(void) { return fake_ra_wait; }
 
 // What a mount HOOK sees: user_io_file_mount() runs them inside itself, so
 // dvd_phys_device() must already name the drive by then (dvd_sstate keys a
@@ -172,6 +217,20 @@ static int test_ioctl_impl(int fd, unsigned long req, uintptr_t arg)
     if (req == CDROM_CLEAR_OPTIONS && arg == CDO_LOCK) clear_lock_calls++;
     if (fd == 99 && req == CDROM_LOCKDOOR && arg == 0) unlock_calls++;
     if (req == CDROM_GET_CAPABILITY) return CDC_OPEN_TRAY | CDC_LOCK;
+    if (fd == 99 && req == CDROM_MEDIA_CHANGED)
+    {
+        int was = fake_media_changed; fake_media_changed = 0; return was;   // read once
+    }
+    if (fd == 99 && req == CDROMREADTOCHDR)
+    {
+        if (fake_toc_fail) return -1;
+        struct cdrom_tochdr *h = (struct cdrom_tochdr *)arg; h->cdth_trk0 = 1; h->cdth_trk1 = 1;
+    }
+    if (fd == 99 && req == CDROMREADTOCENTRY)
+    {
+        if (fake_toc_fail) return -1;
+        ((struct cdrom_tocentry *)arg)->cdte_addr.lba = fake_leadout;
+    }
     if (fd == 98 && req == CDROMEJECT)
     {
         eject_ioctls++; mounts_at_eject = mount_calls;
@@ -216,7 +275,7 @@ static void run_for(int seconds)
 
 static void reset_counters(void)
 {
-    probe_calls = mount_calls = reset_asserts = vcd_close_calls = 0; last_mount[0] = 0;
+    probe_calls = mount_calls = reset_asserts = vcd_close_calls = cdi_probe_calls = 0; last_mount[0] = 0;
     toc_uploads = 0;
 }
 
@@ -276,14 +335,14 @@ int main(void)
     check("[6] upload attempted once",       toc_uploads, 1);
 
     printf("=== [7] an AUDIO CD now mounts (it did not before) ===\n");
-    // eject the DVD, then present an audio CD. All three detectors run: the DVD
-    // and VCD walks reject it, cd_audio_probe() claims it.
+    // eject the DVD, then present an audio CD. All four detectors run: the DVD,
+    // VCD and CD-i probes reject it, cd_audio_probe() claims it.
     fake_disc_ready = 0; run_for(NOTICE_WINDOW_S);
     reset_counters();
     fake_disc_is_dvd = 0; fake_disc_is_vcd = 0; fake_disc_is_cdda = 1;
     fake_disc_ready = 1;
     run_for(30);
-    check("[7] disc reads over half a minute (three detectors, once each)", probe_calls, 3);
+    check("[7] disc reads over half a minute (four detectors, once each)", probe_calls, 4);
     check("[7] mounts the audio CD",   mount_calls, 1);
     check("[7] via the SAME sentinel", !strcmp(last_mount, DVD_PHYS_SENTINEL), 1);
     check("[7] pushes the track table", toc_uploads, 1);
@@ -294,7 +353,7 @@ int main(void)
     fake_disc_is_dvd = 0; fake_disc_is_vcd = 0; fake_disc_is_cdda = 0;
     fake_disc_ready = 1;
     run_for(30);
-    check("[7b] disc reads over half a minute (three detectors, once each)", probe_calls, 3);
+    check("[7b] disc reads over half a minute (four detectors, once each)", probe_calls, 4);
     check("[7b] does not mount", mount_calls, 0);
 
     printf("=== [8] a slow drive probe must back off ===\n");
@@ -376,6 +435,29 @@ int main(void)
     if (strcmp(last_mount, DVD_PHYS_VCD_SENTINEL)) {
         printf("  FAIL [11] mounted %s, want the VCD sentinel\n", last_mount); errs++;
     } else printf("  ok   [11] mounted the VCD sentinel\n");
+    check("[11] a VCD is not asked the CD-i question", cdi_probe_calls, 0);
+
+    // --------------------------------------------------------------- [11b]
+    // A CD-i Digital Video disc (issue #205): no ISO9660 VCD tree, so dvd_vcd_probe()
+    // refuses it, and it was "not mounting" until dvd_cdi_probe(). It must ride the
+    // VCD source (the .cue route's CDI/2352 has since issue #188) and must be claimed
+    // BEFORE the audio-CD probe, which would otherwise never be reached anyway.
+    printf("=== [11b] a CD-i Digital Video disc mounts via the VCD sentinel ===\n");
+    fake_disc_ready = 0; run_for(NOTICE_WINDOW_S);
+    reset_counters();
+    fake_disc_is_dvd = 0; fake_disc_is_vcd = 0; fake_disc_is_cdi = 1; fake_disc_ready = 1;
+    fake_cdi_start = 4249;
+    run_for(NOTICE_WINDOW_S);
+    check("[11b] CD-i: the source starts at the film (the probe's start)", vcd_start_hint, 4249);
+    check("[11b] CD-i: disc reads (DVD, VCD, CD-i; not the audio CD probe)", probe_calls, 3);
+    check("[11b] CD-i: mounts", mount_calls, 1);
+    check("[11b] CD-i: mounted the VCD sentinel", !strcmp(last_mount, DVD_PHYS_VCD_SENTINEL), 1);
+    check("[11b] CD-i: named by its own probe's label", !strcmp(dvd_phys_label(), "TOP_GUN"), 1);
+    fake_disc_ready = 0; run_for(NOTICE_WINDOW_S);
+    fake_disc_is_cdi = 0; fake_disc_is_vcd = 1;
+    fake_disc_ready = 1; run_for(NOTICE_WINDOW_S);   // back to [11]'s mounted VCD for [12]
+    check("[11b] a VCD after it: no CD-i start inherited", vcd_start_hint, -1);
+    fake_cdi_start = -1;
 
     // ---------------------------------------------------------------- [12]
     // Ejecting a mounted VCD/SVCD must release ITS OWN source, not just
@@ -475,28 +557,227 @@ int main(void)
     // be chosen BEFORE the mount, because the hook inside user_io_file_mount() reads
     // it there; and an audio CD, which has no ISO9660 volume, is never read for one.
     printf("=== [18] the load row's name for the disc, set before the mount ===\n");
-    struct { int dvd, vcd, cdda; const char *lab; const char *want; int reads; } lc[] = {
-        { 1, 0, 0, "TEST_DISC", "TEST_DISC",         1 },
-        { 1, 0, 0, 0,           "DVD in drive",      1 },
-        { 0, 1, 0, "MY_VCD",    "MY_VCD",            1 },
-        { 0, 1, 0, 0,           "Video CD in drive", 1 },
-        { 0, 0, 1, "IGNORED",   "Audio CD in drive", 0 },
+    struct { int dvd, vcd, cdda, cdi; const char *lab; const char *want; int reads; } lc[] = {
+        { 1, 0, 0, 0, "TEST_DISC", "TEST_DISC",         1 },
+        { 1, 0, 0, 0, 0,           "DVD in drive",      1 },
+        { 0, 1, 0, 0, "MY_VCD",    "MY_VCD",            1 },
+        { 0, 1, 0, 0, 0,           "Video CD in drive", 1 },
+        { 0, 0, 1, 0, "IGNORED",   "Audio CD in drive", 0 },
+        // CD-i: named from its probe's READ CD of the label, never a READ(10)
+        { 0, 0, 0, 1, "TOP_GUN",   "TOP_GUN",           0 },
+        { 0, 0, 0, 1, 0,           "Video CD in drive", 0 },
     };
     for (unsigned i = 0; i < sizeof(lc) / sizeof(lc[0]); i++)
     {
         fake_disc_ready = 0; run_for(NOTICE_WINDOW_S);
         fake_disc_is_dvd = lc[i].dvd; fake_disc_is_vcd = lc[i].vcd; fake_disc_is_cdda = lc[i].cdda;
+        fake_disc_is_cdi = lc[i].cdi; fake_cdi_label = lc[i].lab;
         fake_label = lc[i].lab; label_reads = 0; label_at_mount[0] = 0;
         fake_disc_ready = 1; run_for(NOTICE_WINDOW_S);
         char what[80];
         snprintf(what, sizeof(what), "[18] %s, label %s: named at the mount",
-                 lc[i].dvd ? "DVD" : lc[i].vcd ? "VCD" : "CD-DA", lc[i].lab ? "usable" : "unusable");
+                 lc[i].dvd ? "DVD" : lc[i].vcd ? "VCD" : lc[i].cdi ? "CD-i" : "CD-DA", lc[i].lab ? "usable" : "unusable");
         check(what, !strcmp(label_at_mount, lc[i].want), 1);
         if (strcmp(label_at_mount, lc[i].want)) printf("       got \"%s\", want \"%s\"\n", label_at_mount, lc[i].want);
-        snprintf(what, sizeof(what), "[18] %s: label reads", lc[i].dvd ? "DVD" : lc[i].vcd ? "VCD" : "CD-DA");
+        snprintf(what, sizeof(what), "[18] %s: label reads", lc[i].dvd ? "DVD" : lc[i].vcd ? "VCD" : lc[i].cdi ? "CD-i" : "CD-DA");
         check(what, label_reads, lc[i].reads);
     }
-    fake_disc_is_dvd = 1; fake_disc_is_vcd = 0; fake_disc_is_cdda = 0; fake_label = "TEST_DISC";
+    fake_disc_is_dvd = 1; fake_disc_is_vcd = 0; fake_disc_is_cdda = 0; fake_disc_is_cdi = 0;
+    fake_label = "TEST_DISC"; fake_cdi_label = "TOP_GUN";
+
+    // ---------------------------------------------------------------- [19]
+    // Rig, 2026-12-12: a CD-i disc that went in while the core ran was refused for
+    // good. udev's blkid kept the drive busy failing READ(10)s for ~90 s, and the
+    // CD-i probe's READ CD failed inside that window. "Could not read" (-1) is no
+    // verdict: no latch, ask again on a later scan.
+    printf("=== [19] an unreadable CD-i probe is retried, not refused ===\n");
+    fake_disc_ready = 0; run_for(NOTICE_WINDOW_S);
+    fake_disc_is_dvd = 0; fake_disc_is_vcd = 0; fake_disc_is_cdi = 1; fake_cdi_unread = 5;
+    reset_counters();
+    fake_disc_ready = 1; run_for(3 * NOTICE_WINDOW_S);
+    check("[19] unreadable 5 times, then it reads: mounts", mount_calls, 1);
+    check("[19] ...as the VCD sentinel", !strcmp(last_mount, DVD_PHYS_VCD_SENTINEL), 1);
+    check("[19] ...after asking 6 times", cdi_probe_calls, 6);
+
+    printf("=== [19b] a disc that never reads is latched after the retries ===\n");
+    fake_disc_ready = 0; run_for(NOTICE_WINDOW_S);
+    fake_cdi_unread = 1000000;
+    reset_counters();
+    fake_disc_ready = 1; run_for(4 * DVD_PHYS_UNREAD_RETRIES);
+    check("[19b] never mounts", mount_calls, 0);
+    check("[19b] asked exactly retries + 1 times", cdi_probe_calls, DVD_PHYS_UNREAD_RETRIES + 1);
+    run_for(4 * DVD_PHYS_UNREAD_RETRIES);
+    check("[19b] ...and then left alone", cdi_probe_calls, DVD_PHYS_UNREAD_RETRIES + 1);
+
+    printf("=== [19c] a busy spell is not a new insertion (the latch holds) ===\n");
+    fake_disc_ready = 0; fake_disc_busy = 1; run_for(NOTICE_WINDOW_S);
+    fake_disc_ready = 1; fake_disc_busy = 0; run_for(NOTICE_WINDOW_S);
+    check("[19c] still not asked again", cdi_probe_calls, DVD_PHYS_UNREAD_RETRIES + 1);
+    fake_cdi_unread = 0;
+
+    // ---------------------------------------------------------------- [20]
+    // Same rig session: the drive answered NOT READY for a while mid-film, and the
+    // scan took that for an eject -- "disc removed while playing it", a teardown to
+    // idle, then a remount from the start. Busy is not empty.
+    printf("=== [20] a busy drive mid-play is held, not torn down ===\n");
+    fake_disc_ready = 0; run_for(NOTICE_WINDOW_S);
+    fake_disc_ready = 1; run_for(NOTICE_WINDOW_S);           // the CD-i disc mounts
+    reset_counters();
+    fake_disc_ready = 0; fake_disc_busy = 1; run_for(DVD_PHYS_BUSY_HOLD_S - 20);
+    check("[20] busy for a while: no teardown", reset_asserts, 0);
+    check("[20] ...the source left open", vcd_close_calls, 0);
+    fake_disc_ready = 1; fake_disc_busy = 0; run_for(NOTICE_WINDOW_S);
+    check("[20] ready again: no remount", mount_calls, 0);
+    check("[20] ...and no re-probe", probe_calls, 0);
+
+    printf("=== [20b] busy past the hold is a removal ===\n");
+    reset_counters();
+    fake_disc_ready = 0; fake_disc_busy = 1; run_for(DVD_PHYS_BUSY_HOLD_S + 2 * NOTICE_WINDOW_S);
+    check("[20b] stuck busy: back to idle", reset_asserts > 0, 1);
+    check("[20b] ...its source released", vcd_close_calls, 1);
+
+    printf("=== [20c] a real removal is still immediate ===\n");
+    fake_disc_busy = 0; fake_disc_ready = 1; run_for(NOTICE_WINDOW_S);   // remounts
+    reset_counters();
+    fake_disc_ready = 0; run_for(NOTICE_WINDOW_S);
+    check("[20c] no disc: torn down within the notice window", vcd_close_calls, 1);
+    fake_disc_is_dvd = 1; fake_disc_is_cdi = 0;
+
+    // ---------------------------------------------------------------- [21]
+    // Asked for after the same rig session: while udev's blkid holds the drive the
+    // film starts late and the OSD stalls, with nothing on screen to say why. A
+    // drive that stays slow just after a disc went in raises "Disc drive busy".
+    printf("=== [21] a drive slow after an insertion tells the core (DRIVE BUSY) ===\n");
+    fake_probe_ms = 0;
+    fake_disc_ready = 0; run_for(NOTICE_WINDOW_S);
+    fake_disc_ready = 1; run_for(NOTICE_WINDOW_S);            // in, mounted, settled
+    fake_disc_ready = 0; run_for(NOTICE_WINDOW_S);            // out
+    busy_sends = flag_xacts = 0; core_busy = 0;
+    // in, NOT READY and slow: nothing can be mounted yet, the screen is black
+    fake_probe_ms = 2500; fake_disc_busy = 1; run_for(30);
+    check("[21] the core is told: busy", core_busy, 1);
+    check("[21] ...refreshed, not sent once (the core decays it ~3 s)", busy_sends >= 10, 1);
+    // ready: the next (backed-off) scan mounts it. The raise's 18 s would run up to
+    // ~8 s past that mount; HW 2026-12-19: a message raised before the mount sat
+    // ~20 s over the picture.
+    fake_probe_ms = 0; fake_disc_busy = 0; fake_disc_ready = 1;
+    {
+        int m0 = mount_calls;
+        for (int i = 0; i < 2 * DVD_PHYS_SCAN_MAX_S && mount_calls == m0; i++) run_for(1);
+        check("[21] ...then it mounts", mount_calls > m0, 1);
+    }
+    run_for(DVD_PHYS_RING_HOLD_S + 1);
+    check("[21] mounted, the core not waiting: the mount lets it go", core_busy, 0);
+    flag_xacts = 0; run_for(NOTICE_WINDOW_S);
+    check("[21] ...and then left alone", flag_xacts, 0);
+
+    printf("=== [21b] one slow scan (a spin-up) is not worth a notice ===\n");
+    fake_disc_ready = 0; run_for(NOTICE_WINDOW_S);
+    busy_sends = 0;
+    fake_probe_ms = 2500; fake_disc_busy = 1; run_for(1);
+    fake_probe_ms = 0; run_for(3 * NOTICE_WINDOW_S);
+    check("[21b] a single slow scan: never busy", busy_sends, 0);
+    fake_disc_busy = 0;
+
+    // [21g] HW-found 2026-12-19 (PAL RGB, a CD-i CD-R cold-started a minute after
+    // it went in): the scans stayed slow after the mount and DRIVE BUSY sat over the
+    // playing film for ~20 s at 25 fps, 0 lates; the ring's waits were 100-260 ms.
+    printf("=== [21g] mounted and playing: slow scans are not \"busy\" ===\n");
+    fake_disc_ready = 0; run_for(NOTICE_WINDOW_S);
+    busy_sends = 0;
+    fake_disc_ready = 1; run_for(1);                          // in, mounted
+    fake_probe_ms = 2500; run_for(60);                        // drive slow, core fed
+    check("[21g] slow scans while mounted: never busy", busy_sends, 0);
+    fake_probe_ms = 0;
+
+    // [21c] The core waiting on the drive is what the viewer sees (a black or
+    // frozen screen). HW 2026-12-13: through the blkid storm the scan is skipped
+    // while the ring reads, so only the ring can say the core is still waiting
+    // (the message lapsed at 27-53 s); HW 2026-12-19: the black start before the
+    // card, where the core waited 1.0-3.1 s at a time, showed nothing.
+    printf("=== [21c] mounted: the core waiting on the drive raises and holds it ===\n");
+    fake_disc_ready = 0; run_for(NOTICE_WINDOW_S);
+    core_busy = 0;
+    fake_disc_ready = 1; run_for(NOTICE_WINDOW_S);            // in, fast, mounted
+    check("[21c] mounted, not waiting: not busy", core_busy, 0);
+    fake_ra_busy = 1; fake_ra_wait = 3000;                    // scans skipped; core waits
+    run_for(1);
+    check("[21c] raised by the core's wait", core_busy, 1);
+    {
+        int lapsed = 0;
+        for (int i = 0; i < 3 * DVD_PHYS_BUSY_SHOW_S; i++) { run_for(1); if (!core_busy) lapsed++; }
+        check("[21c] held through the wait (no blink)", lapsed, 0);
+    }
+    fake_ra_wait = 0; run_for(DVD_PHYS_RING_HOLD_S + 2);
+    check("[21c] the wait over: cleared within the ring hold", core_busy, 0);
+    fake_ra_busy = 0;
+
+    printf("=== [21f] a short wait (the drive's normal pace) does not raise it ===\n");
+    fake_disc_ready = 0; run_for(NOTICE_WINDOW_S);
+    fake_disc_ready = 1; run_for(NOTICE_WINDOW_S);
+    busy_sends = 0;
+    fake_ra_busy = 1; fake_ra_wait = 200; run_for(30);
+    check("[21f] 200 ms waits: never busy", busy_sends, 0);
+    fake_ra_busy = 0; fake_ra_wait = 0;
+
+    printf("=== [21i] the user's file playing: a slow new disc is not \"busy\" ===\n");
+    fake_disc_ready = 0; run_for(NOTICE_WINDOW_S);
+    dvd_phys_note_mount("/media/fat/games/DVD/film.mpg", 0);
+    busy_sends = 0;
+    fake_probe_ms = 2500; fake_disc_busy = 1; run_for(60);
+    check("[21i] slow scans over the user's file: never busy", busy_sends, 0);
+    fake_probe_ms = 0; fake_disc_busy = 0;
+    dvd_phys_note_mount("", 0);
+    run_for(NOTICE_WINDOW_S);
+
+    printf("=== [21d] long after the insertion, a slow drive is not \"busy\" ===\n");
+    fake_disc_ready = 0; fake_disc_busy = 1; run_for(DVD_PHYS_INSERT_WINDOW_S + 5);
+    busy_sends = 0;
+    fake_probe_ms = 2500; run_for(30);
+    check("[21d] slow scans past the window: never busy", busy_sends, 0);
+    fake_probe_ms = 0; fake_disc_busy = 0; fake_disc_ready = 1; run_for(NOTICE_WINDOW_S);
+    run_for(DVD_PHYS_INSERT_WINDOW_S);                        // mounted, long playing
+    busy_sends = 0;
+    fake_ra_busy = 1; fake_ra_wait = 3000; run_for(30);       // a scratch mid-film
+    check("[21d] a ring wait past the window: never busy", busy_sends, 0);
+    fake_ra_busy = 0; fake_ra_wait = 0; run_for(NOTICE_WINDOW_S);
+
+    // ---------------------------------------------------------------- [22]
+    // HW-found 2026-12-12: a CD-i film swapped for an audio CD. No scan saw the tray
+    // open (the read-ahead skip, then the NOT READY hold), every scan saw "disc OK",
+    // and the ring went on playing the film off the new disc's sectors. The kernel's
+    // media-change flag says the disc is not the one we mounted.
+    printf("=== [22] a disc swapped unseen is a removal (CDROM_MEDIA_CHANGED) ===\n");
+    fake_disc_ready = 0; run_for(NOTICE_WINDOW_S);
+    reset_counters();
+    fake_media_changed = 1;                                   // the insertion sets it...
+    fake_disc_ready = 1; run_for(4 * NOTICE_WINDOW_S);        // ...mounted, and kept
+    check("[22b] the insertion's own flag: no teardown", reset_asserts, 0);
+    check("[22b] ...mounted once", mount_calls, 1);
+    // [22c] the HW loop: the flag set again with the SAME disc in (an audio CD,
+    // after every mount) must not tear it down.
+    reset_counters();
+    for (int i = 0; i < 4; i++) { fake_media_changed = 1; run_for(NOTICE_WINDOW_S); }
+    check("[22c] flag set, same disc: never torn down", reset_asserts + vcd_close_calls, 0);
+    check("[22c] ...never remounted", mount_calls, 0);
+    // [22d] a swap while the TOC cannot be read yet is decided once it can
+    fake_toc_fail = 1; fake_leadout = 123456; fake_media_changed = 1;
+    run_for(3 * NOTICE_WINDOW_S);
+    check("[22d] TOC unreadable: no verdict yet", reset_asserts, 0);
+    fake_toc_fail = 0; run_for(NOTICE_WINDOW_S);
+    check("[22d] ...readable, a different disc: torn down", reset_asserts > 0, 1);
+    run_for(2 * NOTICE_WINDOW_S);                             // the new disc mounts
+    reset_counters();
+    fake_leadout = 222222;                                    // a different disc
+    fake_media_changed = 1;                                   // swapped, tray never seen open
+    run_for(NOTICE_WINDOW_S);
+    check("[22] swapped: torn down", vcd_close_calls + (reset_asserts > 0), 2);
+    run_for(2 * NOTICE_WINDOW_S);
+    check("[22] ...and the new disc probed", probe_calls > 0, 1);
+    check("[22] ...and mounted (unmount + mount)", mount_calls == 2 && !strcmp(last_mount, DVD_PHYS_SENTINEL), 1);
+    reset_counters();
+    run_for(3 * NOTICE_WINDOW_S);
+    check("[22] ...once (no teardown loop)", reset_asserts + mount_calls, 0);
 
     printf("\n=== dvd_phys tests: %d error(s) ===\n", errs);
     if (errs) { printf("FAILED\n"); return 1; }

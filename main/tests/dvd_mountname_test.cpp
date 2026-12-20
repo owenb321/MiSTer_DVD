@@ -55,6 +55,13 @@ int main(void)
     make_pvd(pvd, "AC/DC LIVE");
     dvd_mountname_from_pvd(pvd, out, sizeof(out));
     check_str("[1] '/' replaced (Main shows the text after it)", out, "AC_DC LIVE");
+    // A CD-i disc label keeps the PVD's offsets (issue #205): named like a VCD.
+    make_pvd(pvd, "TOP_GUN");
+    memcpy(pvd + 1, "CD-I ", 5);
+    check("[1] a CD-i disc label is usable", dvd_mountname_from_pvd(pvd, out, sizeof(out)), 1);
+    check_str("[1] ...its volume identifier", out, "TOP_GUN");
+    memcpy(pvd + 1, "CD-X ", 5);
+    check("[1] neither CD001 nor CD-I is refused", dvd_mountname_from_pvd(pvd, out, sizeof(out)), 0);
     const char *generic[] = { "CDROM", "DVDVOLUME", "DVD_VIDEO", "dvdvideo", "", "    " };
     for (unsigned i = 0; i < sizeof(generic) / sizeof(generic[0]); i++)
     {

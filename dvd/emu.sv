@@ -742,7 +742,7 @@ assign CE_PIXEL = interlaced_eff ? ce_pix_q : 1'b1;
 // the branch changes the netlist anyway - and NEVER PER COMMIT. Do not derive
 // either from a git SHA or a timestamp: every compile would become a new
 // netlist. Same-day rebuilds on one branch append a digit ("dev-seekrealign2").
-`define CORE_VERSION "dev-overscan3"
+`define CORE_VERSION "dev-cdiphys4"
 
 parameter CONF_STR = {
     "DVD;;",
@@ -1337,6 +1337,22 @@ wire        snap_drive;
 wire [15:0] snap_dout;
 assign ext_bus[32]   = telem_drive | trc_drive | snap_drive;
 assign ext_bus[15:0] = trc_drive ? trc_dout : snap_drive ? snap_dout : telem_dout;
+
+// State the custom Main pushes IN (dvd/host_flags.sv, command 0x7E; it never takes the
+// reply bus). drive_busy: the optical drive holds a disc but is too busy to answer --
+// on a CD-i disc put in while the core runs, udev's blkid fails reads on it for
+// ~60-90 s (docs/vcd_svcd.md §3b). It shows "DRIVE BUSY" (transport_hud) and pauses
+// the UNSUPPORTED IMAGE watchdog below. Decays to 0 ~3 s after the Main's last
+// refresh, and stock Main never sends it.
+wire drive_busy_w;
+host_flags host_flags_inst (
+    .clk        (clk_sys),
+    .rst_n      (reset_n),
+    .io_enable  (ext_bus[34]),
+    .io_strobe  (ext_bus[33]),
+    .io_din     (ext_bus[31:16]),
+    .drive_busy (drive_busy_w)
+);
 
 // the audio engine's words (25..30): declared here, above their users below
 // (Verilog declaration order). cb_* is the DTS codebook copy (dts_cb_mem, further down).
@@ -4470,9 +4486,13 @@ always @(posedge clk_sys or negedge reset_n) begin
         end else if (!media_seen || video_live_s2 || iso_mode_w || cdda_mode_w) begin
             img_wd_cnt <= 30'd0;   // idle, playing, a real ISO, or audio-only
             if (video_live_s2) img_unplayable <= 1'b0;   // a picture disproves the verdict
-        end else if (!img_streaming) begin
+        end else if (!img_streaming || drive_busy_w) begin
             // Delivery stalled: hold the window rather than spend it. This is the
             // NAS spin-up case and it must not count against the image.
+            // ⚠ drive_busy_w (the Main says the optical drive is busy) holds it too:
+            // under udev's blkid storm on a CD-i disc the drive still TRICKLES data,
+            // never idle for IMG_IDLE, so the window ran out ~70 s in and UNSUPPORTED
+            // IMAGE sat over a disc that then played (rig, 2026-12-12).
         end else if (img_wd_cnt == IMG_WD) begin
             img_unplayable <= 1'b1;
         end else begin
@@ -7575,6 +7595,7 @@ transport_hud #(.HUD_QX_ADJ(5)) transport_hud_inst (
     .chap_evt     ((chnext_edge | chprev_edge) && (cell_ready || cdda_tracks_on) && !menu_active),
     .css_warn     (css_scrambled),   // persistent "CSS ENCRYPTED" popup
     .img_warn     (img_unplayable),  // persistent "UNSUPPORTED IMAGE" popup
+    .busy_warn    (drive_busy_w),    // "DRIVE BUSY" while the Main says so (host_flags)
     .aud_warn     (aud_unsupported), // persistent "AUDIO UNSUPPORTED" popup
     .vts_evt      (vts_evt_r),       // one-shot "TITLE VTS nn" (menus-off only)
     .link_evt     (vm_link_fail),    // failed menu link (menu-exempt popup)

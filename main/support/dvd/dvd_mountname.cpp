@@ -17,7 +17,9 @@ int dvd_mountname_from_pvd(const uint8_t *pvd, char *out, size_t n)
 {
 	if (!n) return 0;
 	out[0] = 0;
-	if (pvd[0] != 1 || memcmp(pvd + 1, "CD001", 5)) return 0;
+	// An ISO9660 PVD, or a CD-i disc label (Green Book), which keeps the PVD's field
+	// offsets: a CD-i Digital Video disc in the drive is named like a VCD (issue #205).
+	if (pvd[0] != 1 || (memcmp(pvd + 1, "CD001", 5) && memcmp(pvd + 1, "CD-I ", 5))) return 0;
 
 	// Volume identifier: bytes 40-71, space-padded (ECMA-119 8.4.6).
 	char lab[33];

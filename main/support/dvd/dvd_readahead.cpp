@@ -285,6 +285,15 @@ int dvd_ra_source_busy(void)
 	return running && __atomic_load_n(&src_busy, __ATOMIC_SEQ_CST);
 }
 
+long dvd_ra_wait_ms(void)
+{
+	if (!running) return 0;
+	pthread_mutex_lock(&mx);
+	long ms = waiting ? ra_ms_since(&wait_t0) : 0;
+	pthread_mutex_unlock(&mx);
+	return ms;
+}
+
 int dvd_ra_ready(uint32_t lba, uint32_t count)
 {
 	if (!running) return 1;
