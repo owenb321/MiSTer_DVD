@@ -64,7 +64,8 @@ The disc drive is answering slowly, and the player is waiting for it. This happe
 **CD-i Digital Video** disc put in while the core is already running: the MiSTer's own
 system checks the new disc and keeps the drive busy for a minute or two. The menu can feel
 sluggish during that time too. The film then starts by itself, and `UNSUPPORTED IMAGE` is
-held back while `DRIVE BUSY` is showing.
+held back while `DRIVE BUSY` is showing. The message can stay up for the first seconds of
+the film while the drive catches up, and goes away a few seconds after it does.
 
 To avoid the wait, put the disc in **before** loading the core. A disc that is already in
 the drive when the core loads starts in a few seconds.

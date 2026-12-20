@@ -487,13 +487,34 @@ v0.11.0, while the White Book VCD of the same film played. `dvd_cdi_probe()`
   - **`DRIVE BUSY` blinked in the middle of a mid-core insert (rig, 2026-12-13).** It
     lapsed for under a second at ~27 s and came back at ~53 s. The message is raised by two
     slow scans (≥ 1 s), but the scan is skipped while the core waits on the read-ahead
-    ring (`dvd_ra_source_busy()`), so nothing refreshed it. Now `dvd_phys_tick()` extends
-    a message that is **already up** while `dvd_ra_wait_ms()` (new,
-    `dvd_readahead.cpp`: how long the core's current request has waited on the ring) is
-    ≥ `DVD_PHYS_BUSY_MSG_MS`. A ring wait never *raises* the message: an ordinary slow
-    read on a healthy disc must not show it. Gates: `dvd_phys_test` [21c]/[21e]/[21f],
-    `dvd_readahead_test` [2]; red `phys-busy-ring-*`, `ra-wait-*`. ⏳ HW: the next
-    insert on the rig did not slow the scans at all (no message either build).
+    ring (`dvd_ra_source_busy()`), so nothing refreshed it. First fix: hold a message that
+    is already up while `dvd_ra_wait_ms()` (new, `dvd_readahead.cpp`: how long the core's
+    current request has waited on the ring) is ≥ `DVD_PHYS_BUSY_MSG_MS`. Superseded by the
+    next bullet.
+  - **★ `DRIVE BUSY` sat over a healthy film (rig, 2026-12-19, PAL RGB through a
+    RetroTINK-6X).** A cold start a minute after the disc went in: the drive's scans stayed
+    slow (3.7 s) AFTER the mount, two of them raised the message, and it stayed over the
+    warning card and the film's opening for ~20 s at 25 fps, 0 lates, while the ring's
+    waits were all 100-260 ms. The black start before the card, where the core had waited
+    1.0-3.1 s at a time, showed nothing. **Rule now** (`dvd_phys.cpp`, commit 2b188f46):
+    slow scans raise the message only while nothing is mounted (ours or the user's file,
+    `foreign`); once mounted, the core waiting ≥ 1 s on the ring inside the 180 s insert
+    window raises or holds it, and it clears `DVD_PHYS_RING_HOLD_S` = 3 s after the last
+    such wait (a message raised before the mount is cut back to that too). Accepted: a cold
+    start whose spin-up stalls the core ≥ 1 s shows it for that wait + 3 s, on a screen
+    that is black anyway. Gates: `dvd_phys_test` [21]-[21i] (new [21g] mounted slow scans,
+    [21i] the user's file); 12 red `phys-busy-*` mutations, each caught by its own case.
+    **✅ HW** (Main 2b188f46, timestamped logger on the rig beside the capture): insert while
+    the core idled, mount at +20 s, the first ≥ 1 s wait 4.5 s later raised it, it showed on
+    the black screen and over the stalled card for ~20 s, cleared once the waits stopped,
+    and the film played clean (25 fps, 0 lates). The same run showed the blank-sector
+    re-read working: sectors 4249-4255 read back blank, clean after a respin or a re-read.
+    ⚠ A capture lesson from the round: the core draws the popup relative to the active
+    window, so on the idle raster it sits ~165 px (720p capture) lower than over a 288p
+    picture. A detector cropped to one position reads "absent" at the other, and an untimed
+    log can't place a raise before or after the first picture. One run was misread as "the
+    core hides it before a picture" for exactly those two reasons; a throwaway Main that
+    forced the flag on the idle screen disproved it.
   - **The film starts at its first file, past the player program (2026-12-13).** From a
     cold start the rig took ~18 s before the first picture: the disc opens with the
     CD-i player program and its audio (`CDI/ALL.RTF`), read at 1x and played as junk

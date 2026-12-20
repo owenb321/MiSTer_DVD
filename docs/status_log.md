@@ -71,8 +71,11 @@ Fixed by the mount window in `mode_realign` (`run_mode_realign.sh --red`). The `
 blink mid-insert is fixed too (held while the core waits on the ring). Detail:
 `docs/vcd_svcd.md` §3b. ✅ HW (`dev-cdiphys4` + Main `ee26a40c`): drive cold start on
 Interlaced logs film start 4249 and shows the card whole; `.cue`, mid-film Video Output
-round trip and a DVD match the control core. ⏳ the `DRIVE BUSY` ring hold (the insert
-did not slow the scans). The 240p shots lit only in their top ~30 rows were the rig's
+round trip and a DVD match the control core. ✅ HW 2026-12-19 (PAL RGB): the card whole on
+the real analog output; `DRIVE BUSY` had sat ~20 s over a healthy film (slow scans after the
+mount), so once mounted it now follows the core's ≥ 1 s ring waits only (Main 2b188f46,
+`dvd_phys_test` [21g]/[21i]); on HW it shows on the black wait and the stalled card and
+clears when the waits stop. The blank-sector re-read is HW-confirmed in the same run. The 240p shots lit only in their top ~30 rows were the rig's
 NTSC analog setting with a PAL disc, not a defect.
 **Next step:** a build to the reporter (`dev-cdiphys4`). Deferred: a `/run/udev/rules.d` rule skipping blkid on `sr*`.
 
