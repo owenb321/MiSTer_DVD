@@ -220,6 +220,15 @@ source (`vr_src_read`), so the ring holds exactly what the core is served.
   the IFO says. ⚠ One disc, one recorder: another may also write user_data captions.
   Reading captions out of RDI would be new work in `ps_demux` (the substream is already
   routed to `S_DISCARD`) plus a VBI-line decoder — not attempted.
+  - **★ Another recorder does (2026-12-20).** The Sylvania DVR90DEA (a Funai: its RDI
+    packs carry `$$ FUNAI ELECTRIC CO., LTD. $$`) writes line-21 captions as DVD-Video
+    `"CC" 01 F8` user_data, **one block per GOP**: D1 has 1,348 blocks (one per RDI pack,
+    0 `GA94`), 4,077 non-null field-1 pairs, and readable caption text (the source was a
+    captioned programme played out of the MiSTer at 480i). The recorder's own playback
+    shows them on a CRT with CC1 on (the maintainer, by eye). That is the format
+    `vld.v` already snoops, so the core should show them with no change.
+    ⏳ HW: D1 on the board with Closed Captions on. So "will generally NOT appear"
+    depends on the recorder: the MTV disc's recorder used RDI only.
 - **The join between recordings.** Measured on a real recorder disc (§7), the PTS **jumps
   forward** between recordings (+13.5 s, +117.6 s); it does not restart. `disp_sched`
   re-anchors on a tagged picture more than 0.5 s ahead, so the join should be a clean

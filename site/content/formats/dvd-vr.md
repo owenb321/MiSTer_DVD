@@ -57,9 +57,10 @@ Look at the disc on a PC:
   at its own. Expect a hiccup at the boundary; on a CRT, a change between full-height and
   half-height recordings also switches the output mode, the same as changing it in the
   OSD would.
-- **Closed captions recorded from broadcast will probably not show.** A recorder stores
-  them differently from a commercial DVD — in a side channel the core skips — so the
-  caption support on the [captions page](../video/closed-captions.md) does not reach them.
+- **Whether recorded closed captions show depends on the recorder.** Some recorders
+  store them the way a commercial DVD does, and the
+  [caption support](../video/closed-captions.md) shows them. Others keep them only in a
+  side channel the core skips, and then they do not show.
 - **Only whole recordings are followed.** Playlists you built on the recorder are
   ignored, and so are scenes you *hid* inside a recording: you get the original
   recordings.
