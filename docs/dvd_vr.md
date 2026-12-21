@@ -325,6 +325,21 @@ source (`vr_src_read`), so the ring holds exactly what the core is served.
     16:9 VR recording from a real recorder is still untested.
   - Before this disc there was no image of a real VR disc with the recorder's own UDF.
     The two earlier real samples were loose `DVD_RTAV` files laid out by genisoimage.
+  - **D2 (record modes, unfinalized):** 6 recordings, one per mode. XP and SP are
+    720×480, LP is **352×480**, and EP, SLP and SEP are **352×240** (all MPEG-2, AC-3
+    2.0, 4:3). VRO 371 MB in 6 recorded extents (11 with the unrecorded tail), Sparable,
+    0 remapped. Served stream = the raw VRO byte for byte (all 6 recordings are
+    contiguous). Against dvd-vr, 949 bytes differ, **every one byte 9 of a sequence
+    display extension** in the 352-wide recordings: dvd-vr's SDE rewrite, the deviation
+    above, which the core does not need (it never reads the display size).
+    ⏳ HW question: the joins XP→SP→**LP→EP** change the coded size 720→352 wide and
+    480→240 lines mid-stream. That is the core's sub-720 fill and its SIF (240p) path,
+    and possibly a mode switch at a join. Only the board can say.
+  - **D3 (edits + a 20 min XP recording, unfinalized):** 5 recordings (4 SP after the
+    edits, 1 XP). VRO **1.83 GiB**, 7 recorded extents, the largest **1,073,739,776 B =
+    2³⁰ − 2048, the UDF extent maximum**, so the reader's join across one file's
+    successive ≤ 1 GiB extents is now proven on a real disc. Served stream = dvd-vr's
+    recordings byte for byte, image and drive paths.
 - **Build:** `USE_DOCKER=1 ./main/build_main.sh` applies every step and compiles with no
   warnings under Main's `-Wall -Wextra`.
 - **★ Second real disc (2026-12-01):** a user's own recorder disc's `DVD_RTAV` files (private,
