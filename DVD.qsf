@@ -137,6 +137,7 @@ set_global_assignment -name SYSTEMVERILOG_FILE dvd/es_stuff.sv
 set_global_assignment -name SYSTEMVERILOG_FILE dvd/vbuf_pos.sv
 set_global_assignment -name SYSTEMVERILOG_FILE dvd/pts_cdc.sv
 set_global_assignment -name SYSTEMVERILOG_FILE dvd/pts_assoc.sv
+set_global_assignment -name SYSTEMVERILOG_FILE dvd/prov_scan.sv
 set_global_assignment -name SYSTEMVERILOG_FILE dvd/disp_sched.sv
 # DVD-FORK (subpicture/subtitle O15 + O[26:24]): SPU decoder + reusable alpha blend.
 # See docs/subpicture.md.

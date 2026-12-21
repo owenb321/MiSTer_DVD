@@ -49,7 +49,7 @@ python3 tools/trick_splice.py "$ISO" --tier "$TIER" --dir fwd --frames $((PICS +
 # the decoder, as DVD.qsf builds it (dvd/resample_addrgen.v shadows the rtl/ copy)
 DEC="dvd/disp_hstretch.sv dvd/disp_sched.sv dvd/disp_vscale.sv dvd/field_blend.sv
      dvd/resample_addrgen.v dvd/std_rate.sv dvd/dec_duty.sv dvd/frame_drop_ctl.sv
-     dvd/mem_req_prefetch.sv dvd/pts_assoc.sv dvd/ref_dta_gate.sv dvd/vbuf_pos.sv"
+     dvd/mem_req_prefetch.sv dvd/pts_assoc.sv dvd/prov_scan.sv dvd/ref_dta_gate.sv dvd/vbuf_pos.sv"
 for f in rtl/mpeg2/*.v; do
   case "$(basename "$f")" in
     resample_addrgen.v|timescale.v|fifo_size.v|mem_codes.v|modeline.v.inc) ;;

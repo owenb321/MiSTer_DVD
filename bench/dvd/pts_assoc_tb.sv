@@ -145,6 +145,7 @@ module pts_assoc_tb;
   pts_assoc #(.DEPTH(16), .PW(24), .MIN_GAP_W(16)) pts_assoc (
     .clk(clk), .rst_n(rst), .flush(1'b0),
     .stamp_valid(st_valid), .stamp_pts(st_pts), .stamp_pos(st_pos),
+    .gap_bypass(1'b0),                 // the rate limit as documented (prov_scan waives it only after a flush)
     .hdr_pulse(hdr_pulse_r), .hdr_pos(hdr_pos_r), .hdr_second(hdr_second_r),
     .tag_valid(tag_valid), .tag_pts(tag_pts), .tag_second(tag_second), .tag_commit(tag_commit),
     .dbg_ovf());

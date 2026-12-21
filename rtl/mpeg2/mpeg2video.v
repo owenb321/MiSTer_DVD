@@ -1038,6 +1038,32 @@ module mpeg2video(clk, mem_clk, dot_clk, dot_ce,
       hdr_second_r <= pic_hdr_second;
     end
 
+  /* DVD-FORK FIX (provisional anchor, 2026-12-21, docs/dvd_vr.md "A/V after a
+   * seek"): disp_sched's provisional anchor is the PTS of the first picture the
+   * vld will ACCEPT after a flush (the first I), read off the bytes entering the
+   * VBUF -- not the first PTS at the parse front, which on a per-picture-PTS
+   * stream belongs to a picture the realign drops. dvd/prov_scan.sv's header has
+   * the measurement and why this must not come from the decoder. */
+  wire        prov_valid, prov_gap_bypass;
+  wire [32:0] prov_pts;
+  wire [1:0]  prov_route;
+  prov_scan #(.PW(29)) prov_scan (
+    .clk(clk),
+    .rst_n(vbuf_rst),                    // the same flush reset as the pairing queues
+    .data(stream_data),
+    .valid(stream_valid),
+    .pos(stream_pos),
+    .stamp_valid(stamp_valid),
+    .stamp_pts(stamp_pts),
+    .stamp_pos(stamp_pos),
+    .mrk_pending(mrkq_cnt != 3'd0),
+    .mrk_head_pos(mrkq_pos[0]),
+    .prov_valid(prov_valid),
+    .prov_pts(prov_pts),
+    .gap_bypass(prov_gap_bypass),
+    .dbg_route(prov_route)
+    );
+
   wire [32:0] vld_pic_pts;
   wire        vld_pic_pts_valid, vld_pic_pts_2nd, pts_commit;
   pts_assoc #(.DEPTH(16), .PW(24), .MIN_GAP_W(16)) pts_assoc (
@@ -1047,6 +1073,7 @@ module mpeg2video(clk, mem_clk, dot_clk, dot_ce,
     .stamp_valid(stamp_valid),
     .stamp_pts(stamp_pts),
     .stamp_pos(stamp_pos[23:0]),
+    .gap_bypass(prov_gap_bypass),                            // DVD-FORK FIX (provisional anchor): keep the landing I's stamp
     .hdr_pulse(hdr_pulse_r),
     .hdr_pos(hdr_pos),
     .hdr_second(hdr_second_r),
@@ -1651,8 +1678,10 @@ module mpeg2video(clk, mem_clk, dot_clk, dot_ce,
     .tick(stc_tick),
     .video_live(video_live),
     .pause(pause),
-    .prov_pts(pts_in),
-    .prov_valid(pts_in_valid),
+    /* DVD-FORK FIX (provisional anchor, 2026-12-21): prov_scan, above -- was
+     * pts_in/pts_in_valid, the first PTS at the parse front. */
+    .prov_pts(prov_pts),
+    .prov_valid(prov_valid),
     .pic_valid(output_frame_valid),
     .pic_pts_valid(output_pts_valid),
     .pic_pts(output_pts),
