@@ -67,9 +67,10 @@ Look at the disc on a PC:
   with CPRM protection, which cannot be played outside the recorder. The rest of the disc
   still plays, and a message says how many were skipped. If every recording is protected,
   the disc does not play at all and the message says so.
-- **DVD-R discs recorded in VR mode, and some packet-written DVD-RW discs, are not
-  supported.** They use a filesystem layout the reader does not handle. The reason is
-  written to `/tmp/dvd_report.log`.
+- **DVD-R discs recorded in VR mode are not supported.** They use a filesystem layout
+  the reader does not handle. The reason is written to `/tmp/dvd_report.log`. DVD-RW
+  discs from a set-top recorder are supported, including the layout that lets the drive
+  move worn sectors to spare areas.
 - **Still photos and audio-only recordings** on the disc are not played.
 - **The [support bundle](../reference/reporting-a-bug.md) chord does not work on a
   recorder disc.** Describe the problem in words instead.

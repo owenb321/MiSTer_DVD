@@ -174,6 +174,7 @@ void dvd_vr_close(void)
 	// and the ring then belongs to (or is about to belong to) another source.
 	if (g_ra) { dvd_ra_stop(); g_ra = 0; }
 	udf_file_free(&g_vro);
+	udf_unmount(&g_vol);
 	free(g_seg);
 	g_seg = NULL;
 	g_nseg = 0;
@@ -315,6 +316,7 @@ static int prog_scrambled(uint32_t vro, uint32_t count)
 // leaves g_vol / the IFO+VRO file entries loaded, or 0.
 static int recognise(vr_src *src, uint32_t total_sectors, const char *what, udf_file *ifo)
 {
+	udf_unmount(&g_vol);   // a previous claim's sparing remaps (g_vol is static: safe on the first)
 	int r = udf_mount(&g_vol, src_read, src, total_sectors);
 	if (r == 0) return 0;   // not UDF at all: not ours, and not worth a log line
 	if (r < 0) { vr_log("%s: UDF not usable (%s)", what, g_vol.err); return 0; }
@@ -405,6 +407,11 @@ static int open_common(const char *what, uint32_t total_sectors)
 
 	vr_log("%s: %d recording(s), %u playable, %d CPRM-protected, %u MB", what, nprog,
 	       g_nseg, protected_n, (unsigned)(((uint64_t)g_total * VR_BS) >> 20));
+	// A Sparable (DVD-RW) volume: say how many packets the drive had spared, so a
+	// report from a worn disc shows the remap path was taken.
+	if (g_vol.spare_plen)
+		vr_log("%s: sparable partition, packet %u, %u packet(s) remapped", what,
+		       g_vol.spare_plen, g_vol.n_spare);
 
 	if (!g_nseg)
 	{
@@ -473,6 +480,7 @@ int dvd_vr_probe(int fd)
 	int yes = recognise(&s, drive_sectors(fd), "probe", &ifo);
 	if (yes) udf_file_free(&ifo);
 	udf_file_free(&g_vro);
+	udf_unmount(&g_vol);
 	return yes;
 }
 
@@ -489,11 +497,32 @@ uint64_t dvd_vr_size(void) { return g_active ? (uint64_t)g_total * VR_BS : 0; }
 // core does not use). The core's Auto aspect follows the sequence header, so the
 // header is corrected in flight. Byte 7 of a sequence header is
 // aspect_ratio_information << 4 | frame_rate_code.
+//
+// Only inside a VIDEO PES PAYLOAD. The elementary stream cannot contain 00 00 01
+// except as a start code, but a whole sector can: a PES header ending in two zero
+// bytes (flags2, header_data_length = 0), then a payload that opens with 01 B3
+// mid-slice, reads as a sequence header. A whole-sector scan rewrote slice data
+// there -- 8 times in a real recorder disc's 448 MB (Sylvania DVR90DEA,
+// 2026-12-20), each a corrupt macroblock until the next I-picture. A header
+// whose start code straddles two packets is missed: its aspect stays as
+// recorded, which costs one header's Auto aspect and nothing else.
 static void fix_aspect(uint8_t *b, uint8_t code)
 {
-	for (int i = 0; i + 8 <= VR_BS; i++)
-		if (!b[i] && !b[i + 1] && b[i + 2] == 1 && b[i + 3] == 0xB3)
-			b[i + 7] = (uint8_t)((b[i + 7] & 0x0F) | (code << 4));
+	if (b[0] || b[1] || b[2] != 1 || b[3] != 0xBA || (b[4] & 0xC0) != 0x40) return;   // MPEG-2 packs only
+	int p = 14 + (b[13] & 7);
+	while (p + 9 <= VR_BS && !b[p] && !b[p + 1] && b[p + 2] == 1)
+	{
+		uint8_t sid = b[p + 3];
+		int end = p + 6 + ((b[p + 4] << 8) | b[p + 5]);
+		if (end > VR_BS) end = VR_BS;
+		if (sid >= 0xE0 && sid <= 0xEF)
+		{
+			for (int i = p + 9 + b[p + 8]; i + 8 <= end; i++)
+				if (!b[i] && !b[i + 1] && b[i + 2] == 1 && b[i + 3] == 0xB3)
+					b[i + 7] = (uint8_t)((b[i + 7] & 0x0F) | (code << 4));
+		}
+		p = end;
+	}
 }
 
 // The segment holding virtual sector `lba`, or NULL past the end.

@@ -57,8 +57,9 @@ v2 route (§6).
 - **libudfread was not vendored.** Stock Main's Makefile compiles only
   `support/*/*.cpp`, so its `.c` sources would need a Makefile edit. It also lacks two
   things a real recorder disc can need (below). It is the **test oracle** instead.
-- Scope: a single Type-1 partition map and 2048-byte blocks. Short and long allocation
-  descriptors, File Entry and Extended File Entry, and in-ICB data are all handled.
+- Scope: a single Type-1 **or Sparable** partition map and 2048-byte blocks. Short and
+  long allocation descriptors, File Entry and Extended File Entry, and in-ICB data are all
+  handled.
 - **Beyond libudfread** (both are fixture variants with RED mutations):
   - **Deleted directory entries** (FID characteristic `0x04`) are skipped. libudfread's
     `_parse_dir` skips only parent entries. The oracle run showed it: `udfls` listed a
@@ -67,11 +68,34 @@ v2 route (§6).
   - **Allocation-extent continuations** (extent type 3 → an AED, tag 258) are followed,
     and extent types 1/2 read as zeros. A heavily edited DVD-RAM VRO can outgrow the
     ~230 short_ads that fit in its File Entry.
-- **Refused by name, never misread:** Sparable (packet-written DVD-RW), Virtual/VAT
-  (sequentially written DVD-R VR) and Metadata (UDF 2.50) partition maps. A misread
-  serves garbage to the decoder, which is worse than a line in `/tmp/dvd_report.log`.
-  **Open question:** how many real VR discs use these. DVD-RAM is Type-1; −RW recorders
-  are believed to be Type-1 in restricted-overwrite mode, but that is unmeasured.
+- **Refused by name, never misread:** Virtual/VAT (sequentially written DVD-R VR) and
+  Metadata (UDF 2.50) partition maps. A misread serves garbage to the decoder, which is
+  worse than a line in `/tmp/dvd_report.log`.
+- **★ Sparable: MEASURED on a real −RW recorder disc (2026-12-20), then supported.** The
+  old open question ("−RW recorders are believed to be Type-1 in restricted-overwrite
+  mode") was wrong. A Sylvania DVR90DEA writes its −RW VR discs as **UDF 2.00 with a
+  Sparable map**: packet length **16** (UDF 2.01 says 32; a DVD ECC block is 16, so the
+  reader takes whatever the map says), two 512-entry sparing tables (LBA 288 and 8544),
+  nothing remapped on a fresh disc. Unfinalized and finalized discs are laid out the same.
+  Until this change the reader refused the disc, so **no −RW disc from this recorder
+  would have played.**
+  - A Sparable map is Type-1 plus a sparing table moving whole packets to spare blocks.
+    `dvd_udf.cpp` loads the table (the valid copy with the highest sequence number;
+    entries ≥ `0xFFFFFFF0` are free or defective spares), sorts it, and maps every
+    partition block through it (`part_abs`): metadata reads, and file extents, which are
+    **split** where they cross a remapped packet so each run stays contiguous on disc.
+  - No valid table copy → **refused**: the remaps are unknown, and a spared packet read in
+    place would be stale data served as video. A remapped packet count is logged at the
+    claim (`sparable partition, packet 16, N packet(s) remapped`), so a report from a worn
+    disc shows the path was taken.
+  - Also on that disc, and already handled: the VRO's ICB file type is **249** (UDF 2.01
+    "real-time file"), not 5; and **allocated-but-unrecorded extents are listed after the
+    recorded ones, past the file's information length** (they read as zeros and fall
+    outside the size). The partition is **grown to fit the recordings** (231,360 blocks for
+    D1's 448 MB), and the drive cannot read the disc beyond it: ddrescue's read errors on
+    a recorder disc there are not damage.
+  - ⚠ libudfread refuses Sparable, so it cannot be this path's oracle. The real disc is:
+    see §7.
 
 ## 4. Navigation (`dvd_vr.cpp`) — dvd-vr parity
 
@@ -133,7 +157,13 @@ LPCM path.
 - **Aspect:** dvd-vr's `fix_mpeg2_aspect`. Camcorders code a 16:9 recording's sequence
   header as 4:3 and put the truth only in the IFO. The core's Auto aspect follows the
   sequence header, so `dvd_vr_read` rewrites the nibble in flight. It does this only for
-  MPEG-2 (IFO compression = 1). ⛔ dvd-vr also rewrites MPEG-1, where those four bits
+  MPEG-2 (IFO compression = 1), and **only inside a video PES payload** (`fix_aspect`
+  walks the pack). ⚠ The first version scanned the whole sector, and the real −RW disc
+  (§7) caught it: a video PES header ending `… 81 00 00` (header length 0) followed by a
+  payload that opens `01 B3` mid-slice reads as a sequence header. That rewrote one byte
+  of slice data 8 times in D1's 448 MB, a corrupt macroblock until the next I-picture each
+  time. dvd-vr walks PES headers and does not do this. A start code straddling two packets
+  is now missed, which costs one header's Auto aspect. ⛔ dvd-vr also rewrites MPEG-1, where those four bits
   are a *pixel* aspect ratio. That is a dvd-vr bug we do not copy, and the oracle check
   asserts the deviation rather than hiding it. The display-extension sizes dvd-vr also
   rewrites are not needed: the core never clips to them (`VID_MODE`'s clip bit is 0).
@@ -222,8 +252,11 @@ source (`vr_src_read`), so the ring holds exactly what the core is served.
   ⏳ All of this is structural reasoning; the 2026-12-01 HW round had one recording, so
   no join and no mode change was exercised. The shopping list's row #16
   asks specifically for a disc with **mixed record modes** for that reason.
-- A `00 00 01 B3` emulated inside a non-video payload would have one byte rewritten by
-  the aspect fix (~5e-7 per sector, same as dvd-vr).
+- ~~A `00 00 01 B3` emulated inside a non-video payload would have one byte rewritten by
+  the aspect fix (~5e-7 per sector, same as dvd-vr).~~ Wrong on both counts, measured
+  2026-12-20: the false match straddles a **video** PES header and its payload, it
+  happened 8 times in 229,804 sectors (3.5e-5), and dvd-vr does not do it. Fixed (§4,
+  "Aspect"); the fixture's recording B now carries that sector's bytes.
 
 ## 7. Verification
 
@@ -232,7 +265,12 @@ source (`vr_src_read`), so the ring holds exactly what the core is served.
   a deleted recording's space, a CPRM recording, a 16:9-in-IFO/4:3-in-stream recording,
   an MPEG-1 recording, the `0x80` and time-info skips, a VOBU size with a high bit, and a
   3-fragment VRO with poisoned gaps. Variants: `basic longad efe aed anchor_end deleted
-  videots sparable vat allcprm`.
+  videots sparable spared vat allcprm`. `sparable` mirrors the Sylvania's layout (packet
+  16, two tables, file type 249, unrecorded extents past EOF); `spared` remaps the packet
+  holding every file entry and one crossing two VRO extents, poisons their in-place
+  copies, and makes the first table copy a stale, older sequence. Six RED arms cover it
+  (`udf-refuses-sparable`, `-ignores-remaps`, `-no-extent-split`, `-first-table-wins`,
+  `-unsorted-remaps`, `-sparable-without-table`), plus `vr-aspect-scans-headers`.
 - **Oracles** (`tools/build_vr_oracles.sh`, then `tools/check_vr_oracles.py`):
   - libudfread 1.1.2's `udfcat` extracts files byte-identical to the loose ones on every
     variant it supports;
@@ -272,8 +310,21 @@ source (`vr_src_read`), so the ring holds exactly what the core is served.
     sequence-display-extension rewrites** — the deviation recorded in §4, confirmed on
     real data rather than argued.
 
-  ⚠ There is still no image of a real VR **disc** (with the recorder's own UDF) in hand.
-  The UDF half rests on the synthetic fixtures, the libudfread oracle and genisoimage.
+- **★ Real recorder disc (2026-12-20):** the maintainer's own Sylvania DVR90DEA, Maxell
+  DVD-RW, VR mode, 3 SP recordings from the MiSTer's S-Video out (D1 of the recorder test
+  plan; the images stay local). Imaged unfinalized and finalized with ddrescue.
+  - First result: **refused** (Sparable, §3). After the change both images are claimed:
+    3 recordings, 3 playable, 0 CPRM, 448 MB, 0 remapped packets.
+  - **Oracle:** the VRO extracted by an independent Python UDF walk (no code shared with
+    `dvd_udf.cpp`), and pixelbeat dvd-vr's 3 recordings from it, concatenated.
+  - The first comparison failed on **8 bytes**: the whole-sector aspect scan (§4). After
+    the fix, the served stream is **byte-identical to the raw VRO and to dvd-vr's
+    recordings** (470,638,592 bytes), through the image path and the drive path, for both
+    images.
+  - The IFO marks all 3 recordings 4:3. The recorder recorded the 16:9 test as 4:3, so a
+    16:9 VR recording from a real recorder is still untested.
+  - Before this disc there was no image of a real VR disc with the recorder's own UDF.
+    The two earlier real samples were loose `DVD_RTAV` files laid out by genisoimage.
 - **Build:** `USE_DOCKER=1 ./main/build_main.sh` applies every step and compiles with no
   warnings under Main's `-Wall -Wextra`.
 - **★ Second real disc (2026-12-01):** a user's own recorder disc's `DVD_RTAV` files (private,

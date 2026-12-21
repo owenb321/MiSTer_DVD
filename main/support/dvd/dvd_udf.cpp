@@ -58,10 +58,38 @@ static int read_abs(udf_vol *v, uint32_t lba, uint8_t *buf)
 	return 0;
 }
 
+// Partition block -> absolute LBA. *run = how many blocks from `lb` on stay
+// contiguous on the disc: to the end of a remapped packet, or up to the next
+// remapped packet (UINT32_MAX when nothing further is remapped). On a Type-1
+// volume every block is part_start + lb.
+static uint32_t part_abs(const udf_vol *v, uint32_t lb, uint32_t *run)
+{
+	*run = UINT32_MAX;
+	if (!v->n_spare) return v->part_start + lb;
+
+	uint32_t plen = v->spare_plen;
+	uint32_t pkt  = lb - lb % plen;
+	// First remap whose packet starts at or after pkt (the table is sorted by orig).
+	uint32_t lo = 0, hi = v->n_spare;
+	while (lo < hi)
+	{
+		uint32_t mid = (lo + hi) / 2;
+		if (v->spare[mid].orig < pkt) lo = mid + 1; else hi = mid;
+	}
+	if (lo < v->n_spare && v->spare[lo].orig == pkt)
+	{
+		*run = plen - (lb - pkt);
+		return v->spare[lo].mapped + (lb - pkt);
+	}
+	if (lo < v->n_spare) *run = v->spare[lo].orig - lb;
+	return v->part_start + lb;
+}
+
 static int read_part(udf_vol *v, uint32_t lb, uint8_t *buf)
 {
 	if (lb >= v->part_len) { set_err(v, "block %u outside the partition (%u)", lb, v->part_len); return -1; }
-	return read_abs(v, v->part_start + lb, buf);
+	uint32_t run;
+	return read_abs(v, part_abs(v, lb, &run), buf);
 }
 
 // ---------------------------------------------------------------------------
@@ -89,16 +117,107 @@ static int scan_vds(udf_vol *v, uint32_t loc, uint32_t len_bytes, uint8_t *pd, u
 }
 
 // A Type-2 map names itself with an entity identifier (1 flag byte + 23 chars).
+static int is_sparable(const uint8_t *map)
+{
+	return !strncmp((const char *)map + 5, "*UDF Sparable Partition", 23);
+}
+
 static const char *type2_reason(const uint8_t *map)
 {
 	const char *ident = (const char *)map + 5;
-	if (!strncmp(ident, "*UDF Sparable Partition", 23))
-		return "sparable partition (packet-written DVD-RW) is not supported";
 	if (!strncmp(ident, "*UDF Virtual Partition", 22))
 		return "virtual partition / VAT (DVD-R) is not supported";
 	if (!strncmp(ident, "*UDF Metadata Partition", 23))
 		return "metadata partition (UDF 2.50) is not supported";
 	return "unknown type-2 partition map";
+}
+
+static int spare_cmp(const void *a, const void *b)
+{
+	uint32_t x = ((const udf_spare *)a)->orig, y = ((const udf_spare *)b)->orig;
+	return x < y ? -1 : x > y;
+}
+
+// Sparable partition map (UDF 2.01 §2.2.9), 64 bytes:
+//   +36 volume sequence number, +38 partition number, +40 packet length (blocks),
+//   +42 number of sparing tables (1..4), +44 size of each table (bytes),
+//   +48 table locations (absolute sectors, uint32 each).
+// Sparing table (§2.2.12): tag (identifier 0), +16 entity "*UDF Sparing Table",
+//   +48 reallocation table length (entries, uint16), +52 sequence number, +56
+//   entries of { original location (partition block of a packet), mapped location
+//   (absolute sector) }. Original 0xFFFFFFF0 = spare available, 0xFFFFFFF1 = spare
+//   defective: neither remaps anything.
+// Every copy should be identical; the valid one with the highest sequence number
+// wins. With no valid copy the remaps are unknown, so the volume is refused: a
+// remapped packet read in place would be stale data, served as video.
+static int load_sparing(udf_vol *v, const uint8_t *map)
+{
+	uint16_t plen  = le16(map + 40);
+	uint8_t  ntab  = map[42];
+	uint32_t tsize = le32(map + 44);
+	if (!plen) { set_err(v, "sparable map with packet length 0"); return -1; }
+	if (!ntab || ntab > 4) { set_err(v, "sparable map with %u sparing tables", ntab); return -1; }
+	// The entry count is a uint16, so no valid table is larger than this.
+	const uint32_t tmax = 56 + 65535u * 8;
+	if (tsize < 56) { set_err(v, "sparing table size %u", tsize); return -1; }
+	if (tsize > tmax) tsize = tmax;
+	uint32_t nsec = (tsize + UDF_BS - 1) / UDF_BS;
+
+	uint8_t *tab = (uint8_t *)malloc((size_t)nsec * UDF_BS);
+	if (!tab) { set_err(v, "out of memory"); return -1; }
+	int best = -1;
+	uint32_t best_seq = 0;
+	udf_spare *sp = NULL;
+	uint32_t nsp = 0;
+
+	for (int t = 0; t < ntab; t++)
+	{
+		uint32_t loc = le32(map + 48 + 4 * t);
+		if (v->rd(v->ctx, loc, nsec, tab)) continue;   // a damaged copy: try the next
+		if (tag_id(tab) != 0 || strncmp((const char *)tab + 17, "*UDF Sparing Table", 18)) continue;
+		uint32_t n = le16(tab + 48);
+		if (56 + n * 8 > tsize) continue;
+		uint32_t seq = le32(tab + 52);
+		if (best >= 0 && seq <= best_seq) continue;
+
+		udf_spare *ns = (udf_spare *)malloc((n ? n : 1) * sizeof(udf_spare));
+		if (!ns) { free(tab); free(sp); set_err(v, "out of memory"); return -1; }
+		uint32_t k = 0;
+		for (uint32_t i = 0; i < n; i++)
+		{
+			uint32_t orig = le32(tab + 56 + 8 * i), mapped = le32(tab + 60 + 8 * i);
+			if (orig >= 0xFFFFFFF0u) continue;
+			if (orig % plen || (v->total_sectors && (uint64_t)mapped + plen > v->total_sectors))
+			{
+				// Not a packet start, or a spare off the disc: this copy is damaged.
+				k = UINT32_MAX;
+				break;
+			}
+			ns[k].orig = orig;
+			ns[k].mapped = mapped;
+			k++;
+		}
+		if (k == UINT32_MAX) { free(ns); continue; }
+		free(sp);
+		sp = ns;
+		nsp = k;
+		best = t;
+		best_seq = seq;
+	}
+	free(tab);
+	if (best < 0) { set_err(v, "no readable sparing table"); return -1; }
+	qsort(sp, nsp, sizeof(udf_spare), spare_cmp);
+	v->spare_plen = plen;
+	v->n_spare = nsp;
+	v->spare = sp;
+	return 0;
+}
+
+void udf_unmount(udf_vol *v)
+{
+	free(v->spare);
+	v->spare = NULL;
+	v->n_spare = 0;
 }
 
 int udf_mount(udf_vol *v, udf_read_fn rd, void *ctx, uint32_t total_sectors)
@@ -142,32 +261,37 @@ int udf_mount(udf_vol *v, udf_read_fn rd, void *ctx, uint32_t total_sectors)
 	if (mtl > UDF_BS - 440) { set_err(v, "partition map table too long (%u)", mtl); return -1; }
 
 	const uint8_t *map = lvd + 440, *end = lvd + 440 + mtl;
-	int type1 = -1;
+	int pmap = -1;
+	const uint8_t *sparable = NULL;
 	for (uint32_t i = 0; i < nmaps && map + 2 <= end; i++)
 	{
 		uint8_t type = map[0], len = map[1];
 		if (len < 2 || map + len > end) { set_err(v, "malformed partition map %u", i); return -1; }
-		if (type == 2) { set_err(v, "%s", type2_reason(map)); return -1; }
-		if (type == 1)
+		int spar = type == 2 && len >= 64 && is_sparable(map);
+		if (type == 2 && !spar) { set_err(v, "%s", type2_reason(map)); return -1; }
+		if (type == 1 || spar)
 		{
-			if (type1 >= 0) { set_err(v, "more than one type-1 partition map"); return -1; }
-			if (le16(map + 4) != pd_num)
+			if (pmap >= 0) { set_err(v, "more than one partition map"); return -1; }
+			uint16_t pnum = le16(map + (spar ? 38 : 4));
+			if (pnum != pd_num)
 			{
-				set_err(v, "type-1 map refers to partition %u, descriptor is %u", le16(map + 4), pd_num);
+				set_err(v, "partition map refers to partition %u, descriptor is %u", pnum, pd_num);
 				return -1;
 			}
-			type1 = (int)i;
+			pmap = (int)i;
+			if (spar) sparable = map;
 		}
 		map += len;
 	}
-	if (type1 < 0) { set_err(v, "no type-1 partition map"); return -1; }
-	v->part_ref = (uint16_t)type1;
+	if (pmap < 0) { set_err(v, "no type-1 partition map"); return -1; }
+	v->part_ref = (uint16_t)pmap;
+	if (sparable && load_sparing(v, sparable)) return -1;
 
 	// File Set Descriptor: a long_ad in the LVD's contents-use field.
 	const uint8_t *fsd_ad = lvd + 248;
-	if (le16(fsd_ad + 8) != v->part_ref) { set_err(v, "file set descriptor in another partition"); return -1; }
-	if (read_part(v, le32(fsd_ad + 4), buf)) return -1;
-	if (tag_id(buf) != TAG_FSD) { set_err(v, "no file set descriptor"); return -1; }
+	if (le16(fsd_ad + 8) != v->part_ref) { set_err(v, "file set descriptor in another partition"); udf_unmount(v); return -1; }
+	if (read_part(v, le32(fsd_ad + 4), buf)) { udf_unmount(v); return -1; }
+	if (tag_id(buf) != TAG_FSD) { set_err(v, "no file set descriptor"); udf_unmount(v); return -1; }
 	memcpy(v->root_icb, buf + 400, 16);
 	return 1;
 }
@@ -183,15 +307,9 @@ void udf_file_free(udf_file *f)
 	memset(f, 0, sizeof(*f));
 }
 
-static int push_ext(udf_vol *v, udf_file *f, uint32_t *cap, uint64_t *cur,
-                    uint32_t bytes, uint32_t pos, int recorded)
+static int push_run(udf_vol *v, udf_file *f, uint32_t *cap, uint64_t *cur,
+                    uint32_t lba, uint32_t count, int recorded)
 {
-	uint32_t count = (bytes + UDF_BS - 1) / UDF_BS;
-	if (recorded && ((uint64_t)pos + count > v->part_len))
-	{
-		set_err(v, "extent %u+%u outside the partition", pos, count);
-		return -1;
-	}
 	if (f->n_ext == *cap)
 	{
 		uint32_t nc = *cap ? *cap * 2 : 16;
@@ -202,10 +320,33 @@ static int push_ext(udf_vol *v, udf_file *f, uint32_t *cap, uint64_t *cur,
 	}
 	udf_extent *e = &f->ext[f->n_ext++];
 	e->file_sector = *cur;
-	e->lba         = recorded ? v->part_start + pos : 0;
+	e->lba         = lba;
 	e->count       = count;
 	e->recorded    = (uint8_t)recorded;
 	*cur += count;
+	return 0;
+}
+
+// One allocation descriptor's extent. A recorded extent that crosses a remapped
+// (spared) packet is split, so each udf_extent stays contiguous on the disc.
+static int push_ext(udf_vol *v, udf_file *f, uint32_t *cap, uint64_t *cur,
+                    uint32_t bytes, uint32_t pos, int recorded)
+{
+	uint32_t count = (bytes + UDF_BS - 1) / UDF_BS;
+	if (!recorded) return push_run(v, f, cap, cur, 0, count, 0);
+	if ((uint64_t)pos + count > v->part_len)
+	{
+		set_err(v, "extent %u+%u outside the partition", pos, count);
+		return -1;
+	}
+	while (count)
+	{
+		uint32_t run, lba = part_abs(v, pos, &run);
+		uint32_t n = count < run ? count : run;
+		if (push_run(v, f, cap, cur, lba, n, 1)) return -1;
+		pos += n;
+		count -= n;
+	}
 	return 0;
 }
 

@@ -28,7 +28,14 @@ Variants (--variant) cover the UDF refusals and the other allocation forms:
   basic, longad, efe, aed (continuation extent), anchor_end (AVDP only at N-1),
   deleted (a deleted directory entry named VR_MOVIE.VRO precedes the live one),
   videots (a DVD-Video disc that also has DVD_RTAV: must NOT be claimed),
-  sparable, vat (unsupported partition maps: must NOT be claimed),
+  sparable (the Sylvania DVR90DEA's -RW layout, measured 2026-12-20: a Sparable
+    map, packet 16, two sparing tables, nothing remapped, the VRO an ICB file
+    type 249 "real-time file" with unrecorded extents listed past its end),
+  spared (the same with two packets REMAPPED to a spare area -- the one holding
+    the file system's metadata, and one that crosses VRO extents -- their
+    in-place copies poisoned; the first sparing-table copy is a stale, older
+    sequence that lacks the second remap),
+  vat (an unsupported partition map: must NOT be claimed),
   allcprm (every recording protected: must NOT be claimed, and says why).
 
 The oracles are what keep this generator honest: tools/check_vr_oracles.sh runs
@@ -46,11 +53,19 @@ BS = 2048
 
 # ----------------------------------------------------------------- MPEG-PS content
 
-def pack_sector(vob, idx, scrambled=False, seq_aspect=None, vobu_first=False):
-    """One 2048-byte MPEG-2 pack: pack header + one video PES carrying a marker."""
+def pack_sector(vob, idx, scrambled=False, seq_aspect=None, vobu_first=False, trap=False):
+    """One 2048-byte MPEG-2 pack: pack header + one video PES carrying a marker.
+
+    trap: the payload opens with 01 B3 -- slice data continuing the previous
+    packet -- so the PES header's two trailing zero bytes (flags2, header length)
+    and it read as a sequence-header start code. Bytes copied from a real
+    recorder disc (Sylvania DVR90DEA, 8 such sectors in 448 MB), where an
+    aspect fix that scanned whole sectors rewrote slice data (2026-12-20)."""
     ph = b"\x00\x00\x01\xBA" + bytes([0x44, 0, 4, 0, 4, 1, 0x01, 0x89, 0xC3, 0xF8])
     flags1 = 0x80 | (0x10 if scrambled else 0)   # '10' + PES_scrambling_control
     payload = bytearray()
+    if trap:
+        payload += bytes([0x01, 0xB3, 0xC7, 0xC0, 0x34, 0x9A, 0x62, 0x35])
     if vobu_first and seq_aspect is not None:
         # sequence header: 720x480, aspect_ratio_information in the high nibble of
         # byte 7, frame_rate_code 4 (29.97) in the low nibble
@@ -86,7 +101,8 @@ def build_vro(all_cprm=False):
         for vs in sizes:
             for k in range(vs):
                 vro += pack_sector(name, start + idx, scrambled=scr, seq_aspect=asp,
-                                   vobu_first=(k == 0))
+                                   vobu_first=(k == 0),
+                                   trap=(name == "B" and idx == 1))   # in the fixed recording
                 idx += 1
         layout[name] = (start, sum(sizes), sizes, fmt, asp, scr, ref)
     return bytes(vro), layout
@@ -161,7 +177,9 @@ def expected_stream(vro, layout, all_cprm):
         for s in range(start, start + count):
             sec = bytearray(vro[s * BS:(s + 1) * BS])
             if fmt == 2:   # the 16:9 recording: header corrected to aspect 3
-                i = sec.find(b"\x00\x00\x01\xB3")
+                # only inside the PES payload (pack 14 + PES header 9): the trap
+                # sector's false start code straddles the header and is left alone
+                i = sec.find(b"\x00\x00\x01\xB3", 14 + 9)
                 if i >= 0:
                     sec[i + 7] = (3 << 4) | (sec[i + 7] & 0x0F)
             out += sec
@@ -291,8 +309,13 @@ def build_image(ifo, vro, variant, outdir):
         part[11] = bytes(vd).ljust(BS, b"\0")
         part[10] = file_entry(10, 4, len(vts), ad(len(vts), 11), adkind)
 
+    sparing = variant in ("sparable", "spared")
     part[6] = file_entry(6, 5, len(ifo), ad(len(ifo), IFO0), adkind)
     frag_ads = [ad(n * BS, p) for (p, a, n) in frag_pos]
+    if sparing:
+        # As the recorder writes it: allocated-but-unrecorded extents listed after
+        # the recorded ones, past the information length (here over the gaps).
+        frag_ads += [ad(3 * BS, p + n, etype=1) for (p, a, n) in frag_pos[:2]]
     if variant == "aed":
         # the first extent inline, then a type-3 continuation to an AED holding the rest
         vro_ads = frag_ads[0] + ad(BS, AED, etype=3)
@@ -303,7 +326,7 @@ def build_image(ifo, vro, variant, outdir):
         part[AED] = bytes(tag(aed, 258, AED))
     else:
         vro_ads = b"".join(frag_ads)
-    part[7] = file_entry(7, 5, len(vro), vro_ads, adkind, efe=efe)
+    part[7] = file_entry(7, 249 if sparing else 5, len(vro), vro_ads, adkind, efe=efe)
 
     # FSD (block 0) + terminating descriptor (block 1)
     fsd = bytearray(BS)
@@ -316,6 +339,47 @@ def build_image(ifo, vro, variant, outdir):
     img = bytearray((P + part_len) * BS)
     for blk, data in part.items():
         img[(P + blk) * BS:(P + blk + 1) * BS] = data
+
+    # Sparing (UDF 2.01 §2.2.9/§2.2.12). Packets are PLEN partition blocks; the
+    # spare area follows the partition; the tables sit before it (LBA 64 and 80).
+    PLEN, NSPARE, TABLES, TSIZE = 16, 8, (64, 80), 3 * BS
+    remaps = []                              # (partition packet, spare slot)
+    if sparing:
+        spare0 = P + part_len
+        img += bytes(NSPARE * PLEN * BS)
+        if variant == "spared":
+            # Packet 0 holds the FSD, every file entry and both directories: an
+            # unapplied remap fails the mount. Packet 2 (blocks 32..47) crosses
+            # VRO fragments 2 and 3 and the poisoned gap between them.
+            remaps = [(32, 5), (0, 1)]       # deliberately unsorted
+            assert 48 <= part_len and frag_pos[1][0] < 32 < frag_pos[2][0] + frag_pos[2][2]
+            for pkt, slot in remaps:
+                dst = spare0 + slot * PLEN
+                img[dst * BS:(dst + PLEN) * BS] = img[(P + pkt) * BS:(P + pkt + PLEN) * BS]
+                img[(P + pkt) * BS:(P + pkt + PLEN) * BS] = b"\xEE" * (PLEN * BS)
+
+        def sparing_table(seq, live):
+            t = bytearray(TSIZE)
+            t[16:48] = entity("*UDF Sparing Table", struct.pack("<H", 0x0201))
+            ents = []
+            used = {slot for _, slot in live}
+            for pkt, slot in live:
+                ents.append((pkt, spare0 + slot * PLEN))
+            for slot in range(NSPARE):
+                if slot not in used:
+                    ents.append((0xFFFFFFF1 if slot == 7 else 0xFFFFFFF0, spare0 + slot * PLEN))
+            struct.pack_into("<HHI", t, 48, len(ents), 0, seq)
+            for i, (o, m) in enumerate(ents):
+                struct.pack_into("<II", t, 56 + 8 * i, o, m)
+            # tag identifier 0; the CRC covers the whole table
+            body = t[16:]
+            struct.pack_into("<HHBBHHHI", t, 0, 0, 2, 0, 0, 0, crc_itu(body), len(body), TABLES[0])
+            t[4] = sum(t[i] for i in range(16) if i != 4) & 0xFF
+            return t
+        copies = [sparing_table(1, remaps[1:]), sparing_table(2, remaps)] if remaps \
+            else [sparing_table(1, []), sparing_table(1, [])]
+        for loc, t in zip(TABLES, copies):
+            img[loc * BS:loc * BS + TSIZE] = t
 
     # Volume recognition sequence
     for i, ident in enumerate((b"BEA01", b"NSR02", b"TEA01")):
@@ -342,11 +406,13 @@ def build_image(ifo, vro, variant, outdir):
         struct.pack_into("<I", lvd, 212, BS)
         lvd[216:248] = entity("*OSTA UDF Compliant", struct.pack("<H", 0x0201))
         lvd[248:264] = long_ad(BS, 0)
-        if variant == "sparable":
+        if sparing:
             m = bytearray(64)
             m[0], m[1] = 2, 64
             m[4:36] = entity("*UDF Sparable Partition", struct.pack("<H", 0x0201))
-            struct.pack_into("<HH", m, 36, 1, 0)
+            struct.pack_into("<HHHBBI", m, 36, 1, 0, PLEN, len(TABLES), 0, TSIZE)
+            for i, loc in enumerate(TABLES):
+                struct.pack_into("<I", m, 48 + 4 * i, loc)
             maps = bytes(m)
         elif variant == "vat":
             m1 = bytes([1, 6]) + struct.pack("<HH", 1, 0)
@@ -365,7 +431,7 @@ def build_image(ifo, vro, variant, outdir):
 
         put(base + 3, tag(bytearray(BS), 8, base + 3))
 
-    total = P + part_len
+    total = len(img) // BS
     avdp = bytearray(BS)
     struct.pack_into("<IIII", avdp, 16, 16 * BS, 32, 16 * BS, 48)
     if variant == "anchor_end":
@@ -381,13 +447,14 @@ def build_image(ifo, vro, variant, outdir):
     return {
         "img_sectors": total,
         "vro_extents": len(frag_pos),
+        "spared_packets": len(remaps),
         "vro_frag_cuts": ",".join(str(c) for c in cuts[1:-1]),
     }
 
 # ----------------------------------------------------------------- main
 
 VARIANTS = ["basic", "longad", "efe", "aed", "anchor_end", "deleted", "videots",
-            "sparable", "vat", "allcprm"]
+            "sparable", "spared", "vat", "allcprm"]
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
@@ -406,7 +473,7 @@ def main():
         with open(os.path.join(a.outdir, name), "wb") as f:
             f.write(data)
 
-    claim = a.variant not in ("videots", "sparable", "vat", "allcprm")
+    claim = a.variant not in ("videots", "vat", "allcprm")
     playable = [n for n in PROGRAM_ORDER if not layout[n][5]]
     facts = {
         "variant": a.variant,

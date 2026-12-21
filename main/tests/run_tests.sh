@@ -44,7 +44,7 @@ cp ../support/dvd/*.cpp ../support/dvd/*.h "$TREE/support/dvd/"
 # tools/vr_fixture.py, which tools/check_vr_oracles.py proves against libudfread
 # and pixelbeat dvd-vr. Generated, not committed: they are ~700 KB each.
 export VR_FIXTURES="$OUT/vr"
-for v in basic longad efe aed anchor_end deleted videots sparable vat allcprm; do
+for v in basic longad efe aed anchor_end deleted videots sparable spared vat allcprm; do
     python3 ../../tools/vr_fixture.py "$VR_FIXTURES/$v" --variant "$v"
 done
 
@@ -1072,6 +1072,14 @@ if [ "$RED" -eq 1 ]; then
         "16:9 recording's sequence header says 16:9" \
         "s/if (g->aspect)$/if (0)/" vr-no-aspect-fix
 
+    # Scan the whole sector for a sequence header, PES headers included: a header
+    # ending 00 00 before a payload opening 01 B3 reads as one, and a byte of slice
+    # data is rewritten (8 times on a real recorder disc's 448 MB, 2026-12-20).
+    red_case dvd_vr.cpp dvd_vr_test.cpp \
+        "stream mismatch" \
+        "s/for (int i = p + 9 + b\[p + 8\]; i + 8 <= end; i++)/for (int i = 0; i + 8 <= VR_BS; i++)/" \
+        vr-aspect-scans-headers
+
     # dvd-vr's own behaviour: apply the IFO aspect to MPEG-1 too, where those four
     # bits are a PIXEL aspect ratio.
     red_case dvd_vr.cpp dvd_vr_test.cpp \
@@ -1128,8 +1136,41 @@ if [ "$RED" -eq 1 ]; then
     # would be read from the wrong blocks.
     red_case dvd_udf.cpp dvd_udf_test.cpp \
         "vat: refused" \
-        "s/if (type == 2) { set_err(v, \"%s\", type2_reason(map)); return -1; }/if (type == 2) { map += len; continue; }/" \
+        "s/if (type == 2 \&\& !spar) { set_err(v, \"%s\", type2_reason(map)); return -1; }/if (type == 2 \&\& !spar) { map += len; continue; }/" \
         udf-accepts-vat
+
+    # ---- dvd_udf: Sparable (DVD-RW), docs/dvd_vr.md §3 -------------------------
+    # The old refusal: every disc from a set-top -RW recorder is left unplayed.
+    red_case dvd_udf.cpp dvd_udf_test.cpp \
+        "FAIL sparable: mounts" \
+        "s/int spar = type == 2 \&\& len >= 64 \&\& is_sparable(map);/int spar = 0;/" \
+        udf-refuses-sparable
+    # Read a Sparable volume as Type-1: a spared packet is read in place (stale).
+    red_case dvd_udf.cpp dvd_udf_test.cpp \
+        "FAIL spared: mounts" \
+        "s/if (!v->n_spare) return v->part_start + lb;/if (1) return v->part_start + lb;/" \
+        udf-ignores-remaps
+    # Map only an extent's first block: the rest of a run that crosses a spared
+    # packet is read from the wrong place.
+    red_case dvd_udf.cpp dvd_udf_test.cpp \
+        "FAIL spared: VRO bytes" \
+        "s/uint32_t n = count < run ? count : run;/uint32_t n = count;/" \
+        udf-no-extent-split
+    # Take the first readable table copy: a stale one misses the newer remap.
+    red_case dvd_udf.cpp dvd_udf_test.cpp \
+        "FAIL spared: the newer table copy wins" \
+        "s/if (best >= 0 \&\& seq <= best_seq) continue;/if (best >= 0) continue;/" \
+        udf-first-table-wins
+    # Trust the table's order: the binary search misses an unsorted remap.
+    red_case dvd_udf.cpp dvd_udf_test.cpp \
+        "FAIL spared: remaps sorted" \
+        "s/qsort(sp, nsp, sizeof(udf_spare), spare_cmp);//" \
+        udf-unsorted-remaps
+    # No readable table: carry on as if nothing were remapped.
+    red_case dvd_udf.cpp dvd_udf_test.cpp \
+        "FAIL sparable: no valid sparing table" \
+        "s/if (best < 0) { set_err(v, \"no readable sparing table\"); return -1; }/if (best < 0) { v->spare_plen = plen; return 0; }/" \
+        udf-sparable-without-table
 
     # Stop checking descriptor tags: damage reads as structure.
     red_case dvd_udf.cpp dvd_udf_test.cpp \

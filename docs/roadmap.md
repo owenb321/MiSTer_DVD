@@ -2937,6 +2937,11 @@ record: **`docs/dvd_vr.md`**. User page: `site/content/formats/dvd-vr.md`.
 - **Found en route:** libudfread ignores the deleted bit on directory entries and does
   not follow allocation-extent continuations. Our reader does both; each has a fixture
   variant and a RED mutation.
+- **Real recorder disc (2026-12-20, Sylvania DVR90DEA, −RW):** Sparable UDF 2.00, which
+  the reader refused, so Sparable support was added. That disc also caught the aspect fix
+  rewriting slice data where a PES header meets its payload (8 bytes in 448 MB). Both are
+  fixed, and both images are now served byte-identical to the raw VRO and to dvd-vr.
+  `docs/dvd_vr.md` §3, §4, §7.
 - **Measured on the real VRO:** recording joins are **forward PTS jumps** (+13.5 s,
   +117.6 s), not restarts. `disp_sched` re-anchors on a picture more than 0.5 s ahead, so
   a join should be a clean discontinuity. **That is the HW question.**
@@ -2945,15 +2950,17 @@ record: **`docs/dvd_vr.md`**. User page: `site/content/formats/dvd-vr.md`.
     the `boot.rom` ioctl channel, not in-fabric navigation);
   - playlists and merged programs; cell-level hiding;
   - stills and audio-only VROs;
-  - VAT (−R VR) and sparable (packet-written −RW) UDF, which are refused by name;
+  - VAT (−R VR) UDF, which is refused by name (Sparable −RW is supported since
+    2026-12-20: a real recorder's −RW disc uses it, `docs/dvd_vr.md` §3);
   - CPRM recordings, which are skipped with a notice;
   - the support-bundle chord on a VR disc.
 - **✅ HIL, rig 236, 2026-12-01** (a user's private one-recording LPCM disc, as an image;
   `docs/dvd_vr.md` §7): served bytes = the VRO's on the host; on the board picture, HUD
   clock, pause and seek work, 0 lates / 0 drops, audio clock and sync equal to a flat-LPCM
   `.vob` control; a DVD-Video ISO unregressed.
-- **⏳ Next step:** push and PR `feature/dvd-vr2` when the maintainer asks. Then, on
-  hardware: the audio by ear (the capture card was not cabled), a multi-recording image
+- **⏳ Next step:** the recorder test plan's D2 (modes), D3 (edits, a > 1 GiB VRO) and D4
+  (captions) images through the same host check, then push and PR `feature/dvd-vr2` when
+  the maintainer asks. Then, on hardware: D1 in the drive on rig 236, and the audio by ear (the capture card was not cabled), a multi-recording image
   for the joins (the archive.org MTV VRO), a physical VR disc plus a DVD-Video disc as its
   control, and a mixed-record-mode disc (shopping list row #16).
 

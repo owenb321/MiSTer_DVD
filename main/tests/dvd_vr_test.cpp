@@ -191,7 +191,10 @@ int main(void)
 	plays("aed", 0);
 	plays("anchor_end", 0);
 	plays("deleted", 0);
+	plays("sparable", 0);   // the -RW layout a set-top recorder writes
+	plays("spared", 0);     // ...with packets remapped to the spare area
 	plays("basic", 1);
+	plays("spared", 1);
 
 	// The same two files laid out by genisoimage — a UDF writer that is not ours.
 	// Every other image here was written by tools/vr_fixture.py, so this is the arm
@@ -232,7 +235,6 @@ int main(void)
 
 	printf("[V5] discs that are not ours to claim\n");
 	refused("videots");    // DVD-Video with a DVD_RTAV beside it: VIDEO_TS wins
-	refused("sparable");
 	refused("vat");
 	{
 		size_t n;

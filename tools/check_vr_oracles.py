@@ -36,7 +36,7 @@ BIN = os.path.join(HERE, "bin")
 BS = 2048
 
 UDFCAT_VARIANTS = ["basic", "longad", "efe", "anchor_end", "videots"]
-ALL_VARIANTS = UDFCAT_VARIANTS + ["aed", "deleted", "sparable", "vat", "allcprm"]
+ALL_VARIANTS = UDFCAT_VARIANTS + ["aed", "deleted", "sparable", "spared", "vat", "allcprm"]
 
 fails = 0
 

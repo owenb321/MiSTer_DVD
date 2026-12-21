@@ -20,6 +20,34 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
 
 ---
 
+## DVD-VR recorder discs: a real −RW recorder disc (2026-12-20)
+
+**State:** 🔧 branch `feature/dvd-vr2` (local, unpushed). Host-proven on the first real
+recorder disc; ⏳ the drive on the rig, D2–D4.
+
+**Field result:** the maintainer's Sylvania DVR90DEA wrote a DVD-RW in VR mode, and the
+reader **refused it**: UDF 2.00 with a **Sparable** partition map (packet 16, two sparing
+tables, nothing remapped), which `dvd_udf.cpp` turned away by name. The open question in
+`docs/dvd_vr.md` §3 assumed −RW recorders write Type-1. **Refuted.** (The recorder
+itself first refused every blank. Its laser lens was dirty, and cleaning it fixed that.)
+
+**Change:** Sparable support. `dvd_udf.cpp` loads the newest valid sparing table and maps
+every partition block through it, splitting file extents at remapped packets. A volume
+with no valid table is refused, not read in place. `udf_unmount()` frees the table and
+`dvd_vr.cpp` calls it on every path. Fixture variants `sparable` (the recorder's layout)
+and `spared` (two remapped packets, poisoned originals, a stale first copy); 6 RED arms.
+
+**Second bug found by the same disc:** the aspect fix scanned whole sectors, and a video
+PES header ending `00 00` before a payload opening `01 B3` read as a sequence header. It
+rewrote 8 bytes of slice data in 448 MB. It now scans PES payloads only. The fixture
+carries that sector's bytes, and the RED arm is `vr-aspect-scans-headers`. The §6 note
+that put this at "~5e-7 per sector, same as dvd-vr" was wrong on all three counts.
+
+**Evidence:** both D1 images (unfinalized and finalized) are claimed, and the served
+stream is byte-identical to an independently extracted VRO and to dvd-vr's recordings
+(470,638,592 bytes), through the image and drive paths. `run_tests.sh --red` green, 183
+arms. `check_vr_oracles.py` PASS. Details: `docs/dvd_vr.md` §3, §4, §7.
+
 ## DVD-VR recorder discs: rebased onto the read-ahead ring (2026-12-01)
 
 **State:** 🔧 branch `feature/dvd-vr2` (local, unpushed; supersedes the Sept 2026

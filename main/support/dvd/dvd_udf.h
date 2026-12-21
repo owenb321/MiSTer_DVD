@@ -6,11 +6,15 @@
 // not an option and the filesystem is read here, in userspace.
 //
 // Scope is deliberately narrow, and every limit REFUSES rather than guesses:
-//   - one Type-1 partition map (DVD-RAM, and DVD-RW in restricted-overwrite mode);
-//   - a Type-2 map is refused by name: Sparable (packet-written -RW), Virtual/VAT
-//     (sequentially written -R VR), Metadata (UDF 2.50, Blu-ray) -- misreading any
-//     of these would serve garbage sectors to the decoder, which is worse than a
-//     clear "unsupported" line in the log;
+//   - one partition map: Type-1 (DVD-RAM) or Sparable (DVD-RW: a set-top
+//     recorder's -RW VR disc carries one, measured 2026-12-20 -- see
+//     docs/dvd_vr.md §3). A Sparable map is Type-1 plus a sparing table that moves
+//     whole packets to spare blocks; every remap in it is applied, to metadata and
+//     file data alike;
+//   - the other Type-2 maps are refused by name: Virtual/VAT (sequentially written
+//     -R VR) and Metadata (UDF 2.50, Blu-ray) -- misreading either would serve
+//     garbage sectors to the decoder, which is worse than a clear "unsupported"
+//     line in the log;
 //   - 2048-byte logical blocks only.
 //
 // Reference: VideoLAN libudfread (LGPL-2.1+), which is also this module's test
@@ -49,6 +53,14 @@ typedef struct
 	uint8_t     is_dir;
 } udf_file;
 
+// One sparing-table remap: the packet at partition block `orig` lives at the
+// ABSOLUTE sector `mapped` (UDF 2.01 §2.2.12).
+typedef struct
+{
+	uint32_t orig;
+	uint32_t mapped;
+} udf_spare;
+
 typedef struct
 {
 	udf_read_fn rd;
@@ -56,15 +68,23 @@ typedef struct
 	uint32_t    total_sectors;  // 0 if unknown (AVDP fallback at N-1 / N-257 skipped)
 	uint32_t    part_start;     // absolute LBA of partition block 0
 	uint32_t    part_len;       // sectors
-	uint16_t    part_ref;       // partition reference number of the Type-1 map
+	uint16_t    part_ref;       // partition reference number of the (Type-1 or Sparable) map
+	uint16_t    spare_plen;     // Sparable packet length in blocks; 0 = a Type-1 volume
+	uint32_t    n_spare;        // remapped packets in `spare`
+	udf_spare  *spare;          // malloc'd, sorted by orig; release with udf_unmount
 	uint8_t     root_icb[16];   // long_ad of the root directory's ICB
 	char        err[96];        // why the last call failed (for the log)
 } udf_vol;
 
 // Recognise and mount the volume. Returns 1 on success; 0 = not UDF at all (no
 // AVDP -- not an error, just "not ours"); -1 = UDF but unsupported/corrupt (see
-// v->err).
+// v->err). `v` is overwritten without being freed: udf_unmount a mounted volume
+// before mounting over it. A failed mount leaves nothing to free.
 int udf_mount(udf_vol *v, udf_read_fn rd, void *ctx, uint32_t total_sectors);
+
+// Release what udf_mount allocated (the sparing remaps). Safe on a zeroed or an
+// already-unmounted volume, and after a failed mount.
+void udf_unmount(udf_vol *v);
 
 // Look a path up from the root ("DVD_RTAV/VR_MANGR.IFO"; '/'-separated, compared
 // case-insensitively, as a UDF name is on the disc). Returns 1 and fills `out`

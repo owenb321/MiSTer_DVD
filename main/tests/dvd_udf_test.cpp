@@ -81,7 +81,14 @@ static void files_match(const char *variant, int expect_ext)
 
 	udf_vol v;
 	snprintf(w, sizeof(w), "%s: mounts", variant);
-	check(w, udf_mount(&v, mem_read, &img, (uint32_t)(img.n / UDF_BS)), 1);
+	if (udf_mount(&v, mem_read, &img, (uint32_t)(img.n / UDF_BS)) != 1)
+	{
+		// Not a crash on a half-mounted volume: a mutant's FAIL lines must survive.
+		check(w, 0, 1);
+		free(img.d); free(ifo.d); free(vro.d);
+		return;
+	}
+	check(w, 1, 1);
 
 	udf_file f;
 	snprintf(w, sizeof(w), "%s: VR_MOVIE.VRO found", variant);
@@ -112,11 +119,13 @@ static void files_match(const char *variant, int expect_ext)
 	free(buf);
 	udf_file_free(&f);
 
+	udf_unmount(&v);
 	free(img.d); free(ifo.d); free(vro.d);
 }
 
 int main(void)
 {
+	setvbuf(stdout, NULL, _IONBF, 0);   // a crashing mutant keeps every line it printed
 	if (!getenv("VR_FIXTURES")) { printf("VR_FIXTURES not set (run via run_tests.sh)\n"); return 1; }
 
 	printf("[U1] the basic image: a fragmented VRO read through three extents\n");
@@ -157,19 +166,63 @@ int main(void)
 		free(img.d);
 	}
 
-	printf("[U5] unsupported partition maps are refused BY NAME\n");
+	printf("[U5] a VAT partition map is refused BY NAME\n");
 	{
-		blob img = load("sparable", "disc.img");
+		blob img = load("vat", "disc.img");
 		udf_vol v;
-		check("sparable: refused", udf_mount(&v, mem_read, &img, (uint32_t)(img.n / UDF_BS)), -1);
-		check_str("sparable: refused by name", v.err, "sparable");
-		free(img.d);
-
-		img = load("vat", "disc.img");
 		check("vat: refused", udf_mount(&v, mem_read, &img, (uint32_t)(img.n / UDF_BS)), -1);
 		check_str("vat: refused by name", v.err, "VAT");
 		free(img.d);
 	}
+
+	printf("[U5b] Sparable (DVD-RW): the recorder's layout, and spared packets\n");
+	{
+		// The Sylvania DVR90DEA's layout: nothing remapped, a type-249 VRO with two
+		// unrecorded extents listed past its end (3 recorded + 2 = 5).
+		files_match("sparable", 5);
+		blob img = load("sparable", "disc.img");
+		udf_vol v;
+		udf_mount(&v, mem_read, &img, (uint32_t)(img.n / UDF_BS));
+		check("sparable: packet length from the map", v.spare_plen, 16);
+		check("sparable: nothing remapped", v.n_spare, 0);
+		udf_unmount(&v);
+		check("unmount releases the remaps", v.spare == NULL && v.n_spare == 0, 1);
+
+		// Two packets remapped, their in-place copies poisoned. The metadata packet
+		// fails the mount if unapplied; the data packet splits two VRO extents
+		// (fragment 2 at 32, fragment 3 at 48): 5 recorded runs + 2 unrecorded.
+		files_match("spared", 7);
+		free(img.d);
+		img = load("spared", "disc.img");
+		check("spared: mounts through a remapped metadata packet",
+		      udf_mount(&v, mem_read, &img, (uint32_t)(img.n / UDF_BS)), 1);
+		check("spared: the newer table copy wins (2 remaps, not the stale 1)", v.n_spare, 2);
+		check("spared: remaps sorted by packet", v.n_spare == 2 && v.spare[0].orig == 0 && v.spare[1].orig == 32, 1);
+		if (v.n_spare != 2) { printf("  FAIL spared: remaps not loaded, skipping the map checks\n"); errs++; free(img.d); goto u5b_done; }
+		uint32_t run;
+		uint32_t spare0 = v.spare[0].mapped;
+		check("spared: a block in a remapped packet reads from the spare", part_abs(&v, 3, &run), spare0 + 3);
+		check("spared: run stops at the packet end", run, 13);
+		check("spared: a block before a remap", part_abs(&v, 20, &run), v.part_start + 20);
+		check("spared: run stops at the next remapped packet", run, 12);
+		check("spared: past the last remap, in place", part_abs(&v, 48, &run), v.part_start + 48);
+		check("spared: run unbounded past the last remap", run == UINT32_MAX, 1);
+		udf_unmount(&v);
+
+		free(img.d);
+
+		// Both sparing-table copies unreadable: the remaps are unknown, so the
+		// volume is refused rather than read in place -- on the image whose
+		// in-place blocks WOULD read fine, so only the refusal can fail this.
+		img = load("sparable", "disc.img");
+		for (int loc = 64; loc <= 80; loc += 16) img.d[loc * UDF_BS + 6] ^= 0x5A;
+		check("sparable: no valid sparing table -> refused",
+		      udf_mount(&v, mem_read, &img, (uint32_t)(img.n / UDF_BS)), -1);
+		check_str("sparable: says why", v.err, "sparing table");
+		check("sparable: a refused mount leaves nothing allocated", v.spare == NULL, 1);
+		free(img.d);
+	}
+u5b_done:
 
 	printf("[U6] damage and non-UDF input\n");
 	{
