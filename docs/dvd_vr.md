@@ -344,6 +344,10 @@ source (`vr_src_read`), so the ring holds exactly what the core is served.
     ⏳ HW question: the joins XP→SP→**LP→EP** change the coded size 720→352 wide and
     480→240 lines mid-stream. That is the core's sub-720 fill and its SIF (240p) path,
     and possibly a mode switch at a join. Only the board can say.
+    **Finalized:** the IFO and VRO are byte-identical to the unfinalized disc's, and so
+    is the served stream (image and drive paths). Finalizing a VR −RW on this recorder
+    changes neither file. Unlike D1's, this image read with no errors to the end of the
+    disc.
   - **D3 (edits + a 20 min XP recording, unfinalized):** 5 recordings (4 SP after the
     edits, 1 XP). VRO **1.83 GiB**, 7 recorded extents, the largest **1,073,739,776 B =
     2³⁰ − 2048, the UDF extent maximum**, so the reader's join across one file's
