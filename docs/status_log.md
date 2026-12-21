@@ -20,6 +20,23 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
 
 ---
 
+## DVD-VR recorder discs: the D2 −RW in the drive (2026-12-21)
+
+- **HIL, rig 236, D2 in a Dell DW316 USB drive,** `dev-dvdvr2` core + the Sparable Main,
+  `dev-overscan3` core as control. Claimed by the drive probe (6 recordings, sparable,
+  0 remapped); the 10-minute straight-through matches the image segment for segment
+  (`play_err` 3/0/0/0/0, 0 lates, 0 drops); 13 of 14 seeks at −33..+25 ms, captured A/V
+  unchanged by FF/REW within 10 ms; one uncaptured FF landing at −173 ms did not recur.
+- **Found (pre-existing, both cores):** a cold start after the drive idles stalls ~0.5 s
+  and drops ~60–75 refreshes over ~7 s as the drive spins up (4/4 idle starts; 0/8 warm).
+  A/V stays in sync on the capture; `play_err` latches the stall. It is
+  `docs/physical_disc.md`'s phase-3 gap; VR meets it at every cold start because nothing
+  reads the disc between the mount and the first picture. Candidate fix, Main only: let
+  the ring fill before the first VRO window is acked on a drive.
+- **Control:** TFA (CSS) in the drive, chapter and seek jumps: fixed core = control,
+  segment for segment.
+- **Next:** by ear; push and PR when asked. Detail: `docs/dvd_vr.md` §7.
+
 ## DVD-VR recorder discs: joins, mode changes, captions, and A/V after a seek (2026-12-21)
 
 - **HIL, rig 236:** the Sylvania recorder's D1 and D2 images. D1: captions on the CRT

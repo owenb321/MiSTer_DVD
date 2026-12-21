@@ -3,7 +3,9 @@
 Status: 🔧 **rebased onto `main` as branch `feature/dvd-vr2` (2026-12-01; the original
 `feature/dvd-vr`, Sept 2026, was never pushed). Host-proven RED/GREEN against two independent
 oracles and two real recorder discs' files; ✅ HIL on rig 236 with an image (2026-12-01,
-§7); ⏳ a physical VR disc in the drive, and the audio by ear.** No RTL change.
+§7); ✅ the D2 −RW in the rig's drive, TFA as the DVD-Video control (2026-12-21, §7);
+⏳ the audio by ear.** One RTL change, generic to per-picture-PTS streams:
+`dvd/prov_scan.sv` (§6 "A/V after a seek").
 User-facing page: `site/content/formats/dvd-vr.md`.
 
 ## 1. What and why
@@ -472,7 +474,32 @@ audio wait for its PTS.
     0 drops across all five joins; shots 0–19 720×480, 20–41 720×240 (the 240-line raster
     for 352×240); the end of the disc holds the last picture (the still over-count, not
     lates). The LP→EP A/V defect and its fix: §6 "A/V after a seek".
-- **⏳ Still to do on hardware:**
-  1. a physical VR disc in the drive, and a DVD-Video disc as its control (no drive was
-     attached on 2026-12-21);
-  2. the audio by ear over a longer session.
+- **✅ HIL, rig 236 (2026-12-21): D2 in the drive** (Dell DW316 USB), `dev-dvdvr2`
+  core (9cea3393) and the Sparable Main, against the `dev-overscan3` core as control:
+  - the Main's probe claims it ("DVD-VR recorder disc on /dev/sr0"): 6 recordings, 6
+    playable, sparable partition, 0 packets remapped, 354 MB, the image's size;
+  - straight through (10:20 at 4 Hz, Interlaced, CC on): **segment for segment the
+    image's numbers** (`play_err` 3 → 0 → 0 → 0 → 0 across the four joins, `av_drift`
+    within ±25 ms), 0 lates, 0 drops;
+  - seeks: 14 FF/REW taps over 6 runs, 13 landed at `av_drift` −33..+25 ms with 0 lates;
+    on 4 captured runs the HDMI A/V offset after FF and REW = the pre-seek offset within
+    10 ms. ⚠ One FF landing (run 1 of the uncaptured pair) read `av_drift` −173 /
+    `play_err` +217 until the next seek and did not recur; most likely a drive seek stall
+    reaching the core (below), not measured on a capture;
+  - **start hitch after the drive idles** (pre-existing, not VR's): loading the core from
+    the menu after ~150 s idle stalls delivery ~0.5 s just after the clock starts (VBUF
+    and audio empty from ~0.6 to ~1.15 s), then ~60–75 lates over ~7 s while the drive
+    ramps; 4/4 such starts, 0/8 with the drive already spinning. `play_err` latches the
+    stall (+150..+880) but the HDMI capture shows A/V intact (+95 ms vs +130 ms on a good
+    start, inside the capture chain's per-session spread). The control core does exactly
+    the same (2/2: 67 and 75 lates). This is `docs/physical_disc.md`'s "phase 3" gap (an
+    underrun that reaches the core is not softened); a VR disc meets it at every cold
+    start because, unlike a DVD-Video disc, nothing reads the disc between the mount and
+    the first picture;
+  - cosmetic: `dvd_sstate` logs "cannot open `*DVD_PHYS_VR*` for identity" on the drive
+    mount. A VR disc has no `VIDEO_TS.IFO`, so it gets no save slots by either route;
+  - **DVD-Video control, TFA (CSS) in the drive,** Disc Menus off, Next / Next / FF /
+    REW / Prev over 150 s, fixed core twice and control once: every segment's
+    `play_err` identical across all three runs, `av_drift` within noise, 0 lates, 0
+    drops. `prov_scan` changes nothing on DVD-Video from a drive.
+- **⏳ Still to do on hardware:** the audio by ear over a longer session.

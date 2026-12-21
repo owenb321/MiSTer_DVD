@@ -30,7 +30,10 @@ Look at the disc on a PC:
   straight through, erased material included.
 - **From the drive:** put the disc in a USB DVD drive while the core is running, the same
   as a [physical DVD](physical-discs.md). **DVD-RAM needs a drive that reads DVD-RAM.**
-  Most multi-format drives do, and many older DVD-ROM drives do not.
+  Most multi-format drives do, and many older DVD-ROM drives do not. If the drive has
+  been sitting idle, the start can freeze for about half a second and stutter for a few
+  seconds while the disc spins up. Picture and sound stay in sync, and playback is
+  smooth once the drive is up to speed.
 
 ## What you get
 
