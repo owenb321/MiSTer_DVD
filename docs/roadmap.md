@@ -2907,13 +2907,15 @@ PGC pre/post execution.
 
 ---
 
-## DVD-VR recorder discs — 🔧 IMPLEMENTED 2026-09-19, rebased 2026-12-01 (branch `feature/dvd-vr2`, unpushed); ✅ HIL with an image; ⏳ drive, joins, by ear
+## DVD-VR recorder discs — 🔧 IMPLEMENTED 2026-09-19, rebased 2026-12-01 (branch `feature/dvd-vr2`, unpushed); ✅ HIL with images incl. joins, mode changes, captions (2026-12-21); ⏳ drive, by ear
 
 Discs from set-top recorders and camcorders in **VR mode** (DVD-RW / DVD-RAM, rarely −R)
 carry `DVD_RTAV/VR_MANGR.IFO` + `VR_MOVIE.VRO` on a UDF-only filesystem, and almost
 nothing modern plays them. They now play from an image or the drive, **with the custom
 Main**. Every recording plays back to back in recording order, erased recordings are
-absent, and pause, seek, scrub and the HUD clock work. **No RTL change.** Full design
+absent, and pause, seek, scrub and the HUD clock work. One RTL change, found by these
+discs and generic to any per-picture-PTS stream: the provisional clock anchor after a
+flush (`dvd/prov_scan.sv`, below). Full design
 record: **`docs/dvd_vr.md`**. User page: `site/content/formats/dvd-vr.md`.
 
 - **How:** Main navigates and serves the core a *virtual flat MPEG-PS stream* (the
@@ -2942,9 +2944,15 @@ record: **`docs/dvd_vr.md`**. User page: `site/content/formats/dvd-vr.md`.
   rewriting slice data where a PES header meets its payload (8 bytes in 448 MB). Both are
   fixed, and both images are now served byte-identical to the raw VRO and to dvd-vr.
   `docs/dvd_vr.md` §3, §4, §7.
-- **Measured on the real VRO:** recording joins are **forward PTS jumps** (+13.5 s,
-  +117.6 s), not restarts. `disp_sched` re-anchors on a picture more than 0.5 s ahead, so
-  a join should be a clean discontinuity. **That is the HW question.**
+- **Joins and mode changes on hardware (2026-12-21, D2: six record modes on one disc):**
+  five joins clean (0 lates, 0 drops), 720→352 width and 480→240 height changes play,
+  the 240-line raster engages for 352×240. Captions (D1) on the CRT.
+- **A/V after a seek (fixed 2026-12-21, `docs/dvd_vr.md` §6 "A/V after a seek"):** every
+  seek on a VR stream, and so the 480↔240 raster switch, left audio +190..+440 ms late.
+  The provisional STC anchored on the first video PTS after the flush, which on a stream
+  tagging every picture belongs to a picture the realign drops. `dvd/prov_scan.sv` now
+  anchors on the first I's PTS. HW: VR seeks −9..+7 ms, the EP recording −11 ms; DVD
+  seeks identical to `main`; `hil_suite` 0 regressions.
 - **Not done (v1 = dvd-vr parity):**
   - chapter / next-recording buttons (v2: a Main→core table of recording-start LBAs over
     the `boot.rom` ioctl channel, not in-fabric navigation);
@@ -2958,11 +2966,9 @@ record: **`docs/dvd_vr.md`**. User page: `site/content/formats/dvd-vr.md`.
   `docs/dvd_vr.md` §7): served bytes = the VRO's on the host; on the board picture, HUD
   clock, pause and seek work, 0 lates / 0 drops, audio clock and sync equal to a flat-LPCM
   `.vob` control; a DVD-Video ISO unregressed.
-- **⏳ Next step:** the recorder test plan's D2 (modes), D3 (edits, a > 1 GiB VRO) and D4
-  (captions) images through the same host check, then push and PR `feature/dvd-vr2` when
-  the maintainer asks. Then, on hardware: D1 in the drive on rig 236, and the audio by ear (the capture card was not cabled), a multi-recording image
-  for the joins (the archive.org MTV VRO), a physical VR disc plus a DVD-Video disc as its
-  control, and a mixed-record-mode disc (shopping list row #16).
+- **⏳ Next step:** push and PR `feature/dvd-vr2` when the maintainer asks. Still open on
+  hardware: a physical VR disc in the drive, with a DVD-Video disc as its control (no
+  drive was attached on 2026-12-21), and the audio by ear over a longer session.
 
 ---
 

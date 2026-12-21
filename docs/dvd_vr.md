@@ -227,12 +227,15 @@ source (`vr_src_read`), so the ring holds exactly what the core is served.
     captioned programme played out of the MiSTer at 480i). The recorder's own playback
     shows them on a CRT with CC1 on (the maintainer, by eye). That is the format
     `vld.v` already snoops, so the core should show them with no change.
-    ⏳ HW: D1 on the board with Closed Captions on. So "will generally NOT appear"
-    depends on the recorder: the MTV disc's recorder used RDI only.
-- **The join between recordings.** Measured on a real recorder disc (§7), the PTS **jumps
-  forward** between recordings (+13.5 s, +117.6 s); it does not restart. `disp_sched`
-  re-anchors on a tagged picture more than 0.5 s ahead, so the join should be a clean
-  discontinuity. HW is the gate.
+    ✅ **HW (2026-12-21): the core shows them.** D1 on rig 236 at 480i with `Line-21 CC`
+    on: captions on the CRT with CC1 (the maintainer, by eye). So "will generally NOT
+    appear" depends on the recorder: the MTV disc's recorder used RDI only.
+- **The join between recordings.** On the MTV disc the PTS **jumps forward** between
+  recordings (+13.5 s, +117.6 s); on the Sylvania's discs every recording **restarts**
+  its SCR and PTS near 0. Either way it is a discontinuity, and ✅ **HW (2026-12-21, D2,
+  five joins): clean** — 0 lates, 0 drops, one audio re-arm per join, `av_drift` back
+  within ±50 ms of its pre-join value inside a second. The one bad join was the raster
+  switch, below.
 - **Mixed record modes on one disc (SP / LP / EP), read out of the RTL, not assumed.**
   A recorder changes resolution and bitrate per recording, and the IFO carries a VOB
   FORMAT per recording — which this module already reads (the aspect fix is per segment,
@@ -258,14 +261,87 @@ source (`vr_src_read`), so the ring holds exactly what the core is served.
     `:344`), not by format, and the type is decoded per PES — so a recorder's single
     track stays track 0 across a change of codec.
 
-  ⏳ All of this is structural reasoning; the 2026-12-01 HW round had one recording, so
-  no join and no mode change was exercised. The shopping list's row #16
-  asks specifically for a disc with **mixed record modes** for that reason.
+  ✅ **HW (2026-12-21, D2: XP, SP, LP, EP, SLP, SEP on one disc).** Width changes
+  (720→352) and the 480→240 height change both play with 0 lates and 0 drops; the
+  picture switches to the native 240-line raster for the 352×240 recordings (screenshots
+  720×240) and fills the width. **But the height change cost lip-sync**: its re-align is
+  a seek, and every seek on a VR stream left the audio late — see "A/V after a seek"
+  below. Over HDMI the same join reports the new size and nothing else.
 - ~~A `00 00 01 B3` emulated inside a non-video payload would have one byte rewritten by
   the aspect fix (~5e-7 per sector, same as dvd-vr).~~ Wrong on both counts, measured
   2026-12-20: the false match straddles a **video** PES header and its payload, it
   happened 8 times in 229,804 sectors (3.5e-5), and dvd-vr does not do it. Fixed (§4,
   "Aspect"); the fixture's recording B now carries that sector's bytes.
+
+### A/V after a seek (the provisional anchor, 2026-12-21)
+
+**Field result.** D2's LP→EP join (480→240 lines) left the audio **~115–135 ms late**
+for the whole EP recording; it came right at the next join. Telemetry: `play_err` held
+at +442 ms, `av_drift` ≈ −115 ms, the anchor counters reset at the join (a flush), and
+the same numbers on three runs. The HDMI capture agreed: against the disc's own decoded
+audio and video (cross-correlated), the LP recording before the join read +140..+185 ms
+audio-ahead and the EP recording +5..+55 ms, a ~135 ms shift on one capture chain.
+
+**It was not the raster switch.** A plain Fast Fwd / Rewind inside one recording did the
+same (`play_err` +306 / +193 ms, `av_drift` −290 / −180 ms). A DVD `.VOB` seeked the same
+way on the same build: +33 ms. The raster switch only mattered because
+`dvd/mode_realign.sv` turns it into a seek to the playhead (§6).
+
+**Root cause** (10 ms telemetry around a seek, VR vs VOB):
+
+| after the flush | VR | VOB |
+|---|---|---|
+| provisional anchor (`prov_seen`) | 22 ms | 138 ms |
+| audio frames stale-skipped | 4 | 14 |
+| `video_live` (first pickup) | 111 ms | 254 ms |
+| first TAGGED pickup re-anchors | 446 ms, audio then +236 ms late | 714 ms, +33 ms |
+
+`disp_sched` anchors the STC *provisionally* on the first video PTS after a flush; audio
+is stale-skipped, primed and latched against that clock, and the first tagged pickup
+re-anchors it to the picture actually on screen. A DVD carries a video PTS once per
+VOBU, on the I-frame, so that first PTS is the picture shown first. **This recorder tags
+almost every picture** (787 video PTS in 15,000 packs, against 59 in a DVD VOB), and a
+flat-file seek lands mid-GOP, so the first PTS after the flush belongs to a P or B that
+the vld's realign then drops (`rtl/mpeg2/vld.v`: nothing until the first I) — up to a
+GOP earlier than the I shown first. The re-anchor then moved the clock *forward* past
+audio that was already latched, and nothing pulls a latched start back. A second effect
+made it worse: `pts_assoc` accepts one stamp per 64 KB, the first stamp after the flush
+went to a dropped picture, and the landing I's own stamp was refused, so the first
+picture shown was untagged and the re-anchor came ~335 ms later still.
+
+The mux was ruled out first: video PTS−SCR leads 224 vs 297 ms, audio 63 vs 63 ms, and
+every AC-3 `first_access_unit_pointer` hits `0B77`.
+
+**The fix** (`dvd/prov_scan.sv`, wired in `rtl/mpeg2/mpeg2video.v`): anchor on the PTS of
+the first picture the vld will *accept*, the first I, found on the bytes entering the
+VBUF; and waive `pts_assoc`'s rate limit until that anchor is decided, so the I keeps its
+tag. Fallbacks land late, never early, because a late provisional clock only makes the
+audio wait for its PTS.
+- ⛔ **Not from the decoder.** The first accepted picture's tag at `motcomp_picbuf`'s
+  update was the first design and it deadlocks: emu's display pickup-hold opens on
+  `aud_caught`, which needs the STC anchored, and a picbuf still holding a pre-flush
+  picture cannot reach the new I's update until a pickup. Every seek would have waited
+  for the 1.24 s fallback. The scanner reads only the byte stream, like the old anchor.
+- **Generic, not VR-specific:** any per-picture-PTS stream (an ffmpeg `.mpg`, likely
+  some VCDs) had the same late audio after a seek. On a DVD the value is unchanged.
+- Gates: `bench/dvd/run_prov_scan.sh --red`, `tools/check_prov_scan_wiring.py --red`.
+- ✅ **HW, rig 236 (2026-12-21), `dev-dvdvr2` (9cea3393, SEED 9, timing PASS, 99 % ALM)
+  against `main`'s core (`dev-overscan3`):**
+
+  | | before | after |
+  |---|---|---|
+  | VR seek, 10 ms telemetry: audio at the re-anchor | +236 ms late | −9 ms |
+  | VR Fast Fwd: `av_drift` / `play_err` | −290 / +306 ms | +7 / +3 ms |
+  | VR Rewind | −180 / +193 ms | −31 / +49 ms |
+  | D2 straight through, the EP recording after LP→EP | −115 / +442 ms | −11 / 0 ms |
+  | `BBB_NTSC.VOB` seeks (control) | −5 / +32 ms | −3 / +32 ms |
+  | `ULTIMATE_T2` title seeks, Disc Menus off | −26 / +54, −12 / +40 | identical to 0.1 ms |
+
+  D2's other recordings, joins and pacing are unchanged (0 lates, 0 drops).
+  `tools/hil_suite.py` against the control: 14 checks, **0 regressions** (the two "fixed"
+  were NODATA alignments on the control). `run_pts_assoc.sh` green on all three disc
+  fixtures. The Rewind case still reads ~+49 ms: the stale-skip's own 50 ms grain
+  (`STALE_TICKS`), not this defect.
 
 ## 7. Verification
 
@@ -387,9 +463,16 @@ source (`vr_src_read`), so the ring holds exactly what the core is served.
   - ⚠ **Not measured:** a physical disc (the drive was empty), so neither the VR drive
     path nor the DVD-Video drive regression ran on hardware. Both are host-tested
     (`dvd_phys_test` [19]/[20], `dvd_vr_test` drive arms).
+- **✅ HIL, rig 236 (2026-12-21): the Sylvania discs**, D1 and D2 images on the
+  Sparable Main (`5d9ebefc`) and `main`'s core, 480i, Line-21 CC on:
+  - D1: claimed through the Sparable path; picture correct; 30 s window 0 lates, 0
+    drops, audio 47,999.54 Hz, `av_drift` +27.9 ms; audible on the HDMI capture (mean
+    −39 dB); **captions on the CRT** (CC1, by eye).
+  - D2 straight through (13:20, 6 recordings, 840 s telemetry at 4 Hz, 42 shots): 0 lates,
+    0 drops across all five joins; shots 0–19 720×480, 20–41 720×240 (the 240-line raster
+    for 352×240); the end of the disc holds the last picture (the still over-count, not
+    lates). The LP→EP A/V defect and its fix: §6 "A/V after a seek".
 - **⏳ Still to do on hardware:**
-  1. the audio by ear (or a capture with the card cabled);
-  2. a multi-recording image, for the joins (`reanchors`, `disp_lag`, `av_drift` at each);
-     the archive.org MTV disc's VRO is the candidate;
-  3. a physical VR disc in the drive, and a DVD-Video disc as its control;
-  4. a disc with mixed record modes (§6).
+  1. a physical VR disc in the drive, and a DVD-Video disc as its control (no drive was
+     attached on 2026-12-21);
+  2. the audio by ear over a longer session.

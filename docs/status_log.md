@@ -20,6 +20,38 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
 
 ---
 
+## DVD-VR recorder discs: joins, mode changes, captions, and A/V after a seek (2026-12-21)
+
+- **HIL, rig 236:** the Sylvania recorder's D1 and D2 images. D1: captions on the CRT
+  (CC1, by eye), 0 lates / 0 drops, audible. D2 (XP, SP, LP, EP, SLP, SEP on one disc):
+  five joins and the 720→352 / 480→240 changes play with 0 lates and 0 drops, the
+  240-line raster engages for 352×240.
+- **Found:** the LP→EP join left audio ~115–135 ms late for the whole EP recording
+  (telemetry `play_err` +442, `av_drift` −115; the HDMI capture, cross-correlated
+  against the disc's own decoded A/V, agreed). Not the raster switch: any seek on a VR
+  stream did it (+190..+440 ms); a DVD `.VOB` seek did not (+33 ms). The raster switch
+  only counted because `mode_realign` makes it a seek.
+- **Root cause:** `disp_sched`'s provisional STC anchored on the first video PTS after a
+  flush. The recorder tags almost every picture, so after a mid-GOP landing that PTS
+  belongs to a picture the vld's realign drops, up to a GOP before the I shown first;
+  audio latched against the early clock and the first tagged pickup moved the clock past
+  it. `pts_assoc`'s 64 KB stamp limit also refused the landing I's own stamp. Ruled out
+  first: the mux leads (same as a VOB), AC-3 framing (every pointer hits `0B77`).
+- **Fix:** `dvd/prov_scan.sv` (in `rtl/mpeg2/mpeg2video.v`) anchors on the PTS of the
+  first I after the flush, read off the bytes entering the VBUF, and waives the stamp
+  limit until it decides. ⛔ The first design took the tag at `motcomp_picbuf`'s update
+  and would have deadlocked against the pickup-hold (`aud_caught` needs the anchor; a
+  picbuf holding a pre-flush picture needs a pickup). Generic to every per-picture-PTS
+  stream, not VR-specific.
+- **HW (`dev-dvdvr2`, 9cea3393, SEED 9, timing PASS):** VR seeks −9..+7 ms (Rewind
+  −31/+49, the stale-skip's 50 ms grain); the EP recording −11 ms; DVD title seeks and a
+  `.VOB` control identical to `main`; `hil_suite` 14 checks, 0 regressions.
+- **Gates:** `bench/dvd/run_prov_scan.sh --red` (7 arms × 2 pairing lags, 6 module
+  mutants), `tools/check_prov_scan_wiring.py --red` (6 wiring mutants),
+  `run_pts_assoc.sh` green.
+- **Next:** a physical VR disc in the drive (no drive attached this round), by ear over a
+  longer session; push and PR when asked. Detail: `docs/dvd_vr.md` §6, §7.
+
 ## DVD-VR recorder discs: a real −RW recorder disc (2026-12-20)
 
 **State:** 🔧 branch `feature/dvd-vr2` (local, unpushed). Host-proven on the first real
