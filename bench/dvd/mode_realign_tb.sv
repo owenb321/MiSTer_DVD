@@ -30,6 +30,7 @@ module mode_realign_tb;
 
   localparam [23:0] WDOG      = 24'd200;   // sim-scale watchdog
   localparam [25:0] BLANK_MAX = 26'd300;   // sim-scale blank ceiling
+  localparam [15:0] SETTLE    = 16'd50;    // sim-scale mount-window settle time
 
   reg clk = 0, rst_n = 0;
   reg mode_edge = 0;
@@ -49,7 +50,7 @@ module mode_realign_tb;
 
   integer realign = 1;                   // 1 = the fixed module, 0 = the pre-fix path
 
-  mode_realign #(.WDOG(WDOG), .BLANK_MAX(BLANK_MAX)) dut (
+  mode_realign #(.WDOG(WDOG), .BLANK_MAX(BLANK_MAX), .MOUNT_SETTLE(SETTLE)) dut (
     .clk(clk), .rst_n(rst_n),
     .mode_edge(mode_edge),
     .in_title(in_title), .dvd_mode(dvd_mode), .lin_mode(lin_mode),
@@ -375,7 +376,53 @@ module mode_realign_tb;
     chk_blank(1'b0, "[17b] a mount must clear the blank");
     ack_en = 1;
 
-    if (errors == 0) $display("mode_realign_tb: ALL TESTS PASSED (17 scenarios)");
+    // =====================================================================
+    // THE MOUNT WINDOW (issue #205). An edge between a mount and its first displayed
+    // picture belongs to the mount: no re-align, no fallback. The native-288p verdict on
+    // a VCD / CD-i intro lands there, a few ms after streaming starts. Played on the
+    // rig, the re-align dropped the rest of the CD-i intro's only picture.
+    // =====================================================================
+    do_reset;
+    dvd_mode = 0; lin_mode = 1; lin_blk = 32'd1802;
+
+    // ============================================================= [18]
+    // The real mount timeline: video_live is still HIGH from the old content when the
+    // mount lands, drops a few cycles later (the pickup hold re-arms), and the raster
+    // edge arrives while it is low -- after the settle time, so only the window, not
+    // the settle timer, can be what holds it.
+    clr;
+    start_streaming = 1; wait_n(1); start_streaming = 0;
+    wait_n(5); video_live = 0;
+    wait_n(SETTLE + 20);
+    edge_pulse;
+    wait_n(WDOG + 40);
+    chk_counts(0, 0, "[18a] an edge before the mount's first picture must not re-align");
+    if (realign_pend) fail("[18b] ...and must not leave an arm open");
+
+    // ============================================================= [19]
+    // The first picture closes the window: an edge after it is a mid-title switch.
+    video_live = 1; wait_n(4);
+    lin_blk = 32'd1903;
+    clr;
+    edge_pulse;
+    wait_n(20);
+    chk_counts(1, 0, "[19a] after the first picture an edge must re-align again");
+    chk_tgt(32'd1903, "[19b] ...at the linear playhead");
+    wait_n(20);
+
+    // ============================================================= [20]
+    // video_live never drops after a mount (stuck HIGH). The settle time must still
+    // close the window, or every later Video Output change would lose its re-align.
+    clr;
+    start_streaming = 1; wait_n(1); start_streaming = 0;
+    wait_n(SETTLE + 20);
+    lin_blk = 32'd2004;
+    edge_pulse;
+    wait_n(20);
+    chk_counts(1, 0, "[20] a stuck-high video_live must not hold the window open");
+    wait_n(20);
+
+    if (errors == 0) $display("mode_realign_tb: ALL TESTS PASSED (20 scenarios)");
     else begin
       $display("mode_realign_tb: %0d FAILURE(S)", errors);
       $fatal(1, "mode_realign_tb FAILED");

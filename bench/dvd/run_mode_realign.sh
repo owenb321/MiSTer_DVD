@@ -44,6 +44,48 @@ if [ "$1" = "--red" ]; then
   vvp bench/dvd/mode_realign_chain_sim +realign=0 || true
   echo "--- pal_detect_tb +hyst=0"
   vvp bench/dvd/pal_detect_sim +hyst=0 || true
+
+  # THE MOUNT WINDOW (issue #205; dvd/mode_realign.sv header). One mutation per claim,
+  # each must fail EXACTLY its own arms of mode_realign_tb (the set is compared).
+  echo
+  echo "### RED — mount-window mutations, each must fail exactly its arms"
+  md=$(mktemp -d)
+  mw_red() {  # name want-arms old1 new1 [old2 new2 ...]
+    local name=$1 want=$2; shift 2
+    python3 - dvd/mode_realign.sv "$md/mode_realign.sv" "$@" <<'PYEOF' || { echo "  FAIL $name: mutation did not apply"; mw_fail=1; return; }
+import sys
+src, out, pairs = sys.argv[1], sys.argv[2], sys.argv[3:]
+s = open(src).read()
+for old, new in zip(pairs[0::2], pairs[1::2]):
+    if s.count(old) != 1:
+        sys.exit("RED anchor moved (%d hits): %s" % (s.count(old), old))
+    s = s.replace(old, new)
+open(out, 'w').write(s)
+PYEOF
+    iverilog -g2012 -o "$md/sim" "$md/mode_realign.sv" bench/dvd/mode_realign_tb.sv || { echo "  FAIL $name: did not build"; mw_fail=1; return; }
+    timeout 300 vvp "$md/sim" > "$md/log" 2>&1 || true   # a mutant $fatal-s: expected
+    local got exp
+    got=$(grep -oE '^FAIL: *\[[0-9a-z]+\]' "$md/log" | grep -oE '\[[0-9a-z]+\]' | sort -u | tr '\n' ' ')
+    exp=$(echo "$want" | tr ' ' '\n' | grep . | sort -u | tr '\n' ' ')
+    if grep -q "ALL TESTS PASSED" "$md/log"; then echo "  FAIL $name: passed -- the bench cannot see it"; mw_fail=1
+    elif [ "$got" = "$exp" ]; then echo "  PASS $name (failed exactly $got)"
+    else echo "  FAIL $name: failed {$got}, want {$exp}"; mw_fail=1; fi
+  }
+  mw_fail=0
+  # [10] also fails under W2/W4, rightly: it runs straight after [9]'s mount with
+  # video_live held HIGH, so it is a second stuck-HIGH case besides [20].
+  mw_red "W1 the window never opens" "[18a]" \
+    "mount_win <= 1'b1;" "mount_win <= 1'b0;"
+  mw_red "W2 the first picture does not close it" "[10a] [10b] [19a] [19b] [20]" \
+    "else if (video_live)    mount_win <= 1'b0;" "else if (1'b0)          mount_win <= 1'b0;"
+  mw_red "W3 no settle time (the old content's stale HIGH closes it)" "[18a]" \
+    "mw_settle <= MOUNT_SETTLE;" "mw_settle <= 16'd0;"
+  mw_red "W4 closes only after a drop (a stuck HIGH holds it open)" "[10a] [10b] [20]" \
+    "reg  [15:0] mw_settle;" "reg  [15:0] mw_settle; reg mw_low = 1'b0;
+always @(posedge clk) if (start_streaming) mw_low <= 1'b0; else if (~video_live) mw_low <= 1'b1;" \
+    "else if (video_live)    mount_win <= 1'b0;" "else if (video_live && mw_low) mount_win <= 1'b0;"
+  rm -rf "$md"
+  [ "$mw_fail" = "0" ] || { echo "run_mode_realign.sh: RED mount-window FAILURES"; exit 1; }
 fi
 
 echo

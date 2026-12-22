@@ -163,6 +163,11 @@ module transport_hud #(
     // is staring when these fire.
     input  wire        img_warn,            // unplayable image (flat-file path, no video)
     input  wire        aud_warn,            // selected audio track is an unsupported format
+    // "DRIVE BUSY" (pop_type 13): a LEVEL from the Main (host_flags, EXT_BUS 0x7E)
+    // while the optical drive holds a disc but cannot answer yet. Arbitrated ABOVE
+    // the three warnings and may preempt them: it is the root cause of all three
+    // (no data yet = no picture, no CSS verdict, no audio). Menu-exempt like them.
+    input  wire        busy_warn,
     // Title-VTS notice: a PULSE at mount, only raised on the largest-VTS
     // heuristic path (Disc Menus Off) where a wrong pick is actually possible.
     input  wire        vts_evt,
@@ -344,6 +349,10 @@ module transport_hud #(
             // it for its full 2.5 s before CSS could speak. Preemption is scoped to
             // warnings only: user events (types 0-3) are never preempted, so the
             // "user popup wins the slot" contract is unchanged.
+            else if (busy_warn && (pop_tmr == 27'd0 || pop_type == 4'd13 ||
+                                   pop_type == 4'd4 || pop_type == 4'd5 ||
+                                   pop_type == 4'd6))
+                                begin pop_type <= 4'd13; pop_tmr <= SHOW_TICKS; end
             else if (css_warn && (pop_tmr == 27'd0 ||
                                   pop_type == 4'd5 || pop_type == 4'd6))
                                 begin pop_type <= 4'd4; pop_tmr <= SHOW_TICKS; end
@@ -362,7 +371,8 @@ module transport_hud #(
     wire pop_vis = (pop_tmr != 27'd0) &&
                    (!menu_active || pop_type == 4'd4 ||
                     pop_type == 4'd5 || pop_type == 4'd6 ||
-                    pop_type == 4'd9);   // LINK FAIL fires while a menu is up
+                    pop_type == 4'd9 ||  // LINK FAIL fires while a menu is up
+                    pop_type == 4'd13);
     assign aud_step_o = aud_evt && pop_vis && (pop_type == 4'd0);
     assign sub_step_o = sub_evt && pop_vis && (pop_type == 4'd1);
 
@@ -615,6 +625,21 @@ module transport_hud #(
                 5'd14: fmt_g = {1'b1, a2g("A")};
                 5'd15: fmt_g = {1'b1, a2g("G")};
                 5'd16: fmt_g = {1'b1, a2g("E")};
+                default: fmt_g = {1'b0, G_NONE};
+            endcase
+        end else if (fmt_col[5] && f2_type == 4'd13) begin
+            // ---- popup row: "DRIVE BUSY" (accent), cols 0-9 ----------------
+            case (fmt_col[4:0])
+                5'd0:  fmt_g = {1'b1, a2g("D")};
+                5'd1:  fmt_g = {1'b1, a2g("R")};
+                5'd2:  fmt_g = {1'b1, a2g("I")};
+                5'd3:  fmt_g = {1'b1, a2g("V")};
+                5'd4:  fmt_g = {1'b1, a2g("E")};
+                5'd5:  fmt_g = {1'b0, G_SPACE};
+                5'd6:  fmt_g = {1'b1, a2g("B")};
+                5'd7:  fmt_g = {1'b1, a2g("U")};
+                5'd8:  fmt_g = {1'b1, a2g("S")};
+                5'd9:  fmt_g = {1'b1, a2g("Y")};
                 default: fmt_g = {1'b0, G_NONE};
             endcase
         end else if (fmt_col[5] && f2_type == 4'd6) begin

@@ -21,6 +21,7 @@
 #include <scsi/sg.h>         // SG_IO -- the eject fallback that bypasses the cdrom layer
 #include <dirent.h>
 #include <stdlib.h>
+#include <stdint.h>
 
 #include "dvd_phys.h"
 #include "dvd_detect.h"
@@ -32,6 +33,7 @@
 #include "dvd_launch.h"
 #include "dvd_readahead.h"
 #include "../../user_io.h"   // user_io_file_mount(), is_dvd()
+#include "../../spi.h"       // the drive_busy flag to the core (EXT_BUS 0x7E)
 
 // Poll cadence: a full SCSI probe every tick would hammer the drive, so gate the
 // scan to ~1 Hz. The optical drive can sit NOT_READY for a second or two while it
@@ -55,6 +57,99 @@ static int    foreign = 0;
 static int    prev_ready = 0;      // the drive reported a disc ready on the last scan
 static int    probed_unrecognized = 0; // this disc was probed and is none of the
                                         // recognized types (DVD-Video / VCD / SVCD)
+// A probe that could not READ the disc is not a verdict (dvd_cdi_probe() -> -1).
+// Asked again on later scans, up to DVD_PHYS_UNREAD_RETRIES per insertion, then
+// latched like any refusal so an unreadable disc is not read forever.
+// ⚠ Rig, 2026-12-12: a CD-i disc that went in while the core ran was refused for
+// good. udev's blkid spent ~90 s failing READ(10)s on it (ASC 0x64) and the probe's
+// READ CD failed inside that window. At the backed-off scan period (up to
+// DVD_PHYS_SCAN_MAX_S) 30 retries cover ~5 minutes.
+#define DVD_PHYS_UNREAD_RETRIES 30
+static int    unread_retries = 0;
+// A drive that answers NOT READY while it holds a disc is BUSY, not empty. While we
+// play from it that is not a removal: the rig's drive said so for minutes under the
+// same blkid storm, and the scan tore playback down mid-film and remounted it.
+// Only NO_DISC / TRAY_OPEN (or a drive that vanished) is a removal at once; NOT
+// READY becomes one after DVD_PHYS_BUSY_HOLD_S, so a drive stuck busy for good
+// still returns the core to idle.
+#define DVD_PHYS_BUSY_HOLD_S 180
+static time_t busy_since = 0;
+
+// The disc we mounted, as its TOC says: first/last track and the leadout LBA.
+// 0 = not read. A swap is a different fingerprint, never just the kernel's
+// media-change flag (see the swap check in dvd_phys_tick()).
+static uint64_t disc_fp = 0;
+static int      swap_suspect = 0;     // flag seen, fingerprint not yet readable
+static uint64_t toc_fingerprint(int fd)
+{
+	struct cdrom_tochdr h;
+	struct cdrom_tocentry e;
+	memset(&h, 0, sizeof(h));
+	memset(&e, 0, sizeof(e));
+	if (ioctl(fd, CDROMREADTOCHDR, &h) < 0) return 0;
+	e.cdte_track  = CDROM_LEADOUT;
+	e.cdte_format = CDROM_LBA;
+	if (ioctl(fd, CDROMREADTOCENTRY, &e) < 0) return 0;
+	return ((uint64_t)h.cdth_trk0 << 40) | ((uint64_t)h.cdth_trk1 << 32) |
+	       (uint32_t)e.cdte_addr.lba | (1ull << 48);   // bit 48: never 0 when read
+}
+
+// "DRIVE BUSY": say on screen why nothing is happening. On a CD-i disc put in while
+// the core runs, udev's blkid holds the drive for 60-90 s (the storm above): the film
+// starts late, every scan stalls the OSD for 1-3 s, and the core's UNSUPPORTED IMAGE
+// watchdog (20 s of streaming, no picture) expired on the trickle of data the drive
+// still delivered. A drive this slow this soon after a disc went in is that, or
+// something like it.
+// The CORE draws the message: this pushes drive_busy over EXT_BUS 0x7E
+// (dvd/host_flags.sv), and the core shows "DRIVE BUSY" in its HUD and holds that
+// watchdog while it is up. ⚠ An InfoMessage() was tried first and did not survive
+// on the rig: it drew correctly, then later OSD updates clipped it to a corner.
+// ⚠ TWO slow scans, not one: a drive spinning up from idle answers one scan slowly
+// (1-2 s on the rig), and that is not worth a notice. Only inside
+// DVD_PHYS_INSERT_WINDOW_S of the disc arriving (a slow read mid-film is a scratch,
+// and the ring absorbs it). Slow scans count only while NOTHING is mounted -- not
+// ours, not the user's file (`foreign`): with a picture up, a slow scan says nothing
+// about what the viewer sees. Re-sent every second until DVD_PHYS_BUSY_SHOW_S after
+// the last slow scan (on the rig the backed-off scans came 12-14 s apart: 10 s period
+// + a 2-3 s probe). Once mounted, the core's waits on the read-ahead ring decide
+// instead (dvd_phys_tick, DVD_PHYS_RING_HOLD_S). The core lets the flag decay 12 s
+// after the last refresh, so a Main that stops sending cannot leave it stuck; one
+// clear is still sent at the end.
+#define DVD_PHYS_BUSY_MSG_MS     1000
+#define DVD_PHYS_INSERT_WINDOW_S 180
+#define DVD_PHYS_BUSY_SHOW_S     (DVD_PHYS_SCAN_MAX_S + 8)   // a backed-off scan + a 3 s probe
+#define DVD_PHYS_RING_HOLD_S     3   // mounted: kept up this long after the core's last real wait
+#define UIO_DVD_HOSTFLAGS        0x7E   // must match dvd/host_flags.sv CMD
+#define DVD_HOSTFLAG_DRIVE_BUSY  0x0001
+static int    prev_present = 0;     // a disc was in the drive (ready OR busy) last scan
+static time_t inserted_at = 0;      // when it went in (or the first scan saw it)
+static int    slow_since_insert = 0;
+static time_t busy_msg_until = 0;
+static int    busy_flag_sent = 0;   // the core was last told "busy"
+
+static void send_host_flags(uint16_t flags)
+{
+	spi_uio_cmd_cont(UIO_DVD_HOSTFLAGS);
+	spi_w(flags);
+	DisableIO();
+}
+
+static void busy_msg_pump(time_t now)
+{
+	if (busy_msg_until && now >= busy_msg_until) busy_msg_until = 0;
+	if (!busy_msg_until)
+	{
+		if (busy_flag_sent) { send_host_flags(0); busy_flag_sent = 0; }
+		return;
+	}
+	static time_t last = 0;
+	if (now != last || !busy_flag_sent)   // ~1 Hz; the core holds it 12 s
+	{
+		last = now;
+		send_host_flags(DVD_HOSTFLAG_DRIVE_BUSY);
+		busy_flag_sent = 1;
+	}
+}
 
 // ---------------------------------------------------------------------------
 // The one teardown path: unmount, drop the CSS session, reset the core to idle
@@ -132,8 +227,9 @@ static void phys_log(const char *fmt, ...)
 // test can stub at link time, but a real /dev/srN cannot be faked (a regular file
 // opens fine and then fails CDROM_DRIVE_STATUS). Nothing else is conditional.
 #ifndef DVD_PHYS_TEST
-static int open_ready_drive(char *out, int out_sz)
+static int open_ready_drive(char *out, int out_sz, int *busy)
 {
+	*busy = 0;
 	for (int i = 0; i < 8; i++)
 	{
 		char path[16];
@@ -146,6 +242,7 @@ static int open_ready_drive(char *out, int out_sz)
 			if (out && out_sz > 0) { strncpy(out, path, out_sz - 1); out[out_sz - 1] = 0; }
 			return fd;   // caller closes
 		}
+		if (status == CDS_DRIVE_NOT_READY) *busy = 1;
 		close(fd);
 	}
 	return -1;
@@ -392,6 +489,33 @@ void dvd_phys_tick(void)
 	if (!is_dvd()) return;
 
 	time_t now = time(NULL);
+	// Once a disc is MOUNTED, the message follows the core's own waits on the drive,
+	// not the scans. The core waiting >= 1 s on the read-ahead ring, inside the
+	// insert window, raises or holds it, and it clears DVD_PHYS_RING_HOLD_S after
+	// the last such wait. A slow scan while mounted does not raise it (below).
+	// ⚠ HW 2026-12-19 (PAL RGB, a CD-i CD-R cold-started a minute after it went in):
+	// the scans stayed slow (3.7 s) after the mount, two of them raised the message,
+	// and it sat over the playing warning card and the film for ~20 s at 25 fps with
+	// 0 lates, while the ring's waits were all 100-260 ms. Meanwhile the black start
+	// BEFORE the card, where the core waited 1.0-3.1 s at a time, showed nothing.
+	// ⚠ And the earlier HW round (2026-12-13): the scan is skipped while the ring
+	// reads, so through the blkid storm only the ring can say the core is still
+	// waiting (21 waits of 0.5-7.4 s; the message lapsed at 27-53 s).
+	// Accepted: a cold start whose spin-up stalls the core >= 1 s shows DRIVE BUSY
+	// for that wait + DVD_PHYS_RING_HOLD_S, on a screen that is black anyway.
+	if (mounted)
+	{
+		if (dvd_ra_wait_ms() >= DVD_PHYS_BUSY_MSG_MS && now - inserted_at < DVD_PHYS_INSERT_WINDOW_S)
+		{
+			if (!busy_msg_until)
+				phys_log("DVD_PHYS: the core has waited %ld ms on the drive %lds after the disc "
+				         "went in -- showing DRIVE BUSY", dvd_ra_wait_ms(), (long)(now - inserted_at));
+			busy_msg_until = now + DVD_PHYS_RING_HOLD_S;
+		}
+		else if (busy_msg_until > now + DVD_PHYS_RING_HOLD_S)
+			busy_msg_until = now + DVD_PHYS_RING_HOLD_S;   // raised before the mount: let it go
+	}
+	busy_msg_pump(now);
 
 	// Release the eject reset pulse once it has been held briefly, so the idle screen
 	// (bouncing logo + OSD file picker) runs instead of the core sitting in reset.
@@ -425,8 +549,21 @@ void dvd_phys_tick(void)
 
 	unsigned t0 = now_ms();
 	char dev[16] = {0};
-	int fd = open_ready_drive(dev, sizeof(dev));
+	int busy = 0;
+	int fd = open_ready_drive(dev, sizeof(dev), &busy);
 	unsigned took = now_ms() - t0;
+
+	int present = fd >= 0 || busy;
+	if (present && !prev_present) { inserted_at = now; slow_since_insert = 0; }
+	prev_present = present;
+	if (present && !mounted && !foreign && took >= DVD_PHYS_BUSY_MSG_MS &&
+	    now - inserted_at < DVD_PHYS_INSERT_WINDOW_S && ++slow_since_insert >= 2)
+	{
+		if (!busy_msg_until)
+			phys_log("DVD_PHYS: drive still busy %lds after the disc went in (scan %u ms) -- "
+			         "showing DRIVE BUSY", (long)(now - inserted_at), took);
+		busy_msg_until = now + DVD_PHYS_BUSY_SHOW_S;
+	}
 
 	if (took >= DVD_PHYS_SLOW_MS)
 	{
@@ -448,8 +585,33 @@ void dvd_phys_tick(void)
 		         took, scan_period);
 	}
 
+	// NOT READY: a disc is in, the drive is busy. Nothing changes -- prev_ready
+	// included, or the end of the busy spell would look like a fresh insertion
+	// (and re-arm the probe latches it just set). With nothing of ours mounted,
+	// that is all; with a disc WE are playing, hold rather than tear down (see
+	// busy_since).
+	if (fd < 0 && busy && !mounted) return;
+	if (fd < 0 && busy)
+	{
+		if (!busy_since)
+		{
+			busy_since = now;
+			phys_log("DVD_PHYS: drive busy (not ready) while playing -- holding, "
+			         "not a removal (up to %ds)", DVD_PHYS_BUSY_HOLD_S);
+		}
+		if (now - busy_since < DVD_PHYS_BUSY_HOLD_S) return;
+		phys_log("DVD_PHYS: drive not ready for %ds -- treating the disc as removed",
+		         DVD_PHYS_BUSY_HOLD_S);
+	}
+	if (fd >= 0 && busy_since)
+	{
+		phys_log("DVD_PHYS: drive ready again after %lds", (long)(now - busy_since));
+		busy_since = 0;
+	}
+
 	if (fd < 0)
 	{
+		busy_since = 0;
 		int was_ready = prev_ready;
 		prev_ready = 0;
 
@@ -482,6 +644,36 @@ void dvd_phys_tick(void)
 	// re-locks after each media change on its own schedule.
 	drive_never_lock(fd);
 
+	// ★ A disc SWAPPED under a disc we play is a removal too, even when no scan saw
+	// the tray open. HW-found 2026-12-12 (CD-i film -> audio CD): the scan skips
+	// the drive while the read-ahead worker is mid-read (above), and a NOT READY
+	// spin-up is now held rather than torn down (busy_since), so a quick swap can
+	// leave every scan seeing "disc OK" -- and the ring (~3.5 min of a 1x CD) keeps
+	// feeding the old film with sectors read off the NEW disc.
+	// ⚠ The kernel's CDROM_MEDIA_CHANGED flag is only the HINT. Trusted alone it
+	// tore an audio CD down every scan (rig, 2026-12-12: set again after each mount
+	// although nothing moved) -- a teardown/remount loop. So a set flag makes us
+	// compare the disc's TOC fingerprint with the one taken at its insertion, and
+	// only a DIFFERENT disc is a removal. A fingerprint that cannot be read (a busy
+	// drive) keeps the suspicion for the next scan instead of deciding.
+	if (mounted && prev_ready &&
+	    (swap_suspect || ioctl(fd, CDROM_MEDIA_CHANGED, CDSL_CURRENT) > 0))
+	{
+		uint64_t fp = toc_fingerprint(fd);
+		swap_suspect = !fp;
+		if (fp && disc_fp && fp != disc_fp)
+		{
+			phys_log("DVD_PHYS: the disc was changed while playing it (TOC differs; the "
+			         "open tray was not seen) -- unmount + reset to idle");
+			close(fd);
+			busy_since = 0;
+			prev_ready = 0;            // the next scan is this new disc's insertion edge
+			teardown_to_idle(now);
+			return;
+		}
+		if (fp && !disc_fp) disc_fp = fp;   // the insertion's read failed: adopt this one
+	}
+
 	// An insertion edge clears the "somebody else has the slot" latch: putting a
 	// disc in is a deliberate act, and the auto-mount is the only way to play one.
 	// A disc that was ALREADY sitting in the drive does not get to take the slot
@@ -489,8 +681,13 @@ void dvd_phys_tick(void)
 	// verdict, so this costs one ioctl and reads nothing off the disc.
 	if (!prev_ready)
 	{
-		foreign = 0; probed_unrecognized = 0;
+		foreign = 0; probed_unrecognized = 0; unread_retries = 0;
 		log_drive_identity(fd, dev);
+		// This insertion IS the change the kernel flagged: consume it, and record
+		// which disc this is (0 = unreadable now; adopted on a later scan).
+		ioctl(fd, CDROM_MEDIA_CHANGED, CDSL_CURRENT);
+		disc_fp = toc_fingerprint(fd);
+		swap_suspect = 0;
 	}
 	prev_ready = 1;
 
@@ -515,11 +712,13 @@ void dvd_phys_tick(void)
 		return;
 	}
 
-	// DVD-Video first, then DVD-VR, VCD/SVCD, and an audio CD last. The first three
-	// are cheap READ(10)s of the filesystem and a disc is at most one of them.
-	// DVD-VR comes after DVD-Video on purpose: a disc carrying both trees plays its
-	// VIDEO_TS, with its menus (dvd_vr_probe() also refuses a disc that has
-	// VIDEO_TS, so the order is belt and braces).
+	// DVD-Video first, then DVD-VR, VCD/SVCD, CD-i Digital Video, and an audio CD
+	// last. The first three are cheap READ(10)s of the filesystem and a disc is at
+	// most one of them; the CD-i probe reads its label with READ CD and, only on a
+	// CD-i disc, samples the disc for MPEG (3 seeks). DVD-VR comes after DVD-Video
+	// on purpose: a disc carrying both trees plays its VIDEO_TS, with its menus
+	// (dvd_vr_probe() also refuses a disc that has VIDEO_TS, so the order is belt
+	// and braces).
 	// ⚠ The audio-CD probe goes LAST on purpose, for two reasons. It answers "the
 	// first track is not a DATA track", which an ENHANCED CD (a data track plus
 	// audio tracks) also satisfies -- so probing it before the VCD walk would claim
@@ -529,24 +728,52 @@ void dvd_phys_tick(void)
 	int is_dvd_video = dvd_video_probe(fd);
 	int is_dvd_vr = !is_dvd_video && dvd_vr_probe(fd);
 	int is_vcd = !is_dvd_video && !is_dvd_vr && dvd_vcd_probe(fd);
+	// CD-i Digital Video (issue #205): a CD-i disc label plus MPEG on the disc. It
+	// plays through the VCD source (the .cue route has done so since issue #188),
+	// so it IS a VCD from here on; is_cdi only names it in the log and the OSD.
+	char cdi_label[sizeof(drive_label)];
+	// -1 = could not read the disc (a busy drive), which is not a "no".
+	int cdi_start = -1;
+	const char *cdi_why = "";
+	int cdi = (!is_dvd_video && !is_dvd_vr && !is_vcd) ?
+	          dvd_cdi_probe(fd, cdi_label, sizeof(cdi_label), &cdi_start, &cdi_why) : 0;
+	int is_cdi = cdi > 0;
+	if (is_cdi) is_vcd = 1;
 	int is_audio_cd = !is_dvd_video && !is_dvd_vr && !is_vcd && cd_audio_probe(fd);
 	// The OSD load row's name for this disc (dvd_mountname.h), read while the probe
 	// fd is still open: one more READ(10) of the sector dvd_video_probe() just read,
 	// once per insertion. An audio CD has no ISO9660 volume, so it is never asked,
 	// and neither is a DVD-VR disc: it is UDF-only, so sector 16 is not a PVD.
-	if (!(is_dvd_video || is_vcd) || !dvd_volume_label(fd, drive_label, sizeof(drive_label)))
+	// A CD-i disc was named by its own probe, from a READ CD of the disc label: a
+	// READ(10) there is what a drive may refuse on a CD-i disc.
+	if (is_cdi)
+		snprintf(drive_label, sizeof(drive_label), "%s", cdi_label[0] ? cdi_label : "Video CD in drive");
+	else if (!(is_dvd_video || is_vcd) || !dvd_volume_label(fd, drive_label, sizeof(drive_label)))
 		snprintf(drive_label, sizeof(drive_label), "%s",
 		         is_dvd_video ? "DVD in drive" : is_dvd_vr ? "DVD-VR disc in drive" :
 		         is_vcd ? "Video CD in drive" : "Audio CD in drive");
 	close(fd);
+	if (!is_dvd_video && !is_dvd_vr && !is_vcd && !is_audio_cd && cdi < 0 &&
+	    unread_retries < DVD_PHYS_UNREAD_RETRIES)
+	{
+		// Could not read it yet: no verdict, no latch -- the next scan asks again.
+		if (!unread_retries++)
+			phys_log("DVD_PHYS: disc on %s could not be read yet (drive busy?) -- "
+			         "will retry", dev);
+		return;
+	}
 	if (!is_dvd_video && !is_dvd_vr && !is_vcd && !is_audio_cd)
 	{
 		// Say so once per insertion. Without this, "I put a disc in and nothing
 		// happened" has no record at all, and the two explanations -- we rejected
 		// it, or we never saw it -- look identical from the outside.
 		probed_unrecognized = 1;
-		phys_log("DVD_PHYS: disc on %s is not DVD-Video, DVD-VR, VCD/SVCD or an audio CD "
-		         "-- not mounting", dev);
+		if (cdi < 0)
+			phys_log("DVD_PHYS: disc on %s could not be read after %d tries -- not mounting",
+			         dev, unread_retries + 1);
+		else
+			phys_log("DVD_PHYS: disc on %s is not DVD-Video, DVD-VR, VCD/SVCD, CD-i Digital Video "
+			         "or an audio CD -- not mounting", dev);
 		return;
 	}
 
@@ -558,7 +785,7 @@ void dvd_phys_tick(void)
 	const char *sentinel = is_dvd_vr ? DVD_PHYS_VR_SENTINEL : is_vcd ? DVD_PHYS_VCD_SENTINEL : DVD_PHYS_SENTINEL;
 	phys_log("DVD_PHYS: %s on %s -- mounting",
 	         is_dvd_video ? "DVD-Video" : is_dvd_vr ? "DVD-VR recorder disc" :
-	         is_vcd ? "VCD/SVCD" : "audio CD", dev);
+	         is_cdi ? "CD-i Digital Video" : is_vcd ? "VCD/SVCD" : "audio CD", dev);
 	// The sentinel routes user_io_file_mount() to the matching drive-backed
 	// source (SD_TYPE_DVDCSS / SD_TYPE_VCD / SD_TYPE_DVDVR in user_io.cpp).
 	// dvd_css_open()/dvd_vcd_open()/dvd_vr_open_drive() inside it re-scan for the drive; a CSS failure (no
@@ -570,6 +797,19 @@ void dvd_phys_tick(void)
 	// dvd_phys_device() which drive to read. Set afterwards, every hook saw no
 	// device (HW-found 2026-09-26 on the shelved save-state branch: a physical disc
 	// could never be saved). Cleared again if the mount fails.
+	// A CD-i film is served from its own first sector, past the player program
+	// (dvd_cdi_probe(); ~18 s of black on HFRO otherwise). Every VCD mount sets
+	// the hint, so it is never left over from an earlier disc.
+	if (is_vcd)
+	{
+		dvd_vcd_set_start(is_cdi ? cdi_start : -1);
+		if (is_cdi && cdi_why[0])
+			phys_log("DVD_PHYS: CD-i film start not found (%s) -- playing from the disc's "
+			         "first sector", cdi_why);
+		else if (is_cdi)
+			phys_log("DVD_PHYS: CD-i film starts at sector %d -- skipping the player program",
+			         cdi_start);
+	}
 	snprintf(mounted_dev, sizeof(mounted_dev), "%s", dev);
 	if (user_io_file_mount(sentinel, 0))
 	{

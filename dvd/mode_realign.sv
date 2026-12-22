@@ -96,6 +96,31 @@
  * 33-67 ms of dead CRT sync per event. Killing sync across a raster change lengthens the
  * lock-up instead of hiding it.
  *
+ * ★ THE MOUNT WINDOW (2026-12-13, issue #205). An edge that arrives after a mount and
+ * BEFORE its first picture is on screen belongs to the mount, and is ignored here: no
+ * re-align seek, no fallback trio. The mount has already fired its own trio and the
+ * decoder soft reset, and nothing has been displayed, so there is no in-flight picture
+ * to re-align. The native 240p/288p verdict (pal_detect's `sif`) is exactly such an
+ * edge: mount_arm latches the file's FIRST sequence header at once, which on an
+ * Interlaced/analog rig flips p240_eff a few ms after streaming starts. docs/mpeg1.md
+ * had assumed that edge "lands inside the mount flush window"; it never did. A SIF file
+ * on an interlaced rig re-aligned to the reader's linear block at its start and dropped
+ * whatever the decoder had not yet parsed. For a normal VCD that is the start of its first
+ * GOP, unseen (inferred from the mechanism, not measured on a VCD).
+ * It cost a CD-i Digital Video intro (one 352x288 sequence header, one I + one P
+ * picture, then ~10 s of audio-only sectors) the rest of its only picture: the card
+ * froze cut off at the reader's 2048-byte block boundary, green below, until the film.
+ * MEASURED on the rig: Video Output = Progressive (no edge) showed the card whole;
+ * shifting every SCR/PTS by 2^32 did not help (not the clock wrap).
+ *   The window closes on the first `video_live` HIGH seen at least MOUNT_SETTLE cycles
+ * after the mount. The settle time exists because at the mount itself video_live is
+ * still HIGH from the OLD content (the trap [13] of the blank, below): closing on it
+ * would make the window nothing. The settle time is also the window's guarantee: if
+ * video_live never drops (a path that does not re-arm the pickup hold), the window
+ * closes ~2.4 ms after the mount instead of swallowing every later edge, so a
+ * mid-title Video Output change can never lose its re-align to this. The switch blank
+ * is untouched (it ends at the first pickup anyway).
+ *
  * NOTE ON THE DEFERRAL WINDOW. il_eff is combinational off the OSD bits, so the raster
  * (and VGA_F1, CE_PIXEL, the pixrep overlay inverses) still changes the instant the user
  * commits, exactly as before — only the FLUSH moves, to the moment it can land on a GOP
@@ -110,7 +135,9 @@
 
 module mode_realign #(
     parameter [23:0] WDOG      = 24'd13_500_000, // ~0.5 s @ 27 MHz clk_sys
-    parameter [25:0] BLANK_MAX = 26'd40_500_000  // ~1.5 s: the blank's hard ceiling
+    parameter [25:0] BLANK_MAX = 26'd40_500_000, // ~1.5 s: the blank's hard ceiling
+    parameter [15:0] MOUNT_SETTLE = 16'hFFFF     // ~2.4 ms: video_live's stale HIGH
+                                                 // after a mount (THE MOUNT WINDOW)
 ) (
     input  wire        clk,              // clk_sys (27 MHz)
     input  wire        rst_n,            // core reset_n — NOT pipe_rst_n: the arm has to
@@ -179,6 +206,22 @@ wire        can_issue = possible && base_ok && ~hold_freeze;
 // An ack only completes the arm if it carried the full trio. A keep_vbuf menu hop did not.
 wire        ack_done = (seek_ack || jump_ack) && ~keep_vbuf;
 
+// THE MOUNT WINDOW (header): open from a mount until its first picture is on screen.
+reg         mount_win;
+reg  [15:0] mw_settle;            // counts down; video_live is not believed until 0
+always @(posedge clk) begin
+    if (~rst_n) begin
+        mount_win <= 1'b0;
+        mw_settle <= 16'd0;
+    end else if (start_streaming) begin
+        mount_win <= 1'b1;
+        mw_settle <= MOUNT_SETTLE;
+    end else if (mount_win) begin
+        if (mw_settle != 16'd0) mw_settle <= mw_settle - 16'd1;
+        else if (video_live)    mount_win <= 1'b0;   // the first picture is on screen
+    end
+end
+
 always @(posedge clk) begin
     if (~rst_n) begin
         state       <= S_IDLE;
@@ -206,8 +249,8 @@ always @(posedge clk) begin
             S_IDLE:
                 // Note only S_IDLE looks at mode_edge: further edges during an arm are
                 // ABSORBED. See the coalescing note in the header.
-                if (mode_edge) begin
-                    if (possible) begin
+                if (mode_edge && ~mount_win) begin   // inside the mount window: the
+                    if (possible) begin               // mount's own trio covers it
                         state <= S_ARM;
                         tmr   <= WDOG;
                     end else

@@ -329,6 +329,252 @@ read with the MPEG-1 layout; the RTL's SCR decode was also checked against indep
 decoders on 37 HFRO packs and 1,805 SVCD packs), `flush_ctl_tb` [12]/[12b], `tools/check_lin_junction_wiring.py --red`
 (11 miswirings), `main/tests/run_tests.sh --red` (`cue-cdi-not-served`).
 
+**Physical CD-i discs (issue #205, 2026-12-06).** The drive refused them: `dvd_vcd_probe()`
+needs `CD001` and a root `MPEGAV`/`MPEG2`, and a CD-i disc carries a **CD-i disc label**
+(`\x01CD-I \x01`, the PVD's field offsets) at sector 16 and no such tree. A reporter's
+*Top Gun* CD-i DV disc logged `not DVD-Video, VCD/SVCD or an audio CD -- not mounting` on
+v0.11.0, while the White Book VCD of the same film played. `dvd_cdi_probe()`
+(`main/support/dvd/dvd_vcd_detect.cpp`) now accepts the disc, and it mounts through
+`DVD_PHYS_VCD_SENTINEL`, the source the `.cue` route has used since #188. No RTL change.
+- **Label read with READ CD (0xBE, raw 2352), not READ(10).** A drive may refuse READ(10)
+  on a disc whose TOC says CD-i, and READ(10) cannot return Form 2 sectors at all. The OSD
+  name is taken from that same read (`dvd_mountname_from_pvd()` accepts `CD-I `), not from
+  `dvd_volume_label()`'s READ(10).
+- **The label is not enough: MPEG is required.** Every CD-i game carries the same label, and
+  `docs/physical_disc.md`'s rule is that no console disc auto-mounts as a movie. The probe
+  reads 16-sector runs at ¼, ½ and ¾ of the span `dvd_vcd_open()` will serve (same TOC
+  walk: first data track up to a CD-DA track or the leadout). It accepts on the first Mode 2
+  **Form 2** sector whose user data opens `00 00 01 BA`. HFRO's MPEG runs from sector 5,218
+  of ~330,000 (table above), so all three points sit deep in the movie. A Form 1 sector with
+  the same bytes does not count (application files can hold stray start codes, as HFRO's do).
+  A game with Digital Video clips can pass, and then it has MPEG to play. Cost: 3 seeks and
+  ≤ 50 READ CDs, once per insertion, only on a disc that already has the CD-i label.
+- **Order:** DVD-Video, VCD/SVCD, CD-i, audio CD. A White Book VCD is never asked the CD-i
+  question.
+- Gates: `main/tests/dvd_cdi_test.cpp` (8 arms), `dvd_phys_test` [11b]/[18],
+  `dvd_mountname_test` [1]; 8 `--red` mutations (`cdi-*`, `phys-cdi-*`, `mn-cdi-label`).
+- ✅ **HW (rig, 2026-12-11):** a CD-R burned raw from HFRO disc 1 (cdrdao, `CD_I` +
+  `TRACK MODE2_RAW`, `generic-mmc-raw`) in a Dell DW316. The control (v0.11.0 Main + core)
+  logs `not DVD-Video, VCD/SVCD or an audio CD -- not mounting`, the reporter's exact line on
+  a different drive. The fix logs `CD-i Digital Video on /dev/sr0 -- mounting`, then plays
+  the intro card and the film, MP2 at 44.1 kHz, 0 lates / 0 drops, `av_drift` +15 ms. The
+  kernel's own READ(10) of the disc fails with ASC 0x64 (illegal mode for this track), so
+  reading the label with READ CD is not optional. Sample points: both HFRO images have
+  16/16 MPEG sectors at all three points (an offline mirror of the probe). ⏳ The reporter's
+  *Top Gun*, a second title's layout.
+- **The slow start was udev, not the ring (2026-12-12).** In 3 of 4 early drive runs
+  `UNSUPPORTED IMAGE` showed from ~23 s until the intro card at ~43-59 s; the `.cue` from SD
+  reached the card in ~13 s, and raw READ CD of the preamble runs at 10.3x. **Cause:** a CD-i
+  disc put in while the core runs triggers stock MiSTer's
+  `/lib/udev/rules.d/60-persistent-storage.rules`, whose builtin blkid reads the disc with
+  READ(10). Every one fails with ASC 0x64 (~37 kernel errors over 60-90 s) while a udevd
+  worker sits in D state holding `/dev/sr0`. The drive serialises commands, so our scan's
+  open + `CDROM_DRIVE_STATUS` took 1-17 s (each one stalls `user_io_poll()`, so the OSD lags
+  too) and the ring got a trickle. A core reload with the disc already in sends no uevent:
+  no errors, a normal start. Three changes:
+  - **A busy drive is not a verdict.** `cdi_read_raw()` returns 1 only for sense key 0x05
+    (ILLEGAL REQUEST, a real refusal) and -1 for anything else (NOT READY, a medium error);
+    `dvd_cdi_probe()` returns -1 when no read answered. `dvd_phys.cpp` then retries the
+    whole scan (`DVD_PHYS_UNREAD_RETRIES` = 30) instead of latching "not mounting". Without
+    this, a disc inserted during the storm was refused for good.
+  - **NOT READY mid-play is not a removal.** `CDS_DRIVE_NOT_READY` while mounted holds the
+    mount for up to `DVD_PHYS_BUSY_HOLD_S` = 180 s; `CDS_TRAY_OPEN`/`NO_DISC` (a real eject)
+    still tear down at once. With nothing mounted, a busy spell changes nothing, so it cannot
+    re-arm the probe latches as a fresh insertion.
+  - **`DRIVE BUSY` on screen, drawn by the core.** A second scan of ≥ 1 s within 180 s of an
+    insertion (one slow scan is a spin-up) makes the Main send EXT_BUS command **0x7E**
+    (`dvd/host_flags.sv`, bit 0 = drive busy) about once a second, until
+    `DVD_PHYS_SCAN_MAX_S` + 8 s after the last slow scan, then a 0. `transport_hud` shows
+    popup type 13 `DRIVE BUSY` (outranks and preempts `UNSUPPORTED IMAGE`, shows in menus),
+    and `emu.sv` holds the `img_unplayable` watchdog while it is up. The flag decays in the
+    core 12 s after the last refresh (3 s at first: on HW the popup blinked out
+    while one 2-7 s probe blocked the Main's refresh), so a crashed or stock Main never leaves it stuck (stock
+    Main never sends 0x7E). **Rejected:** a Main `InfoMessage` (built first, commit 8515e8eb):
+    on HW later OSD updates clipped it to a corner box, and it pins MENU_INFO, the issue #48
+    MGL-freeze hazard. **Not done:** stopping udev's blkid (a system rule outside the core's
+    files; the Main cannot stop it without editing the user's rootfs).
+  - Gates: `bench/dvd/run_drive_busy.sh --red` (`host_flags_tb`, `transport_hud_tb` T14x,
+    `tools/check_drive_busy_wiring.py`; 11 mutations), `main/tests/run_tests.sh --red`
+    (`dvd_cdi_test` [6]-[6c]/[9], `dvd_phys_test` [19]-[21d]).
+  - ✅ HW (rig, 2026-12-12, Main only): a disc closed in while the core ran mounted after the
+    storm (~10 s after the drive answered) where it was refused before; an eject still
+    tears down at once.
+  - ✅ HW (rig, 2026-12-12, `dev-cdiphys2`, SEED 9, 98 % ALM, timing PASS): **cold start**
+    (disc in before the core) plays by 8 s, scans 21-61 ms, no `DRIVE BUSY`. **Insert with
+    the core running:** udev's storm lasted ~95 s (37 ASC 0x64 errors); the Main logged
+    `showing DRIVE BUSY` at 24 s and 76 s; screenshots every ~4 s show `DRIVE BUSY` from
+    ~24 s until the film started as the storm ended, and **no `UNSUPPORTED IMAGE` in any
+    frame** (the earlier runs showed it from ~23 s). Then steady play: 0 drops, `av_drift`
+    within ±21 ms. `vid_err` 1024 and `lates` 514 were all accrued during the storm and
+    stayed frozen in play.
+  - **A swap nobody saw (found in the regression round, 2026-12-12).** A CD-i film swapped
+    quickly for an audio CD: no scan saw the tray open (scans skip the drive while the
+    read-ahead worker is mid-read, and the spin-up's NOT READY is now held), every scan saw
+    "disc OK", and the 32 MB ring, **~3.5 min of a 1x CD** (25 s of DVD), kept playing the
+    film, refilled from the audio CD's sectors. First fix: tear down when
+    `CDROM_MEDIA_CHANGED` reads 1. **On HW that looped:** the flag was set again after
+    every mount of the audio CD with nothing moved, so the disc was torn down and remounted
+    every scan (the core reset each time). Final fix: the flag is a hint; the Main
+    compares a **TOC fingerprint** (first/last track + leadout LBA, taken at the insertion
+    edge) and tears down only a *different* disc. An unreadable TOC (busy drive) keeps the
+    suspicion for the next scan. Gates: `dvd_phys_test` [22]-[22d], 4 red mutations
+    (`phys-swap-*`). ✅ HW: CD-i film → audio CD swap logged `TOC differs`, one teardown,
+    one mount, the CD played; the CD-i disc then sat mounted ~8 min with no teardown; the
+    fingerprint reads the same twice per disc (CD-i CD-R 1/1/288,450; audio CD 1/12/198,790).
+  - ✅ **Regression round (rig, 2026-12-12, Main `d49d4f1d`):** audio CD (cold start, and
+    after the unseen swap) plays; audio CD → encrypted DVD (TFA) swap: `TOC differs`, one
+    mount, menu decrypts and plays; DVD → CD-i with the tray seen open: `disc removed`, one
+    mount, `DRIVE BUSY` from 31 s, film at ~87 s, 0 drops. ⚠ That run showed `DRIVE BUSY`
+    **blinking** (3 of 12 frames missing): a 2-7 s probe blocks the Main's 1 Hz refresh, and
+    the core's decay was 3 s. Raised to 12 s (`host_flags_tb` [H8], red R12;
+    `dev-cdiphys3`). ⏳ HW for the 12 s hold. Not tested: a physical White Book VCD (no
+    disc to hand; it shares the CD-i's VCD source and the probe order is unchanged). ⏳ Unreproduced:
+    three early runs raced to block ~14,144 and played audio only (`vid_err`); not seen since.
+  - **A drive that reads zeros (rig, 2026-12-12/13).** The rig's drive (Dell DW316, USB)
+    with the CD-i CD-R answers READ CD with the right sync and header, **every byte after
+    the header zero, and GOOD status**; READ(10) and `CDROMREADRAW` do the same. Not the
+    build: the same film plays from the `.cue` on SD. **MEASURED (2026-12-13, scripts on
+    the rig):**
+    - **The stuck mode.** After a read far out on the disc then ~6 s idle (4 of 4
+      trials), or right after the CD-i probe's own MPEG samples at ¼/½/¾, sectors near
+      the **start** of the disc read blank and **stay** blank; far sectors still read.
+      Reading continuously keeps it healthy (15 s polled at 0.5 s: clean). Waiting does
+      not cure it (40 s), nor does a START UNIT alone, nor SET CD SPEED (refused, sense
+      `02/04/01` "becoming ready"). **A STOP then START UNIT cures it, 4 of 4, ~3.2 s.**
+      (The earlier reading, "ranges flip between blank and clean within seconds", was
+      this mode seen through reads that happened to keep the drive busy or not.)
+    - **The start-LBA mode.** A read that *starts* at LBA 16 is blank, one starting at
+      15 is not.
+
+    What it broke, and the fixes:
+    - The probe refused the disc on a cold start (the label read blank), and once the
+      first-frame check below existed, every cold start: the check reads LBA 0 right
+      after the far samples, which is the trigger. `cdi_read_label()` re-reads a blank
+      label from 15, then respins (`cdi_respin()`) and reads once more; the first-frame
+      check respins once on a blank frame. Still blank = "could not read" (-1, retried
+      next scan), never "not CD-i". Gates: `dvd_cdi_test` [10]/[10b], [11]/[11b],
+      [12]-[12c]; red `cdi-stale16-*`, `cdi-first-*`, `cdi-label-no-respin`.
+    - Cold starts ended in `UNSUPPORTED IMAGE` (`vid_err` 1792, pickups 0): the blank
+      frames had GOOD status, so they went straight to the decoder. Now
+      `vcd_src_read()` heals each blank frame (`heal_blank_frames()`): an immediate
+      re-read starting **one sector early**, then **one respin per call** and a re-read,
+      then served as read with a log line in `/tmp/dvd_report.log` (`DVD_VCD: sector N
+      ...`; the Main's stdout is `/dev/console`, seen by no one). A respin that did not
+      help switches respins off for 256 calls, so a disc that really is blank somewhere
+      costs one respin, not ~3 s per window. ≤ 12 re-reads per call. Cost on a good
+      disc: none: the HFRO image has **0** blank-payload frames of 288,450, and a VCD's
+      empty sectors are Form 2 with a non-zero subheader. Drive source only.
+      Gates: `dvd_vcd_test` [14a]-[14j]; red `vcd-blank-*`, `vcd-respin-repeated`.
+    - ⚠ **A first version broke a mid-core insert (HW, 2026-12-13).** It re-read with
+      250 ms pauses (no respin) and took a frame the drive *refused* (zero-filled by
+      `read_frames()`, sync and all) for blank, so in udev's storm each refusal drew 4
+      more refused re-reads: the core waited **28 s** for one window. Worse, and older
+      than the re-read: the label read in a gap in the storm, the disc mounted, its
+      **first frame** was refused, and the core, which decides raw-CD vs flat file from
+      block 0 alone (`raw2352`, `dvd_iso_reader.sv`), sat at the idle logo for good with
+      no message. Now "blank" requires the CD sync, a refused re-read ends that call's
+      re-reads ([14g]/[14h]), `dvd_cdi_probe()` waits (-1) until the span's first frame
+      reads ([11]/[11b]), and the source re-reads the span's first frame, refused or
+      blank, up to 10 × 500 ms (respinning once if blank) before serving it
+      (`first_frame_guard()`, [15a]-[15c]); red `vcd-first-*`.
+    - HW, respin build (Main `b5b24321`): 5 cold starts mount at 1.2 s and play, no
+      blank frame logged; first picture at 15.3 s, **the same as the control Main
+      `8e2a6488`** (15.3 s, A/B on the same drive state; the morning's 7.5 s starts were
+      a faster drive state, both builds). ⏳ The mid-core insert on the respin build. DVD reads (READ(10) through libdvdcss) never showed
+      this and are not covered. Whether other drives have the stuck mode is unknown; the
+      fix only acts on GOOD-status blank frames, which a working drive never returns.
+
+  - **`DRIVE BUSY` blinked in the middle of a mid-core insert (rig, 2026-12-13).** It
+    lapsed for under a second at ~27 s and came back at ~53 s. The message is raised by two
+    slow scans (≥ 1 s), but the scan is skipped while the core waits on the read-ahead
+    ring (`dvd_ra_source_busy()`), so nothing refreshed it. First fix: hold a message that
+    is already up while `dvd_ra_wait_ms()` (new, `dvd_readahead.cpp`: how long the core's
+    current request has waited on the ring) is ≥ `DVD_PHYS_BUSY_MSG_MS`. Superseded by the
+    next bullet.
+  - **★ `DRIVE BUSY` sat over a healthy film (rig, 2026-12-19, PAL RGB through a
+    RetroTINK-6X).** A cold start a minute after the disc went in: the drive's scans stayed
+    slow (3.7 s) AFTER the mount, two of them raised the message, and it stayed over the
+    warning card and the film's opening for ~20 s at 25 fps, 0 lates, while the ring's
+    waits were all 100-260 ms. The black start before the card, where the core had waited
+    1.0-3.1 s at a time, showed nothing. **Rule now** (`dvd_phys.cpp`, commit 2b188f46):
+    slow scans raise the message only while nothing is mounted (ours or the user's file,
+    `foreign`); once mounted, the core waiting ≥ 1 s on the ring inside the 180 s insert
+    window raises or holds it, and it clears `DVD_PHYS_RING_HOLD_S` = 3 s after the last
+    such wait (a message raised before the mount is cut back to that too). Accepted: a cold
+    start whose spin-up stalls the core ≥ 1 s shows it for that wait + 3 s, on a screen
+    that is black anyway. Gates: `dvd_phys_test` [21]-[21i] (new [21g] mounted slow scans,
+    [21i] the user's file); 12 red `phys-busy-*` mutations, each caught by its own case.
+    **✅ HW** (Main 2b188f46, timestamped logger on the rig beside the capture): insert while
+    the core idled, mount at +20 s, the first ≥ 1 s wait 4.5 s later raised it, it showed on
+    the black screen and over the stalled card for ~20 s, cleared once the waits stopped,
+    and the film played clean (25 fps, 0 lates). The same run showed the blank-sector
+    re-read working: sectors 4249-4255 read back blank, clean after a respin or a re-read.
+    ⚠ A capture lesson from the round: the core draws the popup relative to the active
+    window, so on the idle raster it sits ~165 px (720p capture) lower than over a 288p
+    picture. A detector cropped to one position reads "absent" at the other, and an untimed
+    log can't place a raise before or after the first picture. One run was misread as "the
+    core hides it before a picture" for exactly those two reasons; a throwaway Main that
+    forced the flag on the idle screen disproved it.
+  - **The film starts at its first file, past the player program (2026-12-13).** From a
+    cold start the rig took ~18 s before the first picture: the disc opens with the
+    CD-i player program and its audio (`CDI/ALL.RTF`), read at 1x and played as junk
+    or silence. `dvd_cdi_probe()` now walks the Green Book file system and hands
+    `dvd_vcd_open()` a start hint (`dvd_vcd_set_start()`, used once by the next open, then
+    cleared, so no later mount inherits it): the extent of the **lowest-addressed file whose
+    first sector is an MPEG pack** (`dvd_cdi_mpeg_sector()`), and the served span is
+    shortened to begin there. The disc label has no root record: the path table size and
+    address are at user-data bytes 136 and 148 (big-endian); directory records are ISO
+    layout (extent BE at 6, size BE at 14, name length 32, name 33). HFRO disc 1: path table
+    at 2268 (36 bytes); directories root 2269, `CDI` 2273, `MPEGAV` 5217; files
+    `ALL.RTF` 2326, **`BUMPER.DAT` 4249 (the warning card, the first MPEG)**,
+    `NINTRO`/`PINTRO` menus 5016-5216, `MPEGAV/MUSIC01.DAT` 5218 (the film). So playback
+    starts at the card, as the CD-i player does. Every bound is the spec-sized walk's
+    (path table ≤ 2048 bytes, 64 directories, 8 sectors per directory, 512 files), and
+    hitting any of them, or any unreadable/malformed record, gives up **visibly** (a
+    "film start not found (<why>)" line in `/tmp/dvd_report.log`) and plays from the
+    disc's first sector, the old behaviour. The first-frame check reads the hinted
+    sector. Drive route only: a `.cue`/`.bin` still plays the whole track (fast from SD).
+    Gates: `dvd_cdi_test` [13]-[13m], `dvd_vcd_test` [7g]-[7i], `dvd_phys_test` [11b];
+    red `cdi-start-*`, `cdi-*-truncated`, `phys-cdi-start-*`, `vcd-start-*`.
+  - **★ The fast start showed the card cut off: a CORE bug, not the Main's
+    (2026-12-13).** On the rig's Interlaced output the card froze after ~4 macroblock rows,
+    green below, until the film. Same with a trimmed `.bin` starting at 4000 or 4249, so
+    not the drive or the hint. What it was **not** (each measured): the demux (alone in
+    sim on the real sectors: all 13,085 video bytes out); the decoder (the ES decodes at
+    66 dB in `trick_decode_tb`); the 33-bit wrap (the intro's SCR is 2^33 − 33,596 and its
+    PTS 0 / 3600, but a copy with every SCR/PTS shifted by 2^32 cut identically); the
+    watchdog. **The tell:** the cut moved with the image's start offset and sat exactly at
+    a 2048-byte read-block boundary of the raw stream (decoding the ES truncated there
+    with ffmpeg matches the board to one macroblock). **The cause:** the intro is
+    352×288, so on a 15 kHz raster the native-288p verdict (`pal_detect` `sif`,
+    `p240_eff = interlaced_eff & sif`) flips on its first sequence header, a few ms after
+    streaming starts. `dvd/mode_realign.sv` took that edge for a mid-title Video Output
+    change: a reader re-align to `lin_blk` plus the flush trio. The decoder lost what it
+    had not parsed and needed a new sequence header, and this intro has exactly one (an
+    I and a P picture, then 760 audio-only sectors). `Video Output = Progressive` (no
+    edge) showed the card whole on the same build. By the same mechanism every VCD on an
+    interlaced rig loses the start of its first GOP, unseen (inferred, not measured on a VCD). `docs/mpeg1.md` had
+    claimed the verdict "lands inside the mount flush window"; it never did. **Fix:** the
+    *mount window* in `mode_realign` (its header): an edge between a mount and the first
+    `video_live` HIGH at least `MOUNT_SETTLE` (~2.4 ms) after it raises no re-align and
+    no fallback flush. The settle time skips the old content's stale HIGH and closes the
+    window even if `video_live` never drops. Gate: `run_mode_realign.sh --red` (arms
+    [18]-[20], mutations W1-W4, each failing exactly its arms). ✅ HW (rig, 2026-12-13,
+    core `dev-cdiphys4` + Main `ee26a40c`, Interlaced): the CD-i CD-R from the drive, cold
+    start: mounted at 9 s, film start 4249 logged, the card **whole** at 288p ~9 s later
+    and held; t4000 `.bin` whole, then the film. Regressions vs the control core
+    `dev-cdiphys3` on the same schedule: the HFRO `.cue` from its start (same `lates`,
+    514 = 514, both pass the card and reach the film), a mid-film Video Output
+    Interlaced → Progressive → Interlaced round trip keeps decoding (pickups climb through
+    both edges, as on the control), and a DVD (BBB menu) on Interlaced plus the same round
+    trip: 0 lates, 0 drops.
+    At 240p, `mister.py shot` often returned a frame lit only in its top ~30 rows,
+    black below (4 of 14 mid-film shots; the control core too). Explained by the
+    maintainer: the rig's analog output was set to NTSC and HFRO is PAL. Not a
+    defect of this change. The re-align edge comes from `p240_eff`
+    (`interlaced_eff & sif`), not from PAL/NTSC, so a PAL analog run takes the same
+    path through the mount window.
+
 **Known limitations / next steps:**
 - ⏳ A build to the reporter: their Italian disc may differ (e.g. a segment per chapter;
   the fix makes no assumption about the count). Ask them for `tools/vcd_timeline.py`'s output.

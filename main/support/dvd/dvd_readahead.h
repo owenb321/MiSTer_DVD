@@ -38,6 +38,11 @@ int  dvd_ra_active(void);
 // read would queue behind it and block the poll thread -- the thread that serves
 // the core out of this ring.
 int  dvd_ra_source_busy(void);
+// How long the core has been waiting on the ring right now, in ms; 0 when it is
+// not waiting. A seek's landing counts. dvd_phys_tick() keeps "DRIVE BUSY" up on
+// it: once a disc is mounted its own drive scan is skipped while the worker reads,
+// so during a busy spell the scan alone could not.
+long dvd_ra_wait_ms(void);
 
 // Non-blocking. 1 when [lba, lba+count) (clipped to the source) is in the ring;
 // otherwise 0, retargeting the worker first if `lba` is not on its way.

@@ -493,7 +493,7 @@ audio wait for its PTS.
     audio is the core's own counters above, not a capture. ⏳ by ear.
   - ⚠ **Not measured:** a physical disc (the drive was empty), so neither the VR drive
     path nor the DVD-Video drive regression ran on hardware. Both are host-tested
-    (`dvd_phys_test` [19]/[20], `dvd_vr_test` drive arms).
+    (`dvd_phys_test` [V1]/[V2], `dvd_vr_test` drive arms).
 - **✅ HIL, rig 236 (2026-12-21): the Sylvania discs**, D1 and D2 images on the
   Sparable Main (`5d9ebefc`) and `main`'s core, 480i, Line-21 CC on:
   - D1: claimed through the Sparable path; picture correct; 30 s window 0 lates, 0

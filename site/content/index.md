@@ -69,7 +69,13 @@ ISOs on its own; the add-on is opt-in and additive.
 **Video CD / Super Video CD** — [bin/cue rips play directly](formats/vcd-svcd.md): select
 the `.cue` (or the data-track `.bin`) and the core strips the raw CD sectors in fabric,
 demuxes the MPEG-1 (VCD) or MPEG-2 (SVCD) stream, and plays it with correct 44.1 kHz audio
-pitch, seek and pause.
+pitch, seek and pause. Philips' earlier [CD-i Digital Video](formats/vcd-svcd.md#cd-i-digital-video-discs)
+movie discs play the same way, from a `.cue` or (with `MiSTer_DVDcss`) the disc itself in a drive.
+
+**DVD recorder discs** — DVD-RW and DVD-RAM discs from a set-top recorder or camcorder in
+[VR mode](formats/dvd-vr.md), which almost nothing else plays, work as an image or in the
+drive with `MiSTer_DVDcss`. Every recording plays back to back, with anything erased on the
+recorder left out.
 
 **Analog / CRT** — a native 15 kHz 480i/576i raster on the analog pins, built from the
 disc's [authored fields](video/analog-crt.md), with broadcast-standard composite sync — the

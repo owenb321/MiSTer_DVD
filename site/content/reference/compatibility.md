@@ -12,6 +12,7 @@ What plays, what does not, and what is untested. Current as of **v0.11.0**.
 | **UDF-only DVD-Video image** | **Not supported** — reports `UNSUPPORTED IMAGE` |
 | **DVD recorder disc in VR mode** (a `DVD_RTAV` folder instead of `VIDEO_TS`) | [Recordings play back to back](../formats/dvd-vr.md), image or physical disc, with `MiSTer_DVDcss`. No chapter buttons, playlists or copy-protected recordings. |
 | **Video CD / SVCD** | [Basic playback](../formats/vcd-svcd.md) — no menus/PBC; image or [physical disc](../formats/physical-discs.md#video-cd-super-video-cd-from-the-drive) |
+| **CD-i Digital Video** | [The movie plays](../formats/vcd-svcd.md#cd-i-digital-video-discs), from a `.cue` or a physical disc; CD-i games are not played |
 | **`.VOB` / `.mpg` / `.m2v`** | Linear playback, no navigation |
 | **`.wav` audio file** | 16-bit stereo PCM at 44.1/48 kHz only — audio, no picture |
 | **Audio CD (physical)** | Plays with track skip and a progress bar, needs [`MiSTer_DVDcss`](../formats/physical-discs.md#audio-cds) |
