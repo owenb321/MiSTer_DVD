@@ -995,6 +995,29 @@ m = replace_once(m,
 write(m_path, m)
 print("[integration] menu.cpp patched (load-row disc glyph)")
 
+# 72. A plain .mpg/.VOB's exact running time (support/dvd/dvd_flat.*): the first and
+# last video PTS, sent as a one-entry v2 track table so the HUD's clock and total
+# are right from the first frame instead of measured as it plays. Right after
+# step 64, for the same reasons: pc88_mount() can still fail the mount above it,
+# sd_type[] is final, and it must run on EVERY call (an unmount drops a table of
+# its own still pending). See INTEGRATION.md "Step 72".
+u = read(uio_path)
+
+# 72a. include
+u = insert_after(u, '#include "support/dvd/dvd_mountname.h"',
+    '#include "support/dvd/dvd_flat.h"\n',
+    '72a', 'support/dvd/dvd_flat.h')
+
+# 72b. the hook: slot 0 of the DVD core, a mount none of our sources took
+u = insert_before(u, 'if (!index || is_cdi() || (is_saturn() && index==1)) use_save = pre;',
+    'if (is_dvd()) dvd_flat_note(index, ret,   // dvd:flat\n'
+    '\tsd_type[index] == SD_TYPE_DVDCSS || sd_type[index] == SD_TYPE_VCD || sd_type[index] == SD_TYPE_DVDVR,\n'
+    '\tname);\n',
+    '72b', '// dvd:flat')
+
+write(uio_path, u)
+print("[integration] user_io.cpp patched (flat file running time)")
+
 # ------------------------------------------------------------------- IR remap
 # ⚠ KEEP THIS BLOCK LAST. tools/tests/test_ir_integration.py execs everything
 # from the marker above to 'print("[integration] done")' against scratch copies

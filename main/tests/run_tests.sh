@@ -1265,6 +1265,36 @@ if [ "$RED" -eq 1 ]; then
     red_case dvd_cue.cpp dvd_cue_test.cpp "\[8b2\] ...and the span's track starts" \
         "s/dvd_vcd_set_tracks(cue_lay.track_vsec, cue_lay.ntracks);/;/" cue-vcd-unwired
 
+    # ---- flat .mpg/.VOB running time (dvd_flat.cpp) ---------------------
+    red_case dvd_flat.cpp dvd_flat_test.cpp "FAIL \[1b\] frame period" \
+        "s/if (f \&\& frame_ticks) \*frame_ticks = f;/;/" flat-no-seqhdr
+    red_case dvd_flat.cpp dvd_flat_test.cpp "FAIL \[2\] MPEG-1 PES" \
+        "s/if ((buf\[h\] \& 0xC0) == 0x40) h += 2;/;/" flat-mpeg1-no-std
+    red_case dvd_flat.cpp dvd_flat_test.cpp "FAIL \[3\] a second video stream" \
+        "s/if (sid >= 0 \&\& c != sid) continue;/;/" flat-any-stream
+    red_case dvd_flat.cpp dvd_flat_test.cpp "FAIL \[4\] PTS without its marker bits" \
+        "s/if (!(p\[0\] \& 1) || !(p\[2\] \& 1) || !(p\[4\] \& 1)) return 0;/;/" flat-no-markers
+    # The first head PTS taken as the start: a B-picture's comes after the I's.
+    red_case dvd_flat.cpp dvd_flat_test.cpp "FAIL \[5\] earliest head" \
+        "s/if (((p\[i\] - start) \& PTS_MASK) >= PTS_WRAP \/ 2) start = p\[i\];/;/" flat-first-not-earliest
+    red_case dvd_flat.cpp dvd_flat_test.cpp "FAIL \[5\] earliest head" \
+        "s/return last + (frame_ticks ? frame_ticks : 3003);/return last;/" flat-no-last-frame
+    red_case dvd_flat.cpp dvd_flat_test.cpp "FAIL \[5a\] across the 2^33 wrap" \
+        "s/uint64_t d = (tail\[i\] - start) \& PTS_MASK;/uint64_t d = tail[i] - start;/" flat-no-wrap
+    # Head + tail trusted alone: a concatenation's restart gives a wrong total.
+    red_case dvd_flat.cpp dvd_flat_test.cpp "FAIL \[7\] a restarting clock" \
+        "s/if (err > dur \/ 4)/if (0)/" flat-no-samples
+    red_case dvd_flat.cpp dvd_flat_test.cpp "FAIL \[8a\] a rate outside the band" \
+        "s/\tif (!r)$/\tif (0)/" flat-no-band
+    red_case dvd_flat.cpp dvd_flat_test.cpp "FAIL \[9e\] taken by one of our sources" \
+        "s/if (!ret || ours || !path/if (!ret || !path/" flat-ours-timed
+    red_case dvd_flat.cpp dvd_flat_test.cpp "FAIL \[9f\] another slot" \
+        "s/\tif (index != 0) return;/\t;/" flat-any-slot
+    red_case dvd_flat.cpp dvd_flat_test.cpp "FAIL \[9g\] not .mpg\/.vob" \
+        "s/if (!dot) return 0;/return 1;/" flat-any-ext
+    red_case dvd_flat.cpp dvd_flat_test.cpp "FAIL \[9i\] unmounted before the poll" \
+        "s/if (g_toc) { dvd_lin_toc_clear(); g_toc = 0; }/;/" flat-keeps-pending
+
     # ---- dvd_udf: the UDF reader under it ----------------------------------
     # libudfread's own behaviour: ignore the deleted bit, and a re-recorded file's
     # leftover entry is found first.
