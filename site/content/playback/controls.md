@@ -479,8 +479,8 @@ restarts it.
 On discs without DVD chapters, B2/B3 step whatever the disc does have, with the same
 counting and the same restart rule: tracks on an [audio CD](../formats/physical-discs.md#audio-cds)
 or a multi-movie [Video CD](../formats/vcd-svcd.md) (`TR n/N`), and recordings plus the
-recorder's chapter marks on a [DVD recorder disc](../formats/dvd-vr.md) (`CH n/N`). These
-need `MiSTer_DVDcss`.
+recorder's chapter marks on a [DVD recorder disc](../formats/dvd-vr.md), where the
+status line counts titles (`TT n/N`) rather than stops. These need `MiSTer_DVDcss`.
 
 ### Chapter menu
 

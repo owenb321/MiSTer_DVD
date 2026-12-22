@@ -45,9 +45,15 @@ Look at the disc on a PC:
   it is right from the first second even when the disc mixes recording modes.
   **Next** and **Previous** step between recordings and also stop at the chapter marks
   the recorder wrote (many recorders add one every 10 minutes, and any you placed
-  yourself count too). The status line shows `CH n/N`, which counts those stops across
-  the whole disc. **Previous** restarts the current one if you are more than about 3
+  yourself count too). **Previous** restarts the current one if you are more than about 3
   seconds in. Holding Fast Forward to the end of a recording carries on into the next.
+- **The player tells you which title you are on.** The status line shows `TT 2/6`:
+  recording 2 of 6. Each time a new recording begins, whether you skipped to it or
+  it simply came next, the status line comes up by itself with `TITLE 3/6` beneath it
+  and the clock back at 0:00. A disc with several titles says `TITLE 1/6` as it starts.
+  Chapter marks are not numbered: a Next onto one just moves the clock and the bar
+  forward. When you press Next several times quickly, the number updates when the
+  player lands, not as you press.
 - **Pause, seek, hold-to-scrub and [D-pad seek](../playback/controls.md#d-pad-seek)**
   work as they do for a `.mpg`, inside the current recording.
 - **Widescreen camcorder footage shows as 16:9.** Many camcorders mark a 16:9 recording as
@@ -64,8 +70,10 @@ Look at the disc on a PC:
   a scene that recorded unusually fast or slow it can be a few seconds out. Like every
   linear file, it also runs a second or two ahead of the picture, so the clock resets
   for the next recording just before you see it begin.
-- **No chapter notches on the seek bar,** and the stop counter shows two digits: a disc
-  with more than 99 stops still steps through all of them, but the counter stays at 99.
+- **No chapter notches on the seek bar.** The title counter shows two digits, so on a
+  disc with more than 99 recordings it stays at 99, though Next still reaches them all.
+- **The title popup comes a moment early.** Like the clock, it runs a second or two
+  ahead of the picture, so `TITLE 3/6` can appear just before the old recording ends.
 - **Recordings made in different quality modes play, but the change is visible.** A disc
   can hold SP, LP and EP recordings at different resolutions and bitrates, and each plays
   at its own. Expect a hiccup at the boundary; on a CRT, a change between full-height and

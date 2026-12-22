@@ -596,14 +596,17 @@ Layout, the two-level walk and the limits are in `docs/dvd_vr.md` §8; the Main 
 - **v1 is still what the CD sends** (`dvd_cdda_toc_upload`) and still accepted, now as
   all-start entries with no rate. That way a new Main with an older core keeps CD skips;
   an older core refuses a v2 blob on its version byte.
-- The RAM is 1024 × 49 (was 100 × 32), so `cur_track`/`n_tracks` saturate at 99 for the
-  two-digit HUD; skips are 10-bit.
+- The RAM is 1024 × 49 (was 100 × 32). `cur_track`/`n_tracks` now count **recordings**
+  (start-flag entries) and saturate at 99 for the two-digit HUD; skips step entries with
+  a 10-bit index. On a CD every entry is a start, so the numbers are the track numbers
+  as before.
 - `prev_start`/`next_start` are gone (nothing read them). `cur_start`/`cur_end` are the
   **recording** bounds, which on a CD are the track bounds as before.
 - The per-track span, skips, `chap_evt` and the `lin_rate` re-base are gated on
   `toc_nav_on` (a valid table whose kind is not flat), not on `cdda_mode`, so the VR and
   VCD tables reuse every rule in this section. `cdda_tracks_on` is gone; `TR` stays for
-  CD and VCD, and VR shows `CH`.
+  CD and VCD, and VR shows `TT` (titles) plus a `TITLE n/N` popup per new recording
+  (`docs/dvd_vr.md` §8).
 - `past_start` (Prev restarts the track after ~3 s): 258 blocks, unchanged with no rate;
   with one, `blk10 × 5/16` (≈ 3.1 s at that rate).
 

@@ -38,8 +38,8 @@ SVCD's 480-wide picture fills the screen on both HDMI and the analog CRT output.
 **A disc with several movie tracks** (with `MiSTer_DVDcss`, from the drive or a `.cue`)
 treats each movie as a track, as an audio CD does: **Next** and **Previous** step between
 them, the seek bar and the clock cover the movie you are watching, and the status line
-shows `TR n/N`. The short filesystem track in front of the first movie counts as part of
-it. A disc with one movie plays exactly as before.
+shows `TR n/N`, coming up by itself as each new movie begins. The short filesystem track in
+front of the first movie counts as part of it. A disc with one movie plays exactly as before.
 
 A **VCD is 352×240 (352×288 on PAL)**, so with the analog output running the core gives it a
 [native 240p raster](../video/analog-crt.md#native-240p-for-vcds-and-mpeg-1) rather than

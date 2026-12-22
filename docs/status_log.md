@@ -30,7 +30,9 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
   marks from the IFO and sends them as a **track table, format v2**, to the audio CD's
   `cdda_toc` (generalised: 1024 × 49 entries, two-level walk, per-recording rate into
   `lin_rate.host_blk10`). The bar and clock cover the current recording, and Next/Prev stop at
-  recordings and marks (`CH n/N`). The same table gives multi-track VCD spans track stops
+  recordings and marks. The HUD counts titles, not stops (`TT n/N`), and each new recording
+  brings the status line up with `TITLE n/N`. That was the maintainer's pick over notches
+  and a second counter, which would have cost ~400 ALM. The same table gives multi-track VCD spans track stops
   (`TR n/N`) and a plain `.mpg`/`.VOB` an exact total from its PTS (integration step 72).
   Design, IFO evidence and limits: `docs/dvd_vr.md` §8, `docs/vcd_svcd.md` §3c,
   `docs/cdda.md` "Track table format v2".

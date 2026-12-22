@@ -210,7 +210,8 @@ source (`vr_src_read`), so the ring holds exactly what the core is served.
 - ~~No chapter or next-recording buttons; the HUD clock wrong on a mixed-mode disc
   (maintainer, D2 from the drive, 2026-12-21).~~ **Addressed by the VR timeline, §8**
   (`feature/vr-timeline`): a per-recording clock and bar from the IFO's own start/end PTM,
-  and Next/Prev at every recording and every chapter mark. The cause, kept for the record:
+  and Next/Prev at every recording and every chapter mark; the HUD counts and announces
+  titles (`TT n/N`, `TITLE n/N`). The cause, kept for the record:
   the flat path's clock was `dvd/lin_rate.sv`'s single measured rate (elapsed = position
   ÷ rate), which a disc running from ~10 Mbps (XP) to ~1.5 Mbps (SEP) breaks; the
   Sylvania also restarts PTS near 0 at every recording.
@@ -534,10 +535,30 @@ real IFOs from four discs, fit PASS (SEED 7, timing PASS). ⏳ HIL (the next ste
   count, so 1024 covers every recorder disc seen by a wide margin while staying one M10K
   pair. (The table's natural maximum is 99 + 99 × 65535; that is not a real disc.)
 
-Chosen here and open to push-back: the HUD's `n/N` counts **skip stops** across the whole
-disc (recordings + marks), the same unit the skip burst counts in, labelled `CH` on VR
-and `TR` on CD/VCD. No seek-bar notches for marks (`seek_bar`'s notch feed has never
-worked in linear mode, `docs/cdda.md`).
+**Titles, not stops (the maintainer, 2026-12-22, second round).** The first cut counted
+skip stops across the disc (`CH n/N`, recordings + marks). That told you nothing about how
+many titles the disc holds. Two richer options were costed and turned down at the 99 %
+ALM budget: chapter notches on the bar (~100–200 ALM: a replay of the current recording's
+marks into `seek_bar`'s tick port) and a second counter beside the first (~50–150 ALM, and
+the status line has 2 free cells of 32). What shipped instead costs a few dozen ALMs:
+
+- **The n/N field counts recordings: `TT 2/6`.** `cdda_toc`'s `cur_track`/`n_tracks` now
+  count start-flag entries in the same sweep that finds the recording's bounds. Marks
+  stay skip stops but are not numbered. On CD and VCD every entry is a start, so their
+  `TR n/N` is unchanged.
+- **A new recording announces itself.** When the recording number changes on a disc
+  with 2+ titles (by a skip, FF, a seek, or playing through), `emu.sv` pulses
+  `hud_user_evt` (status line + bar up), and on VR also `ttl_evt`: popup type 14,
+  `TITLE 3/6`, on the HUD's generic popup row ("TITLE" is exactly its 5-letter label).
+  The 0 → n resolution after a mount counts, so a multi-title disc says `TITLE 1/6` as
+  it starts. A multi-movie VCD gets the status-line show but no TITLE popup.
+- **The burst preview is off on VR.** It projects "current + presses", which counts stops
+  while the field counts titles. The landing popup gives the result instead. CD and VCD
+  keep the preview (every stop is a title there).
+- **No seek-bar notches** for marks.
+
+Accepted: the number (and so the popup) changes from the fetch front, ~1–2 s before the
+join is on screen; the clock has the same lead.
 
 ### Shape: the audio CD's track table, generalised (format v2)
 
@@ -611,17 +632,20 @@ The 2026-09 notes guessed some of these widths; these are measured.
 - **The clock leads the picture by the VBUF.** It reads `lin_blk`, the fetch front, so
   the recording number and the clock's reset flip about 1–2 s before the join is seen.
   This was already true of CD tracks.
-- **The HUD prints two digits.** `cur_track`/`n_tracks` saturate at 99 for display; skip
-  arithmetic is 10-bit, so stops past 99 are still reached.
+- **The HUD prints two digits.** `cur_track`/`n_tracks` (titles) saturate at 99 for
+  display; skips use the 10-bit entry index, so every stop is still reached.
 - No seek-bar notches for marks; playlists (`UD_PGCIT`) not followed; a table past 1024
   entries truncated with a log line.
 
 ### Verification
 
 - **Core:** `bench/dvd/run_lin_toc.sh --red` (`lin_toc_tb` arms 1–8 against
-  `tools/lin_toc_ref.py`'s blobs and probes: VR probes, the 1024th entry reachable,
-  refusals, v1, flat, scaled `past_start`, stacking across marks, VCD; mutations R1–R9 +
-  L1), plus `cdda_toc_tb` and `lin_rate_tb` TEST 15. `tools/check_lin_toc_wiring.py --red`.
+  `tools/lin_toc_ref.py`'s blobs and probes: VR probes with the title number, the 1024th
+  entry reachable, refusals, v1, flat, scaled `past_start`, stacking across marks, VCD;
+  mutations R1–R11 + L1; `transport_hud_tb` T25e–h for `TT` and `TITLE`, mutations
+  H1–H3), plus `cdda_toc_tb` and `lin_rate_tb` TEST 15. `tools/check_lin_toc_wiring.py
+  --red` (the title seams: `toc_vr`, `ttl_mode`/`ttl_evt`, `toc_rec_chg` in
+  `hud_user_evt` and limited to 2+ titles, the preview gate).
 - **Main:** `main/tests/run_tests.sh --red`. `dvd_vr_test` scores the table against
   `tools/vr_fixture.py`'s manifest (an original PGC with cells out of program order; marks
   on a VOBU boundary, a few ticks in, past the end, on the CPRM recording, and in the

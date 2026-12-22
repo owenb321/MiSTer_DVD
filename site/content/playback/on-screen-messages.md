@@ -61,7 +61,9 @@ check the current track, and are not errors:
 | `SUB 1/3 EN` / `SUB OFF` | Subtitle track, or subtitles disabled |
 | `ANGLE 2/3` | Camera angle on a multi-angle disc |
 | `CH 12/23` | Chapter, on a chapter step |
-| `TR 3/12` | Track, on an audio CD — it replaces `CH`, since a CD has no chapters |
+| `TR 3/12` | Track, on an audio CD — it replaces `CH`, since a CD has no chapters. A multi-movie Video CD counts its movies the same way |
+| `TT 2/6` | Title (recording) 2 of 6, on a [DVD recorder disc](../formats/dvd-vr.md) — it replaces `CH`. The recorder's chapter marks are skip stops but are not counted |
+| `TITLE 3/6` | A new recording has begun on a recorder disc with several titles, whether you skipped to it or it came next. Shown with the status line, a second or two before the new recording is on screen |
 | `►►►` | Speed while fast-forwarding or rewinding — two to five arrows, more the longer you hold (on a DVD film: 16×, 40×, 120×, 480×) |
 
 

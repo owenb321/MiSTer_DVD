@@ -874,6 +874,14 @@ The auto-selection picks the largest title set, which is not always right. `Titl
 and `Title VTS Units` on the Debug page force a specific one. The core shows `TITLE VTS nn`
 to say what it picked.
 
+### `TITLE 3/6` appears on its own on a recorder disc
+
+That is the player telling you a new recording has begun: each one is a separate title,
+with its own clock and seek bar. It shows whether you skipped there or the previous
+recording simply ended. It can appear a second or two before the old recording finishes,
+since it follows the disc read, which runs slightly ahead of the picture. On a disc with
+only one recording it never shows. See [DVD recorder discs](../formats/dvd-vr.md).
+
 ### The elapsed time is wrong after seeking
 
 On a DVD, a scrub and the D-pad seek to an exact **time**, looked up in the disc's own time
