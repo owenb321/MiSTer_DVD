@@ -77,6 +77,9 @@ python3 tools/cdda_toc_ref.py bench/dvd/test_cdda >/dev/null
 iverilog -g2012 -o bench/dvd/cdda_toc_sim dvd/cdda_toc.sv bench/dvd/cdda_toc_tb.sv
 out=$(vvp bench/dvd/cdda_toc_sim || true); tail -2 <<<"$out"; passed "$out" || rc=1
 
+echo "== 4b. track table format v2 (DVD-VR / VCD / flat; run_lin_toc.sh) =="
+./bench/dvd/run_lin_toc.sh | tail -1 | grep -q "PASS run_lin_toc" || { echo "FAIL run_lin_toc"; rc=1; }
+
 echo "== 3d. regression: VCD/SVCD suite (reader raw mode + MP2 chain) =="
 ./bench/dvd/run_vcd.sh | tail -3 || rc=1
 
