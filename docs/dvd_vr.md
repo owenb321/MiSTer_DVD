@@ -519,7 +519,7 @@ audio wait for its PTS.
 ## 8. The VR timeline: per-recording clock, bar and skip stops
 
 Status: 🔧 **`feature/vr-timeline`, not merged.** Bench + mutation, host tests + mutation,
-real IFOs from four discs, fit PASS (SEED 7, timing PASS). ⏳ HIL (the next step, below).
+real IFOs from four discs, fit PASS (SEED 9 after the titles HUD; SEED 7 went marginal on clk_mem). ⏳ HIL (the next step, below).
 
 ### Decisions (the maintainer, 2026-12-22)
 

@@ -2971,7 +2971,7 @@ record: **`docs/dvd_vr.md`**. User page: `site/content/formats/dvd-vr.md`.
   clock cover the current recording at its own rate from the IFO, and Next/Prev stop at
   recordings and the recorder's chapter marks. The same table gives multi-track VCD spans
   track stops and a flat `.mpg`/`.VOB` its exact total (`docs/vcd_svcd.md` §3c). No logic
-  reclaim was needed: about +90 ALM and +4 M10K, fit PASS on SEED 7. **⏳ Next step:** HIL (the
+  reclaim was needed: about +90 ALM and +4 M10K, fit PASS (SEED 9 since the titles HUD). **⏳ Next step:** HIL (the
   checklist in §8), then rebase onto `main` after analog-H-offset and re-fit. Follow-on, optional: the idle-drive start hitch (pre-existing,
   phase 3 of `docs/physical_disc.md`); a Main-only ring prefill before the first VRO
   window on a drive would hide it.

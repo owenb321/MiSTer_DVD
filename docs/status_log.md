@@ -40,7 +40,9 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
   bytes, not the 8 the earlier note guessed; duration = VOBU fields × 1501.5 ticks on all 16
   recordings; D3's 10:00 and 20:01 marks land on exactly the recorder's own time-info
   sectors.
-- **Fit:** SEED 7, timing PASS, 41,511 ALM / 528 M10K. That is about +90 ALM and +4 M10K over
+- **Fit:** the table alone: SEED 7, timing PASS, 41,511 ALM / 528 M10K. With the titles HUD:
+  SEED 7 went marginal on clk_mem (81.7), and SEED 9 passes (clk_dec 89.53, clk_mem 97.37 worst
+  corner) at 41,441 ALM / 528 M10K. That is about +90 ALM and +4 M10K over
   `dev-dvdvr2`.
 - **Gates:** `run_lin_toc.sh --red`, `cdda_toc_tb`, `lin_rate_tb`,
   `check_lin_toc_wiring.py --red`, `main/tests/run_tests.sh --red` (all green, every arm
