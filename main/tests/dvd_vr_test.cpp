@@ -50,6 +50,20 @@ static uint32_t drive_sectors(int fd)
 	return fstat(fd, &st) ? 0 : (uint32_t)(st.st_size / 2048);
 }
 
+// ---- the upload seam: what the core would receive over the ioctl channel ----
+static uint8_t  up_blob[16 + 8 * 1100];
+static uint32_t up_len = 0;
+static int      up_index = -1, up_sends = 0;
+void user_io_set_index(unsigned char i)             { up_index = i; }
+void user_io_set_download(unsigned char, int = 0)   {}
+void user_io_file_tx_data(const uint8_t *a, uint32_t n)
+{
+	if (n <= sizeof(up_blob)) { memcpy(up_blob, a, n); up_len = n; }
+	up_sends++;
+}
+#define DVD_LIN_TOC_LOG_PATH "/dev/null"
+#include "dvd_lin_toc.cpp"
+
 #include "dvd_udf.cpp"
 #include "dvd_vr.cpp"
 #include "dvd_readahead.cpp"
@@ -103,6 +117,49 @@ static long manifest(const char *variant, const char *key, int index = 0)
 	return v;
 }
 
+static int manifest_str(const char *variant, const char *key, char *out, int cap)
+{
+	char line[4096];
+	FILE *f = fopen(fix(variant, "manifest.txt"), "r");
+	if (!f) return 0;
+	size_t kl = strlen(key);
+	int got = 0;
+	while (fgets(line, sizeof(line), f))
+		if (!strncmp(line, key, kl) && line[kl] == '=')
+		{
+			snprintf(out, cap, "%s", line + kl + 1);
+			out[strcspn(out, "\r\n")] = 0;
+			got = 1;
+			break;
+		}
+	fclose(f);
+	return got;
+}
+
+// Send what is pending (the poll after the mount) and render the blob the core
+// would receive as the manifest's "start:blk10:rec,..." -- decoded from the WIRE
+// bytes, so a wrong encoding fails here as well as a wrong table.
+static int toc_sent(char *out, int cap, int *kind, uint32_t *total)
+{
+	up_len = 0; up_sends = 0;
+	dvd_lin_toc_service();
+	out[0] = 0;
+	if (!up_sends) return 0;
+	if (up_index != 250 || up_len < 16 || memcmp(up_blob, "CDTC", 4) || up_blob[4] != 2) return -1;
+	*kind  = up_blob[5];
+	int n  = up_blob[6] | (up_blob[7] << 8);
+	*total = up_blob[8] | (up_blob[9] << 8) | (up_blob[10] << 16) | ((uint32_t)up_blob[11] << 24);
+	if (up_len != (uint32_t)(16 + 8 * n)) return -1;
+	int o = 0;
+	for (int i = 0; i < n && o < cap - 32; i++)
+	{
+		const uint8_t *e = up_blob + 16 + 8 * i;
+		uint32_t st = e[0] | (e[1] << 8) | (e[2] << 16) | ((uint32_t)e[3] << 24);
+		o += snprintf(out + o, cap - o, "%s%u:%u:%u", i ? "," : "", st, e[4] | (e[5] << 8), e[6]);
+	}
+	return 1;
+}
+
 // What Main does with the ring running: integration step 49 leaves a request
 // pending until the ring holds it, then step 70 copies it out. Here that is a wait.
 static int rd(void *buf, uint32_t lba, uint32_t n)
@@ -153,6 +210,20 @@ static void plays(const char *variant, int via_drive)
 	// The ring's SOURCE, scored on its own: what the worker fills the ring with.
 	snprintf(w, sizeof(w), "%s: source stream mismatch (first bad virtual sector)", variant);
 	check(w, stream_diff(exp, nsec, vr_src_read), -1);
+	// The track table (docs/dvd_vr.md §8): the same IFO, so the same table, through
+	// every allocation form and the drive path.
+	{
+		char want[1024], got[1024];
+		int kind = -1; uint32_t total = 0;
+		manifest_str(variant, "toc", want, sizeof(want));
+		snprintf(w, sizeof(w), "%s: a v2 track table goes out on the next poll", variant);
+		check(w, toc_sent(got, sizeof(got), &kind, &total), 1);
+		snprintf(w, sizeof(w), "%s: table = recordings + chapter marks, with rates", variant);
+		if (strcmp(got, want)) { printf("  FAIL %s\n       got  %s\n       want %s\n", w, got, want); errs++; }
+		else printf("  ok   %s\n", w);
+		snprintf(w, sizeof(w), "%s: table kind DVD-VR, total = the stream", variant);
+		check(w, kind == 1 && total == (uint32_t)manifest(variant, "toc_total"), 1);
+	}
 	dvd_vr_close();
 	fake_drive_image[0] = 0;
 	free(exp);
@@ -299,6 +370,48 @@ int main(void)
 		refused("videots");
 		check("a refused claim leaves another source's ring running", dvd_ra_active(), 1);
 		dvd_ra_stop();
+	}
+
+	printf("[V10] the track table belongs to the session that queued it\n");
+	{
+		char got[1024]; int kind; uint32_t total;
+		dvd_vr_open_image(fix("basic", "disc.img"));
+		dvd_vr_close();                       // closed before the poll that would send it
+		check("a closed disc's table is never sent", toc_sent(got, sizeof(got), &kind, &total), 0);
+		refused("videots");
+		check("a refused disc queues no table", toc_sent(got, sizeof(got), &kind, &total), 0);
+		// ...nor drops ANOTHER source's: a failed VR claim runs dvd_vr_close()
+		dvd_lin_toc_ent one = { 0, 4321, 1 };
+		dvd_lin_toc_set("test", DVD_LIN_TOC_FLAT, &one, 1, 100);
+		refused("videots");
+		check("a refused claim leaves another source's table pending",
+		      toc_sent(got, sizeof(got), &kind, &total), 1);
+		check("...and it goes out once", toc_sent(got, sizeof(got), &kind, &total), 0);
+	}
+
+	printf("[V11] the rate rule\n");
+	{
+		check("SP: 50693 sectors over 129.129 s = 3926", dvd_lin_toc_blk10(50693, 11621610), 3926);
+		check("rounds to nearest (599.4 -> 599)", dvd_lin_toc_blk10(6, 9009), 599);
+		check("below the plausible band -> 0", dvd_lin_toc_blk10(1, 90000), 0);
+		check("above it -> 0", dvd_lin_toc_blk10(200000, 90000), 0);
+		check("no duration -> 0", dvd_lin_toc_blk10(100, 0), 0);
+	}
+
+	printf("[V12] more than the core's 1024 entries: truncated, never refused\n");
+	{
+		static dvd_lin_toc_ent many[1100];
+		for (int i = 0; i < 1100; i++) { many[i].start = (uint32_t)i * 10; many[i].blk10 = 700; many[i].rec = 1; }
+		check("1100 entries queue as 1024", dvd_lin_toc_set("test", DVD_LIN_TOC_VR, many, 1100, 11000), 1024);
+		char got[16384]; int kind; uint32_t total;
+		static char big[20000];
+		toc_sent(big, sizeof(big), &kind, &total);
+		check("...and the blob carries 1024", up_blob[6] | (up_blob[7] << 8), 1024);
+		(void)got;
+		dvd_lin_toc_ent bad[2] = { { 10, 0, 1 }, { 5, 0, 0 } };
+		check("an unsorted table is refused", dvd_lin_toc_set("test", DVD_LIN_TOC_VR, bad, 2, 100), 0);
+		dvd_lin_toc_ent mark0 = { 0, 0, 0 };
+		check("a table not opening on a recording is refused", dvd_lin_toc_set("test", DVD_LIN_TOC_VR, &mark0, 1, 100), 0);
 	}
 
 	printf("%s\n", errs ? "dvd_vr_test: FAIL" : "dvd_vr_test: PASS");

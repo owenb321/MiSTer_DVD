@@ -90,6 +90,61 @@ VOBS = [
     ("E", [3],       3, 1, False, True),     # MPEG-1: aspect bits left alone
 ]
 PROGRAM_ORDER = ["A", "E", "B", "C"]         # the program table (recording order)
+CELL_ORDER    = ["C", "B", "E", "A"]         # the original PGC's cells (see build_ifo)
+
+# ---- the timeline (docs/dvd_vr.md §8) ---------------------------------------------
+# Each VOBU's length in FIELDS rides in the top six bits of its VOBU-info word, and a
+# recording's e_ptm - s_ptm is exactly the field total x 1501.5 ticks (measured on
+# five real IFOs from two recorders). Field counts here are small so that the rates
+# land inside lin_rate's plausible band with these tiny recordings.
+FIELDS = {"A": [2, 2, 2], "D": [2, 2], "B": [2, 2], "C": [2, 2], "E": [4]}
+S_PTM  = {"A": 28025, "D": 4096, "B": 20761, "C": 4096, "E": 70000}   # A, B: the Sylvania's
+FIELD_TICKS2 = 3003                          # two fields = one NTSC frame, 90 kHz
+
+def dur_ticks(name):
+    f = sum(FIELDS[name])
+    assert f % 2 == 0, "keep the field total even: 1501.5 ticks per field"
+    return f * FIELD_TICKS2 // 2
+
+# Chapter-mark entry points (C_EPI), as PTM offsets from the recording's s_ptm. The
+# traps: a mark at the very start (the recorder's 0:00.2 duplicate -- dropped), one a
+# few ticks into a VOBU (lands on that VOBU's start), one exactly ON a VOBU boundary
+# (belongs to the VOBU it opens), one past the recording's end (dropped), and marks on
+# the CPRM recording (which is skipped, so they must not appear either).
+EPOINTS = {
+    "A": [0, 2 * FIELD_TICKS2 + 5],
+    "E": [],
+    "B": [FIELD_TICKS2, None],               # None = past e_ptm
+    "C": [FIELD_TICKS2],
+}
+
+def ep_ptms(name):
+    s0, d = S_PTM[name], dur_ticks(name)
+    return [s0 + (d + 10 if t is None else t) for t in EPOINTS[name]]
+
+def mark_sector(name, sizes, ptm):
+    """The independent statement of the PTM -> sector rule: the VOBU whose start
+    time (its field position scaled to the duration) is the last at or before
+    the mark; its first sector; None if the mark is outside the recording or is
+    the recording start itself."""
+    s0, d = S_PTM[name], dur_ticks(name)
+    t = ptm - s0
+    if t < 0 or t >= d:
+        return None
+    total_f = sum(FIELDS[name])
+    cum_f = cum_s = 0
+    at = 0
+    for f, sz in zip(FIELDS[name], sizes):
+        if cum_f * d > t * total_f:
+            break
+        at = cum_s
+        cum_f += f
+        cum_s += sz
+    return at or None
+
+def blk10(count, ticks):
+    r = (count * 900000 + ticks // 2) // ticks
+    return r if 100 <= r <= 12000 else 0
 
 def build_vro(all_cprm=False):
     vro = bytearray()
@@ -133,29 +188,54 @@ def build_ifo(layout, cprm):
         v = struct.pack(">H", 0x80 if adjacent else 0)
         v += bytes([0x7D, 0x6C, 0x51, 0x23, 0x45])      # timestamp (2011-..)
         v += bytes([0, fmt])
-        v += struct.pack(">IH", 0, 0) + struct.pack(">IH", 90000 * count, 0)   # s/e ptm
+        s0 = S_PTM[name]
+        v += struct.pack(">IH", s0, 0) + struct.pack(">IH", s0 + dur_ticks(name), 0)   # s/e ptm
         if adjacent:
             v += bytes(12)
         v += bytes(2)                                    # the two unknown bytes dvd-vr skips
         v += struct.pack(">HHHI", ntime, len(sizes), 0, start)
         v += bytes(7) * ntime
         for k, s in enumerate(sizes):
-            # a flag bit above the 10-bit size, on recording A's second VOBU
-            hi = 0x0400 if (name == "A" and k == 1) else 0
-            v += bytes([0]) + struct.pack(">H", s | hi)
+            # the VOBU's field count above the 10-bit size: the 0x3FF mask must
+            # remove it from the size, and the mark walk reads it
+            v += bytes([0]) + struct.pack(">H", s | (FIELDS[name][k] << 10))
         vvobs += v
     pgit = struct.pack(">HBBI", 0, 1, len(FORMATS), 0) + fmts + struct.pack(">H", nprog)
     pgit += b"".join(struct.pack(">I", x) for x in sa) + vvobs
     pgit = pgit[:4] + struct.pack(">I", len(pgit) - 1) + pgit[8:]
 
     pgit_sa = 512
-    psi_sa = pgit_sa + len(pgit)
-    # psi_gi_t + one psi_t holding every program
-    psi = bytes([0, 1]) + struct.pack(">H", nprog)
+    # The original PGC: VMGI 260 -> an 8-byte header, then (at def_psi_sa) PG_Ns,
+    # CI_SRP_Ns, the PGIs (142 bytes, dvd-vr's psi_t), the cell search pointers
+    # (relative to def_psi_sa), and the cells with their entry points.
+    org_sa = pgit_sa + len(pgit)
+    psi_sa = org_sa + 8
+    psi = struct.pack(">HH", 1, nprog)                    # PG_Ns = 1, one cell per program
     psi += bytes([0, 0]) + struct.pack(">H", nprog) + b"FIXTURE".ljust(64, b"\0") + bytes(64)
     psi += struct.pack(">HH", 1, 1) + bytes(6)
+    cells = []
+    # Cells in an order that is NOT the program order: a cell names its recording by
+    # VOB number, and the LAST cell (whose length no next pointer bounds, so the
+    # stride already measured is inherited) carries a playable mark in its SECOND entry,
+    # so a wrong stride misreads it -- as on the D3 disc, whose last cell has marks.
+    for name in CELL_ORDER:
+        n = PROGRAM_ORDER.index(name)
+        eps = ep_ptms(name)
+        s0 = S_PTM[name]
+        c = struct.pack(">HHH", 0, n + 1, len(eps))
+        c += struct.pack(">IH", s0, 0) + struct.pack(">IH", s0 + dur_ticks(name), 0)
+        for e in eps:
+            c += bytes([0]) + struct.pack(">IH", e, 0)       # type, PTM[6]
+        cells.append(c)
+    srp_len = 4 * nprog
+    off = len(psi) + srp_len
+    for c in cells:
+        psi += struct.pack(">I", off)
+        off += len(c)
+    psi += b"".join(cells)
+    psi = bytes([0] * 7 + [7]) + psi                      # the header, as on every sample
 
-    total = psi_sa + len(psi)
+    total = org_sa + len(psi)
     vmgi = bytearray(512)
     vmgi[0:12] = b"DVD_RTR_VMG0"
     vmgi[12:16] = struct.pack(">I", total - 1)
@@ -164,6 +244,7 @@ def build_ifo(layout, cprm):
     vmgi[67] = 0x11
     vmgi[98:98 + 6] = b"DVD VR"
     vmgi[256:260] = struct.pack(">I", pgit_sa)
+    vmgi[260:264] = struct.pack(">I", org_sa)
     vmgi[267] = 1 if cprm else 0
     vmgi[304:308] = struct.pack(">I", psi_sa)
     return bytes(vmgi) + pgit + psi
@@ -456,6 +537,17 @@ def build_image(ifo, vro, variant, outdir):
 VARIANTS = ["basic", "longad", "efe", "aed", "anchor_end", "deleted", "videots",
             "sparable", "spared", "vat", "allcprm"]
 
+def toc_entries(layout, playable):
+    out, virt = [], 0
+    for name in playable:
+        start, count, sizes = layout[name][0], layout[name][1], layout[name][2]
+        r = blk10(count, dur_ticks(name))
+        out.append(f"{virt}:{r}:1")
+        marks = sorted({m for m in (mark_sector(name, sizes, p) for p in ep_ptms(name)) if m})
+        out += [f"{virt + m}:{r}:0" for m in marks]
+        virt += count
+    return out
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("outdir")
@@ -484,6 +576,9 @@ def main():
         "expected_sectors": len(exp) // BS,
         # virtual sector where each playable recording starts, in order
         "joins": ",".join(str(sum(layout[m][1] for m in playable[:i])) for i in range(1, len(playable))),
+        # the v2 track table the Main must send: start:blk10:rec per entry
+        "toc": ",".join(toc_entries(layout, playable)),
+        "toc_total": len(exp) // BS,
         **info,
     }
     with open(os.path.join(a.outdir, "manifest.txt"), "w") as f:

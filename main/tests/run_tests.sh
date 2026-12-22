@@ -1189,6 +1189,43 @@ if [ "$RED" -eq 1 ]; then
         "FAIL a refused claim leaves another source's ring" \
         "s/if (g_ra) { dvd_ra_stop(); g_ra = 0; }/dvd_ra_stop(); g_ra = 0;/" vr-stops-foreign-ring
 
+    # ---- dvd_vr: the track table (docs/dvd_vr.md §8) --------------------------
+    # A mark's VOBU found by its SIZE bits instead of its field count.
+    red_case dvd_vr.cpp dvd_vr_test.cpp \
+        "basic: table = recordings + chapter marks" \
+        "s/cum += w >> 10;/cum += w \& 0x03FF;/" vr-mark-by-size
+    # The recorder's 0:00.2 mark kept: it duplicates the recording start.
+    red_case dvd_vr.cpp dvd_vr_test.cpp \
+        "basic: a v2 track table goes out" \
+        "s/if (at == 0) return;                                \/\/ the recording start itself/if (0) return;/" vr-mark-keeps-start
+    # A cell matched to a recording by its POSITION, not its VOB number.
+    red_case dvd_vr.cpp dvd_vr_test.cpp \
+        "basic: table = recordings + chapter marks" \
+        "s/vr_prog \*g = \&p\[vob - 1\];/vr_prog *g = \&p[c < nprog ? c : 0];/" vr-mark-by-cell-index
+    # The last cell (no next pointer bounds it) read at 8 bytes, not the 7 measured:
+    # its second entry (a playable mark, fixture cell A) lands misaligned.
+    red_case dvd_vr.cpp dvd_vr_test.cpp \
+        "basic: table = recordings + chapter marks" \
+        "s/int st = stride;/int st = 8;/" vr-ep-stride-8
+    # The rate from the end PTM alone, not the recording's duration.
+    red_case dvd_vr.cpp dvd_vr_test.cpp \
+        "basic: table = recordings + chapter marks" \
+        "s/dvd_lin_toc_blk10(sectors, (uint32_t)(p\[i\].e_ptm - p\[i\].s_ptm))/dvd_lin_toc_blk10(sectors, p[i].e_ptm)/" vr-rate-from-end-ptm
+    # Closing a failed claim drops ANOTHER source's pending table.
+    red_case dvd_vr.cpp dvd_vr_test.cpp \
+        "a refused claim leaves another source's table pending" \
+        "s/if (g_toc) { dvd_lin_toc_clear(); g_toc = 0; }/dvd_lin_toc_clear(); g_toc = 0;/" vr-clears-foreign-table
+    # ---- dvd_lin_toc: the encoder ---------------------------------------------
+    red_case dvd_lin_toc.cpp dvd_vr_test.cpp \
+        "1100 entries queue as 1024" \
+        "s/		n = DVD_LIN_TOC_MAX;//" lt-no-truncate
+    red_case dvd_lin_toc.cpp dvd_vr_test.cpp \
+        "an unsorted table is refused" \
+        "s/if (e\[i\].start <= e\[i - 1\].start) return 0;/(void)0;/" lt-unsorted-accepted
+    red_case dvd_lin_toc.cpp dvd_vr_test.cpp \
+        "rounds to nearest" \
+        "s/(blocks \* 900000ull + ticks \/ 2) \/ ticks/(blocks * 900000ull) \/ ticks/" lt-rate-truncates
+
     # ---- dvd_udf: the UDF reader under it ----------------------------------
     # libudfread's own behaviour: ignore the deleted bit, and a re-recorded file's
     # leftover entry is found first.
