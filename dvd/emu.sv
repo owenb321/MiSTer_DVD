@@ -1791,7 +1791,17 @@ wire       chap_at_start;            // 1 = <~5 s into the current chapter (from
 wire        cdda_toc_valid_w;
 wire [7:0]  cdda_ntracks_w, cdda_curtrk_w;
 wire        cdda_past_start_w;       // >~3 s into the track (cdda_toc's own rule)
-wire        cdda_tracks_on = cdda_mode_w && cdda_toc_valid_w;
+// ★ THE TABLE IS NOT CD-ONLY ANY MORE (format v2, docs/dvd_vr.md §8): the Main
+// also sends one for a DVD-VR disc (recordings + chapter marks), a multi-track
+// VCD span, and a flat file (rate only). toc_nav_on is the GENERIC gate -- skips,
+// the per-recording span and clock, the burst projection. It replaced the old
+// cdda_tracks_on (= cdda_mode && valid); what only an audio CD does (the logo,
+// the persistent HUD, no picture) still keys on cdda_mode_w itself.
+// A flat file's table (kind 3) carries only its rate, so nav_on is low for it.
+wire [1:0]  toc_kind_w;              // 0 CD-DA, 1 DVD-VR, 2 VCD, 3 flat
+wire        toc_nav_w;               // valid && kind != flat
+wire [15:0] toc_blk10_w;             // the current recording's rate (0 = none)
+wire        toc_nav_on = toc_nav_w;
 // The reader has ONE raw-RBN seek port and two producers now: the user's hold-to-seek
 // scrub and dvd/mode_realign.sv's re-align on a raster-mode change. mode_realign owns the
 // arbitration (the scrub always wins) -- see its header. scrub_seek_* are the scrub's own
@@ -1901,9 +1911,9 @@ wire [7:0]  hud_nr_ch = (nr_ptt_w != 11'd0)
 // cdda_toc's own restart verdict replace the DVD chapter terms, so the HUD counts
 // through tracks as you press (user report 2026-09-11) and the projection cannot
 // disagree with where cdda_toc resolves the burst. DVD: unchanged.
-wire [7:0]  burst_cur       = cdda_tracks_on ? cdda_curtrk_w     : cur_pgm_w;
-wire [7:0]  burst_nr        = cdda_tracks_on ? cdda_ntracks_w    : hud_nr_ch;
-wire        chap_past_start = cdda_tracks_on ? cdda_past_start_w : ~chap_at_start;
+wire [7:0]  burst_cur       = toc_nav_on ? cdda_curtrk_w     : cur_pgm_w;
+wire [7:0]  burst_nr        = toc_nav_on ? cdda_ntracks_w    : hud_nr_ch;
+wire        chap_past_start = toc_nav_on ? cdda_past_start_w : ~chap_at_start;
 wire [5:0]  chap_prev_dec   = (chap_past_start && chap_net_abs != 6'd0)
                               ? (chap_net_abs - 6'd1) : chap_net_abs;
 wire signed [9:0] chap_proj_raw = (chap_net > 6'sd0)
@@ -2095,7 +2105,7 @@ wire sel_edge   = joy_sel   & ~joy_prev[7];
 // frame-step pause must not raise the line AT ALL (see `step_paused`). B9 is the only
 // way to bring it up there, which is what the user asked for.
 wire hud_user_evt = pause_edge
-                  | ((chnext_edge | chprev_edge) && (cell_ready || cdda_tracks_on) && !menu_active)
+                  | ((chnext_edge | chprev_edge) && (cell_ready || toc_nav_on) && !menu_active)
                   | scrub_seek_pulse
                   | trick_seek_pulse
                   | dpad_pend_evt;
@@ -2456,7 +2466,7 @@ always @(posedge clk_sys or negedge reset_n) begin
         if (start_streaming) begin
             chap_net   <= 6'sd0;
             chap_timer <= 24'd0;
-        end else if ((cell_ready || cdda_tracks_on) && !menu_active && !in_title_menu &&
+        end else if ((cell_ready || toc_nav_on) && !menu_active && !in_title_menu &&
                      (chnext_edge || chprev_edge)) begin
             // register the press (next wins if both edges land the same cycle) and
             // (re)start the debounce window.
@@ -2702,10 +2712,9 @@ wire [31:0] lin_cur_bcd_w, lin_tot_bcd_w, lin_prev_bcd_w, seek_prev_time_w;
 // (the reader needs no CD mode) and is also why the core cannot see where one
 // track ends. The Main sends the boundaries over the ioctl-download channel and
 // this turns lin_blk back into "track 7 of 12".
-wire [31:0] cdda_cur_start_w, cdda_cur_end_w, cdda_prev_start_w, cdda_next_start_w;
-wire        cdda_notch_we_w;
-wire [6:0]  cdda_notch_idx_w;
-wire [31:0] cdda_notch_blk_w;
+// cur_start/cur_end are the CURRENT RECORDING's bounds (a CD track; a DVD-VR
+// recording, whose chapter marks are skip stops INSIDE it).
+wire [31:0] cdda_cur_start_w, cdda_cur_end_w;
 // cdda_jump_fire / cdda_jump_base are declared UP with the jump mux (the mux
 // reads them before this point), so they are not re-declared here.
 
@@ -2720,13 +2729,14 @@ cdda_toc cdda_toc_inst (
     .mount          (start_streaming),   // a table belongs to ONE disc
     .lin_blk        (lin_blk_w),
     .toc_valid      (cdda_toc_valid_w),
+    .kind           (toc_kind_w),
+    .nav_on         (toc_nav_w),
     .n_tracks       (cdda_ntracks_w),
     .cur_track      (cdda_curtrk_w),
     .cur_start      (cdda_cur_start_w),
     .cur_end        (cdda_cur_end_w),
-    .prev_start     (cdda_prev_start_w),
-    .next_start     (cdda_next_start_w),
-    .skip_req       (chap_pulse & cdda_mode_w),
+    .cur_blk10      (toc_blk10_w),
+    .skip_req       (chap_pulse & toc_nav_on),
     .skip_fwd       (chap_dir),
     .skip_mag       (chap_mag),          // presses in the burst: skips STACK
     .past_start     (cdda_past_start_w),
@@ -2742,7 +2752,7 @@ cdda_toc cdda_toc_inst (
 // ★ base = the target and off = 0. scrub_ctrl computes `base +/- off` and clamps
 // it into the title span, so handing it the absolute target reuses every one of
 // those behaviours without a second code path.
-// (cdda_tracks_on is declared with the track-table wires by the chapter burst.)
+// (toc_nav_on is declared with the track-table wires by the chapter burst.)
 
 // ★ AUDIO CD: FF/REW (and a D-pad time jump) are clamped to the CURRENT TRACK
 // (user decision 2026-09-10) -- and that one substitution gives both rules the
@@ -2762,7 +2772,7 @@ always @(posedge clk_sys or negedge reset_n) begin
     else if (cdda_jump_fire)         cdda_skip_win <= 2'd3;
     else if (cdda_skip_win != 2'd0)  cdda_skip_win <= cdda_skip_win - 2'd1;
 end
-wire        cdda_trk_span = cdda_tracks_on && !cdda_jump_fire && (cdda_skip_win == 2'd0);
+wire        cdda_trk_span = toc_nav_on && !cdda_jump_fire && (cdda_skip_win == 2'd0);
 wire [31:0] cdda_trk_last = (cdda_cur_end_w > title_last_rbn_w) ? title_last_rbn_w
                                                                 : cdda_cur_end_w;
 
@@ -7409,7 +7419,7 @@ seek_time seek_time_inst (
     .dpad_dir        (dpad_pend_dir),
     .dpad_min        (dpad_pend_min),
     .dpad_sec        (dpad_pend_sec),
-    .chap_prev       (chap_disp_act & ~cdda_tracks_on),   // DVD maps only
+    .chap_prev       (chap_disp_act & ~toc_nav_on),       // DVD maps only
     .chap_pgm        (hud_cur_ch),
     // ⚠ gated by dpad_hold: once a D-pad gesture fires, scrub_ctrl's bar lingers
     // on the RESOLVED sector, and re-interpolating it would replace the time the
@@ -7466,6 +7476,9 @@ lin_rate lin_rate_inst (
     .en            (lin_mode_w),
     .cdda_mode     (cdda_mode_w),         // WAV/CD-DA: exact rate, no PTS to measure
     .cdda_fs       (cdda_fs_w),
+    // The Main's exact rate for the current recording (0 = none): a DVD-VR
+    // disc's per-recording rate from the IFO, a flat file's from its PTS span.
+    .host_blk10    (toc_blk10_w),
     .raw_mode      (raw_mode_w),
     .mount         (start_streaming),
     .flush         (load_flush),
@@ -7477,12 +7490,12 @@ lin_rate lin_rate_inst (
     // This costs two subtracts and two muxes and no new arithmetic: lin_rate's
     // MEASUREMENT path is bypassed in cdda mode (the fixed-rate arm), so
     // shifting its position inputs cannot corrupt the rate estimate.
-    .lin_blk       (cdda_tracks_on ? (lin_blk_w - cdda_cur_start_w) : lin_blk_w),
-    .total_blk     (cdda_tracks_on ? (cdda_cur_end_w - cdda_cur_start_w)
+    .lin_blk       (toc_nav_on ? (lin_blk_w - cdda_cur_start_w) : lin_blk_w),
+    .total_blk     (toc_nav_on ? (cdda_cur_end_w - cdda_cur_start_w)
                                    : (title_last_rbn_w + 32'd1)),
     // Seek preview: the bar's own cursor target, so the clock and the cursor
     // can never disagree about where a gesture is heading.
-    .prev_rbn      (cdda_tracks_on ? cdda_prev_rel : bar_tgt_rbn_w),
+    .prev_rbn      (toc_nav_on ? cdda_prev_rel : bar_tgt_rbn_w),
     .prev_req      (bar_active_w),
     .blk10         (lin_blk10_w),
     .blk10_ok      (lin_blk10_ok_w),
@@ -7588,7 +7601,9 @@ transport_hud #(.HUD_QX_ADJ(5)) transport_hud_inst (
     // Display had nothing to toggle during a pause.
     .persist_set  (cdda_rise),
     .persist_o    (hud_persist_w),
-    .trk_mode     (cdda_tracks_on),         // "TR n/N" instead of "CH n/N"
+    // "TR n/N" on a CD or a VCD span; a DVD-VR disc keeps "CH": its stops are
+    // recordings AND chapter marks, counted across the disc.
+    .trk_mode     (toc_nav_on && (toc_kind_w != 2'd1)),
     // Three LIVE sources, in the order they can be trusted: a linear file's
     // clock is derived from its measured rate (lin_time_ok_w implies
     // !cell_ready, so the DVD arms are untouched); a DVD title's is the reader's
@@ -7620,7 +7635,7 @@ transport_hud #(.HUD_QX_ADJ(5)) transport_hud_inst (
     .aud_step_o   (hud_aud_step_w),
     .sub_step_o   (hud_sub_step_w),
     .angle_evt    (angle_edge && (angle_count != 4'd0)),
-    .chap_evt     ((chnext_edge | chprev_edge) && (cell_ready || cdda_tracks_on) && !menu_active),
+    .chap_evt     ((chnext_edge | chprev_edge) && (cell_ready || toc_nav_on) && !menu_active),
     .css_warn     (css_scrambled),   // persistent "CSS ENCRYPTED" popup
     .img_warn     (img_unplayable),  // persistent "UNSUPPORTED IMAGE" popup
     .busy_warn    (drive_busy_w),    // "DRIVE BUSY" while the Main says so (host_flags)
@@ -7673,8 +7688,8 @@ seek_bar #(.BAR_QX_ADJ(4)) seek_bar_inst (
     .bar_active (bar_active_w),
     .base_rbn   (bar_base_rbn_w),
     .tgt_rbn    (bar_tgt_rbn_w),
-    .first_rbn  (cdda_tracks_on ? cdda_cur_start_w : title_first_rbn_w),
-    .last_rbn   (cdda_tracks_on ? cdda_trk_last    : title_last_rbn_w),
+    .first_rbn  (toc_nav_on ? cdda_cur_start_w : title_first_rbn_w),
+    .last_rbn   (toc_nav_on ? cdda_trk_last    : title_last_rbn_w),
     // progress popup (stretch): pops on pause/landed seek/chapter with the
     // LIVE playhead + chapter notches, suppressed in menus like the HUD
     // the SAME pause-scoped latch transport_hud toggles, so the bar and the status
@@ -7704,7 +7719,9 @@ seek_bar #(.BAR_QX_ADJ(4)) seek_bar_inst (
     .cellf_rbn  (cellf_rbn_w),
     // Audio CD: no notches (a one-track bar has nowhere to put them) and no
     // chapter-skip cursor. See ticks_off in seek_bar.sv for why this is a gate.
-    .ticks_off  (cdda_mode_w),
+    // a table-driven linear source has no DVD tick list: a DVD played earlier
+    // would otherwise leave ITS notches on this bar (docs/cdda.md "No notches")
+    .ticks_off  (cdda_mode_w | toc_nav_on),
     // chapter-skip preview: the same projected target the HUD's "CH n/N" field
     // counts through during a multi-press burst, so the bar's amber cursor
     // shows WHERE that chapter starts (tick_col[n-1]) while the number moves --

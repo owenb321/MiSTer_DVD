@@ -7,7 +7,9 @@
 //
 //  [1] a good upload commits, and every boundary lookup matches the golden
 //  [2] (retired 2026-09-10 with the seek-bar notches -- the replay is gone)
-//  [3] track skip targets: next/prev/current bounds at the edges
+//  [3] the current track's bounds at the edges (the v2 generalisation retired
+//      the prev_start/next_start ports 2026-12-22: emu never read them, and [6]
+//      asserts where a skip actually LANDS, which is what they stood in for)
 //  [4] NEVER-GARBAGE: a truncated, a bad-magic, a bad-version and an
 //      absurd-ntracks upload each leave the PREVIOUS table intact
 //  [5] a new mount invalidates the table (a table belongs to one disc)
@@ -29,7 +31,10 @@ module cdda_toc_tb;
 
     wire        toc_valid;
     wire [7:0]  n_tracks, cur_track;
-    wire [31:0] cur_start, cur_end, prev_start, next_start;
+    wire [31:0] cur_start, cur_end;
+    wire [15:0] cur_blk10;
+    wire [1:0]  kind;
+    wire        nav_on;
     reg         skip_req = 0, skip_fwd = 0;
     reg  [4:0]  skip_mag = 5'd1;
     wire        past_start;
@@ -42,8 +47,8 @@ module cdda_toc_tb;
         .ioctl_dout(dout), .ioctl_index(idx),
         .mount(mount), .lin_blk(lin_blk),
         .toc_valid(toc_valid), .n_tracks(n_tracks), .cur_track(cur_track),
-        .cur_start(cur_start), .cur_end(cur_end),
-        .prev_start(prev_start), .next_start(next_start),
+        .kind(kind), .nav_on(nav_on),
+        .cur_start(cur_start), .cur_end(cur_end), .cur_blk10(cur_blk10),
         .skip_req(skip_req), .skip_fwd(skip_fwd),
         .skip_mag(skip_mag), .past_start(past_start),
         .skip_fire(skip_fire), .skip_tgt(skip_tgt)
@@ -195,19 +200,17 @@ module cdda_toc_tb;
 
         // ---- [3] skip targets ----
         $display("=== [3] track-skip targets ===");
-        lin_blk = pr_blk[0]; settle;                     // inside track 1
-        chk("[3a] on track 1, prev == track 1 start", prev_start, cur_start);
         lin_blk = {blob[12+4*2+3], blob[12+4*2+2], blob[12+4*2+1], blob[12+4*2]};
         settle;                                          // start of track 3
         chk("[3b] track 3 detected", cur_track, 3);
-        chk("[3c] next == track 4 start", next_start,
+        chk("[3c] cur_end == track 4 start", cur_end,
             {blob[12+4*3+3], blob[12+4*3+2], blob[12+4*3+1], blob[12+4*3]});
-        chk("[3d] prev == track 2 start", prev_start,
-            {blob[12+4*1+3], blob[12+4*1+2], blob[12+4*1+1], blob[12+4*1]});
+        chk("[3d] v1 carries no rate", cur_blk10, 0);
+        chk("[3h] v1 is kind 0 (CD-DA), navigable", {kind, nav_on}, 3'b001);
         chk("[3e] cur_start == track 3 start", cur_start, lin_blk);
         lin_blk = meta_total - 1; settle;                 // last block
         chk("[3f] last block is the last track", cur_track, meta_ntr);
-        chk("[3g] next on the last track clamps to the end", next_start, meta_total);
+        chk("[3g] the last track ends at the image end", cur_end, meta_total);
 
         // ---- [4] never-garbage ----
         $display("=== [4] a malformed upload must not disturb a good table ===");
