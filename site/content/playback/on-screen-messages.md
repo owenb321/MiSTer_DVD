@@ -76,8 +76,10 @@ either of them as often as you like. See [Frame step](controls.md#frame-step).
 **While a seek is pending the time shows where you are going, not where you are.** Hold
 Fast Fwd or Rewind, step chapters, or tap out a D-pad seek and the elapsed time tracks the
 seek bar's cursor, so the two always agree; it returns to the live position once the seek
-lands. On a `.mpg`, `.VOB` or VCD/SVCD the whole clock is an estimate worked out from how
-fast the file is playing — see [VCD & SVCD](../formats/vcd-svcd.md).
+lands. On a `.mpg`, `.VOB` or VCD/SVCD the clock is an estimate worked out from how
+fast the file is playing — see [VCD & SVCD](../formats/vcd-svcd.md). With `MiSTer_DVDcss`,
+a `.mpg`/`.VOB`'s total is exact from the start, and a recorder disc's clock runs per
+recording ([DVD recorder discs](../formats/dvd-vr.md)).
 
 ## HDMI audio
 

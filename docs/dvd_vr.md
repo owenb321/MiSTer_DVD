@@ -5,7 +5,8 @@ Sept 2026 `feature/dvd-vr` was never pushed). Host-proven RED/GREEN against two 
 oracles and two real recorder discs' files; ✅ HIL on rig 236 with an image (2026-12-01,
 §7); ✅ the D2 −RW in the rig's drive, TFA as the DVD-Video control (2026-12-21, §7);
 ✅ by ear (the maintainer, D2 from the drive: every mode change and the 240p switch);
-⏳ the clock on mixed-mode discs (§6, the VR timeline).** One RTL change, generic to per-picture-PTS streams:
+🔧 the clock on mixed-mode discs: the VR timeline (§8, `feature/vr-timeline`), sim + host
++ fit proven, ⏳ HIL.** One RTL change, generic to per-picture-PTS streams:
 `dvd/prov_scan.sv` (§6 "A/V after a seek").
 User-facing page: `site/content/formats/dvd-vr.md`.
 
@@ -206,37 +207,13 @@ source (`vr_src_read`), so the ring holds exactly what the core is served.
 
 ## 6. Limits and next steps
 
-- **No chapter or next-recording buttons.** The flat path has no chapter concept. The v2
-  route is a small Main→core table of recording-start LBAs (the `boot.rom` ioctl
-  channel), not in-fabric navigation.
-- **⚠ The HUD clock is wrong on a mixed-mode disc (maintainer, D2 from the drive,
-  2026-12-21).** Elapsed jumps ahead and the total keeps growing. Cause: the flat path's
-  clock is `dvd/lin_rate.sv`'s rate model (elapsed = position ÷ measured rate, total =
-  size ÷ rate), which assumes one rate per file. D2's six recordings run from ~10 Mbps
-  (XP) to ~1.5 Mbps (SEP), so the estimate collapses as the low-rate recordings play.
-  The Sylvania also restarts PTS near 0 at every recording, so a measurement window that
-  spans a join probably sees a garbage `d_pts` (likely the forward leaps; not
-  instrumented). Not a regression: the rate model is documented as "not a timecode".
-  The manual says so.
-- **★ Next: the VR timeline (own branch, after this one merges).** The IFO already holds
-  an exact timeline, and the Main reads none of it yet:
-  - each recording's cell carries `C_V_S_PTM` / `C_V_E_PTM` (exact start and end) and
-    its **entry points** (`C_EPI_Ns`, 8 bytes each: type, reserved, 6-byte PTM). In the
-    original PGC (VMGI `0x104` → 8-byte header, then PGC_GI, 5 PGIs with 128-byte
-    texts, cell search pointers, cell infos);
-  - ★ **the Sylvania writes automatic chapter marks every 10 minutes:** D3's 23-minute
-    XP recording has 3 entry points, PTM 0:00.2 / 10:00.8 / 20:01.4, and each 2-minute
-    SP recording has 1. User-placed marks go in the same list;
-  - each recording's VOBU map turns an entry point's PTM into its VOBU's sector.
-
-  Shape: the Main sends a table of (sector, start time) for every recording start and
-  every entry point, plus the total, over the `boot.rom` ioctl channel. The core treats
-  the disc as one title: elapsed = entry time + (sector − entry sector) × that entry's
-  own rate, so mixed modes and PTS restarts stop mattering; seek-bar notches, `CH n/N`
-  and Next/Prev come from the same table. ⚠ The fabric is at 99 % ALM
-  (`docs/hw_budget_and_lessons.md`), so it starts with a logic reclaim. Size the table
-  to the DVD-VR maxima for programs and entry points (confirm them in the spec first,
-  per CLAUDE.md "Design to the DVD spec maximum").
+- ~~No chapter or next-recording buttons; the HUD clock wrong on a mixed-mode disc
+  (maintainer, D2 from the drive, 2026-12-21).~~ **Addressed by the VR timeline, §8**
+  (`feature/vr-timeline`): a per-recording clock and bar from the IFO's own start/end PTM,
+  and Next/Prev at every recording and every chapter mark. The cause, kept for the record:
+  the flat path's clock was `dvd/lin_rate.sv`'s single measured rate (elapsed = position
+  ÷ rate), which a disc running from ~10 Mbps (XP) to ~1.5 Mbps (SEP) breaks; the
+  Sylvania also restarts PTS near 0 at every recording.
 - Playlists (`UD_PGCIT`) and merged programs are not followed. Neither is cell-level
   hiding inside a recording (dvd-vr parity).
 - `VR_STILL` / `VR_AUDIO` are not played. The support-bundle chord does not handle a VR
@@ -536,3 +513,129 @@ audio wait for its PTS.
   Found while listening: the HUD clock on a mixed-mode disc (§6), pre-existing and
   generic to the flat path's rate model.
 - Nothing left on hardware for this branch.
+
+
+## 8. The VR timeline: per-recording clock, bar and skip stops
+
+Status: 🔧 **`feature/vr-timeline`, not merged.** Bench + mutation, host tests + mutation,
+real IFOs from four discs, fit PASS (SEED 7, timing PASS). ⏳ HIL (the next step, below).
+
+### Decisions (the maintainer, 2026-12-22)
+
+- The bar and the clock cover the **current recording**, as an audio CD's cover its
+  track. Elapsed and total restart at each recording.
+- Next/Prev stop at **recordings and chapter marks** (the recorder's automatic 10-minute
+  marks and any the user placed).
+- The same table also serves **multi-track VCD spans** (`.cue` or drive) and an exact
+  **flat `.mpg`/`.VOB` total** (`docs/vcd_svcd.md` "Track stops", `main/integration/
+  INTEGRATION.md` step 72).
+- **1024 entries**, past which the Main truncates and logs it (CLAUDE.md "never truncate
+  silently"). DVD-VR's own maxima are 99 programs and, per cell, a 16-bit entry-point
+  count, so 1024 covers every recorder disc seen by a wide margin while staying one M10K
+  pair. (The table's natural maximum is 99 + 99 × 65535; that is not a real disc.)
+
+Chosen here and open to push-back: the HUD's `n/N` counts **skip stops** across the whole
+disc (recordings + marks), the same unit the skip burst counts in, labelled `CH` on VR
+and `TR` on CD/VCD. No seek-bar notches for marks (`seek_bar`'s notch feed has never
+worked in linear mode, `docs/cdda.md`).
+
+### Shape: the audio CD's track table, generalised (format v2)
+
+The fabric is at 99 % ALM, so the Main does the parsing and the arithmetic, as for audio
+CDs, and the core reuses `dvd/cdda_toc.sv` (ioctl index 250). It already provided the M10K
+walk, stacked Next/Prev, the per-track bar and clock, the FF/REW clamp at track edges and
+`TR n/N`; all of it was gated on `cdda_mode`. Format v2 (magic `CDTC`, version 2;
+`main/support/dvd/dvd_lin_toc.h`, independently `tools/lin_toc_ref.py`):
+
+```
+0..3 "CDTC"  4 version=2  5 kind (0 CD-DA, 1 DVD-VR, 2 VCD, 3 flat)
+6..7 n_entries (1..1024)  8..11 total_blocks  12..15 0
+16.. entry: start_blk u32 | blk10 u16 (0 = none) | flags u8 (b0 = recording start) | 0
+```
+
+- **Core:** `ent_ram` is 1024 × 49 (start, blk10, flag) behind ONE synchronous read port
+  (the header's fit-failure rule). The walk works at two levels in the same sweep:
+  - entry level: skip stops and stacked bursts, unchanged;
+  - recording level: the nearest start-flag entries around the playhead, committed at
+    the end of each sweep as `cur_start`/`cur_end`/`cur_blk10`.
+
+  `lin_rate.host_blk10` outranks the fixed CD rates and the PTS measurement. `past_start`'s
+  "~3 s into the track" window scales with the rate (`blk10 × 5/16`), since 258 blocks
+  meant 3 s only at the CD rate.
+- **`emu.sv`:** `toc_nav_on` (valid && kind ≠ flat) replaced `cdda_tracks_on` at every
+  generic site: span, skip request, burst projection, chapter event, `lin_rate` re-base,
+  `prev_rbn`, seek-bar edges. `trk_mode` (the `TR` label) excludes VR. Wiring gate:
+  `tools/check_lin_toc_wiring.py --red`.
+- **Fit:** 41,511 ALM / 528 M10K, against `dev-dvdvr2`'s 41,417–41,422 / 524. That is about
+  +90 ALM and +4 M10K, inside the plan's estimate; `fmax_check` PASS on both clocks.
+- **Backward compatibility:** the audio CD still sends **v1**, so a new Main with an older
+  core keeps CD track skips; an older core refuses v2 on the version byte and simply
+  ignores a VR/VCD/flat table.
+
+### The IFO, decoded from four real discs (the field widths that matter)
+
+The 2026-09 notes guessed some of these widths; these are measured.
+
+- **Original PGC:** VMGI offset 260 → an 8-byte header; at `def_psi_sa` (VMGI 304):
+  `PG_Ns[2]`, `CI_SRP_Ns[2]`, the PGIs (142 bytes each), cell search pointers (4 bytes,
+  relative to `def_psi_sa`), then the cells.
+- **Cell:** `[0..1]` type, `[2..3]` VOB number (1-based, so a cell names its recording,
+  and cells need not be in program order), `[4..5]` entry-point count, `[6..11]`
+  `C_V_S_PTM`, `[12..17]` `C_V_E_PTM`, then the entry points, **7 bytes each** (type +
+  6-byte PTM: a be32 90 kHz value and a 16-bit extension). The earlier note said 8. A
+  cell whose length a next pointer gives uses its own stride; a cell whose length fits
+  none is skipped with a log line. Only marks depend on this structure.
+- **Recording duration:** the VVOB's `vob_v_e_ptm − vob_v_s_ptm` (VVOB + 9, + 15, be32).
+  It equals the VOBU map's field total × 1501.5 ticks exactly, on all 16 recordings
+  checked.
+- **VOBU info word:** the top 6 bits are the VOBU's length in fields (30, or 36 on the
+  SEP recordings); the low 10 bits are its size in sectors.
+- **A mark's sector:** the VOBU whose field position, scaled to the duration, is the last
+  one ≤ the mark's time. That needs neither the TV system nor the time-info entries, and
+  it lands on the VOBU's RDI pack, a clean seek point. A mark in the first VOBU
+  duplicates the recording start (the Sylvania writes one at 0:00.2 on every recording)
+  and is dropped.
+- **Rate:** `blk10 = round(sectors × 900000 / ticks)`; outside `[100, 12000]` it becomes 0
+  (the core's measurement then runs, logged).
+- **Evidence:** D3's XP recording carries marks at 0:00.23 (dropped), 10:00.83 and
+  20:01.43. They map to sectors 342491 and 679205, exactly the recorder's own time-info
+  entries for VOBUs 1201 and 2401. Rates on D1–D3 come out 728–5762 blocks per 10 s,
+  each matching its record mode; on the MTV disc 6 recordings at ~5650–5986.
+
+### Limits (recorded, not fixed)
+
+- **The clock is a per-recording rate model:** exact at each recording's start and end,
+  approximate inside a VBR recording, because elapsed = (position − start) ÷ that
+  recording's mean rate. A per-VOBU timeline would be exact but would need a table the
+  fabric cannot afford.
+- **The clock leads the picture by the VBUF.** It reads `lin_blk`, the fetch front, so
+  the recording number and the clock's reset flip about 1–2 s before the join is seen.
+  This was already true of CD tracks.
+- **The HUD prints two digits.** `cur_track`/`n_tracks` saturate at 99 for display; skip
+  arithmetic is 10-bit, so stops past 99 are still reached.
+- No seek-bar notches for marks; playlists (`UD_PGCIT`) not followed; a table past 1024
+  entries truncated with a log line.
+
+### Verification
+
+- **Core:** `bench/dvd/run_lin_toc.sh --red` (`lin_toc_tb` arms 1–8 against
+  `tools/lin_toc_ref.py`'s blobs and probes: VR probes, the 1024th entry reachable,
+  refusals, v1, flat, scaled `past_start`, stacking across marks, VCD; mutations R1–R9 +
+  L1), plus `cdda_toc_tb` and `lin_rate_tb` TEST 15. `tools/check_lin_toc_wiring.py --red`.
+- **Main:** `main/tests/run_tests.sh --red`. `dvd_vr_test` scores the table against
+  `tools/vr_fixture.py`'s manifest (an original PGC with cells out of program order; marks
+  on a VOBU boundary, a few ticks in, past the end, on the CPRM recording, and in the
+  last cell's SECOND entry, so a wrong stride is seen). Arms `vr-mark-*`, `vr-ep-stride-8`,
+  `vr-rate-from-end-ptm`, `vr-clears-foreign-table`, `lt-*`.
+- **Real IFOs** (local only, never committed): D1–D3, the MTV disc and the shared sample
+  through `parse_ifo`, as above.
+- **⏳ Next: HIL** (`.claude/skills/hil-testing/`), control arm (`main`'s core + Main) first:
+  - D2 image: clock against wall time per recording, total = the IFO duration, Next/Prev
+    by recording, FF to a recording's end, D-pad ±10 s in XP and SEP;
+  - D3: Next stops at 10:00 and 20:00;
+  - a multi-track VCD `.cue` (TR n/N, per-track clock);
+  - a flat `.mpg` (exact total from the first frame);
+  - regression: an audio CD's tracks, a DVD title, `hil_suite`.
+
+  Then rebase onto `main` after the analog-H-offset branch lands and re-fit (both add
+  fabric).

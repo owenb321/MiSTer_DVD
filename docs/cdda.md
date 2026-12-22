@@ -585,6 +585,28 @@ which would have drawn the DVD's notches on the CD bar. The replay is deleted fr
 `cdda_toc`, and new `seek_bar.ticks_off` gates both the notches and the
 chapter-skip cursor.
 
+### Track table format v2 (2026-12-22, `feature/vr-timeline`)
+
+`cdda_toc` now also takes **format v2** (`CDTC`, version 2), the same table generalised to
+any stream the Main lays out: DVD-VR recordings + chapter marks with a per-recording
+rate, a multi-track VCD span's movies, and a plain `.mpg`'s rate (kind 3, no stops).
+Layout, the two-level walk and the limits are in `docs/dvd_vr.md` §8; the Main side is
+`main/support/dvd/dvd_lin_toc.{h,cpp}`. What changed for the audio CD:
+
+- **v1 is still what the CD sends** (`dvd_cdda_toc_upload`) and still accepted, now as
+  all-start entries with no rate. That way a new Main with an older core keeps CD skips;
+  an older core refuses a v2 blob on its version byte.
+- The RAM is 1024 × 49 (was 100 × 32), so `cur_track`/`n_tracks` saturate at 99 for the
+  two-digit HUD; skips are 10-bit.
+- `prev_start`/`next_start` are gone (nothing read them). `cur_start`/`cur_end` are the
+  **recording** bounds, which on a CD are the track bounds as before.
+- The per-track span, skips, `chap_evt` and the `lin_rate` re-base are gated on
+  `toc_nav_on` (a valid table whose kind is not flat), not on `cdda_mode`, so the VR and
+  VCD tables reuse every rule in this section. `cdda_tracks_on` is gone; `TR` stays for
+  CD and VCD, and VR shows `CH`.
+- `past_start` (Prev restarts the track after ~3 s): 258 blocks, unchanged with no rate;
+  with one, `blk10 × 5/16` (≈ 3.1 s at that rate).
+
 ### `TR n/N`
 
 `transport_hud.trk_mode` swaps the `CH` label for `TR` on the status line and on

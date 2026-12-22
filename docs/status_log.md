@@ -20,6 +20,35 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
 
 ---
 
+## VR timeline: per-recording clock, bar and skip stops (`feature/vr-timeline`, 2026-12-22)
+
+- **Field report:** on a mixed-mode DVD-VR disc (D2: XP…SEP, ~10 → 1.5 Mbps, PTS
+  restarting at every recording) the HUD's elapsed jumped ahead and the total kept
+  growing, and there was no way to skip a recording (the maintainer, 2026-12-21, from
+  the drive). Cause: the flat path's single measured rate (`lin_rate.sv`).
+- **Fix:** the Main parses each recording's start/end PTM and the recorder's chapter
+  marks from the IFO and sends them as a **track table, format v2**, to the audio CD's
+  `cdda_toc` (generalised: 1024 × 49 entries, two-level walk, per-recording rate into
+  `lin_rate.host_blk10`). The bar and clock cover the current recording, and Next/Prev stop at
+  recordings and marks (`CH n/N`). The same table gives multi-track VCD spans track stops
+  (`TR n/N`) and a plain `.mpg`/`.VOB` an exact total from its PTS (integration step 72).
+  Design, IFO evidence and limits: `docs/dvd_vr.md` §8, `docs/vcd_svcd.md` §3c,
+  `docs/cdda.md` "Track table format v2".
+- **Measured on real IFOs** (four discs + a shared sample, local only): entry points are 7
+  bytes, not the 8 the earlier note guessed; duration = VOBU fields × 1501.5 ticks on all 16
+  recordings; D3's 10:00 and 20:01 marks land on exactly the recorder's own time-info
+  sectors.
+- **Fit:** SEED 7, timing PASS, 41,511 ALM / 528 M10K. That is about +90 ALM and +4 M10K over
+  `dev-dvdvr2`.
+- **Gates:** `run_lin_toc.sh --red`, `cdda_toc_tb`, `lin_rate_tb`,
+  `check_lin_toc_wiring.py --red`, `main/tests/run_tests.sh --red` (all green, every arm
+  caught by its own string).
+- **⏳ Next:** HIL (D2/D3 images, a VCD `.cue`, a flat `.mpg`, CD + DVD regression,
+  `hil_suite`), then rebase onto `main` after analog-H-offset and re-fit.
+- **Limits:** a per-recording rate model (exact at the ends, approximate inside VBR); the
+  clock leads by the VBUF; two-digit HUD (stops past 99 still reachable); no notches for
+  marks; no playlists.
+
 ## Analog H Offset replaces H Position (MERGED PR #214, 2026-12-22, ✅ HIL incl. analog pins + maintainer's CRT check)
 
 - **What:** `H Offset` (`P2O[83:80]`, Center / Right 1..7 / Left 7..1, 2 source px per step)
