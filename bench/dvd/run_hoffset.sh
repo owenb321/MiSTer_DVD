@@ -46,7 +46,7 @@ if [ "${1:-}" = "--red" ]; then
     else
       echo "  failed as required:"; grep "^FAIL @" bench/dvd/hoffset_red.log | head -2 | sed 's/^/    /'
     fi
-    [ -n "$mut" ] && rm -f "$mut"
+    if [ -n "$mut" ]; then rm -f "$mut"; fi   # NOT `[ ] && rm`: false under set -e ends the suite silently
   }
   # Decode sign flipped in the RTL (Right would move the picture left).
   red "sign: Right adds instead of subtracts" dvd/hoff_ctl.sv \

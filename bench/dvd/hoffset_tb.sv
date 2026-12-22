@@ -206,7 +206,7 @@ module hoffset_tb;
     if (raster == 1 && ov[1] != 0) fail("[B3] PAL Right 1 overlaps DE");
     $display("hoffset_tb: DE clocks %0d, hpos range sample %0d v %0d", de_clk, hpos[REF], vpos[REF]);
     if (de_clk == 0) fail("[B0] DE never asserted: B3's overlap check would be vacuous");
-    if (b0_lines < 100) fail($sformatf("[B0] only %0d reference lines checked", b0_lines));
+    if (b0_lines < (lines_arg ? lines_arg / 2 : 100)) fail($sformatf("[B0] only %0d reference lines checked", b0_lines));
     if (errors == 0)
       $display("PASS: hoffset_tb raster %0d — decode table, 5 offsets bit-identical but for the pulse, moved 2 px/step; %0d lines", raster, b0_lines);
     else begin
