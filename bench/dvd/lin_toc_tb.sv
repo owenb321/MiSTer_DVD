@@ -6,9 +6,9 @@
 // One arm per run (+ARM=n), so run_lin_toc.sh --red can demand that each mutant
 // fails ITS OWN arm and not merely "something".
 //
-//  [1] VR table: commit, kind, nav_on, and at every boundary the ENTRY (what a skip
-//      steps) and the RECORDING (bounds + rate: what the bar and the clock span) --
-//      the recording span must step OVER the chapter marks inside it
+//  [1] VR table: commit, kind, nav_on, and at every boundary the RECORDING: its
+//      NUMBER (the HUD's "TT n/N", marks not counted) and its bounds + rate (what
+//      the bar and the clock span) -- both must step OVER the chapter marks
 //  [2] 1024 entries: the last entry is reachable (skips at the top of the table),
 //      recording bounds near the end, the HUD count saturates at 99
 //  [3] refused: n = 1025 at its own exact length; a wrong length; a v2 header with
@@ -68,7 +68,7 @@ module lin_toc_tb;
     integer    blob_n;
     reg [31:0] pr_blk [0:4095], pr_lo [0:4095], pr_hi [0:4095];
     reg [15:0] pr_ent [0:4095], pr_b10 [0:4095];
-    integer    npr, m_n, m_total, m_len, m_npr;
+    integer    npr, m_n, m_total, m_len, m_npr, m_nrec;
 
     task load(input [8*16-1:0] name);
         integer fd, r; reg [31:0] v, a, b, c, d;
@@ -95,7 +95,7 @@ module lin_toc_tb;
             $fclose(fd);
             $sformat(fn, "bench/dvd/test_lintoc/%0s.meta", name);
             fd = $fopen(fn, "r");
-            r = $fscanf(fd, "%d %d %d %d\n", m_n, m_total, m_len, m_npr);
+            r = $fscanf(fd, "%d %d %d %d %d\n", m_n, m_total, m_len, m_npr, m_nrec);
             $fclose(fd);
             if (blob_n != m_len || npr != m_npr) begin
                 $display("FATAL: %0s golden files disagree", name); $fatal(1);
@@ -147,7 +147,7 @@ module lin_toc_tb;
                 if (cur_track !== want_trk || cur_start !== pr_lo[i] ||
                     cur_end !== pr_hi[i] || cur_blk10 !== pr_b10[i]) begin
                     errors = errors + 1;
-                    $display("  FAIL [%0d] blk %0d: entry %0d/%0d rec %0d..%0d/%0d..%0d rate %0d/%0d",
+                    $display("  FAIL [%0d] blk %0d: title %0d/%0d rec %0d..%0d/%0d..%0d rate %0d/%0d",
                              arm, pr_blk[i], cur_track, want_trk, cur_start, pr_lo[i],
                              cur_end, pr_hi[i], cur_blk10, pr_b10[i]);
                 end
@@ -164,12 +164,14 @@ module lin_toc_tb;
         1: begin
             load("vr"); send(blob_n);
             chk("toc_valid", toc_valid, 1); chk("kind", kind, 1); chk("nav_on", nav_on, 1);
-            chk("n_tracks", n_tracks, m_n);
+            settle;                    // counts publish at a sweep's end
+            chk("n_tracks counts recordings, not marks", n_tracks, m_nrec);
             probe_all;
         end
         2: begin
             load("big"); send(blob_n);
             chk("toc_valid", toc_valid, 1);
+            settle;
             chk("n_tracks saturates at 99", n_tracks, 99);
             probe_all;
             // the top of the table, through the skip resolver (the full-width index)

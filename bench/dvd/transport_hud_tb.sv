@@ -56,6 +56,7 @@ module transport_hud_tb;
     reg  [15:0] aud_lang = 0, sub_lang = 0;
     reg         sub_enabled = 0;
     reg         trk_mode = 0;      // audio CD: TR instead of CH
+    reg         ttl_mode = 0, ttl_evt = 0;   // DVD-VR: TT, and the TITLE popup
     wire        hud_on;
     wire        aud_step_o, sub_step_o;
     wire [7:0]  hud_r, hud_g, hud_b;
@@ -85,6 +86,7 @@ module transport_hud_tb;
         .scrub_held(scrub_held), .scrub_dir(scrub_dir), .scrub_tier(scrub_tier),
         .display_edge(display_edge), .load_evt(load_evt), .show_evt(show_evt),
         .persist_set(1'b0), .persist_o(), .trk_mode(trk_mode),
+        .ttl_mode(ttl_mode), .ttl_evt(ttl_evt),
         .cur_time(cur_time), .total_time(total_time),
         .cur_pgm(cur_pgm), .nr_pgm(nr_pgm),
         .aud_evt(aud_evt), .sub_evt(sub_evt), .angle_evt(angle_evt),
@@ -675,6 +677,18 @@ module transport_hud_tb;
         trk_mode = 0; @(posedge clk);
         check_line("T25c CH restored", ">     0:12:34/1:37:05 CH  3/12~~");
         check_popup("T25d CH popup", "CH     3/12~~~~~~~~~~~~~~~~~~~~~");
+
+        // ---- T25e-h: a DVD-VR disc counts TITLES (recordings): "TT n/N" on the
+        // line and the skip popup, and "TITLE n/N" when a new recording begins.
+        // And back: a stuck TT would pass e-g but fail h.
+        ttl_mode = 1; cur_pgm = 8'd2; nr_pgm = 8'd6; @(posedge clk);
+        check_line("T25e title label", ">     0:12:34/1:37:05 TT  2/ 6~~");
+        chap_evt = 1; @(posedge clk); chap_evt = 0;
+        check_popup("T25f title skip popup", "TT     2/ 6~~~~~~~~~~~~~~~~~~~~~");
+        cur_pgm = 8'd3; ttl_evt = 1; @(posedge clk); ttl_evt = 0;
+        check_popup("T25g new-title popup", "TITLE  3/ 6~~~~~~~~~~~~~~~~~~~~~");
+        ttl_mode = 0; cur_pgm = 8'd3; nr_pgm = 8'd12; @(posedge clk);
+        check_line("T25h CH restored after TT", ">     0:12:34/1:37:05 CH  3/12~~");
 
         // ---- T26: show-first Audio/Subtitle ----------------------------------
         // A set-top player's contract: the first press SHOWS the current track,

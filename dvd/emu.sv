@@ -1911,6 +1911,12 @@ wire [7:0]  hud_nr_ch = (nr_ptt_w != 11'd0)
 // cdda_toc's own restart verdict replace the DVD chapter terms, so the HUD counts
 // through tracks as you press (user report 2026-09-11) and the projection cannot
 // disagree with where cdda_toc resolves the burst. DVD: unchanged.
+// ⚠ On a DVD-VR disc the HUD counts RECORDINGS ("TT n/N") while a skip steps
+// recordings AND chapter marks, so a press-count projection would show the wrong
+// number: the live preview is off there (toc_vr below) and the landing speaks
+// for itself ("TITLE n/N" when it crosses into another recording). CD/VCD: every
+// stop is a recording, so the projection is exact and stays.
+wire        toc_vr          = toc_nav_on && (toc_kind_w == 2'd1);
 wire [7:0]  burst_cur       = toc_nav_on ? cdda_curtrk_w     : cur_pgm_w;
 wire [7:0]  burst_nr        = toc_nav_on ? cdda_ntracks_w    : hud_nr_ch;
 wire        chap_past_start = toc_nav_on ? cdda_past_start_w : ~chap_at_start;
@@ -1936,7 +1942,7 @@ always @(posedge clk_sys or negedge reset_n) begin
         chap_disp_tmr  <= 25'd0;
     end else if (start_streaming) begin
         chap_disp_act  <= 1'b0;                       // fresh load clears the hold
-    end else if (chap_timer != 24'd0 && chap_net != 6'sd0 && burst_cur != 8'd0) begin
+    end else if (chap_timer != 24'd0 && chap_net != 6'sd0 && burst_cur != 8'd0 && !toc_vr) begin
         chap_disp_hold <= chap_proj_clamp;            // live preview during debounce
         chap_disp_act  <= 1'b1;
         chap_disp_tmr  <= 25'd27_000_000;             // ~1 s @ 27 MHz settle timeout
@@ -2104,7 +2110,29 @@ wire sel_edge   = joy_sel   & ~joy_prev[7];
 // the ~2.5 s timer on every press of a stepping burst; and since 2026-09-17 a
 // frame-step pause must not raise the line AT ALL (see `step_paused`). B9 is the only
 // way to bring it up there, which is what the user asked for.
+// A NEW RECORDING ANNOUNCES ITSELF (docs/dvd_vr.md §8, the maintainer's
+// 2026-12-22 choice over notches and a second counter). When the recording
+// number changes on a multi-title VR disc or a multi-movie VCD -- by a skip, FF,
+// a seek or simply playing through -- the status line and bar come up as for a
+// transport press, so "TT 3/6" (TR on a VCD) and the clock back at 0:00 are seen;
+// a VR disc also gets "TITLE 3/6" on the popup row. The number comes from the
+// fetch front (lin_blk), so this fires ~1-2 s before the join is on screen,
+// the same lead the clock has. The 0 -> n resolution after a mount counts too:
+// a multi-title disc says "TITLE 1/6" as it starts.
+reg  [7:0] toc_rec_q;
+reg        toc_rec_chg;
+always @(posedge clk_sys or negedge reset_n) begin
+    if (!reset_n) begin
+        toc_rec_q   <= 8'd0;
+        toc_rec_chg <= 1'b0;
+    end else begin
+        toc_rec_q   <= toc_nav_on ? cdda_curtrk_w : 8'd0;
+        toc_rec_chg <= toc_nav_on && (toc_kind_w != 2'd0) && (cdda_ntracks_w >= 8'd2) &&
+                       (cdda_curtrk_w != 8'd0) && (cdda_curtrk_w != toc_rec_q);
+    end
+end
 wire hud_user_evt = pause_edge
+                  | toc_rec_chg
                   | ((chnext_edge | chprev_edge) && (cell_ready || toc_nav_on) && !menu_active)
                   | scrub_seek_pulse
                   | trick_seek_pulse
@@ -7601,9 +7629,12 @@ transport_hud #(.HUD_QX_ADJ(5)) transport_hud_inst (
     // Display had nothing to toggle during a pause.
     .persist_set  (cdda_rise),
     .persist_o    (hud_persist_w),
-    // "TR n/N" on a CD or a VCD span; a DVD-VR disc keeps "CH": its stops are
-    // recordings AND chapter marks, counted across the disc.
+    // "TR n/N" on a CD or a VCD span; "TT n/N" on a DVD-VR disc, counting its
+    // recordings (its chapter marks are skip stops, not counted), with
+    // "TITLE n/N" popping up as each new recording begins.
     .trk_mode     (toc_nav_on && (toc_kind_w != 2'd1)),
+    .ttl_mode     (toc_vr),
+    .ttl_evt      (toc_rec_chg && toc_vr),
     // Three LIVE sources, in the order they can be trusted: a linear file's
     // clock is derived from its measured rate (lin_time_ok_w implies
     // !cell_ready, so the DVD arms are untouched); a DVD title's is the reader's

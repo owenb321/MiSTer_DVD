@@ -13,13 +13,15 @@ construction and proves nothing.
     16..  entry[n]: start u32 | blk10 u16 | flags u8 (b0 = recording start) | rsvd u8
 
 Two answers per playhead position:
-  - the ENTRY it is in (skips step entries: recordings AND chapter marks), and
-  - the RECORDING it is in: the last start-flag entry at or before it, up to the
+  - the RECORDING NUMBER it is in (the HUD's "TT n/N": recordings are counted,
+    chapter marks are not -- the maintainer, 2026-12-22), and
+  - the RECORDING's span: the last start-flag entry at or before it, up to the
     next start-flag entry (or the end), with that recording's rate.
+Skips step ENTRIES (recordings AND marks); the bench scores those by target.
 
   usage: tools/lin_toc_ref.py <outdir>
      writes, per case NAME:  NAME.hex (blob bytes), NAME.probes
-     ("blk entry rec_lo rec_hi blk10", hex), NAME.meta ("n total len nprobes")
+     ("blk recno rec_lo rec_hi blk10", hex), NAME.meta ("n total len nprobes nrec")
 """
 
 import os
@@ -42,12 +44,15 @@ def build_blob(kind, entries, total, version=2):
     return bytes(b)
 
 
-def entry_of(entries, total, blk):
-    for i, (s, _b, _r) in enumerate(entries):
-        hi = entries[i + 1][0] if i + 1 < len(entries) else total
-        if s <= blk < hi:
-            return i + 1
-    return 0
+def recno_of(entries, blk):
+    """1-based number of the recording holding blk (0 before the first start)."""
+    n = 0
+    for s, _b, rec in entries:
+        if s > blk:
+            break
+        if rec:
+            n += 1
+    return n
 
 
 def recording_of(entries, total, blk):
@@ -77,9 +82,10 @@ def write_case(out, name, kind, entries, total, extra_probes=()):
     with open(os.path.join(out, name + '.probes'), 'w') as f:
         for p in probes:
             lo, hi, b10 = recording_of(entries, total, p)
-            f.write(f'{p:08x} {entry_of(entries, total, p):04x} {lo:08x} {hi:08x} {b10:04x}\n')
+            f.write(f'{p:08x} {recno_of(entries, p):04x} {lo:08x} {hi:08x} {b10:04x}\n')
     with open(os.path.join(out, name + '.meta'), 'w') as f:
-        f.write(f'{len(entries)} {total} {len(blob)} {len(probes)}\n')
+        nrec = sum(1 for _s, _b, r in entries if r)
+        f.write(f'{len(entries)} {total} {len(blob)} {len(probes)} {nrec}\n')
     return blob, probes
 
 

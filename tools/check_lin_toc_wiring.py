@@ -13,8 +13,12 @@ these values and cannot see a wrong wire, and emu.sv has no bench, so:
                .lin_blk/.total_blk/.prev_rbn re-based on the recording under toc_nav_on
     scrub_ctrl .title_*_rbn   cdda_trk_span, itself keyed on toc_nav_on
     seek_bar   .first/last_rbn toc_nav_on; .ticks_off includes toc_nav_on
-    transport_hud .trk_mode   toc_nav_on && kind != DVD-VR  (VR keeps "CH")
+    transport_hud .trk_mode   toc_nav_on && kind != DVD-VR  ("TR": CD and VCD)
+               .ttl_mode      toc_vr (= toc_nav_on && kind == DVD-VR: "TT n/N")
+               .ttl_evt       toc_rec_chg && toc_vr  ("TITLE n/N" on a new recording)
                .chap_evt      toc_nav_on
+    toc_rec_chg   the recording number changed (multi-title VR / multi-movie VCD),
+                  ORed into hud_user_evt; the burst preview is off under toc_vr
     seek_time  .chap_prev     masked by toc_nav_on
     the burst projection (burst_cur/burst_nr/chap_past_start), hud_user_evt and
     the chapter debounce gate: toc_nav_on
@@ -96,6 +100,20 @@ def check(path):
         need(w, assign_expr(src, w), ['toc_nav_on'])
     if not re.search(r'else\s+if\s*\(\s*\(\s*cell_ready\s*\|\|\s*toc_nav_on\s*\)\s*&&\s*!menu_active\s*&&\s*!in_title_menu', src):
         bad('chapter debounce gate', 'does not admit presses under toc_nav_on')
+    need('toc_vr', assign_expr(src, 'toc_vr'), ['toc_nav_on', 'toc_kind_w'])
+    if not re.search(r"toc_kind_w\s*==\s*2'd1", assign_expr(src, 'toc_vr') or ''):
+        bad('toc_vr', 'must select DVD-VR (kind 1): %r' % assign_expr(src, 'toc_vr'))
+    need('transport_hud.ttl_mode', th.get('ttl_mode'), ['toc_vr'])
+    need('transport_hud.ttl_evt', th.get('ttl_evt'), ['toc_rec_chg', 'toc_vr'])
+    need('hud_user_evt', assign_expr(src, 'hud_user_evt'), ['toc_rec_chg'])
+    # the LAST assignment: the first is the reset's 1'b0
+    ms = re.findall(r'toc_rec_chg\s*<=\s*([^;]*);', src)
+    chg = ' '.join(ms[-1].split()) if ms else None
+    need('toc_rec_chg', chg, ['toc_nav_on', 'toc_kind_w', 'cdda_ntracks_w', 'cdda_curtrk_w', 'toc_rec_q'])
+    if chg and not re.search(r"cdda_ntracks_w\s*>=\s*8'd2", chg):
+        bad('toc_rec_chg', 'must be limited to discs with 2+ titles: %r' % chg)
+    if not re.search(r"chap_timer != 24'd0 && chap_net != 6'sd0 && burst_cur != 8'd0 && !toc_vr", src):
+        bad('burst preview', 'not switched off on a DVD-VR disc (it counts stops, the HUD titles)')
     if re.search(r'\bcdda_tracks_on\b', src):
         bad('cdda_tracks_on', 'still referenced: the CD-only gate the v2 table replaced')
     return fails
@@ -119,6 +137,19 @@ MUTANTS = [
     ('presses not admitted', 'chapter debounce gate',
      r'else if \(\(cell_ready \|\| toc_nav_on\) && !menu_active && !in_title_menu',
      'else if ((cell_ready) && !menu_active && !in_title_menu'),
+    ('no TT label', 'transport_hud.ttl_mode',
+     r'\.ttl_mode\s*\(toc_vr\)', ".ttl_mode     (1'b0)"),
+    ('no TITLE popup', 'transport_hud.ttl_evt',
+     r'\.ttl_evt\s*\(toc_rec_chg && toc_vr\)', ".ttl_evt      (1'b0)"),
+    ('a new title does not show the HUD', 'hud_user_evt',
+     r'\| toc_rec_chg\n', '\n'),
+    ('a one-title disc announces itself', 'toc_rec_chg',
+     r"\(cdda_ntracks_w >= 8'd2\) &&", ''),
+    ('preview on a VR disc', 'burst preview',
+     r" && !toc_vr\) begin", ') begin'),
+    ('toc_vr is any table', 'toc_vr',
+     r"wire        toc_vr          = toc_nav_on && \(toc_kind_w == 2'd1\);",
+     'wire        toc_vr          = toc_nav_on;'),
     ('HUD count stays the DVD chapter', 'burst_cur',
      r'wire \[7:0\]  burst_cur       = toc_nav_on', 'wire [7:0]  burst_cur       = 1\'b0'),
 ]

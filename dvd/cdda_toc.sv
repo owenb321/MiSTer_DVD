@@ -11,9 +11,10 @@
 //
 //  TWO LEVELS, ONE WALK. Skips step ENTRIES (recordings AND marks), so the skip
 //  resolver and its burst stacking are the CD's, unchanged. The progress bar, the
-//  FF/REW clamp and the clock span the current RECORDING (cur_start/cur_end, the
-//  nearest start-flag entries around the playhead), found by the same sweep with
-//  a second register set -- no second read port (see the fit note below).
+//  FF/REW clamp, the clock AND the HUD's n/N span the current RECORDING
+//  (cur_start/cur_end, the nearest start-flag entries around the playhead;
+//  cur_track/n_tracks count recordings), found by the same sweep with a second
+//  register set -- no second read port (see the fit note below).
 //
 //  WIRE FORMAT v2 (little-endian, the same ioctl index and magic):
 //     0..3   magic "CDTC"     4 version (2)     5 kind (0 CD-DA, 1 DVD-VR, 2 VCD, 3 flat)
@@ -103,11 +104,13 @@ module cdda_toc #(
     output reg         toc_valid,
     output reg  [1:0]  kind,           // 0 CD-DA, 1 DVD-VR, 2 VCD, 3 flat
     output wire        nav_on,         // valid && kind != flat: skips, span, label
-    // HUD-facing entry numbers. The HUD prints two digits (bin2bcd99), so these
-    // SATURATE at 99; the skip arithmetic below works on the full 10-bit index,
-    // so a >99-stop disc still skips correctly and only the readout caps.
-    output wire [7:0]  n_tracks,
-    output wire [7:0]  cur_track,      // 1-based; 0 while unresolved
+    // HUD-facing RECORDING numbers ("TT 2/6" on a VR disc; on a CD or VCD every
+    // entry is a recording, so these are the track numbers as before). Chapter
+    // marks are skip stops but are NOT counted here (the maintainer, 2026-12-22:
+    // number titles, not stops). The HUD prints two digits (bin2bcd99), so these
+    // SATURATE at 99; skips work on the full 10-bit entry index regardless.
+    output wire [7:0]  n_tracks,       // recordings in the table
+    output wire [7:0]  cur_track,      // 1-based recording; 0 while unresolved
     // The CURRENT RECORDING's bounds (on a CD every entry is one, so this is the
     // track): the span the bar, the clamp and the clock use.
     output wire [31:0] cur_start,      // first block of the current recording
@@ -288,6 +291,9 @@ module cdda_toc #(
     reg [31:0] r_lo, r_hi, w_lo, w_hi;
     reg [15:0] r_b10, w_b10;
     reg        w_hi_ok;
+    // Recording NUMBERS, from the same sweep: starts seen so far (w_cnt) and the
+    // count at the last start at or before the playhead (w_cur).
+    reg [10:0] r_cnt, r_cur, w_cnt, w_cur;
 
     // This entry's contribution to the recording-level sweep. A start at or
     // before the playhead is the best candidate so far (entries ascend); the
@@ -298,17 +304,21 @@ module cdda_toc #(
     wire [15:0] n_b10   = rec_le ? ev_b10 : w_b10;
     wire [31:0] n_hi    = rec_gt ? ev_lo  : w_hi;
     wire        n_hi_ok = w_hi_ok | rec_gt;
+    wire [10:0] n_cnt   = w_cnt + {10'd0, ev_rec};
+    wire [10:0] n_cur   = rec_le ? n_cnt : w_cur;
 
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             ra <= 11'd0; cur_ent <= 11'd0; s_lo <= 32'd0;
             r_lo <= 32'd0; r_hi <= 32'd0; r_b10 <= 16'd0;
             w_lo <= 32'd0; w_hi <= 32'd0; w_b10 <= 16'd0; w_hi_ok <= 1'b0;
+            r_cnt <= 11'd0; r_cur <= 11'd0; w_cnt <= 11'd0; w_cur <= 11'd0;
         end else begin
             if (!toc_valid) begin
                 ra <= 11'd0; cur_ent <= 11'd0;
                 r_lo <= 32'd0; r_hi <= 32'd0; r_b10 <= 16'd0;
                 w_lo <= 32'd0; w_hi <= 32'd0; w_b10 <= 16'd0; w_hi_ok <= 1'b0;
+                r_cnt <= 11'd0; r_cur <= 11'd0; w_cnt <= 11'd0; w_cur <= 11'd0;
             end else begin
                 ra <= (ra >= n_ent) ? 11'd0 : (ra + 11'd1);
                 if (ev_ok) begin
@@ -321,9 +331,12 @@ module cdda_toc #(
                         r_lo  <= n_lo;
                         r_hi  <= n_hi_ok ? n_hi : total_blk;
                         r_b10 <= n_b10;
+                        r_cnt <= n_cnt; r_cur <= n_cur;
                         w_lo <= 32'd0; w_hi <= 32'd0; w_b10 <= 16'd0; w_hi_ok <= 1'b0;
+                        w_cnt <= 11'd0; w_cur <= 11'd0;
                     end else begin
                         w_lo <= n_lo; w_hi <= n_hi; w_b10 <= n_b10; w_hi_ok <= n_hi_ok;
+                        w_cnt <= n_cnt; w_cur <= n_cur;
                     end
                 end
             end
@@ -399,8 +412,8 @@ module cdda_toc #(
     assign cur_start = r_lo;
     assign cur_end   = r_hi;
     assign cur_blk10 = r_b10;
-    assign n_tracks  = (n_ent   > 11'd99) ? 8'd99 : n_ent[7:0];
-    assign cur_track = (cur_ent > 11'd99) ? 8'd99 : cur_ent[7:0];
+    assign n_tracks  = (r_cnt > 11'd99) ? 8'd99 : r_cnt[7:0];
+    assign cur_track = (r_cur > 11'd99) ? 8'd99 : r_cur[7:0];
 
 endmodule
 
