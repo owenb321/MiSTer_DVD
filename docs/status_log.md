@@ -20,6 +20,20 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
 
 ---
 
+## DVD-VR recorder discs: merged (PR #213, 2026-12-22)
+
+- **Merged with `main`'s PR #212** (CD-i physical discs) first: six conflicts, both kept
+  (probe order DVD-Video → DVD-VR → VCD/SVCD → CD-i → audio CD; the VR phys tests are
+  `[V1]`/`[V2]`). SEED 9 went MARGINAL on the merged netlist (clk_dec 79.35); SEED 7, the
+  sweep's first, passes (clk_dec 88.59, clk_mem 93.08 worst corner, 41,417 ALMs).
+- **`hil_suite` vs `main`:** 14 checks, 0 failures, 0 regressions. ⚠ The first pass showed
+  30–90 s stalls after disc jumps (6 of 10 runs), and `main` showed them too once re-run: the
+  ISO share's USB disk was resetting (`uas_eh_device_reset_handler` on the server), so the
+  core starved with no data. Fixed at the server (disk moved to SATA); 6 re-runs, 0 stalls.
+  Lesson for HIL: `moves_right` passes on 8 moves, so a data-starved run reads PASS; count
+  picture-dead gaps (`video_live` 0 for ≥ 5 s) before trusting a short run.
+- **Next:** the VR timeline (`docs/dvd_vr.md` §6), after a logic reclaim.
+
 ## DVD-VR recorder discs: the D2 −RW in the drive (2026-12-21)
 
 - **HIL, rig 236, D2 in a Dell DW316 USB drive,** `dev-dvdvr2` core + the Sparable Main,

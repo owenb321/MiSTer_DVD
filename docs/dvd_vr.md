@@ -1,7 +1,7 @@
 # DVD-VR recorder discs — design record
 
-Status: 🔧 **rebased onto `main` as branch `feature/dvd-vr2` (2026-12-01; the original
-`feature/dvd-vr`, Sept 2026, was never pushed). Host-proven RED/GREEN against two independent
+Status: ✅ **MERGED (PR #213, 2026-12-22; rebased onto `main` 2026-12-01, the original
+Sept 2026 `feature/dvd-vr` was never pushed). Host-proven RED/GREEN against two independent
 oracles and two real recorder discs' files; ✅ HIL on rig 236 with an image (2026-12-01,
 §7); ✅ the D2 −RW in the rig's drive, TFA as the DVD-Video control (2026-12-21, §7);
 ✅ by ear (the maintainer, D2 from the drive: every mode change and the 240p switch);
