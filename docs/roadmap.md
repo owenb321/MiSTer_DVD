@@ -2383,7 +2383,8 @@ verdict itself moved to `dvd/css_detect.sv` on 2026-09-08, issue #59).
    to whole-file linear streaming for anything non-ISO9660, which is the *intended* path
    for a bare `.VOB`/`.mpg`/`.m2v` — and those decode within a second. An image the
    reader can't navigate (UDF-only, or truncated/garbage) takes the SAME path and never
-   produces a picture. So the test is `~iso_mode & ~video_live` sustained for
+   produces a picture (⚠ asserted, never measured on a UDF-only image; a DVD-VR image
+   might well produce one, see "DVD-VR recorder discs"). So the test is `~iso_mode & ~video_live` sustained for
    `IMG_WD`, sticky until the next load. This is also strictly more general —
    it catches any unplayable file, not just UDF. **The window measures STREAMING time,
    not wall time** (HW round 2 — see below): it advances only while sector data is
@@ -2903,6 +2904,75 @@ PGC pre/post execution.
 4. **Scale** — 8.4 GB dual-layer ISO; the reader's 32-bit LBA handles it, and it fits on SD
    (NAS/CIFS large-file open is a separate known framework issue, above).
 
+
+---
+
+## DVD-VR recorder discs — ✅ MERGED PR #213 (2026-12-22); ✅ HIL with images incl. joins, mode changes, captions, the D2 −RW in the drive, by ear (2026-12-21); ⏳ clock on mixed-mode discs → VR timeline
+
+Discs from set-top recorders and camcorders in **VR mode** (DVD-RW / DVD-RAM, rarely −R)
+carry `DVD_RTAV/VR_MANGR.IFO` + `VR_MOVIE.VRO` on a UDF-only filesystem, and almost
+nothing modern plays them. They now play from an image or the drive, **with the custom
+Main**. Every recording plays back to back in recording order, erased recordings are
+absent, and pause, seek, scrub and the HUD clock work. One RTL change, found by these
+discs and generic to any per-picture-PTS stream: the provisional clock anchor after a
+flush (`dvd/prov_scan.sv`, below). Full design
+record: **`docs/dvd_vr.md`**. User page: `site/content/formats/dvd-vr.md`.
+
+- **How:** Main navigates and serves the core a *virtual flat MPEG-PS stream* (the
+  `dvd_css` shape), so the core's existing linear path plays it. `main/support/dvd/dvd_udf.*`
+  is a minimal Type-1 UDF reader; MiSTer's kernel has no `CONFIG_UDF_FS`, so a loop mount
+  was not an option. `main/support/dvd/dvd_vr.*` ports pixelbeat dvd-vr's IFO walk.
+  Integration steps 66–71 (plus 49 and 64) are in `main/integration/INTEGRATION.md`. Since
+  the rebase the virtual stream is the read-ahead ring's source, like any image
+  (`docs/dvd_vr.md` §5).
+- **Proven:**
+  - `tools/vr_fixture.py` builds synthetic images; `tools/check_vr_oracles.py` checks them
+    against libudfread (`udfcat`) and dvd-vr;
+  - `main/tests/run_tests.sh --red` passes, with 18 VR mutations each caught by its own
+    assertion;
+  - **on real recorder data**, the archive.org MTV `DVD_RTAV` IFO (6 recordings), our
+    parse matches dvd-vr exactly — and over a **genisoimage-built ISO of the real files**
+    the shipped read path served bytes identical to the VRO's own (the only differences
+    from dvd-vr are its sequence-display-extension rewrites, which we skip on purpose);
+  - a genisoimage-written image is now a standing arm of the suite, so "reads an ISO from
+    a real tool" is checked every run, not once.
+- **Found en route:** libudfread ignores the deleted bit on directory entries and does
+  not follow allocation-extent continuations. Our reader does both; each has a fixture
+  variant and a RED mutation.
+- **Real recorder disc (2026-12-20, Sylvania DVR90DEA, −RW):** Sparable UDF 2.00, which
+  the reader refused, so Sparable support was added. That disc also caught the aspect fix
+  rewriting slice data where a PES header meets its payload (8 bytes in 448 MB). Both are
+  fixed, and both images are now served byte-identical to the raw VRO and to dvd-vr.
+  `docs/dvd_vr.md` §3, §4, §7.
+- **Joins and mode changes on hardware (2026-12-21, D2: six record modes on one disc):**
+  five joins clean (0 lates, 0 drops), 720→352 width and 480→240 height changes play,
+  the 240-line raster engages for 352×240. Captions (D1) on the CRT.
+- **A/V after a seek (fixed 2026-12-21, `docs/dvd_vr.md` §6 "A/V after a seek"):** every
+  seek on a VR stream, and so the 480↔240 raster switch, left audio +190..+440 ms late.
+  The provisional STC anchored on the first video PTS after the flush, which on a stream
+  tagging every picture belongs to a picture the realign drops. `dvd/prov_scan.sv` now
+  anchors on the first I's PTS. HW: VR seeks −9..+7 ms, the EP recording −11 ms; DVD
+  seeks identical to `main`; `hil_suite` 0 regressions.
+- **Not done (v1 = dvd-vr parity):**
+  - chapter / next-recording buttons (v2: a Main→core table of recording-start LBAs over
+    the `boot.rom` ioctl channel, not in-fabric navigation);
+  - playlists and merged programs; cell-level hiding;
+  - stills and audio-only VROs;
+  - VAT (−R VR) UDF, which is refused by name (Sparable −RW is supported since
+    2026-12-20: a real recorder's −RW disc uses it, `docs/dvd_vr.md` §3);
+  - CPRM recordings, which are skipped with a notice;
+  - the support-bundle chord on a VR disc.
+- **✅ HIL, rig 236, 2026-12-01** (a user's private one-recording LPCM disc, as an image;
+  `docs/dvd_vr.md` §7): served bytes = the VRO's on the host; on the board picture, HUD
+  clock, pause and seek work, 0 lates / 0 drops, audio clock and sync equal to a flat-LPCM
+  `.vob` control; a DVD-Video ISO unregressed.
+- **⏳ Next step:** merged as PR #213 (2026-12-22). Still open on
+  hardware: nothing (the drive passed and the maintainer listened, 2026-12-21,
+  `docs/dvd_vr.md` §7). **Next feature: the VR timeline** (exact clock, recording and
+  chapter notches, Next/Prev from the IFO's entry points; `docs/dvd_vr.md` §6), after a
+  logic reclaim. Follow-on, optional: the idle-drive start hitch (pre-existing,
+  phase 3 of `docs/physical_disc.md`); a Main-only ring prefill before the first VRO
+  window on a drive would hide it.
 
 ---
 

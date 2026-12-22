@@ -143,6 +143,12 @@ planned PTS ~0.3 s late, and a whole control sweep measured the harness instead 
 core (issue #176). `tools/hil_shot_sweep.py` times presses against display PTS from
 fast telemetry and fires within ~10 ms of plan.
 
+**★ A data-starved run still reads PASS.** `moves_right`/`answers_right` pass on a handful of
+moves, so a run that froze 30-90 s after a jump passes with 8 moves where 40 is normal. Count
+picture-dead gaps (`flags.video_live` 0 for >= 5 s) in `agent.jsonl` before trusting a short
+run, and when one appears on the control too, suspect the ISO share before the core: check
+`dmesg | grep -i cifs` on the rig and the host (2026-12-22: the share's USB disk was resetting).
+
 **★ Run the OLD core through the same script as the control arm when the defect is
 intermittent.** The fried-still rate was ~1 onset in 8 re-entries; a clean fix arm alone
 would have proved nothing. The control is what shows the instrument can see the defect.

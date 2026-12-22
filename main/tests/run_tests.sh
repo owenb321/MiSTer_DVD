@@ -40,6 +40,26 @@ cp ../support/dvd/*.cpp ../support/dvd/*.h "$TREE/support/dvd/"
 # dvd_mountname.cpp writes the disc glyph into Main's OSD font (charfont[][]).
 : > "$TREE/charrom.h"
 
+# DVD-VR fixtures (dvd_udf_test / dvd_vr_test): synthetic UDF images from
+# tools/vr_fixture.py, which tools/check_vr_oracles.py proves against libudfread
+# and pixelbeat dvd-vr. Generated, not committed: they are ~700 KB each.
+export VR_FIXTURES="$OUT/vr"
+for v in basic longad efe aed anchor_end deleted videots sparable spared vat allcprm; do
+    python3 ../../tools/vr_fixture.py "$VR_FIXTURES/$v" --variant "$v"
+done
+
+# ...and, where the tool exists, one image built by a UDF writer that is NOT ours:
+# genisoimage laying out the same two files. Everything else here reads images our
+# own generator wrote, so this is the arm that says the reader handles a real ISO
+# rather than our idea of one. Skipped silently when genisoimage is absent.
+if command -v genisoimage >/dev/null 2>&1; then
+    G="$VR_FIXTURES/genisoimage"
+    mkdir -p "$G/files/DVD_RTAV"
+    cp "$VR_FIXTURES/basic/VR_MANGR.IFO" "$VR_FIXTURES/basic/VR_MOVIE.VRO" "$G/files/DVD_RTAV/"
+    cp "$VR_FIXTURES/basic/expected.bin" "$VR_FIXTURES/basic/manifest.txt" "$G/"
+    genisoimage -udf -quiet -o "$G/disc.img" "$G/files"
+fi
+
 fail=0
 for t in *_test.cpp; do
     n="${t%.cpp}"
@@ -1089,6 +1109,10 @@ if [ "$RED" -eq 1 ]; then
     red_case dvd_mountname.cpp dvd_mountname_test.cpp \
         "\[3\] .iso: the path" \
         's/^\t\tif (img_name != m) snprintf(img_name, img_name_sz, "%s", m);/\t\t;/' mn-iso-unnamed
+    # a DVD-VR disc in the drive drawn as a file: its row loses the disc glyph
+    red_case dvd_mountname.cpp dvd_mountname_test.cpp \
+        "FAIL .*DVD-VR: the drive owns slot 0" \
+        's/!strcmp(m, DVD_PHYS_VR_SENTINEL)/0/' mn-vr-not-drive
     # dvd_phys never asks the disc: every disc would read "DVD in drive"
     red_case dvd_phys.cpp dvd_phys_test.cpp \
         "label usable: named at the mount" \
@@ -1097,6 +1121,148 @@ if [ "$RED" -eq 1 ]; then
     red_case dvd_phys.cpp dvd_phys_test.cpp \
         "CD-DA: label reads" \
         's/^\telse if (!(is_dvd_video || is_vcd) || !dvd_volume_label(/\telse if (!dvd_volume_label(/' phys-label-cdda-read
+
+    # ---- dvd_vr: DVD-VR recorder discs (docs/dvd_vr.md) ----------------------
+    # Let a read run on past the end of its recording into whatever follows it in
+    # the VRO -- the deleted recording's space, or another recording. The core
+    # would play content the recorder erased.
+    red_case dvd_vr.cpp dvd_vr_test.cpp \
+        "stream mismatch" \
+        "s/uint32_t n   = g->count - off;/uint32_t n   = left;/" vr-read-past-join
+
+    # Serve CPRM-scrambled recordings: the core's CSS detector would name the
+    # wrong scheme and mute the audio of the disc.
+    red_case dvd_vr.cpp dvd_vr_test.cpp \
+        "virtual size" \
+        "s/if (s != 0)$/if (0)/" vr-serves-cprm
+
+    # Drop the aspect correction: a camcorder's 16:9 recording plays squeezed 4:3.
+    red_case dvd_vr.cpp dvd_vr_test.cpp \
+        "16:9 recording's sequence header says 16:9" \
+        "s/if (g->aspect)$/if (0)/" vr-no-aspect-fix
+
+    # Scan the whole sector for a sequence header, PES headers included: a header
+    # ending 00 00 before a payload opening 01 B3 reads as one, and a byte of slice
+    # data is rewritten (8 times on a real recorder disc's 448 MB, 2026-12-20).
+    red_case dvd_vr.cpp dvd_vr_test.cpp \
+        "stream mismatch" \
+        "s/for (int i = p + 9 + b\[p + 8\]; i + 8 <= end; i++)/for (int i = 0; i + 8 <= VR_BS; i++)/" \
+        vr-aspect-scans-headers
+
+    # dvd-vr's own behaviour: apply the IFO aspect to MPEG-1 too, where those four
+    # bits are a PIXEL aspect ratio.
+    red_case dvd_vr.cpp dvd_vr_test.cpp \
+        "MPEG-1 aspect left alone" \
+        "s/if (compression == 1 \&\& aspect <= 1)/if (aspect <= 1)/" vr-mpeg1-aspect
+
+    # A request straddling the end of the stream must still fill the whole
+    # buffer: the caller serves all 8 sectors, and stale bytes would replay.
+    red_case dvd_vr.cpp dvd_vr_test.cpp \
+        "FAIL source: past the end reads as zeros" \
+        "s/if (!g) { memset(out, 0, (size_t)left \* VR_BS); break; }/if (!g) { break; }/" vr-stale-tail
+
+    # dvd-vr masks the VOBU size to 10 bits; the bits above it are not size.
+    red_case dvd_vr.cpp dvd_vr_test.cpp \
+        "virtual size" \
+        "s/\& 0x03FF;/\& 0xFFFF;/" vr-vobu-mask
+
+    # Forget the "adjacent VOB" block that bit 0x80 announces: the VOBU map is
+    # then read 12 bytes early.
+    red_case dvd_vr.cpp dvd_vr_test.cpp \
+        "virtual size" \
+        "s/((vob_attr \& 0x80) ? 12 : 0)/0/" vr-adjacent-vob
+
+    # A disc carrying VIDEO_TS as well is DVD-Video: its menus live there.
+    red_case dvd_vr.cpp dvd_vr_test.cpp \
+        "videots not claimed" \
+        "s/if (udf_lookup(\&g_vol, \"VIDEO_TS\", \&f) == 1)/if (0)/" vr-ignores-videots
+
+    # Serve the disc synchronously on the poll thread: a share's stall or a drive's
+    # re-spin freezes the core's data and the OSD again (docs/dvd_vr.md §5).
+    red_case dvd_vr.cpp dvd_vr_test.cpp \
+        "FAIL ring started at the open" \
+        "s/g_ra = dvd_ra_start(vr_src_read, g_total) == 0;/g_ra = 0;/" vr-no-ring
+
+    # Stop the ring on every close, ours or not: each DVD-Video .iso passes a failed
+    # VR claim on its way in, which would kill the ring the .iso is about to start.
+    red_case dvd_vr.cpp dvd_vr_test.cpp \
+        "FAIL a refused claim leaves another source's ring" \
+        "s/if (g_ra) { dvd_ra_stop(); g_ra = 0; }/dvd_ra_stop(); g_ra = 0;/" vr-stops-foreign-ring
+
+    # ---- dvd_udf: the UDF reader under it ----------------------------------
+    # libudfread's own behaviour: ignore the deleted bit, and a re-recorded file's
+    # leftover entry is found first.
+    red_case dvd_udf.cpp dvd_udf_test.cpp \
+        "deleted: VRO bytes" \
+        "s/if (!(ch \& 0x0C)/if (!(ch \& 0x08)/" udf-deleted-entry
+
+    # ...and libudfread's other gap: a continuation extent read as file data.
+    red_case dvd_udf.cpp dvd_udf_test.cpp \
+        "aed: VRO" \
+        "s/if (type == 3)$/if (type == 99)/" udf-no-continuation
+
+    # Mount a VAT (-R VR) disc through its type-1 map alone: every file on it
+    # would be read from the wrong blocks.
+    red_case dvd_udf.cpp dvd_udf_test.cpp \
+        "vat: refused" \
+        "s/if (type == 2 \&\& !spar) { set_err(v, \"%s\", type2_reason(map)); return -1; }/if (type == 2 \&\& !spar) { map += len; continue; }/" \
+        udf-accepts-vat
+
+    # ---- dvd_udf: Sparable (DVD-RW), docs/dvd_vr.md §3 -------------------------
+    # The old refusal: every disc from a set-top -RW recorder is left unplayed.
+    red_case dvd_udf.cpp dvd_udf_test.cpp \
+        "FAIL sparable: mounts" \
+        "s/int spar = type == 2 \&\& len >= 64 \&\& is_sparable(map);/int spar = 0;/" \
+        udf-refuses-sparable
+    # Read a Sparable volume as Type-1: a spared packet is read in place (stale).
+    red_case dvd_udf.cpp dvd_udf_test.cpp \
+        "FAIL spared: mounts" \
+        "s/if (!v->n_spare) return v->part_start + lb;/if (1) return v->part_start + lb;/" \
+        udf-ignores-remaps
+    # Map only an extent's first block: the rest of a run that crosses a spared
+    # packet is read from the wrong place.
+    red_case dvd_udf.cpp dvd_udf_test.cpp \
+        "FAIL spared: VRO bytes" \
+        "s/uint32_t n = count < run ? count : run;/uint32_t n = count;/" \
+        udf-no-extent-split
+    # Take the first readable table copy: a stale one misses the newer remap.
+    red_case dvd_udf.cpp dvd_udf_test.cpp \
+        "FAIL spared: the newer table copy wins" \
+        "s/if (best >= 0 \&\& seq <= best_seq) continue;/if (best >= 0) continue;/" \
+        udf-first-table-wins
+    # Trust the table's order: the binary search misses an unsorted remap.
+    red_case dvd_udf.cpp dvd_udf_test.cpp \
+        "FAIL spared: remaps sorted" \
+        "s/qsort(sp, nsp, sizeof(udf_spare), spare_cmp);//" \
+        udf-unsorted-remaps
+    # No readable table: carry on as if nothing were remapped.
+    red_case dvd_udf.cpp dvd_udf_test.cpp \
+        "FAIL sparable: no valid sparing table" \
+        "s/if (best < 0) { set_err(v, \"no readable sparing table\"); return -1; }/if (best < 0) { v->spare_plen = plen; return 0; }/" \
+        udf-sparable-without-table
+
+    # Stop checking descriptor tags: damage reads as structure.
+    red_case dvd_udf.cpp dvd_udf_test.cpp \
+        "bad tag checksum: refused" \
+        "s/if (sum != p\[4\]) return -1;//" udf-no-tag-checksum
+
+    # ---- dvd_phys: the drive path -------------------------------------------
+    # Never ask the VR probe: a recorder disc is left in the drive, unplayed.
+    red_case dvd_phys.cpp dvd_phys_test.cpp \
+        "FAIL .*\[V1\] mounts" \
+        "s/int is_dvd_vr = !is_dvd_video \&\& dvd_vr_probe(fd);/int is_dvd_vr = 0;/" \
+        phys-no-vr-probe
+    # Recognise it, but mount it through the DVD-Video sentinel: dvd_css_open()
+    # would look for a VIDEO_TS the disc does not have.
+    red_case dvd_phys.cpp dvd_phys_test.cpp \
+        "want the DVD-VR sentinel" \
+        "s/is_dvd_vr ? DVD_PHYS_VR_SENTINEL : //" \
+        phys-vr-wrong-sentinel
+    # Eject without releasing the VR source: its fd (and the ring's worker) leak.
+    red_case dvd_phys.cpp dvd_phys_test.cpp \
+        "FAIL .*releases the VR source" \
+        "s/^\tdvd_vr_close();$/\t(void)0;/" \
+        phys-vr-not-closed
     # ---- physical CD-i Digital Video (issue #205) ---------------------------
     # the label alone: every CD-i GAME would auto-mount and play black
     red_case dvd_vcd_detect.cpp dvd_cdi_test.cpp \
@@ -1142,7 +1308,7 @@ if [ "$RED" -eq 1 ]; then
     # the phys scan latches a -1 like a refusal
     red_case dvd_phys.cpp dvd_phys_test.cpp \
         "FAIL \[19\] unreadable 5 times" \
-        's/^\tif (!is_dvd_video \&\& !is_vcd \&\& !is_audio_cd \&\& cdi < 0 \&\&$/\tif (!is_dvd_video \&\& !is_vcd \&\& !is_audio_cd \&\& 0 \&\&/' phys-unread-latched
+        's/^\tif (!is_dvd_video \&\& !is_dvd_vr \&\& !is_vcd \&\& !is_audio_cd \&\& cdi < 0 \&\&$/\tif (!is_dvd_video \&\& !is_dvd_vr \&\& !is_vcd \&\& !is_audio_cd \&\& 0 \&\&/' phys-unread-latched
     # ...or retries it for ever
     red_case dvd_phys.cpp dvd_phys_test.cpp \
         "FAIL \[19b\] asked exactly" \

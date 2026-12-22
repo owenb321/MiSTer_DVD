@@ -179,6 +179,97 @@ u = insert_before(u, 'else if (FileSeek(&sd_image[disk], lba * blksz, SEEK_SET)'
     '}\n',
     9, '// dvdcss:readB')
 
+# ---- Steps 66-71: DVD-VR recorder discs (support/dvd/dvd_vr.*) --------------
+# A VR disc is a third slot-0 source beside the CSS drive and the CSS image: a
+# UDF-only disc served as one virtual MPEG-PS stream. See INTEGRATION.md steps
+# 66-71 and MiSTer_DVD/docs/dvd_vr.md.
+# (Numbered 43-48 on the original 2026-09 branch; renumbered on the rebase, because
+# main had since used 43-65. SD_TYPE 5 is the physical VCD's, steps 43-47.)
+# The VR source sits behind the read-ahead ring like every other slot-0 source:
+# step 49's defer arm and step 64's load-row name both list SD_TYPE_DVDVR.
+
+# 66. include
+u = insert_after(u, '#include "support/dvd/dvd_phys.h"',
+    '#include "support/dvd/dvd_vr.h"\n', 66, 'support/dvd/dvd_vr.h')
+
+# 67. slot type
+u = insert_after(u, '#define  SD_TYPE_DVDCSS 4',
+    '#define  SD_TYPE_DVDVR 6    // DVD-VR recorder disc (image or drive), served as a flat stream\n',
+    67, 'SD_TYPE_DVDVR')
+
+# 68. close the VR session on remount (step 5's twin)
+u = insert_after(u, 'if (sd_type[index] == SD_TYPE_DVDCSS) dvd_css_close();',
+    '\tif (sd_type[index] == SD_TYPE_DVDVR) dvd_vr_close();\n',
+    68, 'if (sd_type[index] == SD_TYPE_DVDVR) dvd_vr_close();')
+
+# 69. mount dispatch -- ahead of step 6's CSS arms, so a UDF-only image never
+# dlopen()s libdvdcss on its way past, and a VR disc is recognised before
+# anything takes it for a DVD-Video image.
+if 'DVD_PHYS_VR_SENTINEL' not in u:
+    m = re.search(r'^([ \t]*)if \(!strcmp\(name, DVD_PHYS_SENTINEL\) && is_dvd\(\)\)', u, re.M)
+    if not m: fail(69, "step 6's DVD_PHYS_SENTINEL mount branch not found")
+    ind = m.group(1)
+    arms = (
+        f'{ind}if (!strcmp(name, DVD_PHYS_VR_SENTINEL) && is_dvd())\n'
+        f'{ind}{{\n'
+        f'{ind}\t// DVD-VR recorder disc in the drive (dvd_phys.cpp mounts it): the\n'
+        f'{ind}\t// recordings are served as one flat MPEG-PS stream.\n'
+        f'{ind}\tif (dvd_vr_open_drive())\n'
+        f'{ind}\t{{\n'
+        f'{ind}\t\tsd_type[index] = SD_TYPE_DVDVR;\n'
+        f'{ind}\t\tsd_image[index].size = dvd_vr_size();\n'
+        f'{ind}\t\twritable = 0;\n'
+        f'{ind}\t\tret = 1;\n'
+        f'{ind}\t}}\n'
+        f'{ind}}}\n'
+        f'{ind}else if (is_dvd() && len > 4 && (!strcasecmp(name + len - 4, ".iso")\n'
+        f'{ind}         || !strcasecmp(name + len - 4, ".img")) && dvd_vr_open_image(name))\n'
+        f'{ind}{{\n'
+        f'{ind}\t// DVD-VR image. dvd_vr_open_image() claims only a UDF disc with\n'
+        f'{ind}\t// DVD_RTAV and no VIDEO_TS; anything else returns 0 and falls through.\n'
+        f'{ind}\tsd_type[index] = SD_TYPE_DVDVR;\n'
+        f'{ind}\tsd_image[index].size = dvd_vr_size();\n'
+        f'{ind}\twritable = 0;\n'
+        f'{ind}\tret = 1;\n'
+        f'{ind}}}\n'
+        f'{ind}else if (!strcmp(name, DVD_PHYS_SENTINEL) && is_dvd())'
+    )
+    u = u[:m.start()] + arms + u[m.end():]
+else:
+    print("[integration] step 69: already applied, skipping")
+
+# 70. read sources A and B (steps 8/9's twins), placed ahead of the CSS arms
+u = insert_before(u, 'else if (sd_type[disk] == SD_TYPE_DVDCSS)   // dvdcss:readA',
+    'else if (sd_type[disk] == SD_TYPE_DVDVR)   // dvdvr:readA\n'
+    '{\n'
+    '\tdiskled_on();\n'
+    '\tif (dvd_vr_read(buffer[disk], lba, buf_n) > 0)\n'
+    '\t{\n'
+    '\t\tdone = 1;\n'
+    '\t\tbuffer_lba[disk] = lba;\n'
+    '\t}\n'
+    '}\n',
+    70, '// dvdvr:readA')
+u = insert_before(u, 'else if (sd_type[disk] == SD_TYPE_DVDCSS)   // dvdcss:readB',
+    'else if (sd_type[disk] == SD_TYPE_DVDVR)   // dvdvr:readB\n'
+    '{\n'
+    '\tif (dvd_vr_read(buffer[disk], lba, buf_n) > 0)\n'
+    '\t{\n'
+    '\t\tbuffer_lba[disk] = lba;\n'
+    '\t}\n'
+    '\telse\n'
+    '\t{\n'
+    '\t\tmemset(buffer[disk], 0, sizeof(buffer[disk]));\n'
+    '\t\tbuffer_lba[disk] = -1;\n'
+    '\t}\n'
+    '}\n',
+    70, '// dvdvr:readB')
+
+# 71. poll tick: the deferred CPRM notice
+u = insert_after(u, 'dvd_phys_tick();',
+    '\tdvd_vr_tick();     // deferred DVD-VR notice (CPRM-protected recordings)\n',
+    71, 'dvd_vr_tick();')
+
 write(uio_path, u)
 print("[integration] user_io.cpp patched")
 
@@ -796,7 +887,8 @@ u = insert_after(u, '#include "support/dvd/dvd_css.h"',
 # up again. Anchored on the read arm's own first line so it cannot land on the
 # A2/IIGS one-line `else if (op & 1)` arms above it.
 u = insert_before(u, 'else if (op & 1)\n\t\t\t{\n\t\t\t\tuint32_t buf_n',
-    'else if ((op & 1) && (sd_type[disk] == SD_TYPE_DVDCSS || sd_type[disk] == SD_TYPE_VCD) &&   // dvdra:defer\n'
+    'else if ((op & 1) && (sd_type[disk] == SD_TYPE_DVDCSS || sd_type[disk] == SD_TYPE_VCD ||   // dvdra:defer\n'
+    '                     sd_type[disk] == SD_TYPE_DVDVR) &&\n'
     '         !dvd_readahead_ready(lba, blks, buffer_lba[disk], sizeof(buffer[0]) / blksz))\n'
     '{\n'
     '\t// Not in the read-ahead ring yet. Leave the request pending -- the core holds\n'
@@ -880,7 +972,7 @@ u = insert_after(u, '#include "support/dvd/dvd_css.h"',
 # sets it. sd_type[] is already final here (reset to DEFAULT at the top).
 u = insert_before(u, 'if (!index || is_cdi() || (is_saturn() && index==1)) use_save = pre;',
     'dvd_mountname_note(index, name, ret,   // dvd:mountname\n'
-    '\tsd_type[index] == SD_TYPE_DVDCSS || sd_type[index] == SD_TYPE_VCD,\n'
+    '\tsd_type[index] == SD_TYPE_DVDCSS || sd_type[index] == SD_TYPE_VCD || sd_type[index] == SD_TYPE_DVDVR,\n'
     '\tsd_image[index].name, sizeof(sd_image[index].name), dvd_phys_label());\n',
     64, '// dvd:mountname')
 

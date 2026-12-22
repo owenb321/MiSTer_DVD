@@ -20,6 +20,132 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
 
 ---
 
+## DVD-VR recorder discs: merged (PR #213, 2026-12-22)
+
+- **Merged with `main`'s PR #212** (CD-i physical discs) first: six conflicts, both kept
+  (probe order DVD-Video → DVD-VR → VCD/SVCD → CD-i → audio CD; the VR phys tests are
+  `[V1]`/`[V2]`). SEED 9 went MARGINAL on the merged netlist (clk_dec 79.35); SEED 7, the
+  sweep's first, passes (clk_dec 88.59, clk_mem 93.08 worst corner, 41,417 ALMs).
+- **`hil_suite` vs `main`:** 14 checks, 0 failures, 0 regressions. ⚠ The first pass showed
+  30–90 s stalls after disc jumps (6 of 10 runs), and `main` showed them too once re-run: the
+  ISO share's USB disk was resetting (`uas_eh_device_reset_handler` on the server), so the
+  core starved with no data. Fixed at the server (disk moved to SATA); 6 re-runs, 0 stalls.
+  Lesson for HIL: `moves_right` passes on 8 moves, so a data-starved run reads PASS; count
+  picture-dead gaps (`video_live` 0 for ≥ 5 s) before trusting a short run.
+- **Next:** the VR timeline (`docs/dvd_vr.md` §6), after a logic reclaim.
+
+## DVD-VR recorder discs: the D2 −RW in the drive (2026-12-21)
+
+- **HIL, rig 236, D2 in a Dell DW316 USB drive,** `dev-dvdvr2` core + the Sparable Main,
+  `dev-overscan3` core as control. Claimed by the drive probe (6 recordings, sparable,
+  0 remapped); the 10-minute straight-through matches the image segment for segment
+  (`play_err` 3/0/0/0/0, 0 lates, 0 drops); 13 of 14 seeks at −33..+25 ms, captured A/V
+  unchanged by FF/REW within 10 ms; one uncaptured FF landing at −173 ms did not recur.
+- **Found (pre-existing, both cores):** a cold start after the drive idles stalls ~0.5 s
+  and drops ~60–75 refreshes over ~7 s as the drive spins up (4/4 idle starts; 0/8 warm).
+  A/V stays in sync on the capture; `play_err` latches the stall. It is
+  `docs/physical_disc.md`'s phase-3 gap; VR meets it at every cold start because nothing
+  reads the disc between the mount and the first picture. Candidate fix, Main only: let
+  the ring fill before the first VRO window is acked on a drive.
+- **Control:** TFA (CSS) in the drive, chapter and seek jumps: fixed core = control,
+  segment for segment.
+- **By ear (the maintainer):** sound fine across every recording and the 240p switch.
+  Found while listening: elapsed and total time wander on a mixed-mode disc, because
+  `lin_rate`'s model assumes one rate per file (pre-existing; manual updated). The IFO
+  holds the exact timeline, including the Sylvania's automatic 10-minute chapter marks.
+- **Next:** push and PR when asked; then the VR timeline (`docs/dvd_vr.md` §6), after a
+  logic reclaim. Detail: `docs/dvd_vr.md` §6, §7.
+
+## DVD-VR recorder discs: joins, mode changes, captions, and A/V after a seek (2026-12-21)
+
+- **HIL, rig 236:** the Sylvania recorder's D1 and D2 images. D1: captions on the CRT
+  (CC1, by eye), 0 lates / 0 drops, audible. D2 (XP, SP, LP, EP, SLP, SEP on one disc):
+  five joins and the 720→352 / 480→240 changes play with 0 lates and 0 drops, the
+  240-line raster engages for 352×240.
+- **Found:** the LP→EP join left audio ~115–135 ms late for the whole EP recording
+  (telemetry `play_err` +442, `av_drift` −115; the HDMI capture, cross-correlated
+  against the disc's own decoded A/V, agreed). Not the raster switch: any seek on a VR
+  stream did it (+190..+440 ms); a DVD `.VOB` seek did not (+33 ms). The raster switch
+  only counted because `mode_realign` makes it a seek.
+- **Root cause:** `disp_sched`'s provisional STC anchored on the first video PTS after a
+  flush. The recorder tags almost every picture, so after a mid-GOP landing that PTS
+  belongs to a picture the vld's realign drops, up to a GOP before the I shown first;
+  audio latched against the early clock and the first tagged pickup moved the clock past
+  it. `pts_assoc`'s 64 KB stamp limit also refused the landing I's own stamp. Ruled out
+  first: the mux leads (same as a VOB), AC-3 framing (every pointer hits `0B77`).
+- **Fix:** `dvd/prov_scan.sv` (in `rtl/mpeg2/mpeg2video.v`) anchors on the PTS of the
+  first I after the flush, read off the bytes entering the VBUF, and waives the stamp
+  limit until it decides. ⛔ The first design took the tag at `motcomp_picbuf`'s update
+  and would have deadlocked against the pickup-hold (`aud_caught` needs the anchor; a
+  picbuf holding a pre-flush picture needs a pickup). Generic to every per-picture-PTS
+  stream, not VR-specific.
+- **HW (`dev-dvdvr2`, 9cea3393, SEED 9, timing PASS):** VR seeks −9..+7 ms (Rewind
+  −31/+49, the stale-skip's 50 ms grain); the EP recording −11 ms; DVD title seeks and a
+  `.VOB` control identical to `main`; `hil_suite` 14 checks, 0 regressions.
+- **Gates:** `bench/dvd/run_prov_scan.sh --red` (7 arms × 2 pairing lags, 6 module
+  mutants), `tools/check_prov_scan_wiring.py --red` (6 wiring mutants),
+  `run_pts_assoc.sh` green.
+- **Next:** a physical VR disc in the drive (no drive attached this round), by ear over a
+  longer session; push and PR when asked. Detail: `docs/dvd_vr.md` §6, §7.
+
+## DVD-VR recorder discs: a real −RW recorder disc (2026-12-20)
+
+**State:** 🔧 branch `feature/dvd-vr2` (local, unpushed). Host-proven on the first real
+recorder disc; ⏳ the drive on the rig, D2–D4.
+
+**Field result:** the maintainer's Sylvania DVR90DEA wrote a DVD-RW in VR mode, and the
+reader **refused it**: UDF 2.00 with a **Sparable** partition map (packet 16, two sparing
+tables, nothing remapped), which `dvd_udf.cpp` turned away by name. The open question in
+`docs/dvd_vr.md` §3 assumed −RW recorders write Type-1. **Refuted.** (The recorder
+itself first refused every blank. Its laser lens was dirty, and cleaning it fixed that.)
+
+**Change:** Sparable support. `dvd_udf.cpp` loads the newest valid sparing table and maps
+every partition block through it, splitting file extents at remapped packets. A volume
+with no valid table is refused, not read in place. `udf_unmount()` frees the table and
+`dvd_vr.cpp` calls it on every path. Fixture variants `sparable` (the recorder's layout)
+and `spared` (two remapped packets, poisoned originals, a stale first copy); 6 RED arms.
+
+**Second bug found by the same disc:** the aspect fix scanned whole sectors, and a video
+PES header ending `00 00` before a payload opening `01 B3` read as a sequence header. It
+rewrote 8 bytes of slice data in 448 MB. It now scans PES payloads only. The fixture
+carries that sector's bytes, and the RED arm is `vr-aspect-scans-headers`. The §6 note
+that put this at "~5e-7 per sector, same as dvd-vr" was wrong on all three counts.
+
+**Evidence:** both D1 images (unfinalized and finalized) are claimed, and the served
+stream is byte-identical to an independently extracted VRO and to dvd-vr's recordings
+(470,638,592 bytes), through the image and drive paths. `run_tests.sh --red` green, 183
+arms. `check_vr_oracles.py` PASS. Details: `docs/dvd_vr.md` §3, §4, §7.
+
+## DVD-VR recorder discs: rebased onto the read-ahead ring (2026-12-01)
+
+**State:** 🔧 branch `feature/dvd-vr2` (local, unpushed; supersedes the Sept 2026
+`feature/dvd-vr`, ~994 commits behind). Main-only, no RTL change, `CORE_VERSION` untouched
+(the reason is in `docs/dvd_vr.md` §2). ✅ HIL on rig 236 with an image; ⏳ a physical VR
+disc, the joins between recordings, the audio by ear.
+
+**What the rebase changed:** the 8 commits cherry-picked; integration steps 43–48 →
+66–71 (main had used 43–65), anchors unchanged against stock `fed03e5`. dvd_phys's probe
+order is now DVD-Video → DVD-VR → VCD/SVCD → audio CD, the VR sentinel moved into
+`dvd_phys.h`, and the load row names a drive VR disc. **Decision: the virtual stream is the
+read-ahead ring's source**, like a plain `.iso`, so a share stall or a drive re-spin is
+absorbed (`docs/dvd_vr.md` §5). `dvd_vr_close()` stops only a ring it started, because
+every DVD-Video `.iso` passes a failed VR claim first.
+
+**Gates:** `main/tests/run_tests.sh --red` green, 18 VR mutations (5 new: ring started,
+foreign ring untouched, VR sentinel, VR close on eject, load-row glyph);
+`tools/check_vr_oracles.py` PASS; `docs_check` and `mkdocs build --strict` clean.
+`vr-stale-tail` had to move to the source: the ring zero-fills past the end itself and
+masked it, which is the RED arm doing its job.
+
+**HW (2026-12-01):** a second real recorder disc (a user's private recording, never
+committed: one 104 s LPCM recording). On the host the served stream equals the VRO's
+recording range byte for byte, read through the ring. On the board, with `main`'s core:
+picture, HUD clock, pause (frame held, clock frozen), seek both ways; 0 lates / 0 drops,
+audio clock and `play_err`/`av_drift` equal to the flat-LPCM `.vob` control. DVD-Video ISO
+unregressed. **Not measured:** audibility (the capture card had no signal; the plain-ISO
+control read the same −91 dB, `dts_ok` 1) and a physical disc (the drive was empty). The
+HUD total over-reads early (3:00 → 1:49 vs 1:45): `lin_rate`'s generic flat-stream
+estimate, now noted in the manual. Full record: `docs/dvd_vr.md` §7.
 ## Physical CD-i Digital Video discs mount from the drive (issue #205, 2026-12-06)
 
 **State:** ✅ MERGED (PR #212), Main + a small core change (`DRIVE BUSY`, the mount window); ⏳ the reporter's *Top Gun*;

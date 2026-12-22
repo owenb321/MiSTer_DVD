@@ -72,6 +72,11 @@ demuxes the MPEG-1 (VCD) or MPEG-2 (SVCD) stream, and plays it with correct 44.1
 pitch, seek and pause. Philips' earlier [CD-i Digital Video](formats/vcd-svcd.md#cd-i-digital-video-discs)
 movie discs play the same way, from a `.cue` or (with `MiSTer_DVDcss`) the disc itself in a drive.
 
+**DVD recorder discs** — DVD-RW and DVD-RAM discs from a set-top recorder or camcorder in
+[VR mode](formats/dvd-vr.md), which almost nothing else plays, work as an image or in the
+drive with `MiSTer_DVDcss`. Every recording plays back to back, with anything erased on the
+recorder left out.
+
 **Analog / CRT** — a native 15 kHz 480i/576i raster on the analog pins, built from the
 disc's [authored fields](video/analog-crt.md), with broadcast-standard composite sync — the
 presentation a set-top player feeds a TV. VCD and MPEG-1 SIF content gets a genuine

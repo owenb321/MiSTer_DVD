@@ -64,7 +64,8 @@ void dvd_mountname_note(unsigned char index, const char *mount_name, int ok, int
 	if (index >= MAX_SLOTS) return;
 
 	const char *m = mount_name ? mount_name : "";
-	int is_drive = !strcmp(m, DVD_PHYS_SENTINEL) || !strcmp(m, DVD_PHYS_VCD_SENTINEL);
+	int is_drive = !strcmp(m, DVD_PHYS_SENTINEL) || !strcmp(m, DVD_PHYS_VCD_SENTINEL) ||
+	               !strcmp(m, DVD_PHYS_VR_SENTINEL);
 	drive_slot[index] = ok && dvd_src && is_drive;
 
 	// Only our own sources: everything else went through FileOpen(), which wrote the

@@ -99,6 +99,8 @@ __pycache__/
 
 # Phase-2 conformance golden-trace binaries (built by tools/build_dvd_trace.sh)
 tools/bin/
+# DVD-VR oracle sources (fetched by tools/build_vr_oracles.sh)
+tools/.vr_oracles/
 bench/dvd/test_mp2/
 bench/dvd/test_wav/
 

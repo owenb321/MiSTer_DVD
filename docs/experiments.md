@@ -485,16 +485,18 @@ the raw-CD reader would take a range command before committing.
 
 ## DVD-VR recorder discs (already built, unmerged)
 
-Not an idea any more: implemented on branch `feature/dvd-vr` (2026-09-19), design record
-`docs/dvd_vr.md` on that branch. Main reads the UDF filesystem itself and serves the
-recordings in program order as a flat stream, with no RTL change. Host-proven against
-libudfread and dvd-vr and one real recorder IFO; ⏳ HW-confirm pending. The maintainer
-considers VR discs a real gap (2026-11-09).
+Not an idea any more: implemented 2026-09-19 and **rebased onto `main` on 2026-12-01 as
+branch `feature/dvd-vr2`** (local, unpushed; it supersedes the old `feature/dvd-vr`).
+Design record `docs/dvd_vr.md` on that branch. Main reads the UDF filesystem itself and
+serves the recordings in program order as a flat stream, behind the read-ahead ring, with
+no RTL change. Host-proven against libudfread, dvd-vr and two real recorder discs' files;
+✅ HIL on rig 236 with an image (2026-12-01). The maintainer considers VR discs a real gap
+(2026-11-09).
 
-**Next step:** the branch is ~800 commits behind `main`, and `main/` has changed a lot since
-(the read-ahead ring among others). Rebase it, then a HIL round with a recorder image (the
-archive.org disc its doc names). Known limits are in that doc §6: no chapter or
-next-recording buttons yet, no playlists, captions stored in RDI packs not shown.
+**Next step:** a PR for `feature/dvd-vr2` when asked. Still open on hardware: the audio by
+ear, a multi-recording image (joins), a physical VR disc. Known limits are in that doc §6:
+no chapter or next-recording buttons yet, no playlists, captions stored in RDI packs not
+shown.
 
 ---
 

@@ -53,6 +53,16 @@
 //  one, so at most ~14 are ever in flight and the ones kept are still exact.
 //  A full FIFO drops the NEWEST and counts it (dbg_ovf), never the oldest.
 //
+//  ★ THE LIMIT IS WAIVED AFTER A FLUSH until the first ACCEPTED picture has taken
+//  a tag (gap_bypass, DVD-FORK FIX 2026-12-21). On a per-picture-PTS stream a
+//  flat-file seek lands mid-GOP: the first stamp after the flush belongs to a
+//  picture the vld's realign drops, and the limit then refused the landing
+//  I-frame's own stamp (it lies well under 64 KB further on), so the picture that
+//  is actually shown first had no tag and the provisional clock had nothing right
+//  to anchor on (docs/dvd_vr.md "A/V after a seek"). The realign drops pop their
+//  tags at their own headers, so the queue drains as fast as it fills; if it ever
+//  did fill, the newest is dropped and counted, exactly as before.
+//
 //  No `function`, no N'(expr) cast: Quartus 17 miscompiles both silently.
 //============================================================================
 
@@ -71,6 +81,11 @@ module pts_assoc #(
     input  wire          stamp_valid,
     input  wire [32:0]   stamp_pts,
     input  wire [PW-1:0] stamp_pos,
+    // DVD-FORK FIX (provisional anchor, 2026-12-21): the rate limit is waived while
+    // this is high. mpeg2video holds it from a flush until the first ACCEPTED
+    // picture has taken a tag, so the landing I-frame cannot lose its stamp to the
+    // limit (see the header's RATE LIMIT note). Tie low for the old behaviour.
+    input  wire          gap_bypass,
 
     // read side: the vld parsed a picture header (one-cycle pulse)
     input  wire          hdr_pulse,
@@ -131,7 +146,7 @@ module pts_assoc #(
     logic          gap_armed;
     localparam [PW-1:0] MIN_GAP = (1 << MIN_GAP_W);
     wire [PW-1:0] gap_d  = stamp_pos - last_stamp;
-    wire gap_ok  = !gap_armed || (gap_d >= MIN_GAP);
+    wire gap_ok  = gap_bypass || !gap_armed || (gap_d >= MIN_GAP);
     wire do_push = stamp_valid && !full && gap_ok;
 
     wire [EW-1:0] push_d  = {stamp_pts, stamp_pos};

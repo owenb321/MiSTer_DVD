@@ -29,6 +29,7 @@
 #include "dvd_cdda.h"
 #include "dvd_css.h"
 #include "dvd_vcd.h"
+#include "dvd_vr.h"
 #include "dvd_launch.h"
 #include "dvd_readahead.h"
 #include "../../user_io.h"   // user_io_file_mount(), is_dvd()
@@ -163,6 +164,7 @@ static void teardown_to_idle(time_t now)
 	user_io_file_mount("", 0);
 	dvd_css_close();
 	dvd_vcd_close();
+	dvd_vr_close();
 	mounted_dev[0] = 0;
 	user_io_status_set("[0]", 1);   // OSD-reset: unload + VM reset -> idle logo
 	reset_release_at = now + 1;     // release after ~1 s (see the tick top)
@@ -470,6 +472,7 @@ void dvd_phys_note_mount(const char *path, unsigned char index)
 
 	if (!strcmp(path, DVD_PHYS_SENTINEL))     { foreign = 0; return; }   // that is us
 	if (!strcmp(path, DVD_PHYS_VCD_SENTINEL)) { foreign = 0; return; }   // that is us too
+	if (!strcmp(path, DVD_PHYS_VR_SENTINEL))  { foreign = 0; return; }   // and a DVD-VR recorder disc
 
 	// A real file went into the slot. Whatever we thought we owned, we do not own
 	// it any more -- user_io_file_mount() has already called dvd_css_close() on
@@ -709,10 +712,13 @@ void dvd_phys_tick(void)
 		return;
 	}
 
-	// DVD-Video first, VCD/SVCD second, CD-i Digital Video third, an audio CD last.
-	// The first two are cheap READ(10)s of the ISO9660 root and a disc is at most
-	// one of them; the CD-i probe reads its label with READ CD and, only on a CD-i
-	// disc, samples the disc for MPEG (3 seeks).
+	// DVD-Video first, then DVD-VR, VCD/SVCD, CD-i Digital Video, and an audio CD
+	// last. The first three are cheap READ(10)s of the filesystem and a disc is at
+	// most one of them; the CD-i probe reads its label with READ CD and, only on a
+	// CD-i disc, samples the disc for MPEG (3 seeks). DVD-VR comes after DVD-Video
+	// on purpose: a disc carrying both trees plays its VIDEO_TS, with its menus
+	// (dvd_vr_probe() also refuses a disc that has VIDEO_TS, so the order is belt
+	// and braces).
 	// ⚠ The audio-CD probe goes LAST on purpose, for two reasons. It answers "the
 	// first track is not a DATA track", which an ENHANCED CD (a data track plus
 	// audio tracks) also satisfies -- so probing it before the VCD walk would claim
@@ -720,7 +726,8 @@ void dvd_phys_tick(void)
 	// one: CDROMREADTOCENTRY can block for seconds while the drive spins up, which
 	// is why it stays behind the once-per-insertion latch with the others.
 	int is_dvd_video = dvd_video_probe(fd);
-	int is_vcd = !is_dvd_video && dvd_vcd_probe(fd);
+	int is_dvd_vr = !is_dvd_video && dvd_vr_probe(fd);
+	int is_vcd = !is_dvd_video && !is_dvd_vr && dvd_vcd_probe(fd);
 	// CD-i Digital Video (issue #205): a CD-i disc label plus MPEG on the disc. It
 	// plays through the VCD source (the .cue route has done so since issue #188),
 	// so it IS a VCD from here on; is_cdi only names it in the log and the OSD.
@@ -728,23 +735,25 @@ void dvd_phys_tick(void)
 	// -1 = could not read the disc (a busy drive), which is not a "no".
 	int cdi_start = -1;
 	const char *cdi_why = "";
-	int cdi = (!is_dvd_video && !is_vcd) ?
+	int cdi = (!is_dvd_video && !is_dvd_vr && !is_vcd) ?
 	          dvd_cdi_probe(fd, cdi_label, sizeof(cdi_label), &cdi_start, &cdi_why) : 0;
 	int is_cdi = cdi > 0;
 	if (is_cdi) is_vcd = 1;
-	int is_audio_cd = !is_dvd_video && !is_vcd && cd_audio_probe(fd);
+	int is_audio_cd = !is_dvd_video && !is_dvd_vr && !is_vcd && cd_audio_probe(fd);
 	// The OSD load row's name for this disc (dvd_mountname.h), read while the probe
 	// fd is still open: one more READ(10) of the sector dvd_video_probe() just read,
-	// once per insertion. An audio CD has no ISO9660 volume, so it is never asked.
+	// once per insertion. An audio CD has no ISO9660 volume, so it is never asked,
+	// and neither is a DVD-VR disc: it is UDF-only, so sector 16 is not a PVD.
 	// A CD-i disc was named by its own probe, from a READ CD of the disc label: a
 	// READ(10) there is what a drive may refuse on a CD-i disc.
 	if (is_cdi)
 		snprintf(drive_label, sizeof(drive_label), "%s", cdi_label[0] ? cdi_label : "Video CD in drive");
 	else if (!(is_dvd_video || is_vcd) || !dvd_volume_label(fd, drive_label, sizeof(drive_label)))
 		snprintf(drive_label, sizeof(drive_label), "%s",
-		         is_dvd_video ? "DVD in drive" : is_vcd ? "Video CD in drive" : "Audio CD in drive");
+		         is_dvd_video ? "DVD in drive" : is_dvd_vr ? "DVD-VR disc in drive" :
+		         is_vcd ? "Video CD in drive" : "Audio CD in drive");
 	close(fd);
-	if (!is_dvd_video && !is_vcd && !is_audio_cd && cdi < 0 &&
+	if (!is_dvd_video && !is_dvd_vr && !is_vcd && !is_audio_cd && cdi < 0 &&
 	    unread_retries < DVD_PHYS_UNREAD_RETRIES)
 	{
 		// Could not read it yet: no verdict, no latch -- the next scan asks again.
@@ -753,7 +762,7 @@ void dvd_phys_tick(void)
 			         "will retry", dev);
 		return;
 	}
-	if (!is_dvd_video && !is_vcd && !is_audio_cd)
+	if (!is_dvd_video && !is_dvd_vr && !is_vcd && !is_audio_cd)
 	{
 		// Say so once per insertion. Without this, "I put a disc in and nothing
 		// happened" has no record at all, and the two explanations -- we rejected
@@ -763,8 +772,8 @@ void dvd_phys_tick(void)
 			phys_log("DVD_PHYS: disc on %s could not be read after %d tries -- not mounting",
 			         dev, unread_retries + 1);
 		else
-			phys_log("DVD_PHYS: disc on %s is not DVD-Video, VCD/SVCD, CD-i Digital Video or an audio CD "
-			         "-- not mounting", dev);
+			phys_log("DVD_PHYS: disc on %s is not DVD-Video, DVD-VR, VCD/SVCD, CD-i Digital Video "
+			         "or an audio CD -- not mounting", dev);
 		return;
 	}
 
@@ -773,14 +782,16 @@ void dvd_phys_tick(void)
 	// it (see the two-source note in dvd_css.cpp). So DVD_PHYS_SENTINEL means "the
 	// CSS / CD-DA door", and which of the two is behind it depends on what is in
 	// the drive.
-	const char *sentinel = is_vcd ? DVD_PHYS_VCD_SENTINEL : DVD_PHYS_SENTINEL;
+	const char *sentinel = is_dvd_vr ? DVD_PHYS_VR_SENTINEL : is_vcd ? DVD_PHYS_VCD_SENTINEL : DVD_PHYS_SENTINEL;
 	phys_log("DVD_PHYS: %s on %s -- mounting",
-	         is_dvd_video ? "DVD-Video" : is_cdi ? "CD-i Digital Video" : is_vcd ? "VCD/SVCD" : "audio CD", dev);
+	         is_dvd_video ? "DVD-Video" : is_dvd_vr ? "DVD-VR recorder disc" :
+	         is_cdi ? "CD-i Digital Video" : is_vcd ? "VCD/SVCD" : "audio CD", dev);
 	// The sentinel routes user_io_file_mount() to the matching drive-backed
-	// source (SD_TYPE_DVDCSS / SD_TYPE_VCD in user_io.cpp). dvd_css_open()/
-	// dvd_vcd_open() inside it re-scan for the drive; a CSS failure (no
+	// source (SD_TYPE_DVDCSS / SD_TYPE_VCD / SD_TYPE_DVDVR in user_io.cpp).
+	// dvd_css_open()/dvd_vcd_open()/dvd_vr_open_drive() inside it re-scan for the drive; a CSS failure (no
 	// libdvdcss on an encrypted disc) surfaces the on-screen install prompt --
-	// VCD/SVCD and CD-DA have no such handshake to fail.
+	// VCD/SVCD, CD-DA and DVD-VR have no such handshake to fail (a CPRM-scrambled
+	// VR recording is left out of the map, dvd_vr.h).
 	// ⚠ The device is recorded BEFORE the mount, not after. user_io_file_mount()
 	// runs the mount hooks (dvd_report, dvd_sstate) INSIDE itself, and they ask
 	// dvd_phys_device() which drive to read. Set afterwards, every hook saw no

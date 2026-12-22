@@ -11,7 +11,8 @@
 // drive with its own icon:
 //   * an .iso / .cue: the file name, exactly what stock shows for any other file;
 //   * the drive: the disc's ISO9660 volume label, or "DVD in drive" / "Video CD in
-//     drive" / "Audio CD in drive" when the label is missing or generic;
+//     drive" / "Audio CD in drive" when the label is missing or generic, and always
+//     "DVD-VR disc in drive" for a (UDF-only) recorder disc;
 //   * the drive's row starts with the disc glyph (DVD_MOUNTNAME_GLYPH) instead of
 //     stock's arrow, so a disc and a file are told apart at a glance (maintainer,
 //     2026-11-25: icon on the disc only, files keep the stock arrow).
@@ -35,8 +36,8 @@
 int dvd_mountname_from_pvd(const uint8_t *pvd, char *out, size_t n);
 
 // Call from user_io_file_mount() after its dispatch, every time, with the mount's
-// outcome. `dvd_src` is 1 when the slot ended up on one of our sources (SD_TYPE_DVDCSS
-// or SD_TYPE_VCD), so the name field was never written by FileOpen(). `img_name` is
+// outcome. `dvd_src` is 1 when the slot ended up on one of our sources (SD_TYPE_DVDCSS,
+// SD_TYPE_VCD or SD_TYPE_DVDVR), so the name field was never written by FileOpen(). `img_name` is
 // sd_image[index].name; `drive_name` is what dvd_phys chose for a disc in the drive.
 void dvd_mountname_note(unsigned char index, const char *mount_name, int ok, int dvd_src,
                         char *img_name, size_t img_name_sz, const char *drive_name);
