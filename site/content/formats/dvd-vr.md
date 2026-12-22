@@ -54,7 +54,11 @@ Look at the disc on a PC:
 ## Limits
 
 - **No next-recording or chapter buttons.** The disc plays as one long stream. Use seek
-  to move between recordings.
+  to move between recordings. Chapter marks the recorder wrote are ignored.
+- **On a disc that mixes recording modes, the clock is unreliable.** The core estimates
+  the time from how fast the stream is going, and each mode (XP, SP, LP, EP…) records at
+  a different rate. So when the mode changes, both the elapsed and the total time jump
+  and keep drifting. A disc recorded in one mode reads much closer.
 - **Recordings made in different quality modes play, but the change is visible.** A disc
   can hold SP, LP and EP recordings at different resolutions and bitrates, and each plays
   at its own. Expect a hiccup at the boundary; on a CRT, a change between full-height and

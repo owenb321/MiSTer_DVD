@@ -2907,7 +2907,7 @@ PGC pre/post execution.
 
 ---
 
-## DVD-VR recorder discs — 🔧 IMPLEMENTED 2026-09-19, rebased 2026-12-01 (branch `feature/dvd-vr2`, unpushed); ✅ HIL with images incl. joins, mode changes, captions, and the D2 −RW in the drive (2026-12-21); ⏳ by ear
+## DVD-VR recorder discs — 🔧 IMPLEMENTED 2026-09-19, rebased 2026-12-01 (branch `feature/dvd-vr2`, unpushed); ✅ HIL with images incl. joins, mode changes, captions, the D2 −RW in the drive, by ear (2026-12-21); ⏳ clock on mixed-mode discs → VR timeline
 
 Discs from set-top recorders and camcorders in **VR mode** (DVD-RW / DVD-RAM, rarely −R)
 carry `DVD_RTAV/VR_MANGR.IFO` + `VR_MOVIE.VRO` on a UDF-only filesystem, and almost
@@ -2967,8 +2967,10 @@ record: **`docs/dvd_vr.md`**. User page: `site/content/formats/dvd-vr.md`.
   clock, pause and seek work, 0 lates / 0 drops, audio clock and sync equal to a flat-LPCM
   `.vob` control; a DVD-Video ISO unregressed.
 - **⏳ Next step:** push and PR `feature/dvd-vr2` when the maintainer asks. Still open on
-  hardware: the audio by ear over a longer session (the drive passed on 2026-12-21,
-  `docs/dvd_vr.md` §7). Follow-on, optional: the idle-drive start hitch (pre-existing,
+  hardware: nothing (the drive passed and the maintainer listened, 2026-12-21,
+  `docs/dvd_vr.md` §7). **Next feature: the VR timeline** (exact clock, recording and
+  chapter notches, Next/Prev from the IFO's entry points; `docs/dvd_vr.md` §6), after a
+  logic reclaim. Follow-on, optional: the idle-drive start hitch (pre-existing,
   phase 3 of `docs/physical_disc.md`); a Main-only ring prefill before the first VRO
   window on a drive would hide it.
 

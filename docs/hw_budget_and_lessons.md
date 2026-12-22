@@ -191,6 +191,14 @@ free, 8 %)**, 519/553 M10K (34 free), 87/112 DSP (25 free). The table above is t
 2026-10-01 figure, kept for the trend. As before, read the newest `releases/*.rbf.json`
 rather than either.
 
+**2026-12-21 (`dev-dvdvr2`, SEED 9): 41,329 / 41,910 ALMs "needed" (99 %)**, 524/553
+M10K, 86/112 DSP, 54,912 registers; timing PASS (clk_dec 86.66 MHz worst corner).
+- `main` (`dev-overscan3`) was already 40,926 (98 %). The branch adds +403 "needed" and
+  +256 registers, of which `prov_scan` is ~128 ALMs / 187 registers; the rest is packing
+  (676 ALMs unavailable to LAB input limits).
+- ★ So the next fabric feature (the VR timeline, `docs/dvd_vr.md` §6) starts with a logic
+  reclaim, not a seed sweep.
+
 **2026-10-06 (`dev-bupfallback`, SEED 7, after PR #162 + the .BUP fallback):**
 - 40,626 ALMs "needed" (97 %), 521/553 M10K (32 free), 91/112 DSP.
 - ⚠ Read "ALMs needed" with care. From `main`'s 39,120 it rose by 1,506 while the ALMs

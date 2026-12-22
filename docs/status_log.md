@@ -35,7 +35,12 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
   the ring fill before the first VRO window is acked on a drive.
 - **Control:** TFA (CSS) in the drive, chapter and seek jumps: fixed core = control,
   segment for segment.
-- **Next:** by ear; push and PR when asked. Detail: `docs/dvd_vr.md` §7.
+- **By ear (the maintainer):** sound fine across every recording and the 240p switch.
+  Found while listening: elapsed and total time wander on a mixed-mode disc, because
+  `lin_rate`'s model assumes one rate per file (pre-existing; manual updated). The IFO
+  holds the exact timeline, including the Sylvania's automatic 10-minute chapter marks.
+- **Next:** push and PR when asked; then the VR timeline (`docs/dvd_vr.md` §6), after a
+  logic reclaim. Detail: `docs/dvd_vr.md` §6, §7.
 
 ## DVD-VR recorder discs: joins, mode changes, captions, and A/V after a seek (2026-12-21)
 

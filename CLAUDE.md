@@ -169,9 +169,10 @@ feature should be designed:
   `!=` on X so a third of its pixels passed vacuously. The rules earned are in §4 and
   apply to every bench in this tree.
 
-Also: current fabric headroom (~8 % ALM ≈ 3,200 / 6 % M10K / 22 % DSP as of 2026-10-05,
-after the engine merges — the ALM figure is the binding one; the microcoded VM,
-PR #168, spends 4 more M10K: 525 / 553, 28 free, and gives ~500 ALM back), what a DDR3 line pump
+Also: fabric headroom — ⚠ **the device is effectively full: 41,329 / 41,910 ALMs "needed"
+(99 %), 524 / 553 M10K, 86 / 112 DSP** (`dev-dvdvr2`, SEED 9, 2026-12-21; `main` was
+already 98 %). "Needed" includes packing slack, so compare per-entity ALMs across fits,
+and plan a logic reclaim before any feature that adds fabric. What a DDR3 line pump
 costs (~190 ALM + 6 M10K), and the retime trick that took a build from two failed seed
 sweeps to a first-fit pass.
 
@@ -485,7 +486,7 @@ otherwise; `--red` runs its mutation arms).
 | Drive compatibility: udev's tray lock released every scan (drive button works on drives that can't report eject requests), SG_IO eject fallback, drive identity line (PR #177) | ✅ MERGED PR #177; HW A/B on two rigs vs v0.9.1 Main + reporter confirmed (slot-loading IDE drive, USB adapter) | `physical_disc.md` "Drive compatibility" | `main/tests/run_tests.sh --red` ([15]/[16]) |
 | Stock Main base `fed03e5` (2026-11-14; was `7317947`): the newer `MiSTer.ini` options (`fb_terminal=2` …), issue #198; last commit before upstream's core-dispatch refactor | 🔧 builds, `main/tests --red` green; HIL: MGL, playback, bitstream, save states, physical disc + CSS (TFA) OK; ⏳ IR | `physical_disc.md` "The stock Main base" | `main/tests/run_tests.sh --red`, `check_ir_remap.py --require-stock` |
 | VCD/SVCD from `.bin`, and from a physical disc | ✅ | `vcd_svcd.md`, `physical_disc.md` | `run_vcd.sh`, `main/tests` |
-| DVD-VR recorder discs (UDF + `VR_MANGR.IFO` in Main, served as a flat stream behind the read-ahead ring); provisional clock anchor on the first I after a flush (`dvd/prov_scan.sv`: seek audio was +190..+440 ms late on per-picture-PTS streams) | 🔧 branch `feature/dvd-vr2` (unpushed); ✅ real −RW recorder disc (Sparable UDF); ✅ HIL 2026-12-21: joins, 480↔240 modes, captions, seek A/V −9..+7 ms, DVD = `main`, `hil_suite` 0 regressions; ✅ D2 in the drive = image, TFA control = `main`; ⏳ by ear, idle-drive start hitch (pre-existing) | `dvd_vr.md` | `main/tests/run_tests.sh --red`, `tools/check_vr_oracles.py`, `run_prov_scan.sh --red`, `check_prov_scan_wiring.py` |
+| DVD-VR recorder discs (UDF + `VR_MANGR.IFO` in Main, served as a flat stream behind the read-ahead ring); provisional clock anchor on the first I after a flush (`dvd/prov_scan.sv`: seek audio was +190..+440 ms late on per-picture-PTS streams) | 🔧 branch `feature/dvd-vr2` (unpushed); ✅ real −RW recorder disc (Sparable UDF); ✅ HIL 2026-12-21: joins, 480↔240 modes, captions, seek A/V −9..+7 ms, DVD = `main`, `hil_suite` 0 regressions; ✅ D2 in the drive = image, TFA control = `main`, by ear; ⏳ HUD clock on mixed-mode discs → VR timeline (next) | `dvd_vr.md` | `main/tests/run_tests.sh --red`, `tools/check_vr_oracles.py`, `run_prov_scan.sh --red`, `check_prov_scan_wiring.py` |
 | Linear-stream junction: a `0xB9` parks the demux, the old stream drains, aud+seek flush (no load flush), next stream starts cold (CD-i Digital Video intro→movie PTS restart, issue #188); MP2 release waits for the engine's rate; `.cue` `CDI/2352` | ✅ HW on the rig (both HFRO discs; VCD/SVCD/DVD = `main`), MERGED PR #195; ⏳ reporter's disc | `vcd_svcd.md` §3b | `run_lin_junction.sh --red`, `check_lin_junction_wiring.py`, `main/tests` |
 | WAV / CD-DA raw PCM; physical audio CD; visualizer | ✅ ⏳ next on last track | `cdda.md` | `run_wav.sh`, `cdda_toc_tb` |
 | `.cue` sheets (audio CD and VCD) | ✅ | `cdda.md` | `main/tests/run_tests.sh --red` |

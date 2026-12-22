@@ -4,7 +4,8 @@ Status: 🔧 **rebased onto `main` as branch `feature/dvd-vr2` (2026-12-01; the 
 `feature/dvd-vr`, Sept 2026, was never pushed). Host-proven RED/GREEN against two independent
 oracles and two real recorder discs' files; ✅ HIL on rig 236 with an image (2026-12-01,
 §7); ✅ the D2 −RW in the rig's drive, TFA as the DVD-Video control (2026-12-21, §7);
-⏳ the audio by ear.** One RTL change, generic to per-picture-PTS streams:
+✅ by ear (the maintainer, D2 from the drive: every mode change and the 240p switch);
+⏳ the clock on mixed-mode discs (§6, the VR timeline).** One RTL change, generic to per-picture-PTS streams:
 `dvd/prov_scan.sv` (§6 "A/V after a seek").
 User-facing page: `site/content/formats/dvd-vr.md`.
 
@@ -208,6 +209,34 @@ source (`vr_src_read`), so the ring holds exactly what the core is served.
 - **No chapter or next-recording buttons.** The flat path has no chapter concept. The v2
   route is a small Main→core table of recording-start LBAs (the `boot.rom` ioctl
   channel), not in-fabric navigation.
+- **⚠ The HUD clock is wrong on a mixed-mode disc (maintainer, D2 from the drive,
+  2026-12-21).** Elapsed jumps ahead and the total keeps growing. Cause: the flat path's
+  clock is `dvd/lin_rate.sv`'s rate model (elapsed = position ÷ measured rate, total =
+  size ÷ rate), which assumes one rate per file. D2's six recordings run from ~10 Mbps
+  (XP) to ~1.5 Mbps (SEP), so the estimate collapses as the low-rate recordings play.
+  The Sylvania also restarts PTS near 0 at every recording, so a measurement window that
+  spans a join probably sees a garbage `d_pts` (likely the forward leaps; not
+  instrumented). Not a regression: the rate model is documented as "not a timecode".
+  The manual says so.
+- **★ Next: the VR timeline (own branch, after this one merges).** The IFO already holds
+  an exact timeline, and the Main reads none of it yet:
+  - each recording's cell carries `C_V_S_PTM` / `C_V_E_PTM` (exact start and end) and
+    its **entry points** (`C_EPI_Ns`, 8 bytes each: type, reserved, 6-byte PTM). In the
+    original PGC (VMGI `0x104` → 8-byte header, then PGC_GI, 5 PGIs with 128-byte
+    texts, cell search pointers, cell infos);
+  - ★ **the Sylvania writes automatic chapter marks every 10 minutes:** D3's 23-minute
+    XP recording has 3 entry points, PTM 0:00.2 / 10:00.8 / 20:01.4, and each 2-minute
+    SP recording has 1. User-placed marks go in the same list;
+  - each recording's VOBU map turns an entry point's PTM into its VOBU's sector.
+
+  Shape: the Main sends a table of (sector, start time) for every recording start and
+  every entry point, plus the total, over the `boot.rom` ioctl channel. The core treats
+  the disc as one title: elapsed = entry time + (sector − entry sector) × that entry's
+  own rate, so mixed modes and PTS restarts stop mattering; seek-bar notches, `CH n/N`
+  and Next/Prev come from the same table. ⚠ The fabric is at 99 % ALM
+  (`docs/hw_budget_and_lessons.md`), so it starts with a logic reclaim. Size the table
+  to the DVD-VR maxima for programs and entry points (confirm them in the spec first,
+  per CLAUDE.md "Design to the DVD spec maximum").
 - Playlists (`UD_PGCIT`) and merged programs are not followed. Neither is cell-level
   hiding inside a recording (dvd-vr parity).
 - `VR_STILL` / `VR_AUDIO` are not played. The support-bundle chord does not handle a VR
@@ -502,4 +531,8 @@ audio wait for its PTS.
     REW / Prev over 150 s, fixed core twice and control once: every segment's
     `play_err` identical across all three runs, `av_drift` within noise, 0 lates, 0
     drops. `prov_scan` changes nothing on DVD-Video from a drive.
-- **⏳ Still to do on hardware:** the audio by ear over a longer session.
+- **✅ By ear (2026-12-21):** the maintainer listened to D2 from the drive on the
+  `dev-dvdvr2` core: sound fine across every recording and through the 240p switch.
+  Found while listening: the HUD clock on a mixed-mode disc (§6), pre-existing and
+  generic to the flat path's rate model.
+- Nothing left on hardware for this branch.
