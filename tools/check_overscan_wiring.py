@@ -59,7 +59,7 @@ def check(emu_src, m2v_src, qsf_src):
         for p, v, why in (('lvl', 'ovs_lvl_v', 'the analog-gated V level'),
                           ('lvl_h', 'ovs_lvl_h', 'the analog-gated H level'),
                           ('ok_h', 'ovs_ok_h', 'the horizontal enable'), ('ok_v', 'ovs_ok_v', 'the vertical enable'),
-                          ('hpos_c', 'status[71:68]', "H Position's bits"),
+                          ('hpos_c', "4'd0", "H Position retired 2026-12-22 (H Offset replaces it)"),
                           ('vpos_c', 'status[75:72]', "V Position's bits"),
                           ('il', 'fields_eff', 'even pads on the interlaced raster'),
                           ('w', 'ov_hdst_w', 'the line width disp_hstretch emits'),
@@ -83,8 +83,8 @@ def check(emu_src, m2v_src, qsf_src):
          '3 the H Overscan row is not P2O[67:64] Off + 1..15 % (ovs_geom reads the code as percent)')
     want('"P2O[79:76],V Overscan,Off,1%,2%,3%,4%,5%,6%,7%,8%,9%,10%,11%,12%,13%,14%,15%;"' in emu_src,
          '3 the V Overscan row is not P2O[79:76] Off + 1..15 %')
-    want('"H3P2O[71:68],H Position,Center,Right 1,' in emu_src and ',Right 7,Left 7,' in emu_src,
-         '3 H Position must be H3P2O[71:68], Center, Right 1..7, Left 7..1 (hidden at Off)')
+    want('H Position,' not in src,
+         '3 the H Position row was retired 2026-12-22 (H Offset replaces it; tools/check_hoffset_wiring.py)')
     want('"H3P2O[75:72],V Position,Center,Down 1,' in emu_src and ',Down 7,Up 7,' in emu_src,
          '3 V Position must be H3P2O[75:72], Center, Down 1..7, Up 7..1 (hidden at Off)')
 
@@ -146,12 +146,12 @@ RED_EMU = [
      "wire  [3:0] ovs_lvl_h = status[67:64];"),
     ('R13 H and V levels swapped', '    .lvl      (ovs_lvl_v),', '    .lvl      (ovs_lvl_h),'),
     ('R14 the stretcher engaged by V alone', '    .disp_ovs_okh      (ovs_ok_h),', '    .disp_ovs_okh      (ovs_ok),'),
-    ('R2 the positions swapped', '    .hpos_c   (status[71:68]),', '    .hpos_c   (status[75:72]),'),
+    ('R2 the retired H Position revived', "    .hpos_c   (4'd0),", '    .hpos_c   (status[71:68]),'),
     ('R3 odd pads on 480i', '    .il       (fields_eff),', "    .il       (1'b0),"),
     ('R4 Standard Convert N lost', 'wire [11:0] ovs_n   = std_conv_an ? vsz_s2[11:0] : act_h_eff;',
      'wire [11:0] ovs_n   = act_h_eff;'),
     ('R5 the decoder sees the live ok', '    .disp_ovs_gen      (ovs_gen),', '    .disp_ovs_gen      (ovs_ok),'),
-    ('R6 positions always shown', '"H3P2O[71:68],H Position,', '"P2O[71:68],H Position,'),
+    ('R6 positions always shown', '"H3P2O[75:72],V Position,', '"P2O[75:72],V Position,'),
     ('R7 the inverse never borders', "    .h_org        (ovs_ok_h ? ovs_padl : 12'd0),", "    .h_org        (12'd0),"),
 ]
 RED_M2V = [

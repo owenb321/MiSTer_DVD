@@ -88,6 +88,7 @@ module mpeg2video(clk, mem_clk, dot_clk, dot_ce,
              disp_hfill_en,                                        // DVD-FORK FIX (SIF analog fill): stretch sub-D1 lines to the 720 raster
              disp_ovs_gen, disp_ovs_okh, disp_ovs_okv, disp_ovs_num, disp_ovs_den,  // DVD-FORK overscan (docs/overscan.md): ovs_geom's bus
              disp_ovs_voff, disp_ovs_hcon, disp_ovs_padl, disp_vs_flags,
+             hs_adj,
              film24,                                               // DVD-FORK (Film 24p Out): 1 frame/refresh, ascal does the 3:2
              film_det_ntsc, film_det_pal,                          // DVD-FORK (Film 24p auto-detect): cadence verdicts (up to emu)
              blend_en, blend_act,                                  // DVD-FORK (field blend): enable in, instrument out
@@ -311,6 +312,7 @@ module mpeg2video(clk, mem_clk, dot_clk, dot_ce,
   input     [11:0] disp_ovs_voff;     // the mixer's first content line
   input     [11:0] disp_ovs_hcon;     // content outputs per line (W')
   input     [11:0] disp_ovs_padl;     // the left border
+  input     [11:0] hs_adj;            // DVD-FORK (Analog H Offset): signed hsync shift, source dots, dot_clk domain (syncgen_intf)
   output     [1:0] disp_vs_flags;     // disp_vscale's sticky {f_late, q_ovf}
 
   /* DVD-FORK (Film 24p Out, issue #124): high => the core raster is the 23.976 Hz film
@@ -1950,6 +1952,7 @@ module mpeg2video(clk, mem_clk, dot_clk, dot_ce,
     .interlaced(interlaced),                                 // from regfile
     .clip_display_size(clip_display_size),                   // from regfile
     .pixel_repetition(pixel_repetition),                     // from regfile
+    .hs_adj(hs_adj),                                         // DVD-FORK (Analog H Offset): from emu.sv, dot_clk
     .h_pos(h_pos),                                           // to mixer
     .v_pos(v_pos),                                           // to mixer
     .pixel_en(pixel_en_gen),                                 // to mixer

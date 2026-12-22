@@ -106,5 +106,15 @@ for pal in 0 1; do
     if vvp "$SIM" +arm=$arm +pal=$pal; then :; else fails=$((fails+1)); fi
   done
 done
+# Analog H Offset (docs/overscan.md §16): the block follows the emitted hsync, so SMPTE and
+# 2H must hold with the pulse moved to either extreme (+-14 source dots).
+for pal in 0 1; do
+  for arm in 0 1; do
+    for h in -14 14; do
+      echo "== ${names[$arm]} $( [ $pal = 1 ] && echo 'PAL 576i' || echo 'NTSC 480i') H Offset $h =="
+      if vvp "$SIM" +arm=$arm +pal=$pal +hoff=$h; then :; else fails=$((fails+1)); fi
+    done
+  done
+done
 if [ "$fails" -ne 0 ]; then echo "csync_field: $fails arm(s) FAILED"; exit 1; fi
-echo "csync_field: all 6 arms green."
+echo "csync_field: all 14 arms green."

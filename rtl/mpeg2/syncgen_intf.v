@@ -33,6 +33,7 @@ module syncgen_intf
                    horizontal_resolution, horizontal_sync_start, horizontal_sync_end, horizontal_length,
                    vertical_resolution, vertical_sync_start, vertical_sync_end, horizontal_halfline, vertical_length,
                    interlaced, clip_display_size, pixel_repetition,
+                   hs_adj,
                    h_pos, v_pos, pixel_en, h_sync, v_sync, c_sync, h_blank, v_blank);
 
   input            clk;
@@ -57,6 +58,14 @@ module syncgen_intf
   input            interlaced;                    /* asserted if interlaced output required. */
   input            pixel_repetition;              /* asserted if each pixel drawn twice */
   input            clip_display_size;             /* assert to clip image to (display_horizontal_size, display_vertical_size) */
+  /* DVD-FORK (Analog H Offset, docs/overscan.md §16): signed hsync shift in SOURCE dots
+   * (858/864 units), already in THIS module's clock (dot_clk = clk_sys in emu.sv), so no
+   * sync_reg. Added to start AND end before the pixel-repetition doubling below, so the
+   * pulse keeps its width and moves 2*adj clocks on the 1716-dot raster, adj on 858.
+   * Negative = earlier = picture moves RIGHT on the CRT. It deliberately bypasses the
+   * regfile: every modeline register write pulses syncgen_rst and restarts the raster,
+   * which an OSD click must not do. A live change only moves the pulse. 0 = upstream. */
+  input      [11:0]hs_adj;
 
   output     [11:0]h_pos;                         /* horizontal position */
   output     [11:0]v_pos;                         /* vertical position */
@@ -245,14 +254,19 @@ module syncgen_intf
     else if (clk_en) syncgen_horizontal_resolution <= dot_pixel_repetition ? {dot_horizontal_resolution[10:0], 1'b0} : dot_horizontal_resolution;
     else syncgen_horizontal_resolution <= syncgen_horizontal_resolution;
 
+  /* DVD-FORK (Analog H Offset): the shifted window, mod 2^12. hs_adj is ±14 at most,
+   * and the window sits at 732..797 of an 858/864 line, so it never wraps. */
+  wire       [11:0]hs_start_adj = dot_horizontal_sync_start + hs_adj;
+  wire       [11:0]hs_end_adj   = dot_horizontal_sync_end   + hs_adj;
+
   always @(posedge clk)
     if (~rst) syncgen_horizontal_sync_start <= 12'b0;
-    else if (clk_en) syncgen_horizontal_sync_start <= dot_pixel_repetition ? {dot_horizontal_sync_start[10:0], 1'b1} : dot_horizontal_sync_start;
+    else if (clk_en) syncgen_horizontal_sync_start <= dot_pixel_repetition ? {hs_start_adj[10:0], 1'b1} : hs_start_adj;   // DVD-FORK (H Offset)
     else syncgen_horizontal_sync_start <= syncgen_horizontal_sync_start;
 
   always @(posedge clk)
     if (~rst) syncgen_horizontal_sync_end <= 12'b0;
-    else if (clk_en) syncgen_horizontal_sync_end <= dot_pixel_repetition ? {dot_horizontal_sync_end[10:0], 1'b1} : dot_horizontal_sync_end;
+    else if (clk_en) syncgen_horizontal_sync_end <= dot_pixel_repetition ? {hs_end_adj[10:0], 1'b1} : hs_end_adj;       // DVD-FORK (H Offset)
     else syncgen_horizontal_sync_end <= syncgen_horizontal_sync_end;
 
   always @(posedge clk)

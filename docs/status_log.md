@@ -20,6 +20,23 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
 
 ---
 
+## Analog H Offset replaces H Position (`feature/analog-h-offset`, 2026-12-22, 🔧 sim)
+
+- **What:** `H Offset` (`P2O[83:80]`, Center / Right 1..7 / Left 7..1, 2 source px per step)
+  moves hsync against the active window, so a CRT shows the picture shifted with nothing
+  cropped or resampled. Works with Overscan Off. The in-border `H Position` (`O[71:68]`) row is
+  retired (user decision 2026-11-30), and `ovs_geom.hpos_c` is tied to 0.
+- **How:** `syncgen_intf.hs_adj`, added to the sync window before the pixrep doubling.
+  `dvd/hoff_ctl.sv` handles the decode, the `analog_want` gate, the line-21 `cc_hpos`
+  compensation and the PAL Right 7 overlap blank.
+- ⛔ **Not through the modeline walk.** Every register write pulses `syncgen_rst` and restarts
+  the raster.
+- **Gates:** `run_hoffset.sh --red`, which includes `cc_e2e_tb` (no runner before this);
+  `run_csync_field.sh` ±14 arms; `check_hoffset_wiring.py --red`; `check_overscan_wiring.py`.
+- **Next:** the build, then HIL: HDMI bit-identity, the analog-capture shift, captions at ±7,
+  `hil_suite`. Then the maintainer's CRT check.
+- Full design, limits and findings: `docs/overscan.md` §16.
+
 ## DVD-VR recorder discs: merged (PR #213, 2026-12-22)
 
 - **Merged with `main`'s PR #212** (CD-i physical discs) first: six conflicts, both kept

@@ -498,3 +498,85 @@ service-menu width control):
   H Position Left 1 shows the whole picture, aspect right. This is the unequal case the H/V
   split was made for.
 - The settings were saved from the OSD and persisted across a core reload.
+
+## 16. Analog H Offset replaces H Position (2026-12-22, `dev-hoffset`)
+
+**Why.** Agreed on 2026-11-28 and 30 (§12, `docs/roadmap.md`): centring a picture on a CRT by
+moving hsync against the active window, as Jotego's cores do. It is lossless (no crop, no
+resample) and works with Overscan Off. For centring it does the in-border `H Position`'s job, so
+that row is **retired in the same change** (user decision 2026-11-30). In-border H Position only
+won on displays that auto-centre (scalers, capture) and on range at 15 %, and neither is a CRT.
+`V Position` stays until a vertical offset exists (deferred: csync's half-line structure, line 21
+and field parity all key on raster line counts).
+
+**Decisions (user, 2026-12-22).** `H Offset`, `P2O[83:80]`, Center / Right 1..7 / Left 7..1 (the
+old row's code layout, code 15 unlisted = Center), **2 source px per step, ±14 px ≈ ±1.04 µs**.
+Not `H3`-hidden. Fresh bits, not `O[71:68]`: a stale, hidden H Position value would otherwise
+shift the picture for a user who runs Overscan Off. Removing a row needs no `v,N` bump.
+`O[71:68]` stay unused.
+
+**Mechanism.** `rtl/mpeg2/syncgen_intf.v` gains `hs_adj` (signed, source dots), added to
+`horizontal_sync_start` / `_end` **before** the pixel-repetition 2x+1 doubling. So the pulse keeps
+its width and moves 2·adj clocks on the 1716-dot raster, or adj on the 858-dot one.
+- ⛔ **Not through the modeline walk.** Every modeline register write pulses `syncgen_rst`
+  (`rtl/mpeg2/regfile.v`), which restarts the raster. An OSD click must not do that. The
+  adjust bypasses the regfile and only moves the pulse, so at most one line glitches.
+- syncgen runs on `dot_clk` = `clk_sys`, the same domain as `status`, so it needs no CDC.
+- `dvd/hoff_ctl.sv` (a module because `emu.sv` has no bench) owns three things:
+  - the decode: Right k → −2k (sync earlier, picture right), Left k → +2k;
+  - the `analog_want` gate (an HDMI-only rig is bit-identical);
+  - `cc_hpos` and the overlap `blank`.
+
+**What follows the sync, and what had to be made to:**
+- **The csync block** (`dvd/csync_smpte.sv`) locks to the emitted hsync edge, and the line wrap
+  is far away (1471 of 1716). It follows automatically. `csync_field_tb` [G1]–[G8] hold at
+  ±14 on both standards, SMPTE and 2H.
+- **The colour burst** (`sys/yc_out.sv`) restarts its counter on hsync, so it follows
+  automatically.
+- **vsync does NOT move.** Its sample dots are 0 / halfline, and a HW round says never re-anchor
+  them on hsync (`rtl/mpeg2/syncgen.v` comment). The hs↔vs phase therefore shifts by ≤ 1 µs, by
+  the same amount on both fields, which preserves the half-line.
+- **Line-21 captions had to be compensated.** `cc_line21` places the waveform in raster dots
+  (`CC_START` = 16), and CEA-608 times it from the line's hsync (10.5 ± 0.25 µs). A ±1 µs sync
+  move would push it out of tolerance. So cc_vbi takes `cc_hpos = h_pos − 2·adj`. The shift is
+  even, so `h_pos[0]` (cc_line21's ce2) keeps its phase. The caption starts 139 dots
+  (858 − 735 + 16 = 10.30 µs) after the previous hsync at every offset (`cc_e2e_tb`). It never
+  wraps: 32 clocks of start against a 28-clock maximum shift.
+- **Room.** The front porch is 15 dots on NTSC (720..734) and 12 on PAL (720..731). At PAL
+  Right 7 the sync starts at 718, overlapping the last 2 of 720 px. Those pixels are forced
+  black (`hs_blank` in the output stage, gated by a non-zero offset so Center is bit-identical),
+  because sync-on-green, YPbPr and composite would otherwise carry picture inside the sync tip.
+  Left: back porch 60/68 dots. On NTSC composite/S-Video the burst (about 20..54 dots after the
+  sync ends) reaches the first active pixels from about Left 6. This is accepted and in the
+  manual. Both effects sit at the picture's extreme edge, which a CRT hides.
+- **HDMI.** ascal never reads `i_hs` (it frames on DE/VS), so HDMI is unaffected even on an
+  analog rig. The one exception is the 2 blanked px at PAL Right 7, which HDMI's mirror shows
+  too.
+- `ovs_geom`'s `hpos_c` is tied to 0, so `raw_dx` is constant and the in-border position
+  arithmetic is pruned. The `crt_ov_map` `raw_dx` path stays: it is bench-proven, and it is
+  what a pan would drive.
+
+**Gates.**
+- `bench/dvd/run_hoffset.sh --red`:
+  - `hoffset_tb`: [A] the decode table, every (analog_want, code). [B] on all 7 rasters,
+    instances at −14/−2/0/+2/+14 against Center, clock by clock:
+    - B1: h/v/DE/vsync bit-identical;
+    - B2: the hsync equals the reference moved d clocks;
+    - B3: DE overlap only at PAL Right 7;
+    - B0: the reference is pinned to the modeline constants, with an X guard. The first draft
+      compared X with X and passed: the `sync_reset` needs a falling `syncgen_rst`.
+  - `cc_e2e_tb` at codes 0/7/8: the real `syncgen_intf` + `hoff_ctl` + `cc_vbi`, demodulated
+    at the pins, with the start pinned to 139 dots after the hsync. This bench had **no
+    runner** before this change.
+  - Red arms: the sign, the `analog_want` gate, the blank, a start-only move (widens instead of
+    moving), hs_adj unwired, the bench model's sign, the caption uncompensated.
+- `run_csync_field.sh` gained ±14 arms (14 arms).
+- `tools/check_hoffset_wiring.py --red` (R1–R10). `check_overscan_wiring.py` now pins
+  `hpos_c = 4'd0` and the row's absence.
+
+**Not done / limits.**
+- No vertical offset.
+- The range is ±14 px. A set off by more than about 2 % of the width needs its service menu.
+- `vga_scaler=1` rigs get nothing (`analog_want` = 0), as with Overscan.
+- The maintainer's set ran `H Position Left 1` (4 px in-border). The equivalent is now
+  `H Offset Left 2`. Their saved value is simply ignored.

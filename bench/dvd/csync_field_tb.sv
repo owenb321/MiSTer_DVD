@@ -77,6 +77,11 @@ module csync_field_tb;
   // ---- arm / standard selection --------------------------------------------------
   integer arm = 0;            // 0 SMPTE, 1 2H, 2 Stock
   integer pal = 0;
+  // Analog H Offset (docs/overscan.md §16): signed hsync shift in SOURCE dots, as
+  // dvd/hoff_ctl.sv hands syncgen_intf (which adds it before the 2x+1 doubling, so the
+  // pulse moves 2*hoff clocks here). The block is anchored on the emitted hsync, so every
+  // gate must hold at the extremes, +-14 (run_csync_field.sh runs both).
+  integer hoff = 0;
   integer tau_us = 40;
   integer red_lag = 0;        // RED: delay the generated sync one extra clock
   initial begin
@@ -84,6 +89,7 @@ module csync_field_tb;
     void'($value$plusargs("pal=%d", pal));
     void'($value$plusargs("tau_us=%d", tau_us));
     void'($value$plusargs("red_lag=%d", red_lag));
+    void'($value$plusargs("hoff=%d", hoff));
   end
 
   // ---- the interlaced main raster, as sync_gen sees it ----------------------------
@@ -92,8 +98,8 @@ module csync_field_tb;
   // 2x for the halfline) under pixel repetition. PAL: 863 / 732..795 / 432 / 311 /
   // 292..295.
   wire [11:0] HLEN   = pal ? 12'd1727 : 12'd1715;
-  wire [11:0] HSS    = pal ? 12'd1465 : 12'd1471;
-  wire [11:0] HSE    = pal ? 12'd1591 : 12'd1595;
+  wire [11:0] HSS    = (pal ? 12'd1465 : 12'd1471) + 12'(2*hoff);
+  wire [11:0] HSE    = (pal ? 12'd1591 : 12'd1595) + 12'(2*hoff);
   wire [11:0] HALF   = pal ? 12'd864  : 12'd858;
   wire [11:0] VLEN   = pal ? 12'd311  : 12'd261;
   wire [11:0] VSS    = pal ? 12'd292  : 12'd244;
