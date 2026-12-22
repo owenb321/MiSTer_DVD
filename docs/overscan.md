@@ -580,3 +580,41 @@ its width and moves 2·adj clocks on the 1716-dot raster, or adj on the 858-dot 
 - `vga_scaler=1` rigs get nothing (`analog_want` = 0), as with Overscan.
 - The maintainer's set ran `H Position Left 1` (4 px in-border). The equivalent is now
   `H Offset Left 2`. Their saved value is simply ignored.
+
+**Build** `DVD_hoffset_20261222_1858` (`dev-hoffset`, commit `c8c1ff32`, SEED 7, the pinned seed,
+first try):
+- clk_dec 91.37 / 90.65 MHz and clk_mem 96.15 / 98.55 MHz (@100 °C / @−40 °C): PASS.
+- "ALMs needed" **41,359**, which is −58 vs `main`'s 41,417: the pruned in-border H Position
+  paid for the feature. M10K 524, DSP 86 (unchanged).
+
+**HIL** (rig 236, analog-want ini: `composite_sync=1`, `vga_scaler=0`; 2026-12-22), using the §11
+patterns (`tools/make_overscan_pattern.py`), with H Offset switched live through the OSD:
+- **NTSC 480i, paused** (one field held):
+  - the core's raster (ascal's input) is byte-identical at Center, Right 3, Right 7, Left 1
+    and Left 7: one md5 for all of them;
+  - unpaused shots differ only by ≤ 3 levels around the circle's edges, which is the pattern
+    loop's MPEG noise. Two Center shots differ just as much.
+- **PAL 576i, paused:**
+  - Right 6 and Left 7 are byte-identical to Center;
+  - Right 7 blanks **exactly columns 718–719 on all 576 rows** (1,152 px) and nothing else.
+    That is the designed overlap blank, and it takes the pattern's 1-px white frame on the
+    right.
+- **HDMI unaffected:** the Hagibis is cabled to HDMI on this rig (§12 records the analog path
+  reading No Signal). At 1080p the picture's edges sit at capture columns 240 and 1679 at
+  Center, Left 7 and Right 7. The one exception is PAL Right 7, whose right edge moves to 1675:
+  the 2 blanked px, ×2 scaled. So ascal ignores the moved sync, as designed.
+- ⏳ **Not measurable here:**
+  - the shift on the analog pins (it needs the RetroTINK path re-cabled);
+  - line-21 captions on a TV (VBI is outside DE, so no screenshot or HDMI capture sees it;
+    `cc_e2e_tb` covers it in sim).
+  Both go to the maintainer's CRT check.
+- **`hil_suite` against `DVD_dvdvr2_20261222_0452`** (8b6a839, the netlist merged as `main`):
+  14 checks, build FAIL 0.
+  - Two NODATA, both Mad Dog VTS 15 `no_freeze` / `no_silence`, reproduced 2 of 2 on the
+    build. The control passed 2 of 2. **Not a regression.** The build's timing matches the
+    control's junction for junction, and every frame in the disputed window matches a
+    control frame at capture-noise level (MAD 2.2–2.7, the same 0.4 s offset). The aligner
+    labelled cell 1's pictures as cell 22: Mad Dog reuses the footage, and which label wins
+    depends on frame phase. It then found cells 1–2 "on screen for only 0.7 s".
+  - The rest of the suite was at Center, where the change is equivalent by construction.
+    The suite exercises the netlist, not the offset.

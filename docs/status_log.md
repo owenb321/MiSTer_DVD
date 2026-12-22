@@ -20,7 +20,7 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
 
 ---
 
-## Analog H Offset replaces H Position (`feature/analog-h-offset`, 2026-12-22, 🔧 sim)
+## Analog H Offset replaces H Position (`feature/analog-h-offset`, 2026-12-22, 🔧 HIL; ⏳ CRT)
 
 - **What:** `H Offset` (`P2O[83:80]`, Center / Right 1..7 / Left 7..1, 2 source px per step)
   moves hsync against the active window, so a CRT shows the picture shifted with nothing
@@ -33,8 +33,15 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
   the raster.
 - **Gates:** `run_hoffset.sh --red`, which includes `cc_e2e_tb` (no runner before this);
   `run_csync_field.sh` ±14 arms; `check_hoffset_wiring.py --red`; `check_overscan_wiring.py`.
-- **Next:** the build, then HIL: HDMI bit-identity, the analog-capture shift, captions at ±7,
-  `hil_suite`. Then the maintainer's CRT check.
+- **Build** `DVD_hoffset_20261222_1858`: SEED 7, timing PASS, 41,359 ALMs (−58 vs `main`).
+- **HIL (rig 236):**
+  - the core raster is byte-identical across offsets (NTSC, paused);
+  - PAL Right 7 blanks exactly columns 718–719;
+  - HDMI capture unmoved;
+  - `hil_suite`: FAIL 0. Two NODATA are an aligner cell-1/cell-22 ambiguity on Mad Dog: the
+    frames match the control (`overscan.md` §16).
+- **Next:** the maintainer's CRT check, which is the only instrument for the shift on the
+  analog pins (rig 236's capture is cabled to HDMI) and for captions at ±7 on a TV. Then a PR.
 - Full design, limits and findings: `docs/overscan.md` §16.
 
 ## DVD-VR recorder discs: merged (PR #213, 2026-12-22)
