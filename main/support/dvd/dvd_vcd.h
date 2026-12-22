@@ -32,6 +32,7 @@
 #define MISTER_DVD_VCD_H
 
 #include <stdint.h>
+#include "dvd_lin_toc.h"
 
 #define DVD_VCD_RAW 2352   // one raw CD sector: sync + header + subheader + user data + EDC/ECC
 
@@ -61,6 +62,20 @@ int  dvd_vcd_open(void);
 // handed the player program in front of it. Used once and then forgotten; -1, or
 // an LBA outside the span, = the span's first sector.
 void dvd_vcd_set_start(int lba);
+
+// The span's track stops (docs/vcd_svcd.md "Track stops"). A multi-track VCD's
+// tracks 2..N are its movies; track 1 is the short filesystem track in front of
+// the first one, so it is MERGED into that movie: entry 0 is the span's start and
+// tracks 3..N add one stop each. Fewer than two stops sends nothing (one movie
+// needs no table). `start` are the tracks' first sectors from the span's start,
+// ascending, start[0] = 0; anything else is refused (0). Blocks are 2048-byte
+// blocks of the raw image (sector x 2352 / 2048, floored, like the audio CD's).
+// Pure: the host test's surface. Returns the entry count written to `out`
+// (room for n entries).
+int  dvd_vcd_toc_entries(const int *start, int n, int len, dvd_lin_toc_ent *out);
+// The track starts of the NEXT dvd_vcd_open_source() (a .cue's span), used once.
+// The drive's path reads its own from the TOC.
+void dvd_vcd_set_tracks(const int *start, int n);
 
 // A second source: the same raw image, with its 2352-byte sectors supplied by
 // `rd` instead of the drive -- a .cue sheet's data-track span (dvd_cue.cpp).

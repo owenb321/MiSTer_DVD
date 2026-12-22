@@ -96,7 +96,8 @@ typedef struct {
 	dvd_cue_extent e[DVD_CUE_MAX_PIECES];
 	int            nextents;
 	int            nsectors;                    // total served sectors
-	// AUDIO only: where each audio track's INDEX 01 lands in the served stream.
+	// Where each served track's INDEX 01 lands in the served stream: the audio
+	// tracks of an audio CD, the span's data tracks of a Video CD.
 	int            ntracks;
 	int            track_num[DVD_CUE_MAX_TRACKS];
 	int            track_vsec[DVD_CUE_MAX_TRACKS];

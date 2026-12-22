@@ -69,6 +69,10 @@ static dvd_vcd_frames_fn g_vcd_rd = 0;
 static void (*g_vcd_close)(void) = 0;
 int dvd_vcd_open_source(int len, dvd_vcd_frames_fn rd, void (*on_close)(void))
 { g_vcd_len = len; g_vcd_rd = rd; g_vcd_close = on_close; return 0; }
+// The span's track starts handed to the VCD source (its table is dvd_vcd_test's).
+static int g_vcd_start[99], g_vcd_nstart = -1;
+void dvd_vcd_set_tracks(const int *start, int n)
+{ g_vcd_nstart = n; for (int i = 0; i < n && i < 99; i++) g_vcd_start[i] = start[i]; }
 
 #include "dvd_cdda.cpp"
 #include "dvd_cue.cpp"
@@ -264,6 +268,11 @@ static void arm_build_vcd(void)
 	check("[4b] a Mode 2 first track is a Video CD", L.kind, DVD_CUE_VCD);
 	check("[4c] span = both data tracks incl. track 2's pregap, no CD-DA", L.nsectors, 1000);
 	check("[4d] two extents (two files)", L.nextents, 2);
+	// The track stops (dvd_vcd_set_tracks): each served data track at its INDEX 01,
+	// track 2's pregap belonging to the span but not starting the track.
+	check("[4d2] both data tracks listed, the CD-DA one not", L.ntracks, 2);
+	check("[4d3] track 1 at 0", L.track_vsec[0], 0);
+	check("[4d4] track 2 at its INDEX 01 (300 + 150)", L.track_vsec[1], 450);
 
 	// The same disc as ONE hybrid .bin: the span must still stop at the audio.
 	const char *h = "FILE d.bin BINARY\nTRACK 01 MODE2/2352\nINDEX 01 00:00:00\n"
@@ -273,6 +282,7 @@ static void arm_build_vcd(void)
 	r = dvd_cue_build(&s, hb, &L, err, sizeof(err));
 	check("[4e] hybrid single .bin builds", r, 0);
 	check("[4f] hybrid: stops at the CD-DA track's pregap", L.nsectors, 1000);
+	check("[4f2] hybrid: one track listed", L.ntracks, 1);
 
 	const char *d = "FILE d.bin BINARY\nTRACK 01 MODE1/2352\nINDEX 01 00:00:00\n";
 	dvd_cue_parse(d, strlen(d), &s, err, sizeof(err));
@@ -433,6 +443,7 @@ static void arm_mount_vcd(void)
 	g_vcd_len = -1;
 	check("[8a] mounts as a Video CD", dvd_cue_mount(p), DVD_CUE_VCD);
 	check("[8b] VCD source gets the data span only", g_vcd_len, 1000);
+	check("[8b2] ...and the span's track starts", g_vcd_nstart == 2 && g_vcd_start[0] == 0 && g_vcd_start[1] == 450, 1);
 
 	static uint8_t fr[32 * 2352];
 	long bad = 0;

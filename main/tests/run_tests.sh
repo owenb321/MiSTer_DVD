@@ -765,7 +765,7 @@ if [ "$RED" -eq 1 ]; then
     # the same label printed on an "ok" line.
     red_case dvd_cue.cpp dvd_cue_test.cpp \
         "FAIL .*track 2 starts at ITS INDEX 01" \
-        "s/\&\& !p->pregap \&\& p->owner != last_owner/\&\& p->owner != last_owner/" \
+        "s/if (!p->pregap \&\& p->owner != last_owner)/if (p->owner != last_owner)/" \
         cue-index00-is-the-start
     red_case dvd_cue.cpp dvd_cue_test.cpp \
         "FAIL .*INDEX 00 = 00:26:50" \
@@ -1225,6 +1225,45 @@ if [ "$RED" -eq 1 ]; then
     red_case dvd_lin_toc.cpp dvd_vr_test.cpp \
         "rounds to nearest" \
         "s/(blocks \* 900000ull + ticks \/ 2) \/ ticks/(blocks * 900000ull) \/ ticks/" lt-rate-truncates
+
+    # ---- VCD track stops (dvd_vcd.cpp, dvd_cue.cpp; docs/vcd_svcd.md) -----
+    # Track 1 (the filesystem) given its own stop instead of merging into movie 1.
+    red_case dvd_vcd.cpp dvd_vcd_test.cpp "\[16\] four tracks: three stops" \
+        "s/for (int i = 2; i < n; i++)/for (int i = 1; i < n; i++)/" vcd-toc-no-merge
+    # A track's start sent in SECTORS, not the raw image's 2048-byte blocks.
+    red_case dvd_vcd.cpp dvd_vcd_test.cpp "\[16b\] track 3 at" \
+        "s/(uint64_t)start\[i\] \* DVD_VCD_RAW \/ 2048)/(uint64_t)start[i])/" vcd-toc-sector-blocks
+    # Filesystem + one movie sends a one-stop table (TR 1/1, and a clamped bar).
+    red_case dvd_vcd.cpp dvd_vcd_test.cpp "\[16e\] filesystem + one movie" \
+        "s/n < 3 || start/n < 2 || start/" vcd-toc-one-movie
+    # Out-of-order starts accepted (the encoder would refuse the blob, but the
+    # rule belongs here, where the log line says why).
+    red_case dvd_vcd.cpp dvd_vcd_test.cpp "\[16f\] out of order" \
+        "s/start\[i\] <= start\[i - 1\] ||//" vcd-toc-unsorted
+    # The drive's TOC walk keeps no track starts: a multi-track disc sends nothing.
+    red_case dvd_vcd.cpp dvd_vcd_test.cpp "\[17a\] ...two stops go out" \
+        "s/if (ntrk < VCD_MAX_TRACKS) tstart\[ntrk++\] = e.cdte_addr.lba - g_trk.lba;/;/" vcd-phys-no-tracks
+    # Absolute disc LBAs, not span-relative (wrong whenever track 1 is not at LBA 0).
+    red_case dvd_vcd.cpp dvd_vcd_test.cpp "\[17b\] ...at the span-relative" \
+        "s/tstart\[ntrk++\] = e.cdte_addr.lba - g_trk.lba;/tstart[ntrk++] = e.cdte_addr.lba;/" vcd-phys-absolute-lba
+    # A CD-i film start keeps the stops: the served image no longer begins at them.
+    red_case dvd_vcd.cpp dvd_vcd_test.cpp "\[17f\] ...no table" \
+        "s/ntrk = 0;   \/\/ a CD-i/;   \/\/ a CD-i/" vcd-cdi-keeps-tracks
+    # A disc closed before the poll leaves its table to go out for the next mount.
+    red_case dvd_vcd.cpp dvd_vcd_test.cpp "\[17e\] closed first" \
+        "s/if (g_toc) { dvd_lin_toc_clear(); g_toc = 0; }/;/" vcd-close-keeps-table
+    # A .cue's track starts reused by the next source.
+    red_case dvd_vcd.cpp dvd_vcd_test.cpp "\[18d\] ...the next source sends none" \
+        "s/g_src_n = 0;         \/\/ once/; \/\/ once/" vcd-src-tracks-sticky
+    # The cue layout lists a Video CD's tracks no more (audio only, as before).
+    red_case dvd_cue.cpp dvd_cue_test.cpp "\[4d2\] both data tracks listed" \
+        "s/if (!p->pregap \&\& p->owner != last_owner)/if (out->kind == DVD_CUE_AUDIO \&\& !p->pregap \&\& p->owner != last_owner)/" cue-vcd-no-tracks
+    # A track's pregap taken as its start (INDEX 00, not INDEX 01).
+    red_case dvd_cue.cpp dvd_cue_test.cpp "\[4d4\] track 2 at its INDEX 01" \
+        "s/if (!p->pregap \&\& p->owner != last_owner)/if (p->owner != last_owner)/" cue-vcd-pregap-start
+    # The mount never hands the starts to the VCD source.
+    red_case dvd_cue.cpp dvd_cue_test.cpp "\[8b2\] ...and the span's track starts" \
+        "s/dvd_vcd_set_tracks(cue_lay.track_vsec, cue_lay.ntracks);/;/" cue-vcd-unwired
 
     # ---- dvd_udf: the UDF reader under it ----------------------------------
     # libudfread's own behaviour: ignore the deleted bit, and a re-recorded file's

@@ -390,7 +390,9 @@ int dvd_cue_build(const dvd_cue_sheet *s, const uint64_t *fb, dvd_cue_layout *ou
 
 		// A track's INDEX 01 is where its first BODY sector lands. (A body that
 		// crosses a FILE boundary arrives as two pieces; only the first counts.)
-		if (out->kind == DVD_CUE_AUDIO && !p->pregap && p->owner != last_owner)
+		// Kept for both kinds: an audio CD's become its track table; a Video CD's
+		// become the span's track stops (dvd_vcd_set_tracks).
+		if (!p->pregap && p->owner != last_owner)
 		{
 			last_owner = p->owner;
 			out->track_num[out->ntracks]  = t->num;
@@ -726,8 +728,10 @@ int dvd_cue_mount(const char *path)
 		return DVD_CUE_AUDIO;
 	}
 
+	dvd_vcd_set_tracks(cue_lay.track_vsec, cue_lay.ntracks);
 	if (dvd_vcd_open_source(cue_lay.nsectors, dvd_cue_read_frames, dvd_cue_close))
 		return cue_fail(path, "could not start the Video CD source");
-	cue_log("%s: Video CD span, %d sectors from %d file(s)", path, cue_lay.nsectors, sheet.nfiles);
+	cue_log("%s: Video CD span, %d track(s), %d sectors from %d file(s)",
+	        path, cue_lay.ntracks, cue_lay.nsectors, sheet.nfiles);
 	return DVD_CUE_VCD;
 }
