@@ -20,7 +20,7 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
 
 ---
 
-## Analog H Offset replaces H Position (`feature/analog-h-offset`, 2026-12-22, ✅ HIL incl. analog pins + maintainer's CRT check)
+## Analog H Offset replaces H Position (MERGED PR #214, 2026-12-22, ✅ HIL incl. analog pins + maintainer's CRT check)
 
 - **What:** `H Offset` (`P2O[83:80]`, Center / Right 1..7 / Left 7..1, 2 source px per step)
   moves hsync against the active window, so a CRT shows the picture shifted with nothing

@@ -499,7 +499,7 @@ service-menu width control):
   split was made for.
 - The settings were saved from the OSD and persisted across a core reload.
 
-## 16. Analog H Offset replaces H Position (2026-12-22, `dev-hoffset`)
+## 16. Analog H Offset replaces H Position (2026-12-22, `dev-hoffset`, ✅ MERGED PR #214)
 
 **Why.** Agreed on 2026-11-28 and 30 (§12, `docs/roadmap.md`): centring a picture on a CRT by
 moving hsync against the active window, as Jotego's cores do. It is lossless (no crop, no
