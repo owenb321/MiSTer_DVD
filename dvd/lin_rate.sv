@@ -110,6 +110,15 @@ module lin_rate #(
     // all, so the measurement path can never arm on it.
     input  wire        cdda_mode,
     input  wire [1:0]  cdda_fs,         // nco_fs encoding: 0 = 44.1 kHz, 1 = 48 kHz
+    // ★ A RATE THE MAIN KNOWS (dvd/cdda_toc.sv format v2, docs/dvd_vr.md §8):
+    // the current recording's blocks per 10 s, computed from the IFO's exact
+    // duration (DVD-VR) or a flat file's first/last PTS. Non-zero = it outranks
+    // both the fixed geometries and the measurement, for the same reason the
+    // fixed geometries outrank the measurement: an exact number beats an
+    // estimate. A DVD-VR disc is why it exists -- one PTS-measured rate per file
+    // collapses on a disc whose recordings run 10 down to 1.5 Mbps and restart
+    // their PTS at every join. 0 = none sent (stock Main, a CD): unchanged.
+    input  wire [15:0] host_blk10,
     input  wire        mount,           // start_streaming: drop the estimate
     input  wire        flush,           // load_flush: restart the window only
     input  wire        sec_tick,        // 1 Hz: recompute the clock
@@ -150,8 +159,10 @@ module lin_rate #(
     wire [23:0] blk10_fix = raw_mode ? BLK10_RAW
                           : (cdda_fs == 2'd0) ? BLK10_441 : BLK10_48;
     wire        fixed_rate = raw_mode | cdda_mode;
-    assign blk10    = fixed_rate ? blk10_fix : blk10_r;
-    assign blk10_ok = fixed_rate ? en        : blk10_ok_r;
+    wire        host_rate  = (host_blk10 != 16'd0);
+    assign blk10    = host_rate  ? {8'd0, host_blk10}
+                    : fixed_rate ? blk10_fix : blk10_r;
+    assign blk10_ok = (host_rate | fixed_rate) ? en : blk10_ok_r;
 
     wire [33:0] d_pts   = {1'b0, vid_pts} - {1'b0, pts0};
     wire [31:0] d_blk   = lin_blk - blk0;

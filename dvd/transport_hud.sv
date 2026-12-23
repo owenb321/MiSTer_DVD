@@ -6,7 +6,8 @@
 // overlay, which was compiled out of release builds and has since been retired).
 //
 // Status line (bottom-anchored, 32 cells of 16x32 px = 512 px wide):
-//   [icon] H:MM:SS/H:MM:SS CH n/N      ("TR n/N" on an audio CD: trk_mode)
+//   [icon] H:MM:SS/H:MM:SS CH n/N      ("TR n/N" on an audio CD: trk_mode;
+//                                       "TT n/N" on a DVD-VR disc: ttl_mode)
 // shown while: the Display button's persistent mode is ON, paused, a scrub
 // gesture is held (bar_active), or for ~2.5 s after a transport event
 // (show_evt re-arms the timer). Hidden while a disc menu is up (the HLI
@@ -126,6 +127,11 @@ module transport_hud #(
     input  wire        trk_mode,            // level: audio CD -- the n/N field is a
                                             // TRACK, labelled "TR" (a CD has no
                                             // chapters). dbg_mode keeps "CH".
+    // DVD-VR (docs/dvd_vr.md §8): the n/N field counts RECORDINGS, labelled
+    // "TT" (title), and a new recording announces itself with "TITLE n/N" on the
+    // popup row (ttl_evt, a pulse; the numbers are cur_pgm/nr_pgm, as for CH).
+    input  wire        ttl_mode,
+    input  wire        ttl_evt,
 
     // values (BCD dvd_time {hh,mm,ss,ff}; chapter numbers binary, <= 99)
     input  wire [31:0] cur_time,
@@ -321,6 +327,7 @@ module transport_hud #(
             else if (sub_evt)   begin pop_type <= 4'd1; pop_tmr <= SHOW_TICKS; end
             else if (angle_evt) begin pop_type <= 4'd2; pop_tmr <= SHOW_TICKS; end
             else if (chap_evt)  begin pop_type <= 4'd3; pop_tmr <= SHOW_TICKS; end
+            else if (ttl_evt)   begin pop_type <= 4'd14; pop_tmr <= SHOW_TICKS; end
             else if (vts_evt)   begin pop_type <= 4'd7; pop_tmr <= SHOW_TICKS; end
             else if (seek_evt)  begin pop_type <= 4'd8; pop_tmr <= SHOW_TICKS; end
             else if (aspct_evt) begin pop_type <= 4'd11; pop_tmr <= SHOW_TICKS; end
@@ -418,6 +425,7 @@ module transport_hud #(
     reg [7:0]  f_n, f_nn;                    // CH n / N as {tens,ones} BCD
     reg        f_ch;                         // show the CH section
     reg        f_tr, f2_tr;                  // label it TR (status / popup)
+    reg        f_tt, f2_tt;                  // ...or TT (a VR disc's recordings)
     reg [1:0]  f_icon;                       // 0 play, 1 pause, 2 ffwd, 3 rev
     reg [2:0]  f_arrows;                     // arrows to draw (2..5)
     // format snapshot (popup row)
@@ -445,28 +453,33 @@ module transport_hud #(
                 4'd0: pop_lbl = G_A;                    // A
                 4'd1: pop_lbl = G_A + 6'd18;            // S
                 4'd2: pop_lbl = G_A;                    // A
-                4'd3: pop_lbl = f2_tr ? G_A + 6'd19 : G_C;   // T / C
+                4'd3: pop_lbl = (f2_tr | f2_tt) ? G_A + 6'd19 : G_C;   // T / C
+                4'd14: pop_lbl = G_A + 6'd19;           // T (TITLE)
             endcase
             5'd1: case (f2_type)
                 4'd0: pop_lbl = G_A + 6'd20;            // U
                 4'd1: pop_lbl = G_A + 6'd20;            // U
                 4'd2: pop_lbl = G_A + 6'd13;            // N
-                4'd3: pop_lbl = f2_tr ? G_A + 6'd17 : G_H;   // R / H
+                4'd3: pop_lbl = f2_tt ? G_A + 6'd19 : f2_tr ? G_A + 6'd17 : G_H;   // T / R / H
+                4'd14: pop_lbl = G_A + 6'd8;            // I
             endcase
             5'd2: case (f2_type)
                 4'd0: pop_lbl = G_A + 6'd3;             // D
                 4'd1: pop_lbl = G_A + 6'd1;             // B
                 4'd2: pop_lbl = G_A + 6'd6;             // G
                 4'd3: pop_lbl = G_SPACE;
+                4'd14: pop_lbl = G_A + 6'd19;           // T
             endcase
             5'd3: case (f2_type)
                 4'd0: pop_lbl = G_A + 6'd8;             // I
                 4'd2: pop_lbl = G_A + 6'd11;            // L
+                4'd14: pop_lbl = G_A + 6'd11;           // L
                 default: pop_lbl = G_SPACE;
             endcase
             5'd4: case (f2_type)
                 4'd0: pop_lbl = G_A + 6'd14;            // O
                 4'd2: pop_lbl = G_A + 6'd4;             // E
+                4'd14: pop_lbl = G_A + 6'd4;            // E
                 default: pop_lbl = G_SPACE;
             endcase
             default: pop_lbl = G_SPACE;
@@ -758,9 +771,10 @@ module transport_hud #(
             // not the 21/22 this swap was written against: main's scrub-arrow
             // readout shifted every status cell right by one.
             5'd22: fmt_g = !f_ch ? {1'b0, G_SPACE}
-                                 : f_tr ? {1'b0, G_A + 6'd19}   // T
+                                 : (f_tr | f_tt) ? {1'b0, G_A + 6'd19}   // T
                                         : {1'b0, G_C};
             5'd23: fmt_g = !f_ch ? {1'b0, G_SPACE}
+                                 : f_tt ? {1'b0, G_A + 6'd19}   // T (TT)
                                  : f_tr ? {1'b0, G_A + 6'd17}   // R
                                         : {1'b0, G_H};
             5'd25: fmt_g = (f_ch && f_n[7:4] != 4'd0) ? {1'b0, 2'b00, f_n[7:4]}
@@ -781,7 +795,7 @@ module transport_hud #(
             fmt_wait <= 15'd0;
             f_cur <= 24'd0; f_tot <= 24'd0; f_n <= 8'd0; f_nn <= 8'd0;
             f_ch <= 1'b0; f_icon <= 2'd0; f_arrows <= 3'd2;
-            f_tr <= 1'b0; f2_tr <= 1'b0;
+            f_tr <= 1'b0; f2_tr <= 1'b0; f_tt <= 1'b0; f2_tt <= 1'b0;
 
             f2_type <= 4'd0; f2_n <= 8'd0; f2_nn <= 8'd0; sk_sec <= 3'd0;
             f2_l1 <= G_NONE; f2_l2 <= G_NONE; f2_off <= 1'b0;
@@ -801,6 +815,8 @@ module transport_hud #(
                 f_ch    <= dbg_mode ? 1'b1 : (cur_pgm != 8'd0) && (nr_pgm != 8'd0);
                 f_tr    <= trk_mode & ~dbg_mode;
                 f2_tr   <= trk_mode & ~dbg_mode;
+                f_tt    <= ttl_mode & ~dbg_mode;
+                f2_tt   <= ttl_mode & ~dbg_mode;
                 f_icon  <= scrub_held ? (scrub_dir ? 2'd2 : 2'd3)
                                       : (pause_q ? 2'd1 : 2'd0);
                 f_arrows <= {1'b0, scrub_tier} + 3'd2;
@@ -840,7 +856,7 @@ module transport_hud #(
                         f2_n  <= bin2bcd99({4'd0, ang_no});
                         f2_nn <= bin2bcd99({4'd0, ang_cnt});
                     end
-                    4'd3: begin
+                    4'd3, 4'd14: begin
                         f2_n  <= bin2bcd99(cur_pgm);
                         f2_nn <= bin2bcd99(nr_pgm);
                     end

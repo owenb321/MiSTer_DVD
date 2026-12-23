@@ -1,0 +1,187 @@
+#!/usr/bin/env python3
+"""check_lin_toc_wiring.py -- the track-table seams in dvd/emu.sv (format v2).
+
+The table (dvd/cdda_toc.sv) used to be audio-CD-only: every consumer in emu.sv
+was gated on cdda_tracks_on = cdda_mode && valid. Format v2 (docs/dvd_vr.md §8)
+serves DVD-VR discs, VCD spans and flat files too, so the generic consumers now
+take toc_nav_on (valid && kind != flat). The modules' own benches are HANDED
+these values and cannot see a wrong wire, and emu.sv has no bench, so:
+
+    cdda_toc   .skip_req      chap_pulse & toc_nav_on   (was & cdda_mode_w: no VR skips)
+               .nav_on/.cur_blk10/.kind -> toc_nav_w / toc_blk10_w / toc_kind_w
+    lin_rate   .host_blk10    toc_blk10_w               (the Main's exact rate)
+               .lin_blk/.total_blk/.prev_rbn re-based on the recording under toc_nav_on
+    scrub_ctrl .title_*_rbn   cdda_trk_span, itself keyed on toc_nav_on
+    seek_bar   .first/last_rbn toc_nav_on; .ticks_off includes toc_nav_on
+    transport_hud .trk_mode   toc_nav_on && kind != DVD-VR  ("TR": CD and VCD)
+               .ttl_mode      toc_vr (= toc_nav_on && kind == DVD-VR: "TT n/N")
+               .ttl_evt       toc_rec_chg && toc_vr  ("TITLE n/N" on a new recording)
+               .chap_evt      toc_nav_on
+    toc_rec_chg   the recording number changed (multi-title VR / multi-movie VCD),
+                  ORed into hud_user_evt; the burst preview is off under toc_vr
+    seek_time  .chap_prev     masked by toc_nav_on
+    the burst projection (burst_cur/burst_nr/chap_past_start), hud_user_evt and
+    the chapter debounce gate: toc_nav_on
+
+strip_comments() first: the comments quote the pre-v2 names.
+
+Exit 0 = wired as designed. --red: mutate a copy once per seam and require each
+mutant to FAIL that seam. Optional argv[1] = a file to check instead.
+"""
+import os
+import re
+import sys
+import tempfile
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, 'tools'))
+from check_prov_scan_wiring import strip_comments, connections, tokens  # noqa: E402
+
+
+def assign_expr(src, name):
+    """The right-hand side of `wire ... name = expr;`, or None."""
+    m = re.search(r'\bwire\b[^;=]*?\b%s\s*=\s*([^;]*);' % re.escape(name), src)
+    return ' '.join(m.group(1).split()) if m else None
+
+
+def check(path):
+    src = strip_comments(open(path).read())
+    fails = []
+
+    def bad(what, why):
+        fails.append('%s: %s' % (what, why))
+
+    def need(what, expr, must, forbid=()):
+        t = tokens(expr)
+        if expr is None:
+            bad(what, 'not found')
+            return
+        for m in must:
+            if m not in t:
+                bad(what, 'carries %r, missing %s' % (expr, m))
+        for f in forbid:
+            if f in t:
+                bad(what, 'carries %r, must not use %s' % (expr, f))
+
+    insts = {k: connections(src, k) for k in
+             ('cdda_toc', 'lin_rate', 'scrub_ctrl', 'seek_bar', 'transport_hud', 'seek_time')}
+    for k, v in insts.items():
+        if v is None:
+            bad(k, 'no instantiation found')
+    if fails:
+        return fails
+    ct, lr, sc, sb, th, st = (insts[k] for k in
+                              ('cdda_toc', 'lin_rate', 'scrub_ctrl', 'seek_bar', 'transport_hud', 'seek_time'))
+
+    need('toc_nav_on', assign_expr(src, 'toc_nav_on'), ['toc_nav_w'])
+    need('cdda_toc.skip_req', ct.get('skip_req'), ['chap_pulse', 'toc_nav_on'], ['cdda_mode_w'])
+    need('cdda_toc.nav_on', ct.get('nav_on'), ['toc_nav_w'])
+    need('cdda_toc.cur_blk10', ct.get('cur_blk10'), ['toc_blk10_w'])
+    need('cdda_toc.kind', ct.get('kind'), ['toc_kind_w'])
+
+    need('lin_rate.host_blk10', lr.get('host_blk10'), ['toc_blk10_w'])
+    for p in ('lin_blk', 'total_blk', 'prev_rbn'):
+        need('lin_rate.' + p, lr.get(p), ['toc_nav_on'])
+
+    need('cdda_trk_span', assign_expr(src, 'cdda_trk_span'), ['toc_nav_on'])
+    for p in ('title_first_rbn', 'title_last_rbn'):
+        need('scrub_ctrl.' + p, sc.get(p), ['cdda_trk_span'])
+    for p in ('first_rbn', 'last_rbn'):
+        need('seek_bar.' + p, sb.get(p), ['toc_nav_on', 'cdda_cur_start_w' if p == 'first_rbn' else 'cdda_trk_last'])
+    need('seek_bar.ticks_off', sb.get('ticks_off'), ['toc_nav_on', 'cdda_mode_w'])
+
+    need('transport_hud.trk_mode', th.get('trk_mode'), ['toc_nav_on', 'toc_kind_w'])
+    if not re.search(r"toc_kind_w\s*!=\s*2'd1", th.get('trk_mode') or ''):
+        bad('transport_hud.trk_mode', 'must exclude DVD-VR (kind 1): %r' % th.get('trk_mode'))
+    need('transport_hud.chap_evt', th.get('chap_evt'), ['toc_nav_on'])
+    need('seek_time.chap_prev', st.get('chap_prev'), ['toc_nav_on'])
+
+    for w in ('burst_cur', 'burst_nr', 'chap_past_start', 'hud_user_evt'):
+        need(w, assign_expr(src, w), ['toc_nav_on'])
+    if not re.search(r'else\s+if\s*\(\s*\(\s*cell_ready\s*\|\|\s*toc_nav_on\s*\)\s*&&\s*!menu_active\s*&&\s*!in_title_menu', src):
+        bad('chapter debounce gate', 'does not admit presses under toc_nav_on')
+    need('toc_vr', assign_expr(src, 'toc_vr'), ['toc_nav_on', 'toc_kind_w'])
+    if not re.search(r"toc_kind_w\s*==\s*2'd1", assign_expr(src, 'toc_vr') or ''):
+        bad('toc_vr', 'must select DVD-VR (kind 1): %r' % assign_expr(src, 'toc_vr'))
+    need('transport_hud.ttl_mode', th.get('ttl_mode'), ['toc_vr'])
+    need('transport_hud.ttl_evt', th.get('ttl_evt'), ['toc_rec_chg', 'toc_vr'])
+    need('hud_user_evt', assign_expr(src, 'hud_user_evt'), ['toc_rec_chg'])
+    # the LAST assignment: the first is the reset's 1'b0
+    ms = re.findall(r'toc_rec_chg\s*<=\s*([^;]*);', src)
+    chg = ' '.join(ms[-1].split()) if ms else None
+    need('toc_rec_chg', chg, ['toc_nav_on', 'toc_kind_w', 'cdda_ntracks_w', 'cdda_curtrk_w', 'toc_rec_q'])
+    if chg and not re.search(r"cdda_ntracks_w\s*>=\s*8'd2", chg):
+        bad('toc_rec_chg', 'must be limited to discs with 2+ titles: %r' % chg)
+    if not re.search(r"chap_timer != 24'd0 && chap_net != 6'sd0 && burst_cur != 8'd0 && !toc_vr", src):
+        bad('burst preview', 'not switched off on a DVD-VR disc (it counts stops, the HUD titles)')
+    if re.search(r'\bcdda_tracks_on\b', src):
+        bad('cdda_tracks_on', 'still referenced: the CD-only gate the v2 table replaced')
+    return fails
+
+
+# (name, the seam its failure must name, pattern, replacement) -- each pattern is
+# unique in the file, so the substitution lands on the seam it names.
+MUTANTS = [
+    ('skips back on cdda_mode', 'cdda_toc.skip_req',
+     r'\.skip_req\s*\(chap_pulse & toc_nav_on\)', '.skip_req       (chap_pulse & cdda_mode_w)'),
+    ('host rate not wired', 'lin_rate.host_blk10',
+     r'\.host_blk10\s*\(toc_blk10_w\)', ".host_blk10    (16'd0)"),
+    ('clock not re-based on a VR recording', 'lin_rate.lin_blk',
+     r'\.lin_blk\s*\(toc_nav_on \?', '.lin_blk       (cdda_mode_w ?'),
+    ('VR labelled TR', 'transport_hud.trk_mode',
+     r"\.trk_mode\s*\(toc_nav_on && \(toc_kind_w != 2'd1\)\)", '.trk_mode     (toc_nav_on)'),
+    ('scrub clamp ignores VR recordings', 'cdda_trk_span',
+     r'wire\s+cdda_trk_span = toc_nav_on', 'wire        cdda_trk_span = cdda_mode_w'),
+    ('bar spans the whole disc', 'seek_bar.first_rbn',
+     r'\.first_rbn\s*\(toc_nav_on \?', '.first_rbn  (cdda_mode_w ?'),
+    ('presses not admitted', 'chapter debounce gate',
+     r'else if \(\(cell_ready \|\| toc_nav_on\) && !menu_active && !in_title_menu',
+     'else if ((cell_ready) && !menu_active && !in_title_menu'),
+    ('no TT label', 'transport_hud.ttl_mode',
+     r'\.ttl_mode\s*\(toc_vr\)', ".ttl_mode     (1'b0)"),
+    ('no TITLE popup', 'transport_hud.ttl_evt',
+     r'\.ttl_evt\s*\(toc_rec_chg && toc_vr\)', ".ttl_evt      (1'b0)"),
+    ('a new title does not show the HUD', 'hud_user_evt',
+     r'\| toc_rec_chg\n', '\n'),
+    ('a one-title disc announces itself', 'toc_rec_chg',
+     r"\(cdda_ntracks_w >= 8'd2\) &&", ''),
+    ('preview on a VR disc', 'burst preview',
+     r" && !toc_vr\) begin", ') begin'),
+    ('toc_vr is any table', 'toc_vr',
+     r"wire        toc_vr          = toc_nav_on && \(toc_kind_w == 2'd1\);",
+     'wire        toc_vr          = toc_nav_on;'),
+    ('HUD count stays the DVD chapter', 'burst_cur',
+     r'wire \[7:0\]  burst_cur       = toc_nav_on', 'wire [7:0]  burst_cur       = 1\'b0'),
+]
+
+
+def main():
+    red = '--red' in sys.argv
+    args = [a for a in sys.argv[1:] if a != '--red']
+    path = args[0] if args else os.path.join(ROOT, 'dvd/emu.sv')
+    fails = check(path)
+    for f in fails:
+        print('FAIL ' + f)
+    if fails:
+        return 1
+    print('PASS check_lin_toc_wiring: %s' % os.path.relpath(path, ROOT))
+    if not red:
+        return 0
+    rc = 0
+    text = open(path).read()
+    with tempfile.TemporaryDirectory() as d:
+        for name, seam, pat, rep in MUTANTS:
+            new, n = re.subn(pat, lambda m: rep, text, count=1)
+            if n != 1:
+                print('RED %s: mutation did not apply -- proves nothing' % name); rc = 1; continue
+            mp = os.path.join(d, 'emu.sv'); open(mp, 'w').write(new)
+            got = check(mp)
+            if any(f.startswith(seam) for f in got):
+                print('RED %s: caught (%s)' % (name, [f for f in got if f.startswith(seam)][0]))
+            else:
+                print('RED %s: NOT CAUGHT (%s)' % (name, got)); rc = 1
+    return rc
+
+
+if __name__ == '__main__':
+    sys.exit(main())

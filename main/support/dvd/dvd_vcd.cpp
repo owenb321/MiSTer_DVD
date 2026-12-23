@@ -25,6 +25,7 @@
 
 #include "dvd_vcd.h"
 #include "dvd_readahead.h"
+#include "dvd_lin_toc.h"
 
 static int vcd_src_read(void *buf, uint32_t lba, uint32_t cnt);
 
@@ -335,6 +336,55 @@ static int find_vcd_device(char *out, int outsz);
 static int g_start_hint = -1;
 void dvd_vcd_set_start(int lba) { g_start_hint = lba; }
 
+// ---------------------------------------------------------------- track stops
+
+#define VCD_MAX_TRACKS 99           // a CD's own limit (the TOC's track numbers)
+static int g_toc = 0;               // this source queued the pending track table
+static int g_src_start[VCD_MAX_TRACKS];
+static int g_src_n = 0;
+void dvd_vcd_set_tracks(const int *start, int n)
+{
+	g_src_n = 0;
+	if (!start || n <= 0) return;
+	if (n > VCD_MAX_TRACKS) n = VCD_MAX_TRACKS;     // a .cue's own bound, the same 99
+	memcpy(g_src_start, start, (size_t)n * sizeof(int));
+	g_src_n = n;
+}
+
+int dvd_vcd_toc_entries(const int *start, int n, int len, dvd_lin_toc_ent *out)
+{
+	if (!start || !out || n < 3 || start[0] != 0) return 0;
+	for (int i = 1; i < n; i++)
+		if (start[i] <= start[i - 1] || start[i] >= len) return 0;
+	int k = 0;
+	out[k].start = 0; out[k].blk10 = 0; out[k].rec = 1; k++;  // track 1 + the first movie
+	for (int i = 2; i < n; i++)
+	{
+		out[k].start = (uint32_t)((uint64_t)start[i] * DVD_VCD_RAW / 2048);
+		out[k].blk10 = 0;                  // the core's fixed CD rate is exact
+		out[k].rec   = 1;
+		k++;
+	}
+	return k;
+}
+
+static void queue_toc(const int *start, int n, int len)
+{
+	dvd_lin_toc_ent ent[VCD_MAX_TRACKS];
+	int k = dvd_vcd_toc_entries(start, n, len, ent);
+	if (!k)
+	{
+		if (n >= 3) printf("DVD_VCD: %d tracks, but their starts are out of order -- no track stops\n", n);
+		return;
+	}
+	uint32_t total = (uint32_t)(((uint64_t)len * DVD_VCD_RAW + 2047) / 2048);
+	if (dvd_lin_toc_set("DVD_VCD", DVD_LIN_TOC_VCD, ent, k, total) > 0)
+	{
+		g_toc = 1;
+		printf("DVD_VCD: %d track stop(s) from %d data tracks\n", k, n);
+	}
+}
+
 int dvd_vcd_open(void)
 {
 	int hint = g_start_hint;
@@ -409,6 +459,8 @@ int dvd_vcd_open(void)
 	// trailing CD-DA track on a hybrid disc) or the leadout.
 	int end_track = g_trk.num + 1;
 	int have_end  = 0;
+	int tstart[VCD_MAX_TRACKS], ntrk = 0;      // the span's track starts (track stops)
+	tstart[ntrk++] = 0;
 	for (; end_track <= hdr.cdth_trk1; end_track++)
 	{
 		memset(&e, 0, sizeof(e));
@@ -421,6 +473,7 @@ int dvd_vcd_open(void)
 			return -1;
 		}
 		if (!(e.cdte_ctrl & CDROM_DATA_TRACK)) { have_end = 1; break; }   // a CD-DA track ends the image
+		if (ntrk < VCD_MAX_TRACKS) tstart[ntrk++] = e.cdte_addr.lba - g_trk.lba;
 	}
 	if (!have_end)
 	{
@@ -450,6 +503,7 @@ int dvd_vcd_open(void)
 		       hint, hint - g_trk.lba);
 		g_trk.len -= hint - g_trk.lba;
 		g_trk.lba  = hint;
+		ntrk = 0;   // a CD-i disc's tracks are not movies: no track stops
 	}
 
 	g_scratch = (uint8_t *)malloc((size_t)VCD_BURST_MAX * DVD_VCD_RAW);
@@ -470,11 +524,14 @@ int dvd_vcd_open(void)
 	printf("DVD_VCD: track %d, %d sectors, %llu-byte virtual image\n",
 	       g_trk.num, g_trk.len, (unsigned long long)dvd_vcd_image_size(&g_trk));
 	dvd_ra_start(vcd_src_read, (uint32_t)((dvd_vcd_image_size(&g_trk) + 2047) / 2048));
+	queue_toc(tstart, ntrk, g_trk.len);
 	return 0;
 }
 
 int dvd_vcd_open_source(int len, dvd_vcd_frames_fn rd, void (*on_close)(void))
 {
+	int nstart = g_src_n;
+	g_src_n = 0;         // once: the next source brings its own
 	if (g_open || len <= 0 || !rd) return -1;
 
 	g_scratch = (uint8_t *)malloc((size_t)VCD_BURST_MAX * DVD_VCD_RAW);
@@ -494,6 +551,7 @@ int dvd_vcd_open_source(int len, dvd_vcd_frames_fn rd, void (*on_close)(void))
 	printf("DVD_VCD: image source, %d sectors, %llu-byte virtual image\n",
 	       g_trk.len, (unsigned long long)dvd_vcd_image_size(&g_trk));
 	dvd_ra_start(vcd_src_read, (uint32_t)((dvd_vcd_image_size(&g_trk) + 2047) / 2048));
+	queue_toc(g_src_start, nstart, len);
 	return 0;
 }
 
@@ -507,6 +565,8 @@ void dvd_vcd_close(void)
 	if (g_fd >= 0) close(g_fd);
 	// An image source owns files, not a drive fd: hand them back to it.
 	if (g_src_close) g_src_close();
+	// A table still pending is this disc's: never send it for the next one.
+	if (g_toc) { dvd_lin_toc_clear(); g_toc = 0; }
 	g_src_rd = 0;
 	g_src_close = 0;
 	memset(&g_trk, 0, sizeof(g_trk));

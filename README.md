@@ -85,7 +85,8 @@ know. It is not an endorsement of the approach — draw your own conclusions.
   from the bare core.
 - **[DVD recorder discs](https://owenb321.github.io/MiSTer_DVD/formats/dvd-vr/)** — DVD-RW and DVD-RAM
   recorded in VR mode, as an image or in the drive, with `MiSTer_DVDcss`. The recordings play
-  back to back, with anything erased on the recorder left out.
+  back to back, with anything erased on the recorder left out; Next/Previous step by recording
+  and chapter mark, and the clock runs per recording.
 - **Gamepad, keyboard or infrared remote** — every transport action has a
   [built-in key](https://owenb321.github.io/MiSTer_DVD/playback/controls/). With
   `MiSTer_DVDcss`, a USB IR receiver that shows up as a keyboard lets a media remote's

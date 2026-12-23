@@ -92,6 +92,7 @@ int dvd_cdda_read(void *, uint32_t, uint32_t) { return -1; }
 void dvd_cdda_close(void) {}
 int dvd_cdda_open_source(const dvd_cdda_toc *, dvd_cdda_frames_fn, void (*)(void)) { return -1; }
 void dvd_cdda_toc_service(void) {}
+void dvd_lin_toc_service(void) {}   // the v2 table: dvd_lin_toc_test / dvd_vr_test own it
 
 // What a plain image asks of the kernel: the arm scores the advice, since a host's
 // local file shows no timing difference with or without it.

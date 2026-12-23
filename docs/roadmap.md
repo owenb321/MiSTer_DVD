@@ -2908,7 +2908,7 @@ PGC pre/post execution.
 
 ---
 
-## DVD-VR recorder discs — ✅ MERGED PR #213 (2026-12-22); ✅ HIL with images incl. joins, mode changes, captions, the D2 −RW in the drive, by ear (2026-12-21); ⏳ clock on mixed-mode discs → VR timeline
+## DVD-VR recorder discs — ✅ MERGED PR #213 (2026-12-22); ✅ HIL with images incl. joins, mode changes, captions, the D2 −RW in the drive, by ear (2026-12-21); ✅ VR timeline MERGED PR #215 (✅ HIL 2026-12-23)
 
 Discs from set-top recorders and camcorders in **VR mode** (DVD-RW / DVD-RAM, rarely −R)
 carry `DVD_RTAV/VR_MANGR.IFO` + `VR_MOVIE.VRO` on a UDF-only filesystem, and almost
@@ -2955,8 +2955,7 @@ record: **`docs/dvd_vr.md`**. User page: `site/content/formats/dvd-vr.md`.
   anchors on the first I's PTS. HW: VR seeks −9..+7 ms, the EP recording −11 ms; DVD
   seeks identical to `main`; `hil_suite` 0 regressions.
 - **Not done (v1 = dvd-vr parity):**
-  - chapter / next-recording buttons (v2: a Main→core table of recording-start LBAs over
-    the `boot.rom` ioctl channel, not in-fabric navigation);
+  - ~~chapter / next-recording buttons~~: the VR timeline, below;
   - playlists and merged programs; cell-level hiding;
   - stills and audio-only VROs;
   - VAT (−R VR) UDF, which is refused by name (Sparable −RW is supported since
@@ -2967,11 +2966,13 @@ record: **`docs/dvd_vr.md`**. User page: `site/content/formats/dvd-vr.md`.
   `docs/dvd_vr.md` §7): served bytes = the VRO's on the host; on the board picture, HUD
   clock, pause and seek work, 0 lates / 0 drops, audio clock and sync equal to a flat-LPCM
   `.vob` control; a DVD-Video ISO unregressed.
-- **⏳ Next step:** merged as PR #213 (2026-12-22). Still open on
-  hardware: nothing (the drive passed and the maintainer listened, 2026-12-21,
-  `docs/dvd_vr.md` §7). **Next feature: the VR timeline** (exact clock, recording and
-  chapter notches, Next/Prev from the IFO's entry points; `docs/dvd_vr.md` §6), after a
-  logic reclaim. Follow-on, optional: the idle-drive start hitch (pre-existing,
+- **✅ The VR timeline (MERGED PR #215, 2026-12-22; `docs/dvd_vr.md` §8):** the
+  audio CD's track table generalised (format v2, 1024 entries). On a VR disc the bar and
+  clock cover the current recording at its own rate from the IFO, and Next/Prev stop at
+  recordings and the recorder's chapter marks. The same table gives multi-track VCD spans
+  track stops and a flat `.mpg`/`.VOB` its exact total (`docs/vcd_svcd.md` §3c). No logic
+  reclaim was needed: about +90 ALM and +4 M10K, fit PASS (SEED 7 after the rebase onto `main` with analog-H-offset). ✅ HIL on rig 236
+  (2026-12-23: D2/D3, SVCD `.cue`, flat `.mpg`, T2, `hil_suite` 0 regressions, an audio CD). Follow-on, optional: the idle-drive start hitch (pre-existing,
   phase 3 of `docs/physical_disc.md`); a Main-only ring prefill before the first VRO
   window on a drive would hide it.
 

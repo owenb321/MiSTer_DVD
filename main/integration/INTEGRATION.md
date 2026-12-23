@@ -824,3 +824,34 @@ ring (step 49 already checked the window is there); without it, the source is re
 synchronously. The source crosses recording joins and UDF extent joins, zero-fills past the
 end, and returns -1 only when the window's first sector cannot be read — the ring's contract
 (`dvd_readahead.h`).
+
+## Step 72 — a plain `.mpg`/`.VOB`'s exact running time (`support/dvd/dvd_flat.{h,cpp}`)
+
+| Step | File | What |
+|---|---|---|
+| 72a | `user_io.cpp` | include `support/dvd/dvd_flat.h` after the `dvd_mountname.h` include |
+| 72b | `user_io.cpp` | `if (is_dvd()) dvd_flat_note(index, ret, <ours>, name);` (`// dvd:flat`) after step 64, before `if (!index \|\| is_cdi() \|\| ...) use_save = pre;` |
+
+**Why.** A file the stock path opens plays on the core's flat path, whose HUD clock and
+total come from `lin_rate.sv` measuring the bitrate as it plays: the total wanders for the
+first minutes and is never exact on VBR. At mount, `dvd_flat_note()` reads 256 KB at each
+end, takes the earliest head PTS and the latest tail PTS (plus one frame), and sends the
+rate as a one-entry v2 track table, kind 3 (`dvd_lin_toc.h`). The core uses its rate and
+nothing else: no skip stops, no span change.
+
+**What it refuses**, sending nothing and logging why to `/tmp/dvd_report.log` (the core
+then keeps measuring, as on stock Main): no video PTS at either end (an `.m2v`), a
+running time ≤ 0 or over 24 h, a rate outside `lin_rate`'s `[100, 12000]` band, or a
+clock that does not run straight through. The last is three 64 KB samples at ¼, ½ and ¾
+of the file, each of which must sit within a quarter of the running time of where its bytes put it.
+Two real SVCD files concatenated read "18 s, expected about 123 s" at ½ and are refused;
+each alone matches ffprobe to within 0.1 s.
+
+**Placement** is step 64's, for step 64's reasons: after `pc88_mount()` (which can still
+fail the mount), with `sd_type[]` final, and on every call, so an unmount or another
+mount drops a table of its own that has not gone out yet. `<ours>` is step 64's
+expression (`SD_TYPE_DVDCSS`, `SD_TYPE_VCD`, `SD_TYPE_DVDVR`): those sources send their
+own tables. Only slot 0, only `.mpg`/`.mpeg`/`.vob`. The file is opened a second time by
+path (`getFullPath`), so a file inside a zip is simply not timed.
+
+**Gate:** `main/tests/run_tests.sh --red` (`dvd_flat_test` [1]-[9]; arms `flat-*`).

@@ -35,6 +35,12 @@ correct 44.1 kHz pitch, and seeking, pause and A/V sync all work.
 
 SVCD's 480-wide picture fills the screen on both HDMI and the analog CRT output.
 
+**A disc with several movie tracks** (with `MiSTer_DVDcss`, from the drive or a `.cue`)
+treats each movie as a track, as an audio CD does: **Next** and **Previous** step between
+them, the seek bar and the clock cover the movie you are watching, and the status line
+shows `TR n/N`, coming up by itself as each new movie begins. The short filesystem track in
+front of the first movie counts as part of it. A disc with one movie plays exactly as before.
+
 A **VCD is 352×240 (352×288 on PAL)**, so with the analog output running the core gives it a
 [native 240p raster](../video/analog-crt.md#native-240p-for-vcds-and-mpeg-1) rather than
 doubling every line to reach 480i. It happens automatically and there is nothing to set.
@@ -73,8 +79,9 @@ was added. Nothing beyond that was built:
   navigation is not implemented.
 - **No segment stills.**
 - **No title selection.** A disc or a `.cue` plays from its first data track straight
-  through the data tracks that follow it; the movie tracks of a multi-movie VCD are not
-  offered as separate titles. To start at a particular one, select its `.bin` directly.
+  through the data tracks that follow it. With `MiSTer_DVDcss`, **Next** jumps to the
+  following movie track (see above); on the bare core, select a particular movie's
+  `.bin` directly to start there.
 - **No CD-DA audio tracks** — audio-only tracks on a mixed disc do not play.
 - **2336-byte-sector images need their `.cue`.** Selected directly, only the common
   2352-byte raw format is recognised.
@@ -83,4 +90,4 @@ was added. Nothing beyond that was built:
 - **The elapsed and total times are an estimate** in linear playback modes, worked out
   from how fast the file is playing rather than read from a navigation structure. On a
   VCD it is exact; on a variable-bitrate file it can drift a little through the disc.
-  Chapter numbers are still blank, since there are no chapters to count.
+  Chapter numbers are blank on a single-movie disc, since there are no chapters to count.

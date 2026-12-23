@@ -25,6 +25,7 @@
 #include "dvd_udf.h"
 #include "dvd_launch.h"
 #include "dvd_readahead.h"
+#include "dvd_lin_toc.h"
 #include "../../menu.h"      // InfoMessage()
 #include "../../file_io.h"   // getFullPath()
 
@@ -155,6 +156,7 @@ static uint32_t g_nseg = 0;
 static uint32_t g_total = 0;    // virtual stream length, sectors
 static int      g_active = 0;
 static int      g_ra = 0;       // 1 while the read-ahead ring is OURS (dvd_vr_close stops it)
+static int      g_toc = 0;      // 1 while a table WE queued is pending (dvd_vr_close drops it)
 
 static char     notice[96] = "";
 static time_t   notice_until = 0;
@@ -173,6 +175,9 @@ void dvd_vr_close(void)
 	// Only a ring we started: a failed VR claim on a DVD-Video .iso runs this too,
 	// and the ring then belongs to (or is about to belong to) another source.
 	if (g_ra) { dvd_ra_stop(); g_ra = 0; }
+	// Ours only, for the reason the ring is: every DVD-Video .iso passes a failed
+	// VR claim, which runs this.
+	if (g_toc) { dvd_lin_toc_clear(); g_toc = 0; }
 	udf_file_free(&g_vro);
 	udf_unmount(&g_vol);
 	free(g_seg);
@@ -195,10 +200,127 @@ typedef struct
 	uint32_t count;
 	uint8_t  aspect;
 	uint8_t  fmt;
+	// The timeline (docs/dvd_vr.md §8): this recording's exact length, and the
+	// sectors (from its first) where its chapter marks' VOBUs start.
+	uint32_t s_ptm, e_ptm;      // vob_v_s_ptm / vob_v_e_ptm, 90 kHz
+	uint16_t blk10;             // count / duration, blocks per 10 s; 0 = implausible
+	uint32_t *mark;             // malloc'd, ascending, each > 0
+	uint16_t nmark;
+	// parse-time only: where this recording's VOBU infos sit in the IFO buffer
+	uint64_t vobu_off;
+	uint16_t nvobu;
 } vr_prog;
+
+static void free_progs(vr_prog *p, int n)
+{
+	if (!p) return;
+	for (int i = 0; i < n; i++) free(p[i].mark);
+	free(p);
+}
 
 #define NEED(off, n) do { if ((uint64_t)(off) + (n) > len) { \
 	vr_log("IFO truncated at offset %llu", (unsigned long long)(off)); goto bad; } } while (0)
+
+// ---------------------------------------------------------------------------
+// Chapter marks: the original PGC's cell entry points -> VRO sectors
+// ---------------------------------------------------------------------------
+// dvd-vr does not read these, so the layout below was decoded from five real IFOs
+// (two recorders: the Sylvania DVR90DEA's D1-D3, the MTV disc, a user's disc;
+// docs/dvd_vr.md §8 has the dumps' evidence):
+//
+//   VMGI 260 (dvd-vr's info_260_sa) -> an 8-byte header, then at def_psi_sa (304):
+//     PG_Ns[2] CI_SRP_Ns[2]
+//     PGI[PG_Ns], 142 bytes each (dvd-vr's psi_t: the program texts)
+//     CI_SRP[CI_SRP_Ns], 4 bytes: a cell's offset, relative to def_psi_sa
+//   cell: [0..1] type (0)  [2..3] VOB number (1-based program)  [4..5] C_EPI_Ns
+//         [6..11] C_V_S_PTM  [12..17] C_V_E_PTM  then C_EPI_Ns entry points
+//   entry point: type[1] PTM[6] -- 7 bytes (the D3 XP recording's three marks read
+//         0:00.23 / 10:00.83 / 20:01.43, the times the recorder shows)
+//
+// ⚠ Seven is what the type-0 entries on every sample measure. An entry that also
+// carried a text would be longer, so where a cell's length is known (the next
+// pointer) its own stride is used, and a cell whose length fits no stride is
+// skipped with a log line rather than read misaligned. Anything malformed costs
+// the MARKS only: the recordings, their starts and their rates do not depend on
+// this structure.
+//
+// A mark's PTM -> sector: the VOBU info's top six bits are the VOBU's length in
+// FIELDS (30 = 0.5 s NTSC, 36 on the SEP recordings), and the recording's
+// duration is exactly the field total x one field (measured, above), so the VOBU
+// holding a time is found by accumulating fields scaled to the duration. That
+// needs neither the TV system nor the time-info entries. The mark lands on the
+// START of that VOBU, which opens with an RDI pack: a clean place to seek to.
+// A mark in the recording's first VOBU duplicates the recording start (the
+// Sylvania writes one at 0:00.2 on every recording) and is dropped.
+static void map_mark(const uint8_t *ifo, vr_prog *g, uint32_t ptm)
+{
+	uint32_t dur = g->e_ptm - g->s_ptm;
+	uint32_t t   = ptm - g->s_ptm;                     // modular, as the duration
+	if (!dur || t >= dur || !g->nvobu) return;
+	uint64_t fields = 0;
+	for (uint16_t k = 0; k < g->nvobu; k++) fields += be16(ifo + g->vobu_off + 3u * k + 1) >> 10;
+	if (!fields) return;
+
+	uint64_t cum = 0;
+	uint32_t sec = 0, at = 0;
+	for (uint16_t k = 0; k < g->nvobu; k++)
+	{
+		uint16_t w = be16(ifo + g->vobu_off + 3u * k + 1);
+		// VOBU k starts at cum/fields of the duration: is that at or before t?
+		if (cum * dur > (uint64_t)t * fields) break;
+		at   = sec;
+		cum += w >> 10;
+		sec += w & 0x03FF;
+	}
+	if (at == 0) return;                                // the recording start itself
+	// a duplicate (two cells of one recording can carry the same mark) adds nothing
+	for (uint16_t i = 0; i < g->nmark; i++) if (g->mark[i] == at) return;
+	// kept sorted: marks from two cells need not arrive in order
+	uint32_t *m = (uint32_t *)realloc(g->mark, (g->nmark + 1u) * sizeof(uint32_t));
+	if (!m) return;
+	g->mark = m;
+	uint16_t i = g->nmark;
+	while (i > 0 && m[i - 1] > at) { m[i] = m[i - 1]; i--; }
+	m[i] = at;
+	g->nmark++;
+}
+
+static void parse_marks(const uint8_t *ifo, uint64_t len, vr_prog *p, int nprog)
+{
+	uint32_t psi = be32(ifo + 304);                    // def_psi_sa
+	if (!psi || (uint64_t)psi + 4 > len) return;
+	uint16_t npg   = be16(ifo + psi);
+	uint16_t ncell = be16(ifo + psi + 2);
+	uint64_t srp   = (uint64_t)psi + 4 + 142u * npg;
+	if (!ncell || srp + 4u * ncell > len) { if (ncell) vr_log("cell table past the IFO's end -- no chapter marks"); return; }
+
+	int stride = 7, bad = 0;
+	for (uint16_t c = 0; c < ncell; c++)
+	{
+		uint64_t cell = (uint64_t)psi + be32(ifo + srp + 4u * c);
+		uint64_t next = (c + 1 < ncell) ? (uint64_t)psi + be32(ifo + srp + 4u * (c + 1)) : 0;
+		if (cell + 18 > len) { bad++; continue; }
+		uint16_t vob = be16(ifo + cell + 2);
+		uint16_t nep = be16(ifo + cell + 4);
+		if (!nep) continue;
+		int st = stride;
+		if (next > cell)
+		{
+			uint64_t body = next - cell - 18;
+			if (body % nep || body / nep < 7) { bad++; continue; }
+			st = (int)(body / nep);
+			stride = st;                               // the last cell inherits it
+		}
+		if (cell + 18 + (uint64_t)st * nep > len) { bad++; continue; }
+		if (vob < 1 || vob > nprog) { bad++; continue; }
+		vr_prog *g = &p[vob - 1];
+		for (uint16_t e = 0; e < nep; e++)
+		{
+			map_mark(ifo, g, be32(ifo + cell + 18 + (uint64_t)st * e + 1));
+		}
+	}
+	if (bad) vr_log("%d cell(s) unreadable -- their chapter marks are not skip stops", bad);
+}
 
 // Parse the RTR_VMGI. Fills *progs (malloc'd, program order) and returns the
 // number of programs, or -1. *cprm is the "CPRM supported" flag.
@@ -259,6 +381,15 @@ static int parse_ifo(const uint8_t *ifo, uint64_t len, uint64_t vro_sectors,
 			p[i].vro   = vob;
 			p[i].count = sectors;
 			p[i].fmt   = fmt;
+			p[i].s_ptm = be32(ifo + vvob + 9);    // ptm_t: ptm[4] ptm_extra[2]
+			p[i].e_ptm = be32(ifo + vvob + 15);
+			p[i].vobu_off = info;
+			p[i].nvobu    = nvobu;
+			// The rate the core's clock divides by. ★ MEASURED on 5 IFOs from two
+			// recorders (16 recordings): e_ptm - s_ptm equals the VOBU field count x
+			// 1501.5 ticks EXACTLY, so this duration is the recording's own, not an
+			// estimate. Modular: a recording crossing the 32-bit PTM wrap still works.
+			p[i].blk10 = dvd_lin_toc_blk10(sectors, (uint32_t)(p[i].e_ptm - p[i].s_ptm));
 
 			// Aspect to force: dvd-vr's fix_mpeg2_aspect(). Only for MPEG-2 -- in
 			// MPEG-1 the same four bits are a PIXEL aspect and mean something else.
@@ -277,11 +408,12 @@ static int parse_ifo(const uint8_t *ifo, uint64_t len, uint64_t vro_sectors,
 				p[i].count = 0;
 			}
 		}
+		parse_marks(ifo, len, p, nprog);
 		*progs = p;
 		return nprog;
 	}
 bad:
-	free(p);
+	free(p);   // no marks yet: parse_marks runs only after every program parsed
 	return -1;
 }
 #undef NEED
@@ -373,7 +505,13 @@ static int open_common(const char *what, uint32_t total_sectors)
 	if (nprog < 0) { dvd_vr_close(); return 0; }
 
 	g_seg = (vr_seg *)calloc(nprog ? nprog : 1, sizeof(vr_seg));
-	if (!g_seg) { free(prog); dvd_vr_close(); return 0; }
+	// The track table (docs/dvd_vr.md §8): one entry per playable recording, at
+	// its virtual start with its rate, plus one per chapter mark inside it.
+	int nent_max = 0;
+	for (int i = 0; i < nprog; i++) nent_max += 1 + prog[i].nmark;
+	dvd_lin_toc_ent *ent = (dvd_lin_toc_ent *)calloc(nent_max ? nent_max : 1, sizeof(*ent));
+	int nent = 0, nmarks = 0, norate = 0;
+	if (!g_seg || !ent) { free(ent); free_progs(prog, nprog); dvd_vr_close(); return 0; }
 
 	int protected_n = 0;
 	for (int i = 0; i < nprog; i++)
@@ -401,9 +539,23 @@ static int open_common(const char *what, uint32_t total_sectors)
 		g->vro    = prog[i].vro;
 		g->count  = prog[i].count;
 		g->aspect = prog[i].aspect;
+
+		if (!prog[i].blk10)
+		{
+			norate++;
+			vr_log("%s: recording %d: no plausible rate (%u sectors over PTM %u..%u) -- the core measures it",
+			       what, i + 1, prog[i].count, prog[i].s_ptm, prog[i].e_ptm);
+		}
+		ent[nent].start = g_total; ent[nent].blk10 = prog[i].blk10; ent[nent].rec = 1; nent++;
+		for (uint16_t k = 0; k < prog[i].nmark; k++)
+		{
+			if (prog[i].mark[k] >= prog[i].count) continue;   // map_mark bounds it; belt and braces
+			ent[nent].start = g_total + prog[i].mark[k];
+			ent[nent].blk10 = prog[i].blk10; ent[nent].rec = 0; nent++; nmarks++;
+		}
 		g_total  += prog[i].count;
 	}
-	free(prog);
+	free_progs(prog, nprog);
 
 	vr_log("%s: %d recording(s), %u playable, %d CPRM-protected, %u MB", what, nprog,
 	       g_nseg, protected_n, (unsigned)(((uint64_t)g_total * VR_BS) >> 20));
@@ -412,6 +564,14 @@ static int open_common(const char *what, uint32_t total_sectors)
 	if (g_vol.spare_plen)
 		vr_log("%s: sparable partition, packet %u, %u packet(s) remapped", what,
 		       g_vol.spare_plen, g_vol.n_spare);
+
+	if (g_nseg)
+	{
+		vr_log("%s: track table: %u recording(s), %d chapter mark(s)%s", what, g_nseg, nmarks,
+		       norate ? ", some without a rate" : "");
+		g_toc = dvd_lin_toc_set("DVD_VR", DVD_LIN_TOC_VR, ent, nent, g_total) > 0;
+	}
+	free(ent);
 
 	if (!g_nseg)
 	{

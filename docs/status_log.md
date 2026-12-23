@@ -20,6 +20,46 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
 
 ---
 
+## VR timeline: per-recording clock, bar and skip stops (MERGED PR #215, 2026-12-22, ✅ HIL 2026-12-23)
+
+- **Field report:** on a mixed-mode DVD-VR disc (D2: XP…SEP, ~10 → 1.5 Mbps, PTS
+  restarting at every recording) the HUD's elapsed jumped ahead and the total kept
+  growing, and there was no way to skip a recording (the maintainer, 2026-12-21, from
+  the drive). Cause: the flat path's single measured rate (`lin_rate.sv`).
+- **Fix:** the Main parses each recording's start/end PTM and the recorder's chapter
+  marks from the IFO and sends them as a **track table, format v2**, to the audio CD's
+  `cdda_toc` (generalised: 1024 × 49 entries, two-level walk, per-recording rate into
+  `lin_rate.host_blk10`). The bar and clock cover the current recording, and Next/Prev stop at
+  recordings and marks. The HUD counts titles, not stops (`TT n/N`), and each new recording
+  brings the status line up with `TITLE n/N`. That was the maintainer's pick over notches
+  and a second counter, which would have cost ~400 ALM. The same table gives multi-track VCD spans track stops
+  (`TR n/N`) and a plain `.mpg`/`.VOB` an exact total from its PTS (integration step 72).
+  Design, IFO evidence and limits: `docs/dvd_vr.md` §8, `docs/vcd_svcd.md` §3c,
+  `docs/cdda.md` "Track table format v2".
+- **Measured on real IFOs** (four discs + a shared sample, local only): entry points are 7
+  bytes, not the 8 the earlier note guessed; duration = VOBU fields × 1501.5 ticks on all 16
+  recordings; D3's 10:00 and 20:01 marks land on exactly the recorder's own time-info
+  sectors.
+- **Fit:** the table alone: SEED 7, timing PASS, 41,511 ALM / 528 M10K. With the titles HUD:
+  SEED 7 went marginal on clk_mem (81.7), and SEED 9 passes (clk_dec 89.53, clk_mem 97.37 worst
+  corner) at 41,441 ALM / 528 M10K. That is about +90 ALM and +4 M10K over
+  `dev-dvdvr2`. Rebased onto `main` with Analog H Offset (PR #214): SEED 9 went marginal
+  (clk_dec 74.5, clk_mem 75.8); the sweep's first seed, SEED 7, passes (clk_dec 86.86,
+  clk_mem 93.44 worst corner, `clock_check` PASS) at 41,451 ALM / 528 M10K / 86 DSP.
+- **Gates:** `run_lin_toc.sh --red`, `cdda_toc_tb`, `lin_rate_tb`,
+  `check_lin_toc_wiring.py --red`, `main/tests/run_tests.sh --red` (all green, every arm
+  caught by its own string).
+- **✅ HIL, rig 236 (2026-12-23)** vs `main`'s core + Main: D2/D3 per-recording clock and
+  totals, `TT n/N`, Next/Prev at recordings and both D3 marks (STC: marks land exact),
+  `TITLE n/N` on skips and joins; an 8-track SVCD `.cue` as `TR n/8`; flat `.mpg` totals exact
+  from the start (control: drifting totals, no skips). T2 unchanged; `hil_suite` 14 checks,
+  0 regressions; an audio CD in the drive identical to `main` (shipped v1 Main included). Mid-recording clock lead up to ~17 s on D3's VBR XP recording, exact at its
+  end (the known rate-model limit). Detail: `docs/dvd_vr.md` §8.
+- **Next (optional):** seek-bar notches for marks, or a finer clock inside a VBR recording, if wanted; both cost fabric.
+- **Limits:** a per-recording rate model (exact at the ends, approximate inside VBR); the
+  clock leads by the VBUF; two-digit HUD (stops past 99 still reachable); no notches for
+  marks; no playlists.
+
 ## Analog H Offset replaces H Position (MERGED PR #214, 2026-12-22, ✅ HIL incl. analog pins + maintainer's CRT check)
 
 - **What:** `H Offset` (`P2O[83:80]`, Center / Right 1..7 / Left 7..1, 2 source px per step)

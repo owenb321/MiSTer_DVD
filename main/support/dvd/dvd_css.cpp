@@ -23,6 +23,7 @@
 
 #include "dvd_css.h"
 #include "dvd_cdda.h"
+#include "dvd_lin_toc.h"
 #include "dvd_detect.h"
 #include "dvd_launch.h"
 #include "dvd_readahead.h"
@@ -1155,6 +1156,9 @@ void dvd_css_tick(void)
 	// mount -- see dvd_cdda_toc_service(). Not a notice, so it needs no
 	// dvd_launch_ui_busy() gate: it touches no menu state.
 	dvd_cdda_toc_service();
+	// ...and a v2 table (a DVD-VR disc, a VCD span, a flat file's rate), for the
+	// same reason: docs/dvd_vr.md §8, dvd_lin_toc.h.
+	dvd_lin_toc_service();
 
 	if (!warn_until) return;
 	time_t now = time(NULL);

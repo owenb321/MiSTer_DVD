@@ -585,6 +585,32 @@ v0.11.0, while the White Book VCD of the same film played. `dvd_cdi_probe()`
   junction's timing is proven per module and on the rig.
 - `jn_timeouts` is not in telemetry yet.
 
+## 3c. Track stops and a flat file's exact total (2026-12-22, PR #215)
+
+Two uses of the track table, format v2, that the DVD-VR timeline brought in
+(`docs/dvd_vr.md` §8, `docs/cdda.md` "Track table format v2"). Both need our Main; on
+stock Main nothing changes.
+
+- **Track stops on a multi-track VCD span** (`main/support/dvd/dvd_vcd.cpp`). The span
+  already joined every consecutive data track. Now its movies become stops: track 1, the
+  short filesystem track, merges into the first movie, and tracks 3..N add a stop each at
+  `sector × 2352 / 2048` (floored, as the audio CD's). Kind 2 and no rate, since the core's
+  fixed CD geometry is exact. The core then gives Next/Prev between movies, a per-movie bar
+  and clock, FF/REW clamped at the movie's edges and `TR n/N`, all the audio CD's rules.
+  Sources: the drive's TOC walk, and a `.cue`'s layout, which now lists its VCD data tracks
+  at INDEX 01 as it did an audio CD's (`dvd_vcd_set_tracks`). Not sent: one movie (nothing
+  to skip between), and a CD-i film start (`dvd_vcd_set_start`), whose tracks are not
+  movies. Tests: `dvd_vcd_test` [16]–[18], `dvd_cue_test` [4d2]–[4d4]/[8b2], arms `vcd-toc-*`,
+  `vcd-phys-*`, `vcd-cdi-keeps-tracks`, `vcd-close-keeps-table`, `vcd-src-tracks-sticky`,
+  `cue-vcd-*`.
+- **A plain `.mpg`/`.VOB`'s exact running time** (`main/support/dvd/dvd_flat.cpp`,
+  integration step 72). At mount, the earliest head PTS to the latest tail PTS (plus a
+  frame), over the file's size, is the rate `lin_rate` uses from the first frame (kind 3,
+  `host_blk10`) instead of measuring as it plays. Three samples inside the file must each
+  agree within a quarter of the running time, so a concatenation whose clock restarts is
+  not timed wrongly: it keeps the measured model, logged. Real SVCD files match ffprobe to
+  within 0.1 s. Tests: `dvd_flat_test`, arms `flat-*`.
+
 ## 4. Tests
 
 One entry point: **`bench/dvd/run_vcd.sh`** (raw reader TB + MPEG-1 demux TB + full
@@ -601,8 +627,8 @@ goldens against `ffmpeg -c copy` at generation time. Plus: `crt_ov_map_tb`,
   as they live in the ISO track region of single-bin images; a stray Form-2 segment
   before the movie would play briefly).
 - **Multi-track discs**: a physical disc or a `.cue` serves the first run of
-  consecutive data tracks as one stream; to start a later movie of a multi-movie VCD,
-  pick its `.bin` directly. CD-DA audio tracks are not playable. ⚠ A **hybrid
+  consecutive data tracks as one stream. With our Main, Next/Prev step between its movies
+  (§3c); on stock Main, pick a later movie's `.bin` directly. CD-DA audio tracks are not playable. ⚠ A **hybrid
   single-bin picked directly** still streams its CD-DA tail (the deblocker drops
   all-zero sectors, but ~1 random PCM sector in 512 passes the Form-2 test and
   reaches `ps_demux`); its `.cue` excludes the tail.
@@ -615,7 +641,8 @@ goldens against `ffmpeg -c copy` at generation time. Plus: `crt_ov_map_tb`,
 - ~~**HUD time blank/zero in linear modes**~~ — **FIXED 2026-09-03** by `dvd/lin_rate.sv`
   (§3a). It is an estimate from the file's measured rate, not a decoded timecode: on a
   bursty VBR file it drifts against real time within the file, and it leads the picture
-  by the decoder VBUF (~1–3 s).
+  by the decoder VBUF (~1–3 s). With our Main, a `.mpg`/`.VOB`'s TOTAL is exact from the
+  first frame (§3c); elapsed is still position over that mean rate.
 - ~~**D-Pad Seek is inert on flat `.mpg`/`.VOB`**~~ — **FIXED 2026-09-03 (issue #39)**,
   same module. The residual caveat is accuracy, not availability: a 10 s jump on a
   bursty VBR file can land ±20 % out, and on a max-rate SVCD the fixed CD geometry can

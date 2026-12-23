@@ -765,7 +765,7 @@ if [ "$RED" -eq 1 ]; then
     # the same label printed on an "ok" line.
     red_case dvd_cue.cpp dvd_cue_test.cpp \
         "FAIL .*track 2 starts at ITS INDEX 01" \
-        "s/\&\& !p->pregap \&\& p->owner != last_owner/\&\& p->owner != last_owner/" \
+        "s/if (!p->pregap \&\& p->owner != last_owner)/if (p->owner != last_owner)/" \
         cue-index00-is-the-start
     red_case dvd_cue.cpp dvd_cue_test.cpp \
         "FAIL .*INDEX 00 = 00:26:50" \
@@ -1188,6 +1188,112 @@ if [ "$RED" -eq 1 ]; then
     red_case dvd_vr.cpp dvd_vr_test.cpp \
         "FAIL a refused claim leaves another source's ring" \
         "s/if (g_ra) { dvd_ra_stop(); g_ra = 0; }/dvd_ra_stop(); g_ra = 0;/" vr-stops-foreign-ring
+
+    # ---- dvd_vr: the track table (docs/dvd_vr.md §8) --------------------------
+    # A mark's VOBU found by its SIZE bits instead of its field count.
+    red_case dvd_vr.cpp dvd_vr_test.cpp \
+        "basic: table = recordings + chapter marks" \
+        "s/cum += w >> 10;/cum += w \& 0x03FF;/" vr-mark-by-size
+    # The recorder's 0:00.2 mark kept: it duplicates the recording start.
+    red_case dvd_vr.cpp dvd_vr_test.cpp \
+        "basic: a v2 track table goes out" \
+        "s/if (at == 0) return;                                \/\/ the recording start itself/if (0) return;/" vr-mark-keeps-start
+    # A cell matched to a recording by its POSITION, not its VOB number.
+    red_case dvd_vr.cpp dvd_vr_test.cpp \
+        "basic: table = recordings + chapter marks" \
+        "s/vr_prog \*g = \&p\[vob - 1\];/vr_prog *g = \&p[c < nprog ? c : 0];/" vr-mark-by-cell-index
+    # The last cell (no next pointer bounds it) read at 8 bytes, not the 7 measured:
+    # its second entry (a playable mark, fixture cell A) lands misaligned.
+    red_case dvd_vr.cpp dvd_vr_test.cpp \
+        "basic: table = recordings + chapter marks" \
+        "s/int st = stride;/int st = 8;/" vr-ep-stride-8
+    # The rate from the end PTM alone, not the recording's duration.
+    red_case dvd_vr.cpp dvd_vr_test.cpp \
+        "basic: table = recordings + chapter marks" \
+        "s/dvd_lin_toc_blk10(sectors, (uint32_t)(p\[i\].e_ptm - p\[i\].s_ptm))/dvd_lin_toc_blk10(sectors, p[i].e_ptm)/" vr-rate-from-end-ptm
+    # Closing a failed claim drops ANOTHER source's pending table.
+    red_case dvd_vr.cpp dvd_vr_test.cpp \
+        "a refused claim leaves another source's table pending" \
+        "s/if (g_toc) { dvd_lin_toc_clear(); g_toc = 0; }/dvd_lin_toc_clear(); g_toc = 0;/" vr-clears-foreign-table
+    # ---- dvd_lin_toc: the encoder ---------------------------------------------
+    red_case dvd_lin_toc.cpp dvd_vr_test.cpp \
+        "1100 entries queue as 1024" \
+        "s/		n = DVD_LIN_TOC_MAX;//" lt-no-truncate
+    red_case dvd_lin_toc.cpp dvd_vr_test.cpp \
+        "an unsorted table is refused" \
+        "s/if (e\[i\].start <= e\[i - 1\].start) return 0;/(void)0;/" lt-unsorted-accepted
+    red_case dvd_lin_toc.cpp dvd_vr_test.cpp \
+        "rounds to nearest" \
+        "s/(blocks \* 900000ull + ticks \/ 2) \/ ticks/(blocks * 900000ull) \/ ticks/" lt-rate-truncates
+
+    # ---- VCD track stops (dvd_vcd.cpp, dvd_cue.cpp; docs/vcd_svcd.md) -----
+    # Track 1 (the filesystem) given its own stop instead of merging into movie 1.
+    red_case dvd_vcd.cpp dvd_vcd_test.cpp "\[16\] four tracks: three stops" \
+        "s/for (int i = 2; i < n; i++)/for (int i = 1; i < n; i++)/" vcd-toc-no-merge
+    # A track's start sent in SECTORS, not the raw image's 2048-byte blocks.
+    red_case dvd_vcd.cpp dvd_vcd_test.cpp "\[16b\] track 3 at" \
+        "s/(uint64_t)start\[i\] \* DVD_VCD_RAW \/ 2048)/(uint64_t)start[i])/" vcd-toc-sector-blocks
+    # Filesystem + one movie sends a one-stop table (TR 1/1, and a clamped bar).
+    red_case dvd_vcd.cpp dvd_vcd_test.cpp "\[16e\] filesystem + one movie" \
+        "s/n < 3 || start/n < 2 || start/" vcd-toc-one-movie
+    # Out-of-order starts accepted (the encoder would refuse the blob, but the
+    # rule belongs here, where the log line says why).
+    red_case dvd_vcd.cpp dvd_vcd_test.cpp "\[16f\] out of order" \
+        "s/start\[i\] <= start\[i - 1\] ||//" vcd-toc-unsorted
+    # The drive's TOC walk keeps no track starts: a multi-track disc sends nothing.
+    red_case dvd_vcd.cpp dvd_vcd_test.cpp "\[17a\] ...two stops go out" \
+        "s/if (ntrk < VCD_MAX_TRACKS) tstart\[ntrk++\] = e.cdte_addr.lba - g_trk.lba;/;/" vcd-phys-no-tracks
+    # Absolute disc LBAs, not span-relative (wrong whenever track 1 is not at LBA 0).
+    red_case dvd_vcd.cpp dvd_vcd_test.cpp "\[17b\] ...at the span-relative" \
+        "s/tstart\[ntrk++\] = e.cdte_addr.lba - g_trk.lba;/tstart[ntrk++] = e.cdte_addr.lba;/" vcd-phys-absolute-lba
+    # A CD-i film start keeps the stops: the served image no longer begins at them.
+    red_case dvd_vcd.cpp dvd_vcd_test.cpp "\[17f\] ...no table" \
+        "s/ntrk = 0;   \/\/ a CD-i/;   \/\/ a CD-i/" vcd-cdi-keeps-tracks
+    # A disc closed before the poll leaves its table to go out for the next mount.
+    red_case dvd_vcd.cpp dvd_vcd_test.cpp "\[17e\] closed first" \
+        "s/if (g_toc) { dvd_lin_toc_clear(); g_toc = 0; }/;/" vcd-close-keeps-table
+    # A .cue's track starts reused by the next source.
+    red_case dvd_vcd.cpp dvd_vcd_test.cpp "\[18d\] ...the next source sends none" \
+        "s/g_src_n = 0;         \/\/ once/; \/\/ once/" vcd-src-tracks-sticky
+    # The cue layout lists a Video CD's tracks no more (audio only, as before).
+    red_case dvd_cue.cpp dvd_cue_test.cpp "\[4d2\] both data tracks listed" \
+        "s/if (!p->pregap \&\& p->owner != last_owner)/if (out->kind == DVD_CUE_AUDIO \&\& !p->pregap \&\& p->owner != last_owner)/" cue-vcd-no-tracks
+    # A track's pregap taken as its start (INDEX 00, not INDEX 01).
+    red_case dvd_cue.cpp dvd_cue_test.cpp "\[4d4\] track 2 at its INDEX 01" \
+        "s/if (!p->pregap \&\& p->owner != last_owner)/if (p->owner != last_owner)/" cue-vcd-pregap-start
+    # The mount never hands the starts to the VCD source.
+    red_case dvd_cue.cpp dvd_cue_test.cpp "\[8b2\] ...and the span's track starts" \
+        "s/dvd_vcd_set_tracks(cue_lay.track_vsec, cue_lay.ntracks);/;/" cue-vcd-unwired
+
+    # ---- flat .mpg/.VOB running time (dvd_flat.cpp) ---------------------
+    red_case dvd_flat.cpp dvd_flat_test.cpp "FAIL \[1b\] frame period" \
+        "s/if (f \&\& frame_ticks) \*frame_ticks = f;/;/" flat-no-seqhdr
+    red_case dvd_flat.cpp dvd_flat_test.cpp "FAIL \[2\] MPEG-1 PES" \
+        "s/if ((buf\[h\] \& 0xC0) == 0x40) h += 2;/;/" flat-mpeg1-no-std
+    red_case dvd_flat.cpp dvd_flat_test.cpp "FAIL \[3\] a second video stream" \
+        "s/if (sid >= 0 \&\& c != sid) continue;/;/" flat-any-stream
+    red_case dvd_flat.cpp dvd_flat_test.cpp "FAIL \[4\] PTS without its marker bits" \
+        "s/if (!(p\[0\] \& 1) || !(p\[2\] \& 1) || !(p\[4\] \& 1)) return 0;/;/" flat-no-markers
+    # The first head PTS taken as the start: a B-picture's comes after the I's.
+    red_case dvd_flat.cpp dvd_flat_test.cpp "FAIL \[5\] earliest head" \
+        "s/if (((p\[i\] - start) \& PTS_MASK) >= PTS_WRAP \/ 2) start = p\[i\];/;/" flat-first-not-earliest
+    red_case dvd_flat.cpp dvd_flat_test.cpp "FAIL \[5\] earliest head" \
+        "s/return last + (frame_ticks ? frame_ticks : 3003);/return last;/" flat-no-last-frame
+    red_case dvd_flat.cpp dvd_flat_test.cpp "FAIL \[5a\] across the 2^33 wrap" \
+        "s/uint64_t d = (tail\[i\] - start) \& PTS_MASK;/uint64_t d = tail[i] - start;/" flat-no-wrap
+    # Head + tail trusted alone: a concatenation's restart gives a wrong total.
+    red_case dvd_flat.cpp dvd_flat_test.cpp "FAIL \[7\] a restarting clock" \
+        "s/if (err > dur \/ 4)/if (0)/" flat-no-samples
+    red_case dvd_flat.cpp dvd_flat_test.cpp "FAIL \[8a\] a rate outside the band" \
+        "s/\tif (!r)$/\tif (0)/" flat-no-band
+    red_case dvd_flat.cpp dvd_flat_test.cpp "FAIL \[9e\] taken by one of our sources" \
+        "s/if (!ret || ours || !path/if (!ret || !path/" flat-ours-timed
+    red_case dvd_flat.cpp dvd_flat_test.cpp "FAIL \[9f\] another slot" \
+        "s/\tif (index != 0) return;/\t;/" flat-any-slot
+    red_case dvd_flat.cpp dvd_flat_test.cpp "FAIL \[9g\] not .mpg\/.vob" \
+        "s/if (!dot) return 0;/return 1;/" flat-any-ext
+    red_case dvd_flat.cpp dvd_flat_test.cpp "FAIL \[9i\] unmounted before the poll" \
+        "s/if (g_toc) { dvd_lin_toc_clear(); g_toc = 0; }/;/" flat-keeps-pending
 
     # ---- dvd_udf: the UDF reader under it ----------------------------------
     # libudfread's own behaviour: ignore the deleted bit, and a re-recorded file's

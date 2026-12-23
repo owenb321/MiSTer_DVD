@@ -874,6 +874,14 @@ The auto-selection picks the largest title set, which is not always right. `Titl
 and `Title VTS Units` on the Debug page force a specific one. The core shows `TITLE VTS nn`
 to say what it picked.
 
+### `TITLE 3/6` appears on its own on a recorder disc
+
+That is the player telling you a new recording has begun: each one is a separate title,
+with its own clock and seek bar. It shows whether you skipped there or the previous
+recording simply ended. It can appear a second or two before the old recording finishes,
+since it follows the disc read, which runs slightly ahead of the picture. On a disc with
+only one recording it never shows. See [DVD recorder discs](../formats/dvd-vr.md).
+
 ### The elapsed time is wrong after seeking
 
 On a DVD, a scrub and the D-pad seek to an exact **time**, looked up in the disc's own time
@@ -892,7 +900,11 @@ on one of these discs, it is worth reporting.
 
 On a `.mpg`, `.VOB` or VCD/SVCD the clock is an **estimate** derived from how fast the file
 plays, not a timecode read from the disc, so on a very variable-bitrate file it can drift by
-a few seconds through the title. That is expected, not a fault.
+a few seconds through the title. That is expected, not a fault. With `MiSTer_DVDcss` a
+`.mpg`/`.VOB`'s **total** is read from the file's own timestamps at load and is exact; the
+elapsed time between its start and end is still the estimate. A file made by joining two
+recordings end to end keeps the estimated total, since its timestamps start over partway
+through. A [DVD recorder disc](../formats/dvd-vr.md) gets an exact total per recording.
 
 ## Support bundles
 

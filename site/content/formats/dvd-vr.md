@@ -39,11 +39,23 @@ Look at the disc on a PC:
 
 - **Every recording, in recording order, as one continuous programme.** A recording you
   erased on the recorder is gone here too.
+- **Each recording is its own track.** The seek bar and the clock cover the recording
+  you are watching, like a track on an audio CD: the clock starts at 0:00 at each
+  recording and the total is that recording's length, read from the disc's index, so
+  it is right from the first second even when the disc mixes recording modes.
+  **Next** and **Previous** step between recordings and also stop at the chapter marks
+  the recorder wrote (many recorders add one every 10 minutes, and any you placed
+  yourself count too). **Previous** restarts the current one if you are more than about 3
+  seconds in. Holding Fast Forward to the end of a recording carries on into the next.
+- **The player tells you which title you are on.** The status line shows `TT 2/6`:
+  recording 2 of 6. Each time a new recording begins, whether you skipped to it or
+  it simply came next, the status line comes up by itself with `TITLE 3/6` beneath it
+  and the clock back at 0:00. A disc with several titles says `TITLE 1/6` as it starts.
+  Chapter marks are not numbered: a Next onto one just moves the clock and the bar
+  forward. When you press Next several times quickly, the number updates when the
+  player lands, not as you press.
 - **Pause, seek, hold-to-scrub and [D-pad seek](../playback/controls.md#d-pad-seek)**
-  work as they do for a `.mpg`, and the on-screen clock runs. As with a `.mpg`, the
-  total running time is an estimate from how fast the stream is going, so it can read
-  long for the first minute (a recorder's opening seconds are often a still screen) and
-  settles as the disc plays.
+  work as they do for a `.mpg`, inside the current recording.
 - **Widescreen camcorder footage shows as 16:9.** Many camcorders mark a 16:9 recording as
   4:3 inside the video itself and record the real shape only in the disc's index. The
   core takes the shape from the index.
@@ -53,12 +65,17 @@ Look at the disc on a PC:
 
 ## Limits
 
-- **No next-recording or chapter buttons.** The disc plays as one long stream. Use seek
-  to move between recordings. Chapter marks the recorder wrote are ignored.
-- **On a disc that mixes recording modes, the clock is unreliable.** The core estimates
-  the time from how fast the stream is going, and each mode (XP, SP, LP, EP…) records at
-  a different rate. So when the mode changes, both the elapsed and the total time jump
-  and keep drifting. A disc recorded in one mode reads much closer.
+- **Inside a recording the clock is an estimate.** It is exact at the start and the end
+  of each recording, but in between it assumes the recording ran at an even rate. A
+  recorder spends more data on busy scenes than quiet ones, so partway through a long
+  recording the clock can be ahead or behind: one 23-minute recording read about 15
+  seconds ahead near its 20-minute mark, then caught up by the end. Like every
+  linear file, it also runs a second or two ahead of the picture, so the clock resets
+  for the next recording just before you see it begin.
+- **No chapter notches on the seek bar.** The title counter shows two digits, so on a
+  disc with more than 99 recordings it stays at 99, though Next still reaches them all.
+- **The title popup comes a moment early.** Like the clock, it runs a second or two
+  ahead of the picture, so `TITLE 3/6` can appear just before the old recording ends.
 - **Recordings made in different quality modes play, but the change is visible.** A disc
   can hold SP, LP and EP recordings at different resolutions and bitrates, and each plays
   at its own. Expect a hiccup at the boundary; on a CRT, a change between full-height and

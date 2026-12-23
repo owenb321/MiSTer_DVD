@@ -160,6 +160,46 @@ static int read_frames(int lba, int count, uint8_t *dst)
 	}
 	return 0;
 }
+// ---- the track-table upload seam: what the core would receive (index 250) ----
+static uint8_t  up_blob[16 + 8 * 128];
+static uint32_t up_len = 0;
+static int      up_index = -1, up_sends = 0;
+void user_io_set_index(unsigned char i)             { up_index = i; }
+void user_io_set_download(unsigned char, int = 0)   {}
+void user_io_file_tx_data(const uint8_t *a, uint32_t n)
+{
+	if (n <= sizeof(up_blob)) { memcpy(up_blob, a, n); up_len = n; }
+	up_sends++;
+}
+#define DVD_LIN_TOC_LOG_PATH "/dev/null"
+#include "dvd_lin_toc.cpp"
+
+// Send whatever is pending and decode it as the core would: "start,start,..."
+// with every entry a track start (flags 1) and no rate, else "BAD". Returns the
+// entry count, 0 when nothing went out, -1 for a blob that is not a VCD table.
+static int toc_sent(char *out, int cap, uint32_t *total)
+{
+	int before = up_sends;
+	out[0] = 0;
+	dvd_lin_toc_service();
+	if (up_sends == before) return 0;
+	if (up_index != 250 || up_len < 16 || memcmp(up_blob, "CDTC", 4) ||
+	    up_blob[4] != 2 || up_blob[5] != 2) return -1;
+	int n = up_blob[6] | (up_blob[7] << 8);
+	if (up_len != 16u + 8u * n) return -1;
+	*total = up_blob[8] | (up_blob[9] << 8) | (up_blob[10] << 16) | ((uint32_t)up_blob[11] << 24);
+	int o = 0;
+	for (int i = 0; i < n; i++)
+	{
+		const uint8_t *e = up_blob + 16 + 8 * i;
+		uint32_t st = e[0] | (e[1] << 8) | (e[2] << 16) | ((uint32_t)e[3] << 24);
+		int ok = e[4] == 0 && e[5] == 0 && e[6] == 1;
+		o += snprintf(out + o, cap - o, "%s%s", i ? "," : "", ok ? "" : "BAD");
+		if (ok) o += snprintf(out + o, cap - o, "%u", st);
+	}
+	return n;
+}
+
 #define DVD_VCD_TEST 1
 #define VCD_FIRST_PAUSE_MS 0
 #include "dvd_vcd.cpp"
@@ -349,6 +389,79 @@ int main(void)
 	fake_leadout = 50000;
 	check("[11] no data track is refused", dvd_vcd_open(), -1);
 	check("[11a] not left open",           dvd_vcd_active(), 0);
+
+	// ============================================================ track stops
+	printf("=== track stops: a multi-track span's table (docs/vcd_svcd.md) ===\n");
+	{
+		char got[256];
+		uint32_t total = 0;
+		dvd_lin_toc_ent ent[8];
+
+		// [16] the pure rule: track 1 (the filesystem) merges into the first movie;
+		// tracks 3.. each add a stop at sector x 2352 / 2048, floored.
+		int four[] = { 0, 1275, 30000, 60000 };
+		check("[16] four tracks: three stops", dvd_vcd_toc_entries(four, 4, 70000, ent), 3);
+		check("[16a] the first at the span's start", ent[0].start, 0);
+		check("[16b] track 3 at 30000 x 2352 / 2048", ent[1].start, 34453);
+		check("[16c] track 4 at 60000 x 2352 / 2048", ent[2].start, 68906);
+		check("[16d] every stop a start, no rate",
+		      ent[0].rec && ent[1].rec && ent[2].rec && !ent[0].blk10 && !ent[1].blk10 && !ent[2].blk10, 1);
+		int two[] = { 0, 1275 };
+		check("[16e] filesystem + one movie: no table", dvd_vcd_toc_entries(two, 2, 70000, ent), 0);
+		int unsorted[] = { 0, 1275, 60000, 30000 };
+		check("[16f] out of order: refused", dvd_vcd_toc_entries(unsorted, 4, 70000, ent), 0);
+		int past[] = { 0, 1275, 70000 };
+		check("[16g] a start at the span's end: refused", dvd_vcd_toc_entries(past, 3, 70000, ent), 0);
+		int offset[] = { 5, 1275, 30000 };
+		check("[16h] a first start not at 0: refused", dvd_vcd_toc_entries(offset, 3, 70000, ent), 0);
+
+		// [17] the drive: arm [8f]'s disc (three data tracks, then CD-DA) sends
+		// its two movies' stops, kind 2, the span's total; the CD-DA track is not one.
+		memset(&fake_hdr, 0, sizeof(fake_hdr));
+		fake_hdr.cdth_trk0 = 1; fake_hdr.cdth_trk1 = 4;
+		fake_ntoc = 0;
+		fake_toc[fake_ntoc++] = { 1, 150,   CDROM_DATA_TRACK };
+		fake_toc[fake_ntoc++] = { 2, 1150,  CDROM_DATA_TRACK };
+		fake_toc[fake_ntoc++] = { 3, 30150, CDROM_DATA_TRACK };
+		fake_toc[fake_ntoc++] = { 4, 55150, 0 };
+		fake_leadout = 70000;
+		dvd_lin_toc_service();                         // nothing stale in front
+		check("[17] drive: three data tracks open", dvd_vcd_open(), 0);
+		check("[17a] ...two stops go out", toc_sent(got, sizeof(got), &total), 2);
+		check("[17b] ...at the span-relative track 3", strcmp(got, "0,34453"), 0);
+		check("[17c] ...total = the span's blocks", total, (uint32_t)((55000ull * 2352 + 2047) / 2048));
+		check("[17d] ...once", toc_sent(got, sizeof(got), &total), 0);
+		dvd_vcd_close();
+
+		// [17e] the same disc closed before the poll: its table never goes out.
+		check("[17e] reopened", dvd_vcd_open(), 0);
+		dvd_vcd_close();
+		check("[17e] closed first: nothing sent", toc_sent(got, sizeof(got), &total), 0);
+
+		// [17f] a CD-i film start: the tracks are not movies, so no stops.
+		dvd_vcd_set_start(20000);
+		check("[17f] with a CD-i start", dvd_vcd_open(), 0);
+		check("[17f] ...no table", toc_sent(got, sizeof(got), &total), 0);
+		dvd_vcd_close();
+
+		// [17g] filesystem + one movie (arm [8c]'s shape): nothing to skip between.
+		fake_hdr.cdth_trk1 = 2; fake_ntoc = 2; fake_leadout = 256719;
+		check("[17g] two data tracks", dvd_vcd_open(), 0);
+		check("[17g] ...no table", toc_sent(got, sizeof(got), &total), 0);
+		dvd_vcd_close();
+
+		// [18] a .cue span (dvd_vcd_set_tracks + dvd_vcd_open_source).
+		int cue[] = { 0, 600, 9000, 20000 };
+		dvd_vcd_set_tracks(cue, 4);
+		check("[18] cue source opens", dvd_vcd_open_source(25000, read_frames, 0), 0);
+		check("[18a] ...three stops", toc_sent(got, sizeof(got), &total), 3);
+		check("[18b] ...at tracks 3 and 4", strcmp(got, "0,10335,22968"), 0);
+		check("[18c] ...total", total, (uint32_t)((25000ull * 2352 + 2047) / 2048));
+		dvd_vcd_close();
+		check("[18d] the tracks are used once", dvd_vcd_open_source(25000, read_frames, 0), 0);
+		check("[18d] ...the next source sends none", toc_sent(got, sizeof(got), &total), 0);
+		dvd_vcd_close();
+	}
 
 	// ============================================================ dvd_vcd_read
 	printf("=== dvd_vcd_read: byte assembly against a synthetic disc ===\n");

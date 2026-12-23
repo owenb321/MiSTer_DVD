@@ -31,6 +31,7 @@ module lin_rate_tb;
     reg  [31:0] total_blk = 32'd1_000_000;
     reg  [31:0] prev_rbn = 32'd0;
     reg         prev_req = 1'b0;
+    reg  [15:0] host_blk10 = 16'd0;     // the Main's exact rate (cdda_toc v2); 0 = none
 
     wire [23:0] blk10;
     wire        blk10_ok;
@@ -48,7 +49,7 @@ module lin_rate_tb;
 
     lin_rate dut (
         .clk(clk), .rst_n(rst_n), .en(en), .raw_mode(raw_mode),
-        .cdda_mode(cdda_mode), .cdda_fs(cdda_fs),
+        .cdda_mode(cdda_mode), .cdda_fs(cdda_fs), .host_blk10(host_blk10),
         .mount(mount), .flush(flush), .sec_tick(sec_tick),
         .vid_pts(vid_pts), .vid_pts_valid(vid_pts_valid),
         .lin_blk(lin_blk), .total_blk(total_blk),
@@ -341,6 +342,37 @@ module lin_rate_tb;
         // rates, so every 48 kHz jump was ~8.6% short.
         cdda_fs = 2'd1; tick(4);
         chk(blk10 == 24'd938, "cdda 48k: 938, not the 44.1k constant");
+
+        // ------------------------------------------------------------------
+        // TEST 15: a rate the MAIN knows outranks everything (docs/dvd_vr.md §8).
+        // A DVD-VR recording's exact rate comes from the IFO; one PTS-measured
+        // rate per file collapses on a mixed-mode disc. The arm first lets the
+        // measurement settle somewhere ELSE (3000), so a design that ignored
+        // host_blk10 reads 3000 and fails; then it checks the clock divides by
+        // the host rate, that the host rate beats a fixed geometry too, and that
+        // 0 hands back to the path underneath.
+        $display("TEST 15: host rate outranks the measurement and the fixed rates");
+        cdda_mode = 1'b0; raw_mode = 1'b0; lin_blk = 32'd0; vid_pts = 33'd0;
+        total_blk = 32'd1_000_000;
+        @(negedge clk); mount = 1'b1; @(negedge clk); mount = 1'b0; tick(50);
+        play(40, 3000); play(300, 3000);
+        chk(blk10_ok && blk10 > 24'd2500 && blk10 < 24'd3500, "host: measured ~3000 first");
+        host_blk10 = 16'd727; tick(4);                   // a SEP recording
+        chk(blk10 == 24'd727, "host: 727 beats measured");
+        chk(blk10_ok, "host: armed");
+        // 727 blk/10 s: 72700 blocks = 1000 s = 16:40; 9692 blocks = 133.3 s = 2:13
+        lin_blk = 32'd72_700; total_blk = 32'd9_692 + 32'd72_700; tick(4);
+        pulse_sec;
+        chk(cur_time[31:8]   == 24'h00_16_40, "host clock 72700@727=16:40");
+        chk(total_time[31:8] == 24'h00_18_53, "host total 82392@727=18:53");
+        // play on at a DIFFERENT real rate: the measurement must not move blk10
+        play(300, 6000);
+        chk(blk10 == 24'd727, "host: window cannot override");
+        raw_mode = 1'b1; tick(4);
+        chk(blk10 == 24'd727, "host: beats raw-CD geometry");
+        raw_mode = 1'b0;
+        host_blk10 = 16'd0; tick(4);
+        chk(blk10 != 24'd727, "host 0: back to measured");
 
         if (errors == 0) $display("\nlin_rate_tb: ALL TESTS PASSED");
         else begin
