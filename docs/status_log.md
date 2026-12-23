@@ -43,7 +43,9 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
 - **Fit:** the table alone: SEED 7, timing PASS, 41,511 ALM / 528 M10K. With the titles HUD:
   SEED 7 went marginal on clk_mem (81.7), and SEED 9 passes (clk_dec 89.53, clk_mem 97.37 worst
   corner) at 41,441 ALM / 528 M10K. That is about +90 ALM and +4 M10K over
-  `dev-dvdvr2`.
+  `dev-dvdvr2`. Rebased onto `main` with Analog H Offset (PR #214): SEED 9 went marginal
+  (clk_dec 74.5, clk_mem 75.8); the sweep's first seed, SEED 7, passes (clk_dec 86.86,
+  clk_mem 93.44 worst corner, `clock_check` PASS) at 41,451 ALM / 528 M10K / 86 DSP.
 - **Gates:** `run_lin_toc.sh --red`, `cdda_toc_tb`, `lin_rate_tb`,
   `check_lin_toc_wiring.py --red`, `main/tests/run_tests.sh --red` (all green, every arm
   caught by its own string).

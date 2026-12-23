@@ -1676,5 +1676,8 @@ set_global_assignment -name PHYSICAL_SYNTHESIS_COMBO_LOGIC OFF
 # 41,910 ALMs (99 %), 524 / 553 M10K, 86 / 112 DSP; clock_check PASS.
 # feature/vr-timeline (0b28f6cd, track table v2 + TT/TITLE HUD): SEED 7 MARGINAL (clk_mem
 # 81.7/84.11); SEED 9 passes: clk_dec 90.55/89.53, clk_mem 97.37/98.53 (@100C / @-40C),
-# 41,441 / 41,910 ALMs, 528 / 553 M10K, 86 / 112 DSP. Re-sweep after the rebase onto main.
-set_global_assignment -name SEED 9
+# 41,441 / 41,910 ALMs, 528 / 553 M10K, 86 / 112 DSP.
+# Rebased onto main with PR #214 (H Offset): SEED 9 MARGINAL (clk_dec 74.5, clk_mem 75.83);
+# SEED 7 first in the sweep: clk_dec 86.89/86.86, clk_mem 93.44/95.18 (@100C / @-40C),
+# 41,451 / 41,910 ALMs, 528 / 553 M10K, 86 / 112 DSP; clock_check PASS.
+set_global_assignment -name SEED 7
