@@ -70,7 +70,9 @@ know. It is not an endorsement of the approach — draw your own conclusions.
   sync: the presentation a set-top player feeds a TV. VCD and MPEG-1 SIF content gets a
   genuine **240p/288p** raster instead of being line-doubled. An adjustable
   [overscan border](https://owenb321.github.io/MiSTer_DVD/video/analog-crt/#overscan-if-your-set-hides-the-pictures-edges)
-  brings back edges a CRT hides. Engages from `MiSTer.ini` like any other core.
+  brings back edges a CRT hides, and
+  [H Offset](https://owenb321.github.io/MiSTer_DVD/video/analog-crt/#h-offset-if-the-picture-is-off-centre)
+  centres a picture the set shows off to one side. Engages from `MiSTer.ini` like any other core.
 - **[Closed captions](https://owenb321.github.io/MiSTer_DVD/video/closed-captions/)** re-modulated onto line 21 of the
   analog output for your television to decode, exactly as a real player does.
 - **[Video CD / SVCD](https://owenb321.github.io/MiSTer_DVD/formats/vcd-svcd/)** — bin/cue rips play directly, and so
@@ -97,7 +99,8 @@ know. It is not an endorsement of the approach — draw your own conclusions.
 - **The bare `.rbf` plays decrypted images only.** Physical discs and CSS-encrypted images
   need `MiSTer_DVDcss` plus a user-supplied libdvdcss — as do the Eject and Volume
   buttons, which the core cannot service by itself.
-- **ISO9660 only** — UDF-only images report `UNSUPPORTED IMAGE`.
+- **ISO9660 only** — UDF-only DVD-Video images report `UNSUPPORTED IMAGE`. DVD recorder
+  discs are the exception: `MiSTer_DVDcss` reads their UDF itself.
 - **DTS decodes as its core stream only** — extensions (DTS-ES 6.1, 96/24) reach a receiver
   through passthrough.
 - **Bitstream passthrough over HDMI needs `MiSTer_DVDcss`**; over optical S/PDIF the
