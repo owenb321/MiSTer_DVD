@@ -603,11 +603,31 @@ patterns (`tools/make_overscan_pattern.py`), with H Offset switched live through
   reading No Signal). At 1080p the picture's edges sit at capture columns 240 and 1679 at
   Center, Left 7 and Right 7. The one exception is PAL Right 7, whose right edge moves to 1675:
   the 2 blanked px, ×2 scaled. So ascal ignores the moved sync, as designed.
-- ⏳ **Not measurable here:**
-  - the shift on the analog pins (it needs the RetroTINK path re-cabled);
-  - line-21 captions on a TV (VBI is outside DE, so no screenshot or HDMI capture sees it;
-    `cc_e2e_tb` covers it in sim).
-  Both go to the maintainer's CRT check.
+- **The maintainer's CRT check** (composite NTSC, 2026-12-22): the checklist run on a set, no
+  issues reported. That covers the analog shift by eye, live switching and line-21 captions,
+  which no capture can see (VBI is outside DE; `cc_e2e_tb` covers it in sim).
+- **Analog pins, measured** (2026-12-22, second round): MiSTer VGA → RetroTINK-6X YPbPr input →
+  Hagibis at 1080p, `vga_mode=ypbpr`, `vga_sog=1` (a fresh stock `MiSTer.ini`). The circle's
+  right edge on the §11 pattern, scaled by the 40-px grid's period (2.045 capture px per output
+  px), 3-frame bursts after a live OSD change:
+
+  | Raster | Right 7 | Left 7 | Right 1 | Center again |
+  |---|---|---|---|---|
+  | 480i | +14.2 | −13.7 | +2.0 | 0 |
+  | 480p | +14.2 | −13.7 | +2.0 | 0 |
+  | 576i | +13.7 | −14.2 | +2.0 | 0 |
+  | 576p | +14.2 | −14.2 | +2.0 | 0 |
+  | 240p | +13.7 | −13.7 | +2.0 | 0 |
+  | 288p | +13.2 | −14.2 | +2.0 | 0 |
+
+  Expected ±14 / +2. The residue is the capture's half-pixel grid. The 6X held lock through
+  every live change; frames inside each burst are identical. Control `DVD_dvdvr2_20261222_0452`
+  at Center = this build at Center in all six rasters. The 6X crops a few px each side, so PAL
+  Right 7's two blanked columns are outside its window here (seen on HDMI above).
+  - ⚠ Instrument traps on this chain: the analog I/O board's SOG switch sitting between
+    positions gave a rolling, 240-line-tall picture on BOTH builds (it, not the ini, is why §12
+    read "No Signal" on YPbPr); and the 6X's own menu, left open, overlays the picture's left
+    third, so measure on the right side.
 - **`hil_suite` against `DVD_dvdvr2_20261222_0452`** (8b6a839, the netlist merged as `main`):
   14 checks, build FAIL 0.
   - Two NODATA, both Mad Dog VTS 15 `no_freeze` / `no_silence`, reproduced 2 of 2 on the

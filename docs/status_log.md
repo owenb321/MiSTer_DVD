@@ -20,7 +20,7 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
 
 ---
 
-## Analog H Offset replaces H Position (`feature/analog-h-offset`, 2026-12-22, 🔧 HIL; ⏳ CRT)
+## Analog H Offset replaces H Position (`feature/analog-h-offset`, 2026-12-22, ✅ HIL incl. analog pins + maintainer's CRT check)
 
 - **What:** `H Offset` (`P2O[83:80]`, Center / Right 1..7 / Left 7..1, 2 source px per step)
   moves hsync against the active window, so a CRT shows the picture shifted with nothing
@@ -34,6 +34,9 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
 - **Gates:** `run_hoffset.sh --red`, which includes `cc_e2e_tb` (no runner before this);
   `run_csync_field.sh` ±14 arms; `check_hoffset_wiring.py --red`; `check_overscan_wiring.py`.
 - **Build** `DVD_hoffset_20261222_1858`: SEED 7, timing PASS, 41,359 ALMs (−58 vs `main`).
+- **Analog pins** (RetroTINK-6X YPbPr capture): Right 7 / Left 7 / Right 1 move the picture
+  +14 / −14 / +2 px (±0.8) on 480i, 480p, 576i, 576p, 240p, 288p; lock held through live
+  changes. Maintainer's composite NTSC CRT check: no issues. `overscan.md` §16.
 - **HIL (rig 236):**
   - the core raster is byte-identical across offsets (NTSC, paused);
   - PAL Right 7 blanks exactly columns 718–719;
