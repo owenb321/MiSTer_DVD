@@ -66,8 +66,10 @@ Look at the disc on a PC:
 ## Limits
 
 - **Inside a recording the clock is an estimate.** It is exact at the start and the end
-  of each recording, but in between it assumes the recording ran at an even rate, so on
-  a scene that recorded unusually fast or slow it can be a few seconds out. Like every
+  of each recording, but in between it assumes the recording ran at an even rate. A
+  recorder spends more data on busy scenes than quiet ones, so partway through a long
+  recording the clock can be ahead or behind: one 23-minute recording read about 15
+  seconds ahead near its 20-minute mark, then caught up by the end. Like every
   linear file, it also runs a second or two ahead of the picture, so the clock resets
   for the next recording just before you see it begin.
 - **No chapter notches on the seek bar.** The title counter shows two digits, so on a
