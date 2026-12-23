@@ -35,8 +35,8 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
   `run_csync_field.sh` ±14 arms; `check_hoffset_wiring.py --red`; `check_overscan_wiring.py`.
 - **Build** `DVD_hoffset_20261222_1858`: SEED 7, timing PASS, 41,359 ALMs (−58 vs `main`).
 - **Analog pins** (RetroTINK-6X YPbPr capture): Right 7 / Left 7 / Right 1 move the picture
-  +14 / −14 / +2 px (±0.8) on 480i, 480p, 576i, 576p, 240p, 288p; lock held through live
-  changes. Maintainer's composite NTSC CRT check: no issues. `overscan.md` §16.
+  +14 / −14 / +2 px (±0.8) on 480i, 480p, 576i, 576p, 240p, 288p, over YPbPr and over RGBS
+  (csync SMPTE and 2H); lock held through live changes. Maintainer's composite NTSC CRT check: no issues. `overscan.md` §16.
 - **HIL (rig 236):**
   - the core raster is byte-identical across offsets (NTSC, paused);
   - PAL Right 7 blanks exactly columns 718–719;

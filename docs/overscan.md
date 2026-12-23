@@ -624,6 +624,11 @@ patterns (`tools/make_overscan_pattern.py`), with H Offset switched live through
   every live change; frames inside each burst are identical. Control `DVD_dvdvr2_20261222_0452`
   at Center = this build at Center in all six rasters. The 6X crops a few px each side, so PAL
   Right 7's two blanked columns are outside its window here (seen on HDMI above).
+- **RGB with composite sync** (same day, 6X on its RGBS input; `vga_mode=rgb`,
+  `composite_sync=1`, `vga_sog=0`), so the core's own `csync_smpte` block is in the path:
+  Analog CSync = SMPTE and = 2H each give the same table as YPbPr, all six rasters within
+  ±0.3 px of ±14 / +2 (288p Right 7 +13.7), no lost frame after any live change. Control at
+  Center locks on all six.
   - ⚠ Instrument traps on this chain: the analog I/O board's SOG switch sitting between
     positions gave a rolling, 240-line-tall picture on BOTH builds (it, not the ini, is why §12
     read "No Signal" on YPbPr); and the 6X's own menu, left open, overlays the picture's left
