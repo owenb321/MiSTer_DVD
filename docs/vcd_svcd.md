@@ -585,7 +585,7 @@ v0.11.0, while the White Book VCD of the same film played. `dvd_cdi_probe()`
   junction's timing is proven per module and on the rig.
 - `jn_timeouts` is not in telemetry yet.
 
-## 3c. Track stops and a flat file's exact total (2026-12-22, `feature/vr-timeline`)
+## 3c. Track stops and a flat file's exact total (2026-12-22, PR #215)
 
 Two uses of the track table, format v2, that the DVD-VR timeline brought in
 (`docs/dvd_vr.md` §8, `docs/cdda.md` "Track table format v2"). Both need our Main; on

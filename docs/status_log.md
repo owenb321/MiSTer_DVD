@@ -20,7 +20,7 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
 
 ---
 
-## VR timeline: per-recording clock, bar and skip stops (`feature/vr-timeline`, 2026-12-22, ✅ HIL 2026-12-23)
+## VR timeline: per-recording clock, bar and skip stops (MERGED PR #215, 2026-12-22, ✅ HIL 2026-12-23)
 
 - **Field report:** on a mixed-mode DVD-VR disc (D2: XP…SEP, ~10 → 1.5 Mbps, PTS
   restarting at every recording) the HUD's elapsed jumped ahead and the total kept
@@ -55,7 +55,7 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
   from the start (control: drifting totals, no skips). T2 unchanged; `hil_suite` 14 checks,
   0 regressions; an audio CD in the drive identical to `main` (shipped v1 Main included). Mid-recording clock lead up to ~17 s on D3's VBR XP recording, exact at its
   end (the known rate-model limit). Detail: `docs/dvd_vr.md` §8.
-- **⏳ Next:** push and PR when asked.
+- **Next (optional):** seek-bar notches for marks, or a finer clock inside a VBR recording, if wanted; both cost fabric.
 - **Limits:** a per-recording rate model (exact at the ends, approximate inside VBR); the
   clock leads by the VBUF; two-digit HUD (stops past 99 still reachable); no notches for
   marks; no playlists.

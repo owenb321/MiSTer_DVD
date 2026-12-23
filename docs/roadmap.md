@@ -2908,7 +2908,7 @@ PGC pre/post execution.
 
 ---
 
-## DVD-VR recorder discs — ✅ MERGED PR #213 (2026-12-22); ✅ HIL with images incl. joins, mode changes, captions, the D2 −RW in the drive, by ear (2026-12-21); 🔧 VR timeline on `feature/vr-timeline` (✅ HIL 2026-12-23, unmerged)
+## DVD-VR recorder discs — ✅ MERGED PR #213 (2026-12-22); ✅ HIL with images incl. joins, mode changes, captions, the D2 −RW in the drive, by ear (2026-12-21); ✅ VR timeline MERGED PR #215 (✅ HIL 2026-12-23)
 
 Discs from set-top recorders and camcorders in **VR mode** (DVD-RW / DVD-RAM, rarely −R)
 carry `DVD_RTAV/VR_MANGR.IFO` + `VR_MOVIE.VRO` on a UDF-only filesystem, and almost
@@ -2966,14 +2966,13 @@ record: **`docs/dvd_vr.md`**. User page: `site/content/formats/dvd-vr.md`.
   `docs/dvd_vr.md` §7): served bytes = the VRO's on the host; on the board picture, HUD
   clock, pause and seek work, 0 lates / 0 drops, audio clock and sync equal to a flat-LPCM
   `.vob` control; a DVD-Video ISO unregressed.
-- **🔧 The VR timeline (`feature/vr-timeline`, 2026-12-22; `docs/dvd_vr.md` §8):** the
+- **✅ The VR timeline (MERGED PR #215, 2026-12-22; `docs/dvd_vr.md` §8):** the
   audio CD's track table generalised (format v2, 1024 entries). On a VR disc the bar and
   clock cover the current recording at its own rate from the IFO, and Next/Prev stop at
   recordings and the recorder's chapter marks. The same table gives multi-track VCD spans
   track stops and a flat `.mpg`/`.VOB` its exact total (`docs/vcd_svcd.md` §3c). No logic
   reclaim was needed: about +90 ALM and +4 M10K, fit PASS (SEED 7 after the rebase onto `main` with analog-H-offset). ✅ HIL on rig 236
-  (2026-12-23: D2/D3, SVCD `.cue`, flat `.mpg`, T2, `hil_suite` 0 regressions, an audio CD). **⏳ Next step:**
-  the PR. Follow-on, optional: the idle-drive start hitch (pre-existing,
+  (2026-12-23: D2/D3, SVCD `.cue`, flat `.mpg`, T2, `hil_suite` 0 regressions, an audio CD). Follow-on, optional: the idle-drive start hitch (pre-existing,
   phase 3 of `docs/physical_disc.md`); a Main-only ring prefill before the first VRO
   window on a drive would hide it.
 

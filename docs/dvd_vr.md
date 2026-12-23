@@ -5,8 +5,8 @@ Sept 2026 `feature/dvd-vr` was never pushed). Host-proven RED/GREEN against two 
 oracles and two real recorder discs' files; ✅ HIL on rig 236 with an image (2026-12-01,
 §7); ✅ the D2 −RW in the rig's drive, TFA as the DVD-Video control (2026-12-21, §7);
 ✅ by ear (the maintainer, D2 from the drive: every mode change and the 240p switch);
-🔧 the clock on mixed-mode discs: the VR timeline (§8, `feature/vr-timeline`), sim + host
-+ fit proven, ⏳ HIL.** One RTL change, generic to per-picture-PTS streams:
+✅ the clock on mixed-mode discs: the VR timeline (§8), MERGED PR #215, ✅ HIL
+2026-12-23.** One RTL change, generic to per-picture-PTS streams:
 `dvd/prov_scan.sv` (§6 "A/V after a seek").
 User-facing page: `site/content/formats/dvd-vr.md`.
 
@@ -209,7 +209,7 @@ source (`vr_src_read`), so the ring holds exactly what the core is served.
 
 - ~~No chapter or next-recording buttons; the HUD clock wrong on a mixed-mode disc
   (maintainer, D2 from the drive, 2026-12-21).~~ **Addressed by the VR timeline, §8**
-  (`feature/vr-timeline`): a per-recording clock and bar from the IFO's own start/end PTM,
+  (PR #215): a per-recording clock and bar from the IFO's own start/end PTM,
   and Next/Prev at every recording and every chapter mark; the HUD counts and announces
   titles (`TT n/N`, `TITLE n/N`). The cause, kept for the record:
   the flat path's clock was `dvd/lin_rate.sv`'s single measured rate (elapsed = position
@@ -518,7 +518,7 @@ audio wait for its PTS.
 
 ## 8. The VR timeline: per-recording clock, bar and skip stops
 
-Status: 🔧 **`feature/vr-timeline`, not merged.** Bench + mutation, host tests + mutation,
+Status: ✅ **MERGED PR #215.** Bench + mutation, host tests + mutation,
 real IFOs from four discs, fit PASS (SEED 7 after the rebase onto `main` with Analog H Offset; thin, clk_dec 86.86 vs 86). ✅ HIL on rig 236 (2026-12-23, below), audio CD included.
 
 ### Decisions (the maintainer, 2026-12-22)

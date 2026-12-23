@@ -585,7 +585,7 @@ which would have drawn the DVD's notches on the CD bar. The replay is deleted fr
 `cdda_toc`, and new `seek_bar.ticks_off` gates both the notches and the
 chapter-skip cursor.
 
-### Track table format v2 (2026-12-22, `feature/vr-timeline`)
+### Track table format v2 (2026-12-22, PR #215)
 
 `cdda_toc` now also takes **format v2** (`CDTC`, version 2), the same table generalised to
 any stream the Main lays out: DVD-VR recordings + chapter marks with a per-recording
