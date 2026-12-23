@@ -53,9 +53,9 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
   totals, `TT n/N`, Next/Prev at recordings and both D3 marks (STC: marks land exact),
   `TITLE n/N` on skips and joins; an 8-track SVCD `.cue` as `TR n/8`; flat `.mpg` totals exact
   from the start (control: drifting totals, no skips). T2 unchanged; `hil_suite` 14 checks,
-  0 regressions. Mid-recording clock lead up to ~17 s on D3's VBR XP recording, exact at its
+  0 regressions; an audio CD in the drive identical to `main` (shipped v1 Main included). Mid-recording clock lead up to ~17 s on D3's VBR XP recording, exact at its
   end (the known rate-model limit). Detail: `docs/dvd_vr.md` §8.
-- **⏳ Next:** an audio CD on HW; push and PR when asked.
+- **⏳ Next:** push and PR when asked.
 - **Limits:** a per-recording rate model (exact at the ends, approximate inside VBR); the
   clock leads by the VBUF; two-digit HUD (stops past 99 still reachable); no notches for
   marks; no playlists.

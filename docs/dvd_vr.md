@@ -519,7 +519,7 @@ audio wait for its PTS.
 ## 8. The VR timeline: per-recording clock, bar and skip stops
 
 Status: 🔧 **`feature/vr-timeline`, not merged.** Bench + mutation, host tests + mutation,
-real IFOs from four discs, fit PASS (SEED 7 after the rebase onto `main` with Analog H Offset; thin, clk_dec 86.86 vs 86). ✅ HIL on rig 236 (2026-12-23, below); ⏳ an audio CD.
+real IFOs from four discs, fit PASS (SEED 7 after the rebase onto `main` with Analog H Offset; thin, clk_dec 86.86 vs 86). ✅ HIL on rig 236 (2026-12-23, below), audio CD included.
 
 ### Decisions (the maintainer, 2026-12-22)
 
@@ -672,6 +672,9 @@ The 2026-09 notes guessed some of these widths; these are measured.
   - D-pad ±10 s works on VR (with `D-Pad Seek` on). Prev past ~3 s restarts the
     recording/track. The end of the disc wraps to recording 1 with `TITLE 1/N`.
   - Regression: T2 title unchanged (`CH n/81`, previewing popup, no `TT`). `hil_suite`:
-    14 checks, **0 regressions** (capture checks NODATA on both arms). ⏳ an audio CD
-    (none on the rig; host tests cover v1/v2).
+    14 checks, **0 regressions** (capture checks NODATA on both arms).
+  - Audio CD in the drive (12 tracks), three arms: `main`'s core on the shipped Main, this
+    core on the shipped Main (v1 table), this core on the branch's Main: identical
+    `TR 2/12` 0:03:08 and `TR 3/12` 0:04:42 after Next. On the branch build, Prev past
+    ~3 s restarts the track, a double Prev reaches the previous track, D-pad +10 s.
   - Pre-existing, both arms: the SVCD's first-movie clock reads ~30 s ahead 12 s in.
