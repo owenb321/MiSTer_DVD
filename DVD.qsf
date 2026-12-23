@@ -1680,4 +1680,9 @@ set_global_assignment -name PHYSICAL_SYNTHESIS_COMBO_LOGIC OFF
 # Rebased onto main with PR #214 (H Offset): SEED 9 MARGINAL (clk_dec 74.5, clk_mem 75.83);
 # SEED 7 first in the sweep: clk_dec 86.89/86.86, clk_mem 93.44/95.18 (@100C / @-40C),
 # 41,451 / 41,910 ALMs, 528 / 553 M10K, 86 / 112 DSP; clock_check PASS.
-set_global_assignment -name SEED 7
+# RELEASE v0.12.0 (2026-12-23, main after PR #215, release commit 2f9d0750): the release
+# version string. SEED 7 MARGINAL (clk_dec 86.04, clk_mem 83.33 @100C); SEED 9 first in the
+# sweep: clk_dec 91.22/90.03, clk_mem 91.0/93.52 (@100C / @-40C). 41,337 / 41,910 ALMs (99 %),
+# 528 / 553 M10K, 86 / 112 DSP. clock_check PASS (0 fail, 0 warn); clk_mem setup slack
+# +0.122 ns. Build releases/DVD_20261223.rbf.
+set_global_assignment -name SEED 9
