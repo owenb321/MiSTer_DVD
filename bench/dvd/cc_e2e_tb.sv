@@ -36,7 +36,7 @@
  *
  * Build:
  *   iverilog -g2012 -I rtl/mpeg2 -o bench/dvd/cc_e2e_sim \
- *       rtl/mpeg2/syncgen.v dvd/cc_vbi.sv dvd/cc_line21.sv \
+ *       rtl/mpeg2/synchronizer.v rtl/mpeg2/syncgen_intf.v rtl/mpeg2/syncgen.v dvd/hoff_ctl.sv dvd/cc_vbi.sv dvd/cc_line21.sv \
  *       rtl/mpeg2/wrappers.v rtl/mpeg2/xilinx_fifo_dc.v rtl/mpeg2/xfifo_sc.v \
  *       rtl/mpeg2/xilinx_fifo_sc.v bench/dvd/cc_e2e_tb.sv
  *   vvp bench/dvd/cc_e2e_sim
@@ -51,19 +51,31 @@ module cc_e2e_tb;
   reg rst_n = 0;
 
   // ---------------------------------------------------------------- the raster
-  wire [11:0] h_pos, v_pos;
-  wire        pixel_en, h_sync, v_sync, c_sync_u, h_blank, v_blank;
-  sync_gen sg (
+  // Since 2026-12-22 (Analog H Offset, docs/overscan.md §16) the raster is the REAL
+  // syncgen_intf with the modeline walk's 858-dot values (it doubles them under pixel
+  // repetition, exactly the sync_gen constants this bench used to hardcode), driven by the
+  // REAL dvd/hoff_ctl.sv, wired as dvd/emu.sv wires it: hs_adj into the raster, cc_hpos into
+  // cc_vbi, blank into the output stage. +hoff=<OSD code 0..15> picks the offset.
+  integer hoff = 0;
+  initial void'($value$plusargs("hoff=%d", hoff));
+  wire [11:0] h_pos, v_pos, hs_adj, cc_hpos;
+  wire        pixel_en, h_sync, v_sync, c_sync_u, h_blank, v_blank, hoff_nz, hs_blank;
+  hoff_ctl hc (
+    .clk(clk), .analog_want(1'b1), .code(hoff[3:0]), .h_pos(h_pos), .h_sync(h_sync),
+    .hs_adj(hs_adj), .nz(hoff_nz), .cc_hpos(cc_hpos), .blank(hs_blank));
+  syncgen_intf sg (
     .clk(clk), .clk_en(1'b1), .rst(rst_n),
-    .horizontal_size(14'd1440), .vertical_size(14'd480),
+    .horizontal_size(14'd720), .vertical_size(14'd480),
     .display_horizontal_size(14'd0), .display_vertical_size(14'd0),
-    .horizontal_resolution(12'd1440),
-    .horizontal_sync_start(12'd1471), .horizontal_sync_end(12'd1595),
-    .horizontal_length(12'd1715),
+    .syncgen_rst(rst_n),
+    .horizontal_resolution(12'd720),
+    .horizontal_sync_start(12'd735), .horizontal_sync_end(12'd797),
+    .horizontal_length(12'd857),
     .vertical_resolution(12'd480),
     .vertical_sync_start(12'd244), .vertical_sync_end(12'd247),
-    .horizontal_halfline(12'd858), .vertical_length(12'd261),
-    .interlaced(1'b1), .clip_display_size(1'b0),
+    .horizontal_halfline(12'd429), .vertical_length(12'd261),
+    .interlaced(1'b1), .clip_display_size(1'b0), .pixel_repetition(1'b1),
+    .hs_adj(hs_adj),
     .h_pos(h_pos), .v_pos(v_pos), .pixel_en(pixel_en),
     .h_sync(h_sync), .v_sync(v_sync), .c_sync(c_sync_u),
     .h_blank(h_blank), .v_blank(v_blank));
@@ -85,14 +97,14 @@ module cc_e2e_tb;
     .dec_pair(dec_pair), .dec_pair_field(dec_pair_field),
     .dec_credit_valid(dec_credit_valid), .dec_credit(dec_credit),
     .enable(1'b1), .test(1'b0), .flush(1'b0), .pal(1'b0),
-    .h_pos(h_pos), .v_pos(v_pos), .pixel_en(pixel_en),
+    .h_pos(cc_hpos), .v_pos(v_pos), .pixel_en(pixel_en),
     .level(cc_level), .on(cc_on), .active(cc_active));
 
   // emu.sv's registered output stage (flat active video, no overlays)
   reg  [7:0] out_r;
   reg        out_hs, out_vs, out_de, out_ce;
   always @(posedge clk) begin
-    out_r  <= cc_on ? cc_level : ~pixel_en ? 8'd0 : 8'h20;
+    out_r  <= cc_on ? cc_level : (~pixel_en | hs_blank) ? 8'd0 : 8'h20;
     out_hs <= h_sync;
     out_vs <= v_sync;
     out_de <= pixel_en;
@@ -163,6 +175,12 @@ module cc_e2e_tb;
     end
   endtask
 
+  // CEA-608: the clock run-in starts 10.5 us +- 0.25 after the leading edge of the line's
+  // hsync. Here the line before's hsync (dot 735) to CC_START (dot 16 of the next line) plus
+  // the bench's pipeline: a constant measured at Center, and it must not move with H Offset.
+  integer tx0_dot = -1;
+  localparam integer TX0_FROM_HS = 139; // 858 - 735 + 16 = 10.30 us at 13.5 MHz (Center run)
+
   // demod: slice at 64 (25 IRE of the 128 = 50 IRE peak), bit = 858/32 dots.
   // Anchor on the FIRST RUN-IN PEAK, the way a real slicer locks: an amplitude
   // threshold lands mid-slope (5 dots late here) and shifts every bit centre.
@@ -189,6 +207,7 @@ module cc_e2e_tb;
         if (cap[tx0 + ((2*(18+k)+1)*858)/64] >= 8'd64) b2[k] = 1'b1;
       end
       demod = {ok, b1, b2};
+      tx0_dot = tx0;
     end
   endfunction
 
@@ -239,6 +258,9 @@ module cc_e2e_tb;
           fail($sformatf("FIELD-1 line carries %04x (want %04x)", d[15:0], PAIR_F1));
         else if (!f1_field && d[15:0] != PAIR_F2)
           fail($sformatf("FIELD-2 line carries %04x (want %04x)", d[15:0], PAIR_F2));
+        else if (tx0_dot != TX0_FROM_HS)
+          fail($sformatf("caption starts %0d dots after the previous hsync rise (want %0d): it did not move with the sync (H Offset code %0d)",
+                         tx0_dot, TX0_FROM_HS, hoff));
         else if (f1_field) checked_f1 = checked_f1 + 1;
         else               checked_f2 = checked_f2 + 1;
       end

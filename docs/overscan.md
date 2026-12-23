@@ -498,3 +498,148 @@ service-menu width control):
   H Position Left 1 shows the whole picture, aspect right. This is the unequal case the H/V
   split was made for.
 - The settings were saved from the OSD and persisted across a core reload.
+
+## 16. Analog H Offset replaces H Position (2026-12-22, `dev-hoffset`, ✅ MERGED PR #214)
+
+**Why.** Agreed on 2026-11-28 and 30 (§12, `docs/roadmap.md`): centring a picture on a CRT by
+moving hsync against the active window, as Jotego's cores do. It is lossless (no crop, no
+resample) and works with Overscan Off. For centring it does the in-border `H Position`'s job, so
+that row is **retired in the same change** (user decision 2026-11-30). In-border H Position only
+won on displays that auto-centre (scalers, capture) and on range at 15 %, and neither is a CRT.
+`V Position` stays until a vertical offset exists (deferred: csync's half-line structure, line 21
+and field parity all key on raster line counts).
+
+**Decisions (user, 2026-12-22).** `H Offset`, `P2O[83:80]`, Center / Right 1..7 / Left 7..1 (the
+old row's code layout, code 15 unlisted = Center), **2 source px per step, ±14 px ≈ ±1.04 µs**.
+Not `H3`-hidden. Fresh bits, not `O[71:68]`: a stale, hidden H Position value would otherwise
+shift the picture for a user who runs Overscan Off. Removing a row needs no `v,N` bump.
+`O[71:68]` stay unused.
+
+**Mechanism.** `rtl/mpeg2/syncgen_intf.v` gains `hs_adj` (signed, source dots), added to
+`horizontal_sync_start` / `_end` **before** the pixel-repetition 2x+1 doubling. So the pulse keeps
+its width and moves 2·adj clocks on the 1716-dot raster, or adj on the 858-dot one.
+- ⛔ **Not through the modeline walk.** Every modeline register write pulses `syncgen_rst`
+  (`rtl/mpeg2/regfile.v`), which restarts the raster. An OSD click must not do that. The
+  adjust bypasses the regfile and only moves the pulse, so at most one line glitches.
+- syncgen runs on `dot_clk` = `clk_sys`, the same domain as `status`, so it needs no CDC.
+- `dvd/hoff_ctl.sv` (a module because `emu.sv` has no bench) owns three things:
+  - the decode: Right k → −2k (sync earlier, picture right), Left k → +2k;
+  - the `analog_want` gate (an HDMI-only rig is bit-identical);
+  - `cc_hpos` and the overlap `blank`.
+
+**What follows the sync, and what had to be made to:**
+- **The csync block** (`dvd/csync_smpte.sv`) locks to the emitted hsync edge, and the line wrap
+  is far away (1471 of 1716). It follows automatically. `csync_field_tb` [G1]–[G8] hold at
+  ±14 on both standards, SMPTE and 2H.
+- **The colour burst** (`sys/yc_out.sv`) restarts its counter on hsync, so it follows
+  automatically.
+- **vsync does NOT move.** Its sample dots are 0 / halfline, and a HW round says never re-anchor
+  them on hsync (`rtl/mpeg2/syncgen.v` comment). The hs↔vs phase therefore shifts by ≤ 1 µs, by
+  the same amount on both fields, which preserves the half-line.
+- **Line-21 captions had to be compensated.** `cc_line21` places the waveform in raster dots
+  (`CC_START` = 16), and CEA-608 times it from the line's hsync (10.5 ± 0.25 µs). A ±1 µs sync
+  move would push it out of tolerance. So cc_vbi takes `cc_hpos = h_pos − 2·adj`. The shift is
+  even, so `h_pos[0]` (cc_line21's ce2) keeps its phase. The caption starts 139 dots
+  (858 − 735 + 16 = 10.30 µs) after the previous hsync at every offset (`cc_e2e_tb`). It never
+  wraps: 32 clocks of start against a 28-clock maximum shift.
+- **Room.** The front porch is 15 dots on NTSC (720..734) and 12 on PAL (720..731). At PAL
+  Right 7 the sync starts at 718, overlapping the last 2 of 720 px. Those pixels are forced
+  black (`hs_blank` in the output stage, gated by a non-zero offset so Center is bit-identical),
+  because sync-on-green, YPbPr and composite would otherwise carry picture inside the sync tip.
+  Left: back porch 60/68 dots. On NTSC composite/S-Video the burst (about 20..54 dots after the
+  sync ends) reaches the first active pixels from about Left 6. This is accepted and in the
+  manual. Both effects sit at the picture's extreme edge, which a CRT hides.
+- **HDMI.** ascal never reads `i_hs` (it frames on DE/VS), so HDMI is unaffected even on an
+  analog rig. The one exception is the 2 blanked px at PAL Right 7, which HDMI's mirror shows
+  too.
+- `ovs_geom`'s `hpos_c` is tied to 0, so `raw_dx` is constant and the in-border position
+  arithmetic is pruned. The `crt_ov_map` `raw_dx` path stays: it is bench-proven, and it is
+  what a pan would drive.
+
+**Gates.**
+- `bench/dvd/run_hoffset.sh --red`:
+  - `hoffset_tb`: [A] the decode table, every (analog_want, code). [B] on all 7 rasters,
+    instances at −14/−2/0/+2/+14 against Center, clock by clock:
+    - B1: h/v/DE/vsync bit-identical;
+    - B2: the hsync equals the reference moved d clocks;
+    - B3: DE overlap only at PAL Right 7;
+    - B0: the reference is pinned to the modeline constants, with an X guard. The first draft
+      compared X with X and passed: the `sync_reset` needs a falling `syncgen_rst`.
+  - `cc_e2e_tb` at codes 0/7/8: the real `syncgen_intf` + `hoff_ctl` + `cc_vbi`, demodulated
+    at the pins, with the start pinned to 139 dots after the hsync. This bench had **no
+    runner** before this change.
+  - Red arms: the sign, the `analog_want` gate, the blank, a start-only move (widens instead of
+    moving), hs_adj unwired, the bench model's sign, the caption uncompensated.
+- `run_csync_field.sh` gained ±14 arms (14 arms).
+- `tools/check_hoffset_wiring.py --red` (R1–R10). `check_overscan_wiring.py` now pins
+  `hpos_c = 4'd0` and the row's absence.
+
+**Not done / limits.**
+- No vertical offset.
+- The range is ±14 px. A set off by more than about 2 % of the width needs its service menu.
+- `vga_scaler=1` rigs get nothing (`analog_want` = 0), as with Overscan.
+- The maintainer's set ran `H Position Left 1` (4 px in-border). The equivalent is now
+  `H Offset Left 2`. Their saved value is simply ignored.
+
+**Build** `DVD_hoffset_20261222_1858` (`dev-hoffset`, commit `c8c1ff32`, SEED 7, the pinned seed,
+first try):
+- clk_dec 91.37 / 90.65 MHz and clk_mem 96.15 / 98.55 MHz (@100 °C / @−40 °C): PASS.
+- "ALMs needed" **41,359**, which is −58 vs `main`'s 41,417: the pruned in-border H Position
+  paid for the feature. M10K 524, DSP 86 (unchanged).
+
+**HIL** (rig 236, analog-want ini: `composite_sync=1`, `vga_scaler=0`; 2026-12-22), using the §11
+patterns (`tools/make_overscan_pattern.py`), with H Offset switched live through the OSD:
+- **NTSC 480i, paused** (one field held):
+  - the core's raster (ascal's input) is byte-identical at Center, Right 3, Right 7, Left 1
+    and Left 7: one md5 for all of them;
+  - unpaused shots differ only by ≤ 3 levels around the circle's edges, which is the pattern
+    loop's MPEG noise. Two Center shots differ just as much.
+- **PAL 576i, paused:**
+  - Right 6 and Left 7 are byte-identical to Center;
+  - Right 7 blanks **exactly columns 718–719 on all 576 rows** (1,152 px) and nothing else.
+    That is the designed overlap blank, and it takes the pattern's 1-px white frame on the
+    right.
+- **HDMI unaffected:** the Hagibis is cabled to HDMI on this rig (§12 records the analog path
+  reading No Signal). At 1080p the picture's edges sit at capture columns 240 and 1679 at
+  Center, Left 7 and Right 7. The one exception is PAL Right 7, whose right edge moves to 1675:
+  the 2 blanked px, ×2 scaled. So ascal ignores the moved sync, as designed.
+- **The maintainer's CRT check** (composite NTSC, 2026-12-22): the checklist run on a set, no
+  issues reported. That covers the analog shift by eye, live switching and line-21 captions,
+  which no capture can see (VBI is outside DE; `cc_e2e_tb` covers it in sim).
+- **Analog pins, measured** (2026-12-22, second round): MiSTer VGA → RetroTINK-6X YPbPr input →
+  Hagibis at 1080p, `vga_mode=ypbpr`, `vga_sog=1` (a fresh stock `MiSTer.ini`). The circle's
+  right edge on the §11 pattern, scaled by the 40-px grid's period (2.045 capture px per output
+  px), 3-frame bursts after a live OSD change:
+
+  | Raster | Right 7 | Left 7 | Right 1 | Center again |
+  |---|---|---|---|---|
+  | 480i | +14.2 | −13.7 | +2.0 | 0 |
+  | 480p | +14.2 | −13.7 | +2.0 | 0 |
+  | 576i | +13.7 | −14.2 | +2.0 | 0 |
+  | 576p | +14.2 | −14.2 | +2.0 | 0 |
+  | 240p | +13.7 | −13.7 | +2.0 | 0 |
+  | 288p | +13.2 | −14.2 | +2.0 | 0 |
+
+  Expected ±14 / +2. The residue is the capture's half-pixel grid. The 6X held lock through
+  every live change; frames inside each burst are identical. Control `DVD_dvdvr2_20261222_0452`
+  at Center = this build at Center in all six rasters. The 6X crops a few px each side, so PAL
+  Right 7's two blanked columns are outside its window here (seen on HDMI above).
+- **RGB with composite sync** (same day, 6X on its RGBS input; `vga_mode=rgb`,
+  `composite_sync=1`, `vga_sog=0`), so the core's own `csync_smpte` block is in the path:
+  Analog CSync = SMPTE and = 2H each give the same table as YPbPr, all six rasters within
+  ±0.3 px of ±14 / +2 (288p Right 7 +13.7), no lost frame after any live change. Control at
+  Center locks on all six.
+  - ⚠ Instrument traps on this chain: the analog I/O board's SOG switch sitting between
+    positions gave a rolling, 240-line-tall picture on BOTH builds (it, not the ini, is why §12
+    read "No Signal" on YPbPr); and the 6X's own menu, left open, overlays the picture's left
+    third, so measure on the right side.
+- **`hil_suite` against `DVD_dvdvr2_20261222_0452`** (8b6a839, the netlist merged as `main`):
+  14 checks, build FAIL 0.
+  - Two NODATA, both Mad Dog VTS 15 `no_freeze` / `no_silence`, reproduced 2 of 2 on the
+    build. The control passed 2 of 2. **Not a regression.** The build's timing matches the
+    control's junction for junction, and every frame in the disputed window matches a
+    control frame at capture-noise level (MAD 2.2–2.7, the same 0.4 s offset). The aligner
+    labelled cell 1's pictures as cell 22: Mad Dog reuses the footage, and which label wins
+    depends on frame phase. It then found cells 1–2 "on screen for only 0.7 s".
+  - The rest of the suite was at Center, where the change is equivalent by construction.
+    The suite exercises the netlist, not the offset.

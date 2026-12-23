@@ -77,7 +77,7 @@ module sync_integrity_tb;
     .vertical_resolution(12'd480),   .vertical_sync_start(12'd244),
     .vertical_sync_end(12'd247),     .horizontal_halfline(12'd429),
     .vertical_length(12'd261),
-    .interlaced(1'b1), .clip_display_size(1'b0), .pixel_repetition(1'b1),
+    .interlaced(1'b1), .clip_display_size(1'b0), .pixel_repetition(1'b1), .hs_adj(12'd0),
     .h_pos(h_pos), .v_pos(v_pos), .pixel_en(sg_pixel_en),
     .h_sync(sg_h_sync), .v_sync(sg_v_sync), .c_sync(), .h_blank(), .v_blank()
   );

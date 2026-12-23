@@ -326,7 +326,7 @@ nothing.
 ## Overscan — if your set hides the picture's edges
 
 **Analog / CRT page → `H Overscan` and `V Overscan` → `Off` (default) / `1%` … `15%`, then
-`H Position` and `V Position`.**
+`V Position`.**
 
 A CRT draws the picture slightly larger than its screen, so a few percent of every edge is
 hidden behind the bezel: overscan. DVDs are authored for that, and most of the time you lose
@@ -346,11 +346,14 @@ about the sync changes.
 - The percentage is how much smaller that dimension gets, so `10%` leaves about 5 % of black at
   each edge. Step up until the edges you were missing come into view. Consumer sets commonly
   hide somewhere between 5 % and 15 %.
-- `H Position` and `V Position` then move the shrunk picture inside its border, up to seven
-  steps each way, for a set that hides more on one side. A step is 4 pixels across, or 4
-  lines down (2 on each field) on 480i/576i and 2 lines on 240p or progressive output.
-  They are hidden while both Overscan rows are `Off`. The picture stops when it reaches the edge of the
+- `V Position` then moves the shrunk picture up or down inside its border, up to seven
+  steps each way, for a set that hides more at the top or the bottom. A step is 4 lines
+  (2 on each field) on 480i/576i and 2 lines on 240p or progressive output. It is hidden
+  while both Overscan rows are `Off`. The picture stops when it reaches the edge of the
   border, so at small sizes the last steps do nothing.
+- To move the picture **sideways**, use [H Offset](#h-offset-if-the-picture-is-off-centre).
+  It works with or without Overscan. (Earlier builds had an `H Position` row here, which
+  moved the picture inside its border. H Offset replaced it.)
 - It works with every `Analog Aspect` mode. Letterbox shrinks its black bars along with the
   picture; Crop shrinks the cropped picture.
 - The transport bar, seek bar and idle logo stay inside the shrunk picture. Menu highlights
@@ -370,6 +373,36 @@ about the sync changes.
     [Turning it on](#turning-it-on). On an HDMI-only setup the option does nothing. On an
     analog rig the shrunk picture is the core's one raster, so a display connected to HDMI at
     the same time shows the border as well — as it shows Letterbox's bars.
+
+## H Offset — if the picture is off-centre
+
+**Analog / CRT page → `H Offset` → `Center` (default) / `Right 1` … `Right 7` / `Left 7` …
+`Left 1`.**
+
+Many CRTs draw the picture a little to one side, so one edge disappears behind the bezel
+while the other shows a black margin. A set-top player cannot fix this, and a consumer TV
+usually only lets you adjust it in its service menu. `H Offset` moves the whole picture left
+or right, 2 pixels a step, up to 14 pixels (about a microsecond) each way.
+
+It does this the way arcade and console cores do: it moves the **horizontal sync pulse**
+earlier or later against the picture. The television starts drawing each line a fixed time
+after that pulse, so the picture lands further right or left on the screen. The picture
+itself is untouched: nothing is cropped, scaled or resampled, the resolution and refresh
+rate stay the same, and it works with Overscan `Off` or combined with it.
+
+- It applies to every analog output (RGB, component, S-video, composite) and every raster
+  (480i, 576i, 240p, 288p and 31 kHz progressive). The colour burst and the line-21 closed
+  captions move with the sync, so they stay where a television expects them.
+- The range is limited by the gap between the end of one line and the sync pulse, which is
+  narrow on these signals. At `Right 7` on a PAL (576i/288p) picture, the last 2 pixels on
+  the right go black, because they would otherwise sit inside the sync pulse. At `Left 6`
+  and `Left 7` on NTSC composite or S-video, the first pixels on the left can lose a little
+  colour, because the colour burst reaches them. Both are at the very edge of the picture,
+  inside the area a CRT hides anyway.
+- A change takes effect at once. Expect at most a single flicker while the set re-locks.
+- **Analog rigs only.** HDMI never uses the horizontal sync to place the picture, so an
+  HDMI display (on its own or beside the analog output) is unaffected. With
+  `vga_scaler=1` the option does nothing.
 
 ## Known limitations
 

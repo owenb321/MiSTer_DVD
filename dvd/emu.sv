@@ -742,7 +742,7 @@ assign CE_PIXEL = interlaced_eff ? ce_pix_q : 1'b1;
 // the branch changes the netlist anyway - and NEVER PER COMMIT. Do not derive
 // either from a git SHA or a timestamp: every compile would become a new
 // netlist. Same-day rebuilds on one branch append a digit ("dev-seekrealign2").
-`define CORE_VERSION "dev-dvdvr2"
+`define CORE_VERSION "dev-hoffset"
 
 parameter CONF_STR = {
     "DVD;;",
@@ -973,8 +973,17 @@ parameter CONF_STR = {
     // but whose width is not needs only the width shrunk). Equal values keep the aspect exactly.
     "P2O[67:64],H Overscan,Off,1%,2%,3%,4%,5%,6%,7%,8%,9%,10%,11%,12%,13%,14%,15%;",
     "P2O[79:76],V Overscan,Off,1%,2%,3%,4%,5%,6%,7%,8%,9%,10%,11%,12%,13%,14%,15%;",
-    "H3P2O[71:68],H Position,Center,Right 1,Right 2,Right 3,Right 4,Right 5,Right 6,Right 7,Left 7,Left 6,Left 5,Left 4,Left 3,Left 2,Left 1;",
+    // ⛔ H Position (O[71:68], in-border, 4 px steps) was RETIRED 2026-12-22 by user decision
+    // (2026-11-30): H Offset below does the same centring job on a CRT, works at Overscan Off,
+    // and loses nothing. O[71:68] stay unused (a stale saved value is ignored; ovs_geom's
+    // hpos_c is tied to 0). No "v,N" bump: removing a row leaves every other bit in place.
     "H3P2O[75:72],V Position,Center,Down 1,Down 2,Down 3,Down 4,Down 5,Down 6,Down 7,Up 7,Up 6,Up 5,Up 4,Up 3,Up 2,Up 1;",
+    // Analog H Offset (2026-12-22, docs/overscan.md §16): moves HSYNC against the active window,
+    // 2 source px (~148 ns) per step, so a CRT shows the whole picture shifted, with no crop and
+    // no resampling. Works with Overscan Off, so NOT H3-hidden. Analog rigs only (analog_want):
+    // HDMI never reads hsync (ascal frames on DE/VS), and an HDMI-only rig is bit-identical.
+    // Fresh bits O[83:80] (never allocated: saved configs read Center). Code 15 decodes as Center.
+    "P2O[83:80],H Offset,Center,Right 1,Right 2,Right 3,Right 4,Right 5,Right 6,Right 7,Left 7,Left 6,Left 5,Left 4,Left 3,Left 2,Left 1;",
 
     // ---- Audio (page 3) ----
     "P3,Audio;",
@@ -5669,6 +5678,24 @@ wire        shim_mem_almost_full;
 wire [7:0] core_r, core_g, core_b;
 wire       core_h_sync, core_v_sync;
 wire [11:0] core_h_pos, core_v_pos;
+// Analog H Offset (2026-12-22, docs/overscan.md §16; OSD O[83:80]): dvd/hoff_ctl.sv owns
+// the decode (signed hsync shift in source dots for syncgen_intf), the line-21 caption's
+// h_pos compensation and the sync/DE overlap blank. Zero unless analog_want, so an
+// HDMI-only rig is bit-identical. Instanced here because mpeg2video below needs hs_adj;
+// core_h_sync is a forward reference to the decoder's output (declared above).
+wire [11:0] hs_adj_q, cc_hpos;
+wire        hoff_nz, hs_blank;
+hoff_ctl hoff_ctl_inst (
+    .clk         (clk_sys),
+    .analog_want (analog_want),
+    .code        (status[83:80]),
+    .h_pos       (core_h_pos),
+    .h_sync      (core_h_sync),
+    .hs_adj      (hs_adj_q),
+    .nz          (hoff_nz),
+    .cc_hpos     (cc_hpos),
+    .blank       (hs_blank)
+);
 wire [8:0]  core_init_cnt;
 wire        core_sync_rst;
 wire       core_pixel_en;
@@ -6095,6 +6122,7 @@ mpeg2video mpeg2video_inst (
     .disp_ovs_voff     (ovs_voff),
     .disp_ovs_hcon     (ovs_hcon),
     .disp_ovs_padl     (ovs_padl),
+    .hs_adj            (hs_adj_q),                     // Analog H Offset: signed hsync shift, source dots (clk_sys = dot_clk)
     .disp_vs_flags     (vs_flags_dec),
     .film24            (filmp_dec),                    // DVD-FORK (Film 24p/25p Out): 1 frame/refresh in the governor; ascal does the pulldown
     .film_det_ntsc     (core_film_det_ntsc),           // DVD-FORK (Film 24p auto-detect): 3:2 telecine verdict (clk_dec)
@@ -6553,7 +6581,7 @@ ovs_geom ovs_geom_inst (
     .rst_n    (reset_n),
     .lvl      (ovs_lvl_v),
     .lvl_h    (ovs_lvl_h),
-    .hpos_c   (status[71:68]),
+    .hpos_c   (4'd0),             // H Position retired 2026-12-22 (H Offset replaces it; docs/overscan.md §16)
     .vpos_c   (status[75:72]),
     .il       (fields_eff),
     .w        (ov_hdst_w),
@@ -8113,7 +8141,9 @@ cc_vbi cc_vbi_inst (
     .test           (status[44]),
     .flush          (load_flush),
     .pal            (ov_pal),
-    .h_pos          (core_h_pos),
+    // Analog H Offset (docs/overscan.md §16): the caption is timed from the previous line's
+    // hsync, so it moves WITH the sync. hoff_ctl subtracts the shift (equals core_h_pos at Center).
+    .h_pos          (cc_hpos),
     .v_pos          (core_v_pos),
     .pixel_en       (core_pixel_en),
     .level          (cc_level),
@@ -8180,12 +8210,15 @@ assign VGA_CS_EN = csync_smpte_en;
 // ★ The MiSTer OSD is composited DOWNSTREAM of these pins (sys_top: emu -> scanlines ->
 // osd), so the menu the user is standing in when they flip the setting stays fully
 // visible over the black.
+// Analog H Offset: hs_blank (dvd/hoff_ctl.sv) forces black where a moved hsync overlaps DE
+// (PAL Right 7 only: the last 2 of 720 px). 0 at Center, so Center is bit-identical. HDMI's
+// mirror on an analog rig sees the same 2 black px.
 reg [7:0] vga_r_q, vga_g_q, vga_b_q;
 reg       vga_hs_q, vga_vs_q, vga_de_q, ce_pix_q;
 always @(posedge clk_sys) begin
-    vga_r_q  <= cc_on ? cc_level : ~core_pixel_en ? 8'd0 : dbg_px_q ? dbg_r_q : sw_blank ? 8'd0 : sub_r;
-    vga_g_q  <= cc_on ? cc_level : ~core_pixel_en ? 8'd0 : dbg_px_q ? dbg_g_q : sw_blank ? 8'd0 : sub_g;
-    vga_b_q  <= cc_on ? cc_level : ~core_pixel_en ? 8'd0 : dbg_px_q ? dbg_b_q : sw_blank ? 8'd0 : sub_b;
+    vga_r_q  <= cc_on ? cc_level : (~core_pixel_en | hs_blank) ? 8'd0 : dbg_px_q ? dbg_r_q : sw_blank ? 8'd0 : sub_r;
+    vga_g_q  <= cc_on ? cc_level : (~core_pixel_en | hs_blank) ? 8'd0 : dbg_px_q ? dbg_g_q : sw_blank ? 8'd0 : sub_g;
+    vga_b_q  <= cc_on ? cc_level : (~core_pixel_en | hs_blank) ? 8'd0 : dbg_px_q ? dbg_b_q : sw_blank ? 8'd0 : sub_b;
     vga_hs_q <= core_h_sync;
     vga_vs_q <= core_v_sync;
     vga_de_q <= core_pixel_en;

@@ -208,7 +208,7 @@ module modeline_boot_tb;
     .vertical_resolution(rf_vres), .vertical_sync_start(rf_vss),
     .vertical_sync_end(rf_vse), .horizontal_halfline(rf_half),
     .vertical_length(rf_vlen), .interlaced(rf_ilace),
-    .clip_display_size(rf_clip), .pixel_repetition(rf_pixrep),
+    .clip_display_size(rf_clip), .pixel_repetition(rf_pixrep), .hs_adj(12'd0),
     .h_pos(sg_hpos), .v_pos(sg_vpos), .pixel_en(sg_pe),
     .h_sync(sg_hs), .v_sync(sg_vs), .c_sync(sg_cs), .h_blank(sg_hb), .v_blank(sg_vb));
 

@@ -75,7 +75,10 @@
  *     [h_org, h_org + hcon_w) maps to 0xFFF, so a highlight or menu art never draws in the
  *     border; outside it the legacy right-edge clamp is kept bit for bit.
  *   - raw context: `raw_dx` shifts the unmapped query, so a raw dialogue subtitle follows the
- *     picture's H Position (it is 0 unless overscan).
+ *     picture's in-border H Position. ⚠ Since 2026-12-22 H Position is retired (Analog H
+ *     Offset moves the sync instead; docs/overscan.md §16) and emu.sv ties ovs_geom's hpos_c
+ *     to 0, so raw_dx is constant 0. The path is kept: it is bench-proven, and it is what a
+ *     future pan would drive.
  * bench/dvd/crt_ov_map_tb.sv T11/T12 co-simulate the overscan geometries against the real
  * scalers and the legacy geometries against main's module (bench/dvd/ref/crt_ov_map_ref.sv).
  *

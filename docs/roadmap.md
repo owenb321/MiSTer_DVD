@@ -637,7 +637,8 @@ in `CONF_STR`. Design: `docs/cdda.md` "`.cue` sheets". ⛔ CHD still not support
   persist.
 - [x] MERGED PR #209 (2026-11-30). Follow-ups: word 26 [15:13] in Main's JSON; the
   pre-existing one-pixel shift on the Progressive raster.
-- [ ] Follow-on (not started, discussed 2026-11-28): **Analog H Offset**, a sync-relative raster
+- [x] ✅ MERGED PR #214 (2026-12-22, `dev-hoffset`; `docs/overscan.md` §16: syncgen_intf `hs_adj`,
+  `dvd/hoff_ctl.sv`, ±7 × 2 px, H Position retired; HIL on YPbPr + RGBS, maintainer's CRT check done). Was: follow-on (discussed 2026-11-28): **Analog H Offset**, a sync-relative raster
   shift (Jotego-style CRT centring). It moves hsync against the active window by a small ±N px,
   so it works with Overscan Off and is lossless (no crop, no resampling). **It replaces the
   in-border `H Position`; retire that row in the same change** (decided 2026-11-30). For centring a
