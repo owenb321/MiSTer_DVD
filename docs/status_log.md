@@ -20,7 +20,7 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
 
 ---
 
-## VR timeline: per-recording clock, bar and skip stops (`feature/vr-timeline`, 2026-12-22)
+## VR timeline: per-recording clock, bar and skip stops (`feature/vr-timeline`, 2026-12-22, ✅ HIL 2026-12-23)
 
 - **Field report:** on a mixed-mode DVD-VR disc (D2: XP…SEP, ~10 → 1.5 Mbps, PTS
   restarting at every recording) the HUD's elapsed jumped ahead and the total kept
@@ -49,8 +49,13 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
 - **Gates:** `run_lin_toc.sh --red`, `cdda_toc_tb`, `lin_rate_tb`,
   `check_lin_toc_wiring.py --red`, `main/tests/run_tests.sh --red` (all green, every arm
   caught by its own string).
-- **⏳ Next:** HIL (D2/D3 images, a VCD `.cue`, a flat `.mpg`, CD + DVD regression,
-  `hil_suite`), then rebase onto `main` after analog-H-offset and re-fit.
+- **✅ HIL, rig 236 (2026-12-23)** vs `main`'s core + Main: D2/D3 per-recording clock and
+  totals, `TT n/N`, Next/Prev at recordings and both D3 marks (STC: marks land exact),
+  `TITLE n/N` on skips and joins; an 8-track SVCD `.cue` as `TR n/8`; flat `.mpg` totals exact
+  from the start (control: drifting totals, no skips). T2 unchanged; `hil_suite` 14 checks,
+  0 regressions. Mid-recording clock lead up to ~17 s on D3's VBR XP recording, exact at its
+  end (the known rate-model limit). Detail: `docs/dvd_vr.md` §8.
+- **⏳ Next:** an audio CD on HW; push and PR when asked.
 - **Limits:** a per-recording rate model (exact at the ends, approximate inside VBR); the
   clock leads by the VBUF; two-digit HUD (stops past 99 still reachable); no notches for
   marks; no playlists.

@@ -519,7 +519,7 @@ audio wait for its PTS.
 ## 8. The VR timeline: per-recording clock, bar and skip stops
 
 Status: 🔧 **`feature/vr-timeline`, not merged.** Bench + mutation, host tests + mutation,
-real IFOs from four discs, fit PASS (SEED 7 after the rebase onto `main` with Analog H Offset; thin, clk_dec 86.86 vs 86). ⏳ HIL (the next step, below).
+real IFOs from four discs, fit PASS (SEED 7 after the rebase onto `main` with Analog H Offset; thin, clk_dec 86.86 vs 86). ✅ HIL on rig 236 (2026-12-23, below); ⏳ an audio CD.
 
 ### Decisions (the maintainer, 2026-12-22)
 
@@ -653,13 +653,25 @@ The 2026-09 notes guessed some of these widths; these are measured.
   `vr-rate-from-end-ptm`, `vr-clears-foreign-table`, `lt-*`.
 - **Real IFOs** (local only, never committed): D1–D3, the MTV disc and the shared sample
   through `parse_ifo`, as above.
-- **⏳ Next: HIL** (`.claude/skills/hil-testing/`), control arm (`main`'s core + Main) first:
-  - D2 image: clock against wall time per recording, total = the IFO duration, Next/Prev
-    by recording, FF to a recording's end, D-pad ±10 s in XP and SEP;
-  - D3: Next stops at 10:00 and 20:00;
-  - a multi-track VCD `.cue` (TR n/N, per-track clock);
-  - a flat `.mpg` (exact total from the first frame);
-  - regression: an audio CD's tracks, a DVD title, `hil_suite`.
+- **✅ HIL, rig 236 (2026-12-23)**, `DVD_vrtimeline_20261223_0513` (SEED 7) + the branch's
+  Main, against `main`'s core (`dev-hoffset`) + `main`'s Main, images on the share:
 
-  Then rebase onto `main` after the analog-H-offset branch lands and re-fit (both add
-  fabric).
+  | | control | this branch |
+  |---|---|---|
+  | D2 (6 recordings) | total drifts 7:05 → 5:20; Next/Prev do nothing | per-recording clock and total (2:15, 2:23, 2:04, 2:11, 2:10, 2:13), `TT n/6`; Next/Prev step recordings |
+  | D3 (5 recordings, 2 marks) | total drifts 43:54 → 42:45 | `TT n/5`; Next stops at both marks inside the 23:10 recording |
+  | 8-track SVCD `.cue` | one 58:58 span; Next/Prev do nothing | `TR n/8`; per-track totals = the CUE's index gaps (1:57, 9:11, 8:26) |
+  | flat SVCD `.mpg` ×2 | total drifts 4:48 → 4:31 | 4:07 and 3:32 from the start (ffprobe 247.2 / 212.2 s) |
+
+  - `TITLE n/N` comes up with the HUD when a skip lands and at a join with no press
+    (rig-side screenshot bursts); a skip in flight shows `TT` + the current title.
+  - Marks land exact: STC 10:02.9 and 20:03.4, ~3 s after each press (marks 10:00.8,
+    20:01.4). The clock leads the picture by up to ~17 s mid-way through D3's 23-min XP
+    recording and converges at its end (HUD 23:09, STC 23:08.9): the per-recording rate
+    model on a VBR recording, the limit above.
+  - D-pad ±10 s works on VR (with `D-Pad Seek` on). Prev past ~3 s restarts the
+    recording/track. The end of the disc wraps to recording 1 with `TITLE 1/N`.
+  - Regression: T2 title unchanged (`CH n/81`, previewing popup, no `TT`). `hil_suite`:
+    14 checks, **0 regressions** (capture checks NODATA on both arms). ⏳ an audio CD
+    (none on the rig; host tests cover v1/v2).
+  - Pre-existing, both arms: the SVCD's first-movie clock reads ~30 s ahead 12 s in.
