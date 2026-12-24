@@ -494,6 +494,9 @@ cannot be compared, because libdvdnav itself fails on them.
 - **The sequencer's register file has four read ports** (`rs`, `rt`, `rd` for `st`,
   `rk` for `dcmp`). Folding `st` onto `rt` and `dcmp`'s op onto a fixed register is
   the obvious ALM trim inside the 663.
+- **2026-12-23: continued in [`firmware_model.md`](firmware_model.md)** (plan only): the VM
+  moves from microcode to C on a soft CPU, with `vm.uasm` and `tools/nav_isa.py` as its
+  reference (phase 4).
 - **The reader's parse** (§10b's real prize, its 4,352 ALM): first the measurement
   split of `dvd_iso_reader`'s states, then the same method.
 

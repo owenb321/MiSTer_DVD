@@ -520,6 +520,28 @@ measured). The larger cost is verification: zoom against Letterbox, Crop, Standa
 
 ---
 
+## The firmware model: a soft CPU for the control plane
+
+**Idea:** run the player's control plane (the reader's parse states, the VM, `nav_pci`'s
+decisions, the transport math, telemetry) as C firmware on an RV32IM soft CPU, and keep the
+sector pump, the demux and every decoder as dedicated logic. Real players are built this way.
+
+**Why:** the device is at 99 % ALMs for the fourth time (v0.12.0: 41,337 / 41,910, 25 M10K
+free), and navigation features have spent every reclaim. The estimate is net −4k to −6k ALMs,
+not measured.
+
+**Plan:** [`firmware_model.md`](firmware_model.md). It covers the split, the CPU and memory
+(the firmware image in a D4-style write-first host RAM, copied to DDR3 over `ram2`), the
+responsiveness rules, phases with a stop rule, and Main → firmware moves.
+
+**Gate:** a HIL benchmark against v0.12.0 with a measured noise floor. Any regression blocks a
+merge.
+
+**Status:** plan written 2026-12-23. Six decisions are open (`firmware_model.md` §10). Nothing is
+built.
+
+---
+
 ## Smaller ideas from the 2026-11-09 brainstorm (unranked)
 
 - **FMV files from other consoles:** PS2 `.pss` (MPEG-2 PS + Sony ADPCM) and Sofdec `.sfd`

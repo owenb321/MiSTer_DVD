@@ -685,6 +685,9 @@ the census since F1 + F2, `decode_pacing.md`) is the hardest-won property in the
    question matters more than the workflow one. Either decides whether the rest of 10b
    and 10c are worth a branch. **Built (2026-10-07, `docs/nav_engine.md`): the pilot
    says yes on area (−498 ALM in the core for +4 M10K).** Next is the reader state split.
+   **2026-12-23: the rest of 10b and 10c is now planned as one refactor, a soft CPU running
+   the control plane as firmware: [`firmware_model.md`](firmware_model.md)** (plan only; the
+   reader split is its phase 0).
 
 ## 11. Reclaim F, stacked on save states (2026-10-27, `feature/logic-reclaim-f`)
 

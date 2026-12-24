@@ -1,0 +1,313 @@
+# The firmware model: a soft CPU for the player, dedicated logic for the decoders
+
+## 0. Status
+
+**Plan only. Nothing is built.** Written 2026-12-23 on the maintainer's request. The §10
+decisions are open. Benchmark: **v0.12.0** (tag `v0.12.0`, release commit `2f9d0750`).
+
+Decided with the maintainer before writing (2026-12-23):
+
+- **Any regression against v0.12.0 blocks a merge**, defined against a measured noise floor
+  (§6). For latency, "worse" means a p95 or max shift larger than max(v0.12.0's own spread,
+  one display frame). Correctness and throughput are strict: zero new diffs, zero new lates or
+  drops.
+- **Port our own RTL behaviour to C**: `dvd/nav/vm.uasm` and the reader's parse states,
+  keeping every recorded deviation (the boot-chain menu shortcut, the 0xFF still rules, the
+  auto-mode picks, and the rest). The current RTL is the first oracle and libdvdnav the second.
+  A port of libdvdnav/libdvdread is not the plan.
+- **CPU clock: a spike decides** (§7 phase 1). Start on `clk_sys` (27 MHz). Move to a faster
+  clock with a register bridge only if the measured cycle budget fails the §6 gate.
+
+## 1. Why
+
+The device is full, and every reclaim so far has been spent within weeks:
+
+- **v0.12.0 fit (SEED 9):** 41,337 / 41,910 ALMs (99 %), **528 / 553 M10K (25 free)**, 86 / 112 DSP
+  (`DVD.qsf` seed ledger).
+- The core has been at 98–99 % ALMs four times: July, September, October and December 2026.
+  Most of the growth was navigation: `dvd_iso_reader` went from 4,352 to 5,072 ALMs after the
+  October survey (`logic_reclaim.md` §10b).
+- The fitter adds only ~418 ALUTs over synthesis (`logic_reclaim.md` §1), so reclaim has to
+  come from the RTL. Tool settings won't provide it.
+
+Real DVD players put a control CPU running player firmware next to the AV decoder. The N501
+Nuon player is an example. Here, `nav_seq` (PR #168) is already a small custom CPU and saved
+498 ALMs. This plan takes the same step for the whole control plane, with a general-purpose
+ISA running C.
+
+**Where the area is** (per entity, ALMs needed (own), M10K; the 2026-12-22 fit, SEED 7, one
+commit before the VR timeline merged):
+
+| Entity | ALMs | M10K | In this plan |
+|---|---|---|---|
+| `mpeg2video` | 11,730 | 82 | stays |
+| `dvd_iso_reader` | 5,072 (5,048 own) | 35 | parse → firmware, pump stays |
+| `dvd_audio_decode` (`audio_engine` 3,003) | 4,084 | 100 | stays |
+| `mem_shim_burst` | 1,293 | 16 | stays |
+| `seek_bar` | 1,026 | 3 | stays (renderer, register-driven) |
+| `dvd_vm` (`nav_seq` 591) | 933 | 11 | → firmware |
+| `scrub_ctrl` | 734 | 0 | → firmware |
+| `spu_decode` | 704 | 154 | stays; `spubuf` hosts the image (§4) |
+| `nav_pci` | 562 | 4 | decisions → firmware, HLI capture stays |
+| `dvd_telem` | 505 | 0 | → firmware |
+| `transport_hud` | 405 | 3 | stays (renderer) |
+| `lin_rate` | 370 | 0 | → firmware |
+| `nav_trace` | 328 | 2 | → firmware ring buffer |
+| `seek_time` | 325 | 4 | → firmware |
+| `vm_snap` | 317 | 1 | → firmware RAM dump |
+| `dpad_seek` | 252 | 0 | → firmware |
+| `cdda_toc` | 210 | 1 | → firmware |
+| `secs_bcd` | 110 | 0 | → firmware |
+| `trick_ctrl` | 100 | 0 | → firmware |
+| `ab_repeat` | 81 | 0 | → firmware |
+
+The candidates add up to about 9,900 ALMs, an upper bound, because the reader's pump and
+`nav_pci`'s capture stay. The estimate is 8–9k ALMs of control replaced by an RV32IM core plus
+bus and peripherals at ~1.5–2.5k, so **net −4k to −6k ALMs**. **None of this is measured.**
+Phases 0 and 1 measure it, and the stop rule in §7 acts on the result.
+
+**What the headroom would enable:** on-screen EIA-608 captions on HDMI (`closed_captions.md`
+§5 dropped them on fit grounds, not in principle); full VCD/SVCD (PBC, stills, OGT/CVD subtitles
+transcoded to SPU, karaoke channel select); UDF-only images; zoom and pan; persistent resume;
+an on-screen VM debugger; user `.srt` subtitles through the SPU transcode path. Temporal
+deinterlacing stays rejected (`hw_budget_and_lessons.md`: on quality and audience, not memory).
+
+## 2. Revisiting "don't import a soft CPU"
+
+`vcd_svcd_mpeg_reuse.md` and `experiments.md` reject the CD-i core's VexiiRiscv: it would cost
+~2K ALMs + ~30 M10K + a firmware toolchain, "against this project's pure-HDL grain". That was
+right for its question. The CPU would have *added* area to decode one codec that an HDL decoder
+could do. This plan asks something different:
+
+- The CPU **replaces** ~8–9k ALMs of control rather than adding area beside it.
+- The "pure-HDL grain" has already given way to three microcode programs on two sequencers
+  (the audio engine runs DTS, AC-3 and MP2; `nav_seq` runs the VM). Each was a step toward
+  firmware with a custom ISA and a custom toolchain (`uasm`, `tools/*_isa.py`).
+- The firmware handles control. No codec moves onto the CPU, so the reasoning that rejected
+  CD-i's codec firmware still holds for codecs.
+
+Phase 1 must still confirm the cost (§7 stop rule). If the CPU costs what the 2025 note says
+and the net saving is small, the old decision stands.
+
+## 3. The split
+
+**Into firmware:**
+- the reader's parse/nav states: ISO9660, IFO, PGC, title and chapter resolution, the time map,
+  the angle scan, attributes, WAV/raw sniffing (about 45 of the reader's 59 `S_*` states by name;
+  phase 0 measures it);
+- `dvd_vm` and `nav_seq` (the VM semantics, §7 phase 4);
+- `nav_pci`'s button decisions: navigation, activation, forced select, the promotion model;
+- the transport math: `scrub_ctrl`, `dpad_seek`, `lin_rate`, `seek_time`, `cdda_toc`,
+  `trick_ctrl`, `ab_repeat`, `secs_bcd`;
+- `vm_snap`, `dvd_telem` and `nav_trace`, as firmware RAM dumps and ring buffers read over the
+  existing EXT_BUS commands.
+
+**Stays logic:**
+- the sector pump, extents, the NAV probe, read-ahead, straddle refills and seamless junctions;
+- `ps_demux`, every decoder and the audio engine;
+- the HUD, seek-bar and highlight renderers (register-driven from firmware);
+- HLI capture and the rect registers; button arming against the STC.
+
+**Rules:**
+- **No firmware in the per-sector path.** Seamless angle blocks need up to ~2,800 sectors/s. The
+  firmware hands the pump extent lists. It never moves sectors.
+- **Write a firmware↔hardware contract before any code** for each moved block: the registers,
+  the handshakes, and which side flushes. The costliest bugs in this tree were races between a
+  decision and the real-time path (`logic_reclaim.md` §8's `fetch_cross`; PR #143's stale audio
+  PTS). A CPU adds a boundary where races like those can happen, and neither an ISS nor a host
+  test models that timing. Each contract gets a `check_*_wiring.py` gate and a bench at the
+  boundary.
+
+## 4. CPU and memory
+
+- **Core:** an RV32IM VexRiscv-class core, GPLv3-compatible. Generate its Verilog once and
+  commit it, so Quartus builds don't need the generator. The spike names the candidates and picks
+  one.
+- **On chip:** ~8 KB of I-cache or ITCM plus 8–16 KB of DTCM or D-cache, about 16–24 M10K.
+  ⚠ **Only 25 M10K are free.** The budget closes only as retired blocks give theirs back. Keep
+  this ledger per phase in this doc:
+
+  | Returned when retired (upper bound) | M10K |
+  |---|---|
+  | `dvd_vm` (microcode ROM, GPRM RAM, …) | 11 |
+  | `nav_pci` | 4 |
+  | `seek_time` | 4 |
+  | `nav_trace` | 2 |
+  | `vm_snap`, `cdda_toc` | 2 |
+  | `dvd_iso_reader` parse side (some of its 35 stay with the pump) | ? |
+
+  Phase 1 adds the CPU **before** anything is retired, so it may need a reduced build or a
+  temporarily dropped feature to fit (§10).
+- **Firmware image:** follow `dts_decoder.md` D4. Store the image as the power-up contents of a
+  RAM that is always written before it is read, and copy it once over `ram2` to a reserved DDR3
+  region (~1 ms for 64 KB).
+  - Host candidate: `spu_decode`'s `spubuf` (`SPU_CAP = 53248`, `dvd/spu_decode.sv`). A bench
+    must prove it is never read before it is written, malformed SPU sizes included.
+  - **Never** the full-frame bitmap `bmp`: rendering an unwritten area would show the firmware
+    bytes as garbage.
+  - D4's five rules apply. Add a sixth: **hold the CPU in reset until the copy finishes and the
+    checksum passes; on a failure, refuse navigation and show a visible flag** (telemetry plus an
+    on-screen message). Never silent (CLAUDE.md "Design to the DVD spec maximum").
+- **`ram2` gains a second user** (cache refills next to the DTS codebook fetches). Add an arbiter
+  (`hw_budget_and_lessons.md`: share `ram2`, never touch `vbuf`), and measure DTS's worst-frame
+  engine load with nav misses injected.
+- **Pin hot code on chip:** the input path, VM dispatch and button handling. Cold parse code runs
+  from DDR3 through the cache.
+- **Stock Main keeps working**, because the firmware lives in fabric. Rejected: parsing on the
+  HPS. It would make the custom Main mandatory and add SPI poll latency to every jump.
+- **Optional, each to be verified first:** updating the firmware without a refit
+  (`quartus_cdb --update_mif` + `quartus_asm`; unverified on 17.0.2 Lite with inferred RAMs,
+  same open question as `nav_engine.md` §6), and an ioctl dev-firmware override for HIL work,
+  with the bitstream image as the default.
+
+## 5. Firmware structure and responsiveness
+
+Users praise how responsive the player is. Firmware adds microseconds to milliseconds (estimates:
+a highlight move ~5 µs at 27 MHz; a worst-case command list ~1–2 ms; a jump +1–5 ms of parse,
+mostly overlapped with sector fetches) against operations that take ~100 ms or more. The real
+risks are design mistakes, so these are rules:
+
+- **One serial CPU:** hardware latches inputs (edge registers plus an IRQ), and the main loop
+  services them at the top of every pass, with bounded work per pass.
+- **Long parses are resumable state machines** that yield on every sector wait.
+- **No sleeps, settle delays or polling loops.**
+- **A cycle budget per handler**, checked in the ISS: highlight move, worst-case command list, a
+  jump's parse, a seek's arithmetic. Hot handlers must not depend on DDR3 cache misses.
+
+## 6. The v0.12.0 benchmark (phase 0, before any firmware RTL)
+
+**Instrument.** `dvd/nav_trace.sv`'s two timestamps (the free-running 90 kHz tick and the STC;
+`hil_play_harness.md` "Nav event FIFO"), read through `tools/hil_play.py` and
+`tools/hil_timeline.py`, plus captured pictures.
+
+⚠ nav_trace has no "first picture" event today. Phase 0 may need one, in a free X slot (codes
+14–16). If so, build **v0.12.0 + the event only**, A/B it against plain v0.12.0 to show the
+instrument is inert, and take the baseline from that build.
+
+**Latency measures:**
+- key → highlight;
+- button activation → jump → first picture;
+- chapter skip → first picture;
+- time seek → first picture;
+- menu entry; title start;
+- mount → First Play.
+
+**Discs:** the menu-heavy and interactive `hil_suite.py` profiles (Dragon's Lair, Thayer's Quest,
+The Weakest Link, Scooby-Doo), a seamless-branch title, a multi-angle title, a TMAP-seek disc,
+VCD/SVCD, a DVD-VR image.
+
+**Noise floor = the gate's definition.** Run v0.12.0 against itself N times. Record p50, p95 and
+max per measure per disc in a baseline table here. A firmware build regresses a measure when its
+p95 or max moves by more than max(v0.12.0's own spread, one display frame: 16.7 ms NTSC, 20 ms
+PAL). Score the tails, not the mean.
+
+**Also compared, strict:**
+- **Throughput:** sustained sector rate, lates and drops, the arbitration-occupancy telemetry,
+  AC-3 and DTS worst-frame engine load with nav misses on `ram2`.
+- **Correctness:** `bench/dvd/run_reader_regress.sh` (where traces still apply),
+  `tools/nav_diff.py`, `tools/nav_offline.py` over `$DVD_ISO_DIR`, `tools/hil_suite.py`, the
+  save-state round trips (`sstate_stress.py`), `main/tests/run_tests.sh --red`, and every
+  per-feature `--red` gate whose module is touched.
+- **Resources:** ALMs and M10K by entity, and `clock_check.py` at all four corners.
+
+## 7. Phases
+
+Each phase can ship and can be reverted on its own. Each one goes through the §6 gate and records
+its fit by entity here.
+
+0. **Baseline and the reader split.** Record the §6 baseline and its noise floor. Then do
+   `logic_reclaim.md` §10b's first step: classify every reader `S_*` state as pump (drives `sd_*`
+   or the stream FIFO) or parse (only reads the sector buffer), and split the module so the two
+   sides' ALUTs can be measured. The split is bit-identical, gated by `run_reader_regress.sh`.
+1. **Spike.** The CPU core in sim with ISS lockstep benches; the boot copy and checksum; the
+   `ram2` arbiter; the C toolchain (a pinned riscv gcc, reproducible and runnable in Docker like
+   Quartus; commit the built image so a Quartus build doesn't need gcc). Measure each handler's
+   cycle budget at 27 MHz, which decides the clock. Fit a CPU-only build for its real ALM and
+   M10K cost.
+2. **Transport math into C** (low risk: no disc-library behaviour to preserve). Retire those
+   modules.
+3. **The reader's parse states into C.** Check equivalence against the split reader's traces at
+   the firmware↔pump boundary, and with `nav_offline` over the library.
+4. **The VM into C.** `tools/nav_isa.py` and `vm.uasm` are the executable reference. Check
+   against the microcode emulator over the library, then against libdvdnav. Retire `nav_seq`.
+   `nav_pci`'s decisions move here too.
+5. **Telemetry, nav_trace and vm_snap** become firmware ring buffers and RAM dumps. Keep the UIO
+   command numbers (0x7C, 0x7D) and their wire formats, so Main and the tools don't change.
+
+**Stop rule:** if phase 1's measured CPU cost, or phase 2's net saving, falls outside the
+estimate band (net −4k to −6k ALMs overall), stop and report before phase 3.
+
+### 7a. Main → firmware (after phase 3)
+
+Once the firmware has a sector-read API and a parser framework, some of the custom Main's work
+can move into it. **Rule:** move only what is in `main/support/dvd/` because the fabric was full,
+never what needs Linux, the drive or HPS hardware. In order of how much each adds on stock Main:
+
+1. **DVD-VR images:** `dvd_vr.cpp` + `dvd_udf.cpp` (~1,350 lines; `dvd_vr.md` says it's in the
+   Main because the fabric is at 99 %). The firmware hands the pump extents, so images no longer
+   need `dvd_flat`. This also closes the "UDF-only images" known gap. Physical recorder discs
+   keep the drive path in Main, but the parse is shared.
+2. **Track tables:** the `CDTC` v2 builder (`dvd_lin_toc.cpp`, the VCD tables in `dvd_vcd.cpp`,
+   the exact flat `.mpg`/`.VOB` total from a PTS scan of the file's tail). That gives the VR
+   timeline, VCD track stops and the exact clock on stock Main. `cdda_toc.sv`'s walk becomes
+   data.
+3. **The full `.BUP` fallback for images:** re-open from the `.BUP` when an IFO fails its checks,
+   as libdvdnav does. It replaces the fabric header gate. Main keeps mirroring sectors for drive
+   read errors.
+4. **Image format detection:** `dvd_vcd_detect.cpp`, the CD-i label and sampled-MPEG probe. The
+   drive side stays in Main.
+5. **Save-state contents:** `dvd_vmsnap.cpp`'s snapshot becomes a firmware RAM dump, and Main
+   only does the file I/O. ⏳ Check in the spike whether stock Main's own save-state mechanism
+   can carry a DDR3-resident state.
+6. **IR remap:** ⏳ only if stock Main passes the media-key codes through to the core. Check
+   first.
+7. **Support-bundle navigation dumps:** the firmware dumps its own state, and Main writes the
+   file.
+
+**Stays in Main (rejected moves):**
+- drive access, SG_IO, tray and eject, drive busy, CD-DA from a drive (`dvd_phys`, `dvd_detect`);
+- CSS: drive authentication, and title-key cracking, which is impractical at ~25 MIPS. Putting
+  CSS in the bitstream would also change how it is distributed, which is the maintainer's call;
+- the read-ahead ring (HPS RAM, riding out CIFS stalls);
+- ADV7513 I2C and the EDID scan (`dvd_hdmi_audio`);
+- MGL launch, the OSD mount name, and all file saving and loading;
+- `.cue`: stock Main mounts one file per slot, so the HPS has to find the `.bin`.
+
+**Gate for each move:** the feature A/B'd on custom Main against v0.12.0 (no regression), plus a
+new stock-Main arm proving it now works there. Keep the `main/tests` arms until the Main code is
+deleted. `tools/check_vr_oracles.py` and `tools/lin_toc_ref.py` become the firmware's oracles.
+
+## 8. Verification method
+
+The bench rules in `hw_budget_and_lessons.md` §4 and CLAUDE.md's cross-cutting lessons apply:
+score with `!==`, `$fatal`, a mutation arm for every claim, and a `check_*_wiring.py` gate for
+every new `emu.sv` seam. Added for firmware:
+- an ISS-vs-RTL lockstep bench for the CPU;
+- host unit tests: the same C compiled natively and diffed against `tools/nav_isa.py` and the
+  reader oracles;
+- a boot-path bench: the image copy, the checksum, a failure arm that must raise the flag.
+
+## 9. Risks
+
+- **The M10K ledger** (§4): 25 free against 16–24 for the CPU before anything is retired.
+- **Timing on a 99 % device during the transition:** phase 1 adds before it removes.
+- **Losing recorded fixes in the rewrite:** the reader, VM and `nav_pci` carry fixes from
+  `status_log.md`. The per-feature `--red` gates and `hil_suite.py` stay the acceptance suite,
+  and `nav_offline` over the library is the wide net.
+- **Serialising three blocks that run in parallel today** (reader, VM, `nav_pci`): §5's rules,
+  and the event-rate argument (about two events a second, `logic_reclaim.md` §10b).
+- **A firmware toolchain as a contributor dependency:** commit the built image; Docker for the
+  compiler.
+
+## 10. Decisions for the maintainer
+
+1. A standing headroom floor written into CLAUDE.md (for example ≤ 90 % ALMs needed and ≥ 20 M10K
+   free), so the reclaim isn't spent again.
+2. Whether phase 1 may temporarily drop a feature, or use a reduced build, to fit the CPU before
+   anything is retired.
+3. Accept the firmware toolchain as a dependency, with the built image committed.
+4. Update-MIF / the ioctl override: pursue it, or keep the image baked in like `vm.uasm` (the
+   2026-10-07 decision, `nav_engine.md` §6).
+5. The CPU core and its license.
+6. §7a: which Main → firmware moves to schedule, and whether stock-Main DVD-VR images are a goal
+   of this refactor or a follow-on.

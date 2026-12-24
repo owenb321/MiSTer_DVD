@@ -20,6 +20,22 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
 
 ---
 
+## Firmware model: plan only (2026-12-23, nothing built)
+
+- **What:** a plan to move the control plane (the reader's parse states, the VM, `nav_pci`'s
+  decisions, the transport math, telemetry) onto an RV32IM soft CPU running C, with the decoders
+  kept as logic. It is in [`firmware_model.md`](firmware_model.md).
+- **Why:** v0.12.0 fits at 41,337 / 41,910 ALMs (99 %) and 528 / 553 M10K, the fourth time at
+  98–99 %. Estimated net −4k to −6k ALMs, not measured.
+- **Decided (maintainer, 2026-12-23):** any regression against v0.12.0 blocks a merge, defined
+  against a measured noise floor; port our own RTL behaviour (not libdvdnav); a spike decides the
+  CPU clock (start on 27 MHz `clk_sys`).
+- **Open:** the six decisions in `firmware_model.md` §10.
+- **Next concrete step:** phase 0, the v0.12.0 HIL baseline and noise floor (§6), and the reader
+  pump/parse split (`logic_reclaim.md` §10b's first step).
+
+---
+
 ## VR timeline: per-recording clock, bar and skip stops (MERGED PR #215, 2026-12-22, ✅ HIL 2026-12-23)
 
 - **Field report:** on a mixed-mode DVD-VR disc (D2: XP…SEP, ~10 → 1.5 Mbps, PTS
