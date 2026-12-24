@@ -11,7 +11,14 @@ LDFLAGS  = $(ARCH) -nostdlib -nostartfiles -Wl,--gc-sections,-T,link.ld,--build-
 
 .PRECIOUS: %.elf %.bin
 
-all: selftest.hex selftest.host.trace bench_pgc.hex bench_pgc.host
+# the image synthesis puts in the TCM (dvd/fw_cpu_sys.sv's ram_init_file); the spike's
+# is the selftest. 4096 words = the 16 KiB TCM.
+TCM_IMAGE ?= selftest
+
+all: selftest.hex selftest.host.trace bench_pgc.hex bench_pgc.host tcm.mif
+
+tcm.mif: $(TCM_IMAGE).hex ../../tools/fw_mif.py
+	python3 ../../tools/fw_mif.py $< $@ --words 4096
 
 %.elf: start.S %.c mmio.h link.ld
 	$(CC) $(CFLAGS) -o $@ start.S $*.c $(LDFLAGS) -Wl,-Map,$*.map

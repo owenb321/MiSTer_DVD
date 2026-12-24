@@ -50,8 +50,10 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
   TCM fits standalone in 1,022 ALMs and 21 M10K, closing at 80 MHz. A pinned Docker toolchain;
   `run_fw_cpu.sh` (RTL = ISS = host, 10 red arms). A spec-maximum PGC parses in 8.5 ms at 27 MHz,
   so 27 MHz is enough for parsing (`firmware_model.md` §4a).
+  Update-MIF without a refit is proven on 17.0.2: an updated `.rbf` is bit-identical to a full
+  compile of the new image (the `ram_init_file` attribute on the TCM).
 - **Next concrete step:** the rest of phase 1: the boot copy over `ram2` (checksum, reset
-  hold), the `ram2` arbiter, update-MIF without a refit, a VM-handler budget.
+  hold), the `ram2` arbiter, a VM-handler budget.
 
 ---
 

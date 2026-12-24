@@ -159,11 +159,13 @@ and the net saving is small, the old decision stands.
   HPS. It would make the custom Main mandatory and add SPI poll latency to every jump.
 - **Firmware updates without a refit** (decided, §10): the image stays in the bitstream, and a
   firmware-only change is applied to the fitted design with `quartus_cdb --update_mif` +
-  `quartus_asm`, so it needs no new place-and-route, seed or timing round. ⚠ This is unverified
-  on 17.0.2 Lite with inferred RAMs (the same open question as `nav_engine.md` §6), so phase 1
-  must prove it: change one word of the image, update, and confirm the `.rbf` differs only in
-  that RAM and the board boots the new firmware. If it fails, fall back to an explicit
-  `altsyncram` with an `init_file` for the host RAM, then retry. An ioctl dev-firmware override
+  `quartus_asm`, so it needs no new place-and-route, seed or timing round. ✅ **Proven on
+  17.0.2 (2026-12-24, §4a)** for an inferred RAM whose initial contents come from an external
+  file named by the `ram_init_file` attribute: the updated `.rbf` is bit-identical to a full
+  compile of the new image. A `$readmemh`-initialised RAM would not work: Quartus turns that
+  into its own MIF at synthesis and `--update_mif` never re-reads the source. ⏳ Still to see on
+  the board: boot the updated firmware (with the boot copy, the image moves to its host RAM;
+  the same attribute applies there). An ioctl dev-firmware override
   for HIL stays optional and was not chosen.
 
 ### 4a. Phase 1 spike results (2026-12-24, `feature/fw-spike`, local)
@@ -212,9 +214,18 @@ gate's one-frame floor), and a menu entry's ~10 small PGCs add a few ms to I, Ro
 `parse` baseline. The subsystem closes at 80 MHz, so a 2× clock stays available if the VM's
 handlers (phase 4) or a title jump that parses several tables need it.
 
+**Update-MIF without a refit: proven.** Three standalone compiles of the subsystem: A with the
+selftest image, C with the PGC image, and B = A's fit with `dvd/fw/tcm.mif` swapped for C's,
+then `quartus_cdb s --update_mif` + `quartus_asm s`. B's `.rbf` is **bit-identical** to C's; the
+`.sof` files differ only in header bytes (timestamps) and the trailing checksum, and B differs
+from A in 2,121 bytes (the RAM contents). The recipe is now in `dvd/fw_cpu_sys.sv`:
+`(* ram_init_file = "dvd/fw/tcm.mif" *)` on the inferred array (synthesis reports it as the
+RAM's `INIT_FILE`), `$readmemh(FW_HEX)` inside `translate_off` for simulation, and
+`tools/fw_mif.py` / `make -C dvd/fw tcm.mif` to write the file.
+
 ⏳ **Still open in phase 1:** the boot copy into DDR3 over `ram2` with its checksum and reset
-hold (the image is the TCM's power-up contents for now), the `ram2` arbiter, update-MIF without a
-refit, and a VM-handler budget.
+hold (the image is the TCM's power-up contents for now), the `ram2` arbiter, and a VM-handler
+budget.
 
 ## 5. Firmware structure and responsiveness
 

@@ -14,8 +14,9 @@
 // Spike scope: the image is the RAM's power-up contents (D4-style, dts_decoder.md).
 // The DDR3 copy over ram2, the checksum and the reset hold are later phase 1 steps.
 //
-// FW_HEX is deliberately not called INIT_FILE: in Quartus 17 a parameter of that
-// name leaks into a module's other inferred RAMs (CLAUDE.md, cross-cutting lessons).
+// FW_HEX (simulation only; synthesis reads dvd/fw/tcm.mif, see the TCM block) is
+// deliberately not called INIT_FILE: in Quartus 17 a parameter of that name leaks into
+// a module's other inferred RAMs (CLAUDE.md, cross-cutting lessons).
 module fw_cpu_sys #(
     parameter TCM_BYTES = 16384,
     parameter FW_HEX    = "dvd/fw/selftest.hex"
@@ -63,8 +64,16 @@ module fw_cpu_sys #(
     // run_fw_cpu.sh [sys]). Coded to Intel's single-port byte-enable template
     // (packed bytes, an unconditional registered read): grep the map report for
     // "Inferred altsyncram" after any edit here.
-    reg [3:0][7:0] tcm [0:TCM_BYTES/4-1];
+    // Synthesis initialises the TCM from dvd/fw/tcm.mif (tools/fw_mif.py; `make -C dvd/fw
+    // tcm.mif`), an EXTERNAL file, so a firmware-only change goes into a fitted design
+    // with `quartus_cdb --update_mif` + `quartus_asm`: proven 2026-12-24 on 17.0.2, the
+    // updated .rbf is bit-identical to a full compile of the new image
+    // (docs/firmware_model.md 4a). A $readmemh initialisation would not work for that:
+    // Quartus turns it into its own MIF at synthesis. Simulation keeps $readmemh(FW_HEX).
+    (* ram_init_file = "dvd/fw/tcm.mif" *) reg [3:0][7:0] tcm [0:TCM_BYTES/4-1];
+    // synthesis translate_off
     initial $readmemh(FW_HEX, tcm);
+    // synthesis translate_on
 
     wire       d_tcm = d_adr[29:AW] == 0;
     wire       i_req = i_cyc & i_stb & ~i_ack & (i_adr[29:AW] == 0);
