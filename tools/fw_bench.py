@@ -82,15 +82,18 @@ def load_run(d):
     """(scenario, key events, nav events sorted by board time) of one hil_play run."""
     sc = json.load(open(os.path.join(d, 'scenario.json')))
     keys, nav = [], []
+    done = None
     for ln in open(os.path.join(d, 'agent.jsonl')):
         o = json.loads(ln)
+        if 'done' in o:
+            done = bool(o['done'])
         if 'nav' in o:
             if 't_ev' in o['nav']:
                 nav.append(o['nav'])
         elif 'key' in o and 'step' in o:
             keys.append(o)
     nav.sort(key=lambda n: n['t_ev'])
-    return sc, keys, nav
+    return sc, keys, nav, done
 
 
 def first(nav, t0, pred, t1):
@@ -123,7 +126,15 @@ def parse_time(nav, t_flush, t_pic):
 
 def score_run(d):
     """[{probe, idx, key_path, <measure>: seconds or None}] for one run, plus mount."""
-    sc, keys, nav = load_run(d)
+    sc, keys, nav, done = load_run(d)
+    if not done:
+        # the scenario did not finish (a wait timed out, the agent died): the rest
+        # of its probes never ran. Counted per run set and gated in compare(),
+        # because a missing tail of rows is not a 'miss' (2026-12-24: one Castle
+        # rep stalled at the VTS 3 -> 2 join and only lowered n).
+        incomplete = [{'probe': 'run', 'idx': 0, 'incomplete': 1}]
+    else:
+        incomplete = []
     out = []
     count = {}
     for k in keys:
@@ -159,7 +170,7 @@ def score_run(d):
             if pz is not None:
                 row['parse'] = pz
         out.append(row)
-    return out
+    return out + incomplete
 
 
 def pct(v, q):
@@ -204,7 +215,9 @@ def analyze(label_dir):
         except FileNotFoundError as e:
             print('  skip %s: %s' % (d, e))
     summ = summarise([{k: v for k, v in r.items() if k != 'run'} for r in rows])
-    res = {'runs': len(runs), 'rows': rows, 'summary': summ}
+    summ.pop('run/0/incomplete', None)
+    res = {'runs': len(runs), 'rows': rows, 'summary': summ,
+           'incomplete': sorted(r['run'] for r in rows if r.get('incomplete'))}
     meta = os.path.join(label_dir, 'meta.json')
     if os.path.exists(meta):
         res['meta'] = json.load(open(meta))
@@ -217,6 +230,8 @@ def fmt_ms(v):
 
 
 def print_summary(res):
+    if res.get('incomplete'):
+        print('INCOMPLETE runs (scenario did not finish): %s' % ', '.join(res['incomplete']))
     print('%-28s %4s %4s %7s %7s %7s  (ms)' % ('measure', 'n', 'miss', 'p50', 'p95', 'max'))
     for k, s in res['summary'].items():
         print('%-28s %4d %4d %s %s %s' % (k, s['n'], s['miss'], fmt_ms(s['p50']),
@@ -227,6 +242,11 @@ def compare(base, cand, floor=None, pal=False):
     """[(measure, stat, base, cand, threshold, verdict)] and the overall verdict."""
     frame = FRAME_S[pal]
     lines, bad = [], 0
+    ib, ic = len(base.get('incomplete', [])), len(cand.get('incomplete', []))
+    ifl = len(floor.get('incomplete', [])) if floor else 0
+    if ic > max(ib, ifl):
+        lines.append(('runs', 'incomplete', ib, ic, None, 'REGRESSION (more runs did not finish)'))
+        bad += 1
     for k, b in base['summary'].items():
         if k.endswith('/key_path'):
             continue                                # the harness's path, not the core's
@@ -319,12 +339,13 @@ def selftest():
     """The scorer and the gate on synthetic runs: a known latency is measured exactly,
     a missing response is a regression, a late p95 is a regression, noise is not."""
     import tempfile
-    def mk(d, lat_sel, lat_pic, missing=False):
+    def mk(d, lat_sel, lat_pic, missing=False, unfinished=False):
         os.makedirs(d, exist_ok=True)
         sc = {'steps': [{'key': 'down', 'probe': 'key_highlight'},
                         {'key': 'right', 'probe': 'time_seek'}]}
         json.dump(sc, open(os.path.join(d, 'scenario.json'), 'w'))
-        L = [{'nav': {'t_ev': 0.9, 'ev': 'CELL'}},          # before the mount: not its parse
+        L = [{'done': not unfinished, 't': 99.0},
+             {'nav': {'t_ev': 0.9, 'ev': 'CELL'}},          # before the mount: not its parse
              {'nav': {'t_ev': 1.0, 'ev': 'FLUSH', 'mount': 1, 'load': 1}},
              {'nav': {'t_ev': 1.5, 'ev': 'X2', 'raw': '0x%07x' % (1 << 24)}},
              {'step': 0, 'key': 'down', 't': 10.0},
@@ -353,6 +374,8 @@ def selftest():
                                       ('midshift', [.005] * 10, [.39] * 5 + [.40] * 5, False)):
             for i, (s, p) in enumerate(zip(sels, pics)):
                 mk(os.path.join(t, lab, 'run_%03d' % i), s, p, missing=miss)
+        for i in range(10):                         # one of ten runs did not finish
+            mk(os.path.join(t, 'unfin', 'run_%03d' % i), .005, .30, unfinished=(i == 3))
         b, b2 = analyze(os.path.join(t, 'base')), analyze(os.path.join(t, 'base2'))
         s = b['summary']
         checks = [
@@ -366,6 +389,7 @@ def selftest():
             ('late fails', compare(b, analyze(os.path.join(t, 'late')), b2)[1] == 'FAIL'),
             ('missing fails', compare(b, analyze(os.path.join(t, 'miss')), b2)[1] == 'FAIL'),
             ('self passes', compare(b, b, b2)[1] == 'PASS'),
+            ('unfinished run fails', compare(b, analyze(os.path.join(t, 'unfin')), b2)[1] == 'FAIL'),
             ('median shift fails', compare(analyze(os.path.join(t, 'bimod')),
                                            analyze(os.path.join(t, 'midshift')),
                                            analyze(os.path.join(t, 'bimod2')))[1] == 'FAIL'),

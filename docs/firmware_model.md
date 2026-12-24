@@ -267,8 +267,40 @@ What the baseline says about the gate:
   run for a firmware build should **interleave** the two builds (v0.12.0, candidate,
   v0.12.0, … one flash per rep), so that drift lands on both arms equally, and take the floor
   from the v0.12.0 reps within that same session.
-- ⏳ More discs before phase 1 ends: an interactive still menu, multi-angle, seamless branch,
-  VCD and DVD-VR (the VR images aren't on the share yet).
+
+**Baseline, five more discs (2026-12-24, same rig and build, 5 reps each).** `bench` scenarios
+in `tools/hil_discs/`; runs `tools/streams/fw_bench/base_<profile>`. ms from the key's JOY event
+(mount: from the mount flush); a range spans a measure's repeated probes:
+
+| disc (profile) | covers | measure | p50 | p95 | max |
+|---|---|---|---|---|---|
+| Castle in the Sky (`castle_in_the_sky`) | angle film | Menu → flush → `parse` / first picture | 0.0 → 185.6 / 199.8 | 1.4 → 190.4 / 204.4 | 1.4 → 190.9 / 205.2 |
+| | | Menu again → `parse` / first picture | 5.5 / 93.3 | 6.9 / 107.6 | 7.1 / 109.5 |
+| | | button → first picture | 8.9 | 19.6 | 21.7 |
+| | | chapter skip / time seek → first picture | 652–689 / 572–666 | 660–712 / 577–688 | 661–715 / 578–691 |
+| | | mount → `parse` / first picture | 58.7 / 251.0 | 59.5 / 254.7 | 59.7 / 255.3 |
+| Thayer's Quest (`thayers_quest`) | interactive stills | button → first picture (4 jumps) | 9.6–95.3 | 22.3–139.6 | 22.4–147.2 |
+| | | mount → `parse` / first picture | 208.4 / 251.0 | 212.6 / 323.3 | 213.3 / 340.3 |
+| AVP SE disc 1 (`avp_branch`) | seamless branch, auto mode | chapter skip → first picture (4) | 617–698 | 629–731 | 632–738 |
+| | | time seek → first picture (4) | 574–722 | 592–751 | 594–754 |
+| | | mount → `parse` / first picture | 251.4 / 289.1 | 277.5 / 301.7 | 283.7 / 304.0 |
+| DVD-VR D2 (`dvd_vr_d2`) | recorder disc, Main-parsed | recording skip → first picture (3) | 612–661 | 623–677 | 625–680 |
+| | | time seek → first picture (3) | 493–496 | 500–505 | 500–505 |
+| | | mount → first picture | 145.1 | 154.5 | 155.0 |
+| SVCD `.cue` (`svcd_cue`) | raw-sector linear | time seek → first picture (3) | 541–548 | 552–572 | 554–577 |
+| | | mount → first picture | 1,651.6 | 1,678.4 | 1,683.2 |
+
+Every key → decision measure (sel, BTN_ACT, flush) on these discs is within ~2 ms, as on
+I, Robot. The firmware-sensitive `parse` numbers worth watching are Castle's first Menu
+(~186 ms of a ~200 ms response), Thayer's and AVP's mounts (~210 / ~250 ms) and I, Robot's
+Menu (~86 ms): those are where a slow firmware parse would show first.
+
+⚠ **One Castle rep (of 5) did not finish.** In `run_004`, Select reached the feature (VTS 2,
+51.2 s, identical to the other reps), then nav events and `video_live` stopped 0.6 s later and
+the 90 s wait timed out. No CIFS errors on the rig. Unexplained, on v0.12.0 behaviour (the
+inert bench build): ⏳ reproduce with capture on, to tell a frozen picture from a stopped event
+drain. Since then `fw_bench` counts such runs (`incomplete`) and `compare` fails a candidate
+that has more of them than the baseline, because a rep that stops early only lowered `n`.
 
 **Also compared, strict:**
 - **Throughput:** sustained sector rate, lates and drops, the arbitration-occupancy telemetry,

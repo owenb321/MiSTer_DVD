@@ -43,8 +43,11 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
     decoding, with session drift too. So the gate interleaves the builds.
   - **Reader split, measured:** parse is −4,285 of the reader's 8,655 ALUTs with the cell junction
     kept in logic (about −2,650 ALMs; `tools/reader_parse_measure.py`).
-- **Next concrete step:** more bench discs (still menu, angle, seamless branch, VCD, DVD-VR),
-  then phase 1, the CPU spike.
+  - **Five more bench discs** (angle, interactive stills, seamless branch, DVD-VR, SVCD `.cue`),
+    5 reps each: decisions within ~2 ms everywhere. One Castle rep stalled after the
+    VTS 3 → 2 join (⏳ unexplained, reproduce with capture); `fw_bench` now gates unfinished runs.
+- **Next concrete step:** phase 1, the CPU spike (VexRiscv in sim, ISS lockstep, boot copy,
+  `ram2` arbiter, toolchain, cycle budget at 27 MHz).
 
 ---
 
