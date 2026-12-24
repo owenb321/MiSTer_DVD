@@ -277,10 +277,54 @@ slots) and the one every clock goes through. It sets the pattern each later modu
 predicted. Decision 2 allows a reduced build, but the phase 2 modules that are still RTL hold
 ~2,300 ALMs (scrub_ctrl 756, cdda_toc 403, seek_time 376, lin_rate 350, dpad_seek ~250,
 trick_ctrl ~100, ab_repeat ~80). Moving them is the job anyway, so **the plan is to move modules
-until the full core fits (about −900 ALMs, starting with `scrub_ctrl`) rather than drop a
-feature.** Those modules are timing-driven (holds, tiers, one-cycle seek pulses), so `fw_io`
-gains a pulse register for one-cycle strobes. Their oracle benches compare event times within
-the firmware's loop latency, not cycle for cycle.
+until the full core fits, starting with `scrub_ctrl`, rather than drop a feature.**
+
+**Second module: `dvd/scrub_ctrl.sv` → `dvd/fw/scrub.h`** (hold-to-seek, 756 ALMs). It is the
+first module whose behaviour is counted in cycles: a tick every `TICK+1` cycles from the
+hold's rise or a direction flip, a tier from how long the hold has lasted, a linger from the
+release, one-cycle seek pulses. How it moved:
+
+- **Exact values, late outputs.** `emu.sv` keeps the `want` vector (`{want_bwd, want_fwd}`,
+  so `hold_freeze` still pauses at once). `fw_io` gains an **edge capture**: it latches each
+  change of that vector with the `CYCLES` value of the cycle it happened (`CAP_STAMP`). The
+  firmware counts ticks and tiers from the stamps, so its targets, times and tiers are the
+  RTL's bit for bit. Only the outputs are late, by up to one loop pass. A second edge inside
+  one pass is an overrun and is captured late; at the real scale a pass is ~100 µs and a tick
+  60 ms, so a button cannot cause one.
+- **Strobes:** `fw_io` gains a **PULSE** register (a write gives one-cycle strobes):
+  `scrub_seek_pulse` and `scrub_tm_req`, written after every OUT word, so the seek path sees
+  the target and `scrub_tgt_secs` already updated. `jmp_fire` (D-pad, A-B, audio-CD jumps) is
+  an EVENTS bit.
+- **Two seams that assumed the RTL's timing**, found by reading the consumers:
+  `jmp_dir/base/off` are a mux keyed on the one-cycle fire flags, so they are now latched
+  at the fire (`scrub_jump_*`), because the firmware reads them a pass later. The audio-CD
+  disc-span window (a track skip must not see the track-narrowed clamp) was a fixed 3-cycle
+  count, sized for the RTL's next-cycle resolve. It is now held until the firmware
+  acknowledges the jump (`PULSE_JUMP_ACK`, sent for every jump event, taken or refused).
+- **The third clock slot** shows the held scrub's time target while it is valid. The firmware
+  now chooses that internally, so `IN_SECS2` is just `lin_prev_secs_w`.
+- **Gate** (`bench/dvd/run_fw_scrub.sh`): `fw_scrub_tb.sv` runs the CPU (bench image
+  `player_b1000.hex`: every scrub time constant ÷ 1000) beside `scrub_ctrl.sv` with the same
+  constants ÷ 1000, on random gestures: every tier, flips, leaving the title mid-hold, jumps
+  (including one refused outside a title), span-1 titles, program order ≠ physical order,
+  playheads outside the program, linear rates, odd duration buckets. Arms:
+  - `[seek]`: every RTL seek is matched with the same target, time qualifier and time target,
+    in order, within LAG.
+  - `[outputs]`: each firmware output value is one the RTL held within the last LAG cycles.
+  - `[bcd]`, `[ack]`, `[ioerr]`.
+  - `[constants]` (`tools/fw_scrub_consts.py`) compares the full-scale constants with
+    `scrub_ctrl.sv`'s defaults, which the scaled bench cannot see.
+
+  40 gestures, 46 seeks identical; worst seek lag 4,313 cycles (160 µs). Not covered at this
+  scale: a hold shorter than one tick (`scrub_ctrl_tb` covers it in RTL).
+- **Checkers moved with it:** `check_tmap_seek_wiring`, `check_trick_wiring` and
+  `check_lin_toc_wiring` read `scrub_ctrl`'s ports off its instance. They now read the
+  `scrub_<port>` wires that replaced those ports (`check_fw_io_wiring.scrub_wire()`), and
+  `check_fw_io_wiring` proves each wire reaches its `io.h` slot. ⚠ The pilot commit had
+  already broken `check_tmap_seek_wiring` (it read `secs_bcd`'s `.secs2`): **run every
+  `tools/check_*_wiring.py` after retiring a module**, not only the new one.
+- `fw_io`'s OUT words became write-only: a read is an IO_ERR, because a `|=` would silently
+  read 0. That saves a read-back mux.
 
 ## 5. Firmware structure and responsiveness
 

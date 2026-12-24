@@ -1,7 +1,9 @@
 // fw_io_tb.sv -- dvd/fw_io.sv's register map, driven directly on its io_* bus.
-// Arms: [in] IN reads, [out] OUT writes/byte selects/readback/reset, [time] TIME_US and
-// CYCLES advance, [ev] event latch + W1C (incl. a pulse in the clearing cycle),
-// [err] an unmapped access acks, reads 0 and sets IO_ERR. $fatal on any failure.
+// Arms: [in] IN reads, [out] OUT writes/byte selects/reset, [time] TIME_US and CYCLES
+// advance, [ev] event latch + W1C (incl. a pulse in the clearing cycle), [pulse] PULSE
+// is exactly one cycle wide, [cap] edge capture (true stamp, pending holds, overrun,
+// a change in the clearing cycle keeps its true stamp), [err] an unmapped access or an
+// OUT read acks, reads 0 and sets IO_ERR. $fatal on any failure.
 `timescale 1ns/1ps
 module fw_io_tb;
     reg clk = 0, rst = 1;
@@ -10,10 +12,13 @@ module fw_io_tb;
     wire ack;  wire [31:0] rdata;
     reg  [4*32-1:0] in_flat = 0;  wire [4*32-1:0] out_flat;
     reg  [7:0] ev_pulse = 0;  wire io_err;
-    fw_io #(.NIN(4), .NOUT(4), .NEV(8)) dut (.clk(clk), .rst(rst), .io_addr(addr),
-        .io_wdata(wdata), .io_sel(sel), .io_we(we), .io_stb(stb), .io_ack(ack),
+    wire [1:0] pulse_out;  reg [1:0] cap_in = 0;
+    fw_io #(.NIN(4), .NOUT(4), .NEV(8), .NPULSE(2), .NCAP(2)) dut (.clk(clk), .rst(rst),
+        .io_addr(addr), .io_wdata(wdata), .io_sel(sel), .io_we(we), .io_stb(stb), .io_ack(ack),
         .io_rdata(rdata), .in_flat(in_flat), .out_flat(out_flat), .ev_pulse(ev_pulse),
-        .io_err(io_err));
+        .pulse_out(pulse_out), .cap_in(cap_in), .io_err(io_err));
+    integer pw0 = 0, pw1 = 0;
+    always @(posedge clk) begin if (pulse_out[0]) pw0 = pw0 + 1; if (pulse_out[1]) pw1 = pw1 + 1; end
 
     reg [31:0] r;
     task automatic bus(input [31:0] a, input w, input [31:0] d, input [3:0] s);
@@ -27,7 +32,7 @@ module fw_io_tb;
         if (got !== want) $fatal(1, "fw_io_tb: %0s: got %08x want %08x", what, got, want);
     endtask
 
-    reg [31:0] t0, c0;
+    reg [31:0] t0, c0, ce;
     initial begin
         repeat (3) @(posedge clk); rst = 0;
         // [in]
@@ -39,7 +44,6 @@ module fw_io_tb;
         chk(out_flat, 0, "out reset");
         bus(32'h3000_0104, 1, 32'h11223344, 4'hf); chk(out_flat[63:32], 32'h11223344, "out1");
         bus(32'h3000_0104, 1, 32'hffffffff, 4'b0100); chk(out_flat[63:32], 32'h11ff3344, "out1 sel");
-        bus(32'h3000_0104, 0, 0, 4'hf); chk(r, 32'h11ff3344, "out1 readback");
         chk(out_flat[31:0], 0, "out0 untouched");
         $display("[out] PASS");
         // [time]
@@ -60,6 +64,35 @@ module fw_io_tb;
         @(posedge clk);
         bus(32'h3000_0300, 0, 0, 4'hf); chk(r & 32'h1, 32'h1, "ev pulse during clear");
         $display("[ev] PASS");
+        // [pulse]
+        bus(32'h3000_0308, 1, 32'h2, 4'hf); repeat (3) @(posedge clk);
+        chk(pw0, 0, "pulse0 width"); chk(pw1, 1, "pulse1 width");
+        bus(32'h3000_0308, 1, 32'h3, 4'hf); repeat (3) @(posedge clk);
+        chk(pw0, 1, "pulse0 width 2"); chk(pw1, 2, "pulse1 width 2");
+        $display("[pulse] PASS");
+        // [cap]: an edge, its stamp = CYCLES in the cycle cap_in changed
+        bus(32'h3000_0314, 0, 0, 4'hf); chk(r, 0, "cap idle");
+        @(negedge clk); cap_in = 2'b01; ce = dut.cycles;
+        repeat (5) @(posedge clk);
+        bus(32'h3000_0310, 0, 0, 4'hf); chk(r, ce, "cap stamp");
+        bus(32'h3000_0314, 0, 0, 4'hf); chk(r, 32'h8000_0001, "cap pending, val");
+        // a second change while pending: held off, overrun set
+        @(negedge clk); cap_in = 2'b10; repeat (3) @(posedge clk);
+        bus(32'h3000_0314, 0, 0, 4'hf); chk(r, 32'hc000_0001, "cap overrun, first value kept");
+        bus(32'h3000_0310, 0, 0, 4'hf); chk(r, ce, "cap stamp kept");
+        bus(32'h3000_0314, 1, 32'hc000_0000, 4'hf);  // clear both: the late edge is taken now
+        bus(32'h3000_0314, 0, 0, 4'hf); chk(r, 32'h8000_0002, "late edge captured after clear");
+        // a change in the very cycle the clear is accepted keeps its true stamp
+        @(negedge clk); addr = 32'h3000_0314; we = 1; wdata = 32'h8000_0000; stb = 1;
+        cap_in = 2'b00; ce = dut.cycles;
+        @(posedge clk); @(negedge clk); stb = 0; we = 0;
+        repeat (2) @(posedge clk);
+        bus(32'h3000_0314, 0, 0, 4'hf); chk(r, 32'h8000_0000, "edge in the clear cycle: pending, val 0");
+        bus(32'h3000_0310, 0, 0, 4'hf); chk(r, ce, "edge in the clear cycle: true stamp");
+        bus(32'h3000_0314, 1, 32'h8000_0000, 4'hf);
+        bus(32'h3000_0314, 0, 0, 4'hf); chk(r, 0, "cap idle again");
+        chk({31'd0, io_err}, 0, "cap: no io_err");
+        $display("[cap] PASS");
         // [err]
         chk({31'd0, io_err}, 0, "err reset");
         bus(32'h3000_0800, 0, 0, 4'hf); chk(r, 0, "unmapped reads 0");
@@ -67,6 +100,12 @@ module fw_io_tb;
         bus(32'h3000_0110, 1, 32'h1, 4'hf);   // OUT[4] with NOUT=4: unmapped too
         chk(out_flat, {32'h0, 32'h0, 32'h11ff3344, 32'h0}, "out past NOUT ignored");
         bus(32'h3000_0304, 0, 0, 4'hf); chk(r, 1, "IO_ERR register");
+        rst = 1; @(posedge clk); @(negedge clk); rst = 0;
+        chk({31'd0, io_err}, 0, "err cleared by reset");
+        bus(32'h3000_0104, 0, 0, 4'hf); chk(r, 0, "OUT read returns 0");
+        chk({31'd0, io_err}, 1, "OUT read is an IO_ERR");
+        rst = 1; @(posedge clk); @(negedge clk); rst = 0;
+        bus(32'h3000_0308, 0, 0, 4'hf); chk({31'd0, io_err}, 1, "PULSE read is an IO_ERR");
         $display("[err] PASS");
         $display("fw_io_tb: PASS");
         $finish;

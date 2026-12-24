@@ -77,7 +77,7 @@ mut_fw clamp   xform.h    's/35999u/39599u/g'                                   
 # two firmware slots swapped in io.h: the pure function is right, the wiring is not
 mut_fw slot    io.h       's/#define IN_SECS1 *1/#define IN_SECS1 2/; s/#define IN_SECS2 *2/#define IN_SECS2 1/' "conv"
 # each OUT word written as two halfwords: the final value is right, a reader can see it torn
-mut_fw torn    player.c   's|FW_OUT(bcd_job\[k\]\[1\]) = secs_bcd(FW_IN(bcd_job\[k\]\[0\]));|{ uint32_t v = secs_bcd(FW_IN(bcd_job[k][0])); volatile uint16_t *p = (volatile uint16_t *)\&FW_OUT(bcd_job[k][1]); p[1] = v >> 16; p[0] = v; }|' "glitch"
+mut_fw torn    player.c   's|FW_OUT(bcd_job\[k\]\[1\]) = secs_bcd(secs);|{ uint32_t v = secs_bcd(secs); volatile uint16_t *p = (volatile uint16_t *)\&FW_OUT(bcd_job[k][1]); p[1] = v >> 16; p[0] = v; }|' "glitch"
 # a busy-wait in every pass: right values, too late
 mut_fw slow    player.c   's|for (uint32_t k = 0; k < 4; k++)|for (volatile uint32_t w = 0; w < 400; w++) { } for (uint32_t k = 0; k < 4; k++)|' "latency"
 # a read one slot past the map: fw_io acks it, reads 0 and raises IO_ERR

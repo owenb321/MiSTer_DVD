@@ -46,6 +46,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.join(HERE, '..')
 
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from check_fw_io_wiring import scrub_wire  # noqa: E402
+
+
 def strip_comments(src):
     out, i, n = [], 0, len(src)
     while i < n:
@@ -130,10 +134,9 @@ def check(emu_src, qsf_src):
     pd = inst(src, 'ps_demux')
     tf = inst(src, 'trick_es_filter')
     sh = inst(src, 'es_stuff')
-    sc = inst(src, 'scrub_ctrl')
     mv = inst(src, 'mpeg2video')
     for n, b in (('trick_ctrl', tc), ('dvd_iso_reader', rd), ('ps_demux', pd),
-                 ('trick_es_filter', tf), ('es_stuff', sh), ('scrub_ctrl', sc), ('mpeg2video', mv)):
+                 ('trick_es_filter', tf), ('es_stuff', sh), ('mpeg2video', mv)):
         want(b is not None, f'{n} is not instantiated in emu.sv')
     if bad:
         return bad
@@ -156,11 +159,11 @@ def check(emu_src, qsf_src):
     want(assign_rhs(src, 'trick_claim') == 'trick_allowed || trick_owns',
          f"trick_claim must be trick_allowed || trick_owns, is {assign_rhs(src, 'trick_claim')!r}")
 
-    # the scrub never sees a gesture trick play owns
-    want(port(sc, 'held_right') == 'joy_ff & ~trick_claim',
-         f"scrub_ctrl .held_right is {port(sc, 'held_right')!r}, must be joy_ff & ~trick_claim")
-    want(port(sc, 'held_left') == 'joy_rew & ~trick_claim',
-         f"scrub_ctrl .held_left is {port(sc, 'held_left')!r}, must be joy_rew & ~trick_claim")
+    # the scrub never sees a gesture trick play owns (hold-to-seek is firmware since
+    # phase 2: its inputs are emu's scrub_* wires, docs/firmware_model.md 4b)
+    hr, hl = scrub_wire(src, 'held_right'), scrub_wire(src, 'held_left')
+    want(hr == 'joy_ff&~trick_claim', f"scrub_held_right is {hr!r}, must be joy_ff & ~trick_claim")
+    want(hl == 'joy_rew&~trick_claim', f"scrub_held_left is {hl!r}, must be joy_rew & ~trick_claim")
 
     # the seek: through the arbitration, and not a time seek
     sap = assign_rhs(src, 'seek_any_pulse') or ''
@@ -289,7 +292,8 @@ def check(emu_src, qsf_src):
 
 RED = [
     ('R1 the reader left on the tie-off', '.trick_en       (trick_active),', ".trick_en       (1'b0),"),
-    ('R2 the scrub still takes FF', '.held_right      (joy_ff  & ~trick_claim),', '.held_right      (joy_ff),'),
+    ('R2 the scrub still takes FF', 'wire        scrub_held_right = joy_ff  & ~trick_claim;',
+     'wire        scrub_held_right = joy_ff;'),
     ('R3 the seek bypasses the arbitration',
      'wire        seek_any_pulse = scrub_seek_pulse | rst_seek_pulse | trick_seek_pulse;',
      'wire        seek_any_pulse = scrub_seek_pulse | rst_seek_pulse;'),

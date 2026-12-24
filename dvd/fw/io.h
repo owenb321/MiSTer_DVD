@@ -1,29 +1,78 @@
 /* io.h -- the player firmware's view of the core: dvd/fw_io.sv's register map and the
  * slot numbers emu.sv wires (tools/check_fw_io_wiring.py checks the two agree).
  *
- * IN slots are core -> firmware (read), OUT slots firmware -> core (write; reset 0).
+ * IN slots are core -> firmware (read), OUT slots firmware -> core (write only; reset 0).
  * Add a slot here, wire it in emu.sv's fw_io instance, and extend the check.
  */
 #pragma once
 #include <stdint.h>
 
-#define FW_IN(k)    (*(volatile uint32_t *)(0x30000000u + 4u * (k)))
-#define FW_OUT(k)   (*(volatile uint32_t *)(0x30000100u + 4u * (k)))
-#define FW_TIME_US  (*(volatile uint32_t *)0x30000200u)
-#define FW_CYCLES   (*(volatile uint32_t *)0x30000204u)
-#define FW_EVENTS   (*(volatile uint32_t *)0x30000300u)   /* read; write 1s to clear */
-#define FW_IO_ERR   (*(volatile uint32_t *)0x30000304u)
+#define FW_IN(k)     (*(volatile uint32_t *)(0x30000000u + 4u * (k)))
+#define FW_OUT(k)    (*(volatile uint32_t *)(0x30000100u + 4u * (k)))  /* write only */
+#define FW_TIME_US   (*(volatile uint32_t *)0x30000200u)
+#define FW_CYCLES    (*(volatile uint32_t *)0x30000204u)
+#define FW_EVENTS    (*(volatile uint32_t *)0x30000300u)   /* read; write 1s to clear */
+#define FW_IO_ERR    (*(volatile uint32_t *)0x30000304u)
+#define FW_PULSE     (*(volatile uint32_t *)0x30000308u)   /* write: one-cycle strobes */
+#define FW_CAP_STAMP (*(volatile uint32_t *)0x30000310u)   /* CYCLES at the captured edge */
+#define FW_CAP_STAT  (*(volatile uint32_t *)0x30000314u)   /* {pend, ovr, .., val} */
+#define CAP_PEND     0x80000000u                            /* write it to clear pending */
+#define CAP_OVR      0x40000000u                            /* write it to clear overrun */
 
 /* ---- IN slots ---- */
-#define IN_SECS0    0   /* secs_bcd: lin_cur_secs_w                        [16:0] */
-#define IN_SECS1    1   /*           lin_total_secs_w                      [16:0] */
-#define IN_SECS2    2   /*           scrub target secs, else lin preview  [16:0] */
-#define IN_SECS3    3   /*           seek_prev_secs_w                      [16:0] */
-#define FW_NIN      4
+#define IN_SECS0     0   /* secs_bcd: lin_cur_secs_w                        [16:0] */
+#define IN_SECS1     1   /*           lin_total_secs_w                      [16:0] */
+#define IN_SECS2     2   /*           lin_prev_secs_w (the scrub's own target replaces
+                          *           it while tgt_secs_ok, inside the firmware)  [16:0] */
+#define IN_SECS3     3   /*           seek_prev_secs_w                      [16:0] */
+#define IN_SCR_FLAGS 4   /* scrub: [0] in_title [1] live_ok [2] tm_title [3] lin_rate_ok
+                          *        [4] jump_dir (latched at jmp_fire, as base/off) */
+#define IN_CUR_RBN   5   /*        cur_rbn: the playhead (DVD RBN or linear block) */
+#define IN_T_FIRST   6   /*        title_first_rbn (envelope low) */
+#define IN_T_LAST    7   /*        title_last_rbn  (envelope high) */
+#define IN_T_START   8   /*        title_start_rbn (first program's first sector) */
+#define IN_T_END     9   /*        title_end_rbn   (last program's last sector) */
+#define IN_LIVE_SECS 10  /*        live_secs, the clock on screen [16:0] */
+#define IN_T_SECS    11  /*        title_secs [15:0] */
+#define IN_LIN_BLK10 12  /*        lin_blk10 [23:0] */
+#define IN_JUMP_BASE 13  /*        jmp_base, latched at jmp_fire (emu: the source mux */
+#define IN_JUMP_OFF  14  /*        jmp_off    switches back the next cycle) */
+#define FW_NIN       15
+
+#define SCR_F_IN_TITLE 0x01u
+#define SCR_F_LIVE_OK  0x02u
+#define SCR_F_TM_TITLE 0x04u
+#define SCR_F_LIN_OK   0x08u
+#define SCR_F_JUMP_DIR 0x10u
 
 /* ---- OUT slots ---- */
-#define OUT_BCD0    0   /* {4'd0, h, m10, m1, s10, s1, 8'h00} of IN_SECS0 */
-#define OUT_BCD1    1
-#define OUT_BCD2    2
-#define OUT_BCD3    3
-#define FW_NOUT     4
+#define OUT_BCD0     0   /* {4'd0, h, m10, m1, s10, s1, 8'h00} of IN_SECS0 */
+#define OUT_BCD1     1
+#define OUT_BCD2     2
+#define OUT_BCD3     3
+#define OUT_SEEK_RBN 4   /* scrub: the seek target, written before PULSE_SEEK */
+#define OUT_BAR_BASE 5   /*        bar_base_rbn */
+#define OUT_BAR_TGT  6   /*        bar_tgt_rbn */
+#define OUT_SCRUB    7   /*        [16:0] tgt_secs, then the bits below */
+#define SCRUB_O_TOK  17  /*        tgt_secs_ok */
+#define SCRUB_O_BAR  18  /*        bar_active */
+#define SCRUB_O_DIR  19  /*        hud_dir */
+#define SCRUB_O_TIER 20  /*        hud_tier [21:20] */
+#define FW_NOUT      8
+
+/* ---- PULSE bits (fw_io NPULSE) ---- */
+#define PULSE_SEEK    0x1u   /* scrub_seek_pulse */
+#define PULSE_SEEK_TM 0x2u   /* scrub_tm_req: the same seek, by TIME */
+#define PULSE_JUMP_ACK 0x4u  /* a jump event was handled (taken or refused): ends emu's
+                              * audio-CD disc-span window, which must outlast the
+                              * firmware's read of the envelope */
+#define FW_NPULSE     3
+
+/* ---- CAP bits (fw_io NCAP): the held scrub's want, edges stamped ---- */
+#define CAP_FWD       0x1u   /* in_title && Fast Fwd && !Rewind */
+#define CAP_BWD       0x2u   /* in_title && Rewind && !Fast Fwd */
+#define FW_NCAP       2
+
+/* ---- EVENT bits (fw_io NEV) ---- */
+#define EV_JUMP       0x1u   /* jmp_fire: a D-pad, A-B or audio-CD jump */
+#define FW_NEV        1

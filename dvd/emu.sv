@@ -2688,6 +2688,8 @@ wire        ifo_bup_vmg_w, ifo_bup_vts_w, ifo_nogood_w;
 // ...and a HELD scrub's time (dvd/scrub_ctrl.sv): the preview, and on release in
 // a DVD title the time the reader seeks to (seek_rbn stays its fallback).
 wire        scrub_tm_req;           // pulses WITH scrub_seek_pulse
+wire  [2:0] fw_pulse;               // fw_io_inst PULSE: {jump ack, tm_req, seek}
+wire        fw_jump_ack = fw_pulse[2];
 wire [16:0] scrub_tgt_secs;
 wire        scrub_tgt_ok;           // a held scrub's time target exists (hold + linger)
 wire [16:0] seek_live_secs_w;       // seek_time's live clock, seconds (the scrub's base)
@@ -2792,16 +2794,19 @@ cdda_toc cdda_toc_inst (
 //     track it is clipped to the disc's own end, so playback simply finishes.
 // ⚠ A TRACK SKIP must NOT see the narrowed span -- "previous track" targets a
 // block BEFORE cur_start and the clamp would pin it to this track's start. The
-// skip rides the same jump port, and scrub_ctrl resolves its target in the
-// cycle AFTER jump_fire (jump_go), so the disc span is held for a short window
-// from the fire. cdda_trk_last is shared with the seek bar below.
-reg  [1:0]  cdda_skip_win;
+// skip rides the same jump port, so the disc span is held from the fire until the
+// player firmware has resolved the jump: it acknowledges every jump event it handles
+// (fw_pulse[2], PULSE_JUMP_ACK), after reading the envelope. (The RTL scrub resolved
+// it the cycle after the fire, so this was a fixed 3-cycle window; a firmware pass is
+// thousands of cycles and not a constant, so the window is a handshake now.)
+// cdda_trk_last is shared with the seek bar below.
+reg         cdda_skip_hold;
 always @(posedge clk_sys or negedge reset_n) begin
-    if (!reset_n)                    cdda_skip_win <= 2'd0;
-    else if (cdda_jump_fire)         cdda_skip_win <= 2'd3;
-    else if (cdda_skip_win != 2'd0)  cdda_skip_win <= cdda_skip_win - 2'd1;
+    if (!reset_n)            cdda_skip_hold <= 1'b0;
+    else if (cdda_jump_fire) cdda_skip_hold <= 1'b1;
+    else if (fw_jump_ack)    cdda_skip_hold <= 1'b0;
 end
-wire        cdda_trk_span = toc_nav_on && !cdda_jump_fire && (cdda_skip_win == 2'd0);
+wire        cdda_trk_span = toc_nav_on && !cdda_jump_fire && !cdda_skip_hold;
 wire [31:0] cdda_trk_last = (cdda_cur_end_w > title_last_rbn_w) ? title_last_rbn_w
                                                                 : cdda_cur_end_w;
 
@@ -2825,58 +2830,57 @@ wire cdda_rise = cdda_mode_w & ~cdda_mode_q;
 wire [31:0] cdda_prev_rel = (bar_tgt_rbn_w <= cdda_cur_start_w) ? 32'd0
                                                                 : (bar_tgt_rbn_w - cdda_cur_start_w);
 
-scrub_ctrl scrub_ctrl_inst (
-    .clk             (clk_sys),
-    .rst_n           (reset_n),
-    // B10/B11 go to trick play (dvd/trick_ctrl.sv below) whenever it may take the
-    // gesture or still holds it; the scrub keeps .mpg/VCD and the DVD states trick play
-    // refuses (a still, armed buttons...).
-    .held_right      (joy_ff  & ~trick_claim),   // B10 Fast Fwd = seek forward
-    .held_left       (joy_rew & ~trick_claim),   // B11 Rewind   = seek backward
-    .in_title        ((cell_ready || lin_seek_ok_w) && !menu_active && !in_title_menu),  // title OR linear (VCD/SVCD/.mpg) playback
-    .cur_rbn         (cell_ready ? dsi_nv_pck_lbn : lin_blk_w),
-    // On an audio CD the bar and the clamp span the CURRENT TRACK, not the
-    // disc: that one substitution also implements both edge rules -- REW stops
-    // at the track start because that is the clamp's lower bound, and FF run to
-    // the end lands on cur_end, which IS the next track's first block.
-    .title_first_rbn (cdda_trk_span ? cdda_cur_start_w : title_first_rbn_w),
-    .title_last_rbn  (cdda_trk_span ? cdda_trk_last    : title_last_rbn_w),
-    .title_start_rbn (title_start_rbn_w),
-    .title_end_rbn   (title_end_rbn_w),
-    // ---- what the span is WORTH, so the ramp is an absolute content rate ----
-    // The step used to be a fraction of the span, so a short title scrubbed at a
-    // crawl (0.58 content-seconds per second on a 3-minute clip against 29 on a
-    // 2 h feature). A DVD title's duration BUCKET biases the shift, anchored so
-    // a ~2 h title keeps the step that was signed off on hardware; a linear file
-    // has an exact rate already and uses it directly.
-    // ⚠ lin_blk10_ok_w is ANDed here the way dvd/dpad_seek.sv's .lin_mode is:
-    // gate on the rate being VALID, never let a zero through.
-    .title_secs      (title_secs_w),
-    .lin_blk10       (lin_blk10_w),
-    .lin_rate_ok     (lin_mode_w && lin_blk10_ok_w),
-    // TIME (issue #127): the scrub counts seconds from the clock on screen. A
-    // linear file previews them but keeps its sector seek; a DVD title seeks to
-    // them through the disc's time map (the sector is the fallback).
-    .live_secs       (lin_time_ok_w ? lin_cur_secs_w : seek_live_secs_w),
-    .live_ok         (lin_time_ok_w || cell_ready),
-    .tm_title        (cell_ready),
-    .seek_tm_req     (scrub_tm_req),
-    .tgt_secs        (scrub_tgt_secs),
-    .tgt_secs_ok     (scrub_tgt_ok),
-    .seek_rbn_pulse  (scrub_seek_pulse),   // arbitrated by mode_realign (issue #42)
-    .seek_rbn        (scrub_seek_rbn),
-    .hold_freeze     (hold_freeze),
-    .bar_active      (bar_active_w),
-    .bar_base_rbn    (bar_base_rbn_w),
-    .bar_tgt_rbn     (bar_tgt_rbn_w),
-    .hud_tier        (hud_tier_w),
-    .hud_dir         (hud_dir_w),
-    // ---- O[45] D-Pad Seek: pre-resolved fixed-time jumps ----------------
-    .jump_fire       (jmp_fire),
-    .jump_dir        (jmp_dir),
-    .jump_base       (jmp_base),
-    .jump_off        (jmp_off)
-);
+// HOLD-TO-SEEK is player firmware (dvd/fw/scrub.h, docs/firmware_model.md §4b): it
+// replaced dvd/scrub_ctrl.sv, whose header still explains every rule and which stays as
+// the bench oracle (bench/dvd/run_fw_scrub.sh). These wires are the module's old input
+// ports, one per name, feeding fw_io_inst's IN slots (dvd/fw/io.h); the outputs come
+// back from its OUT slots and PULSE bits next to the instance.
+// tools/check_fw_io_wiring.py checks each scrub_<port> reaches its slot.
+// B10/B11 go to trick play (dvd/trick_ctrl.sv below) whenever it may take the
+// gesture or still holds it; the scrub keeps .mpg/VCD and the DVD states trick play
+// refuses (a still, armed buttons...).
+wire        scrub_held_right = joy_ff  & ~trick_claim;   // B10 Fast Fwd = seek forward
+wire        scrub_held_left  = joy_rew & ~trick_claim;   // B11 Rewind   = seek backward
+// title OR linear (VCD/SVCD/.mpg) playback
+wire        scrub_in_title   = (cell_ready || lin_seek_ok_w) && !menu_active && !in_title_menu;
+// The want vector, here and not in the firmware: hold_freeze pauses at once, and fw_io
+// stamps each edge of it (CAP_STAMP) so the firmware counts ticks and tiers from the
+// cycle the hold began, exactly as the RTL did.
+wire        scrub_want_fwd   = scrub_in_title & scrub_held_right & ~scrub_held_left;
+wire        scrub_want_bwd   = scrub_in_title & scrub_held_left  & ~scrub_held_right;
+assign      hold_freeze      = scrub_want_fwd | scrub_want_bwd;   // pause while held
+wire [31:0] scrub_cur_rbn    = cell_ready ? dsi_nv_pck_lbn : lin_blk_w;
+// On an audio CD the bar and the clamp span the CURRENT TRACK, not the
+// disc: that one substitution also implements both edge rules -- REW stops
+// at the track start because that is the clamp's lower bound, and FF run to
+// the end lands on cur_end, which IS the next track's first block.
+wire [31:0] scrub_title_first_rbn = cdda_trk_span ? cdda_cur_start_w : title_first_rbn_w;
+wire [31:0] scrub_title_last_rbn  = cdda_trk_span ? cdda_trk_last    : title_last_rbn_w;
+wire [31:0] scrub_title_start_rbn = title_start_rbn_w;
+wire [31:0] scrub_title_end_rbn   = title_end_rbn_w;
+// ---- what the span is WORTH, so the ramp is an absolute content rate ----
+// A DVD title's duration BUCKET biases the shift; a linear file has an exact rate.
+// ⚠ lin_blk10_ok_w is ANDed here the way dvd/dpad_seek.sv's .lin_mode is:
+// gate on the rate being VALID, never let a zero through.
+wire [15:0] scrub_title_secs  = title_secs_w;
+wire [23:0] scrub_lin_blk10   = lin_blk10_w;
+wire        scrub_lin_rate_ok = lin_mode_w && lin_blk10_ok_w;
+// TIME (issue #127): the scrub counts seconds from the clock on screen. A
+// linear file previews them but keeps its sector seek; a DVD title seeks to
+// them through the disc's time map (the sector is the fallback).
+wire [16:0] scrub_live_secs   = lin_time_ok_w ? lin_cur_secs_w : seek_live_secs_w;
+wire        scrub_live_ok     = lin_time_ok_w || cell_ready;
+wire        scrub_tm_title    = cell_ready;
+// ---- JUMP MODE: D-pad, A-B and audio-CD jumps, pre-resolved ----
+// ★ Latched at the fire: jmp_dir/base/off are a mux keyed on the one-cycle fire flags,
+// so by the time the firmware reads them (a loop pass later) the mux has switched back
+// to another source. The RTL read them in the fire cycle.
+reg         scrub_jump_dir;
+reg  [31:0] scrub_jump_base, scrub_jump_off;
+always @(posedge clk_sys)
+    if (jmp_fire) begin
+        scrub_jump_dir <= jmp_dir; scrub_jump_base <= jmp_base; scrub_jump_off <= jmp_off;
+    end
 
 // =========================================================================
 // TRICK PLAY - dvd/trick_ctrl.sv (docs/trick_play.md)
@@ -7488,14 +7492,20 @@ seek_time seek_time_inst (
 
 // THE PLAYER FIRMWARE (docs/firmware_model.md): a soft CPU (dvd/fw_cpu_sys.sv,
 // VexRiscv RV32IM, the image in a 16 KiB TCM's power-up contents = dvd/fw/tcm.mif)
-// behind a register block (dvd/fw_io.sv). Phase 2 moves the transport layer's
-// conversions into it. Its first job is the one seconds->BCD converter every clock in
-// the transport layer shares (it replaced dvd/secs_bcd.sv, which stays as the bench
-// oracle): dvd/fw/player.c walks the four slots below, each one a full-word store, so
-// a consumer never sees a torn word. The worst update is ~1.9k cycles (~70 us,
-// bench/dvd/run_fw_xform.sh), and the fastest consumer (transport_hud's formatter)
-// reloads every ~1.2 ms. The slot map is dvd/fw/io.h. ⚠ Keep the two in step:
-// tools/check_fw_io_wiring.py reads this block against io.h.
+// behind a register block (dvd/fw_io.sv). Phase 2 moves the transport layer into it:
+//   * the seconds->BCD converter every transport clock shares (was dvd/secs_bcd.sv);
+//     slot 2 shows the held scrub's time target while it is valid, chosen inside the
+//     firmware, else lin_rate's preview;
+//   * hold-to-seek (was dvd/scrub_ctrl.sv): its inputs are the scrub_* wires by the
+//     old instance site, its edges are stamped by fw_io (cap_in), and jmp_fire is an
+//     event latched by fw_io (ev_pulse).
+// The retired modules stay in the tree as bench oracles (run_fw_xform.sh,
+// run_fw_scrub.sh). Every OUT word is one full-word store and the PULSE strobes are
+// written last, so the seek path sees scrub_seek_rbn and scrub_tgt_secs already
+// updated when scrub_seek_pulse fires. Outputs lag their inputs by up to one main-loop
+// pass (~100 us), against consumers that work in frames.
+// The slot map is dvd/fw/io.h. ⚠ Keep the two in step: tools/check_fw_io_wiring.py
+// reads this block against io.h.
 // ★ Never silent: an access outside fw_io's map sets fw_io_err (sticky until the
 // reset), which telemetry word 26 [5] carries.
 reg  [1:0] fw_rst_q = 2'b11;                    // reset_n is not clk_sys-synchronous
@@ -7504,7 +7514,7 @@ wire       fw_rst = fw_rst_q[1];
 wire [31:0] fw_io_addr, fw_io_wdata, fw_io_rdata;
 wire  [3:0] fw_io_sel;
 wire        fw_io_we, fw_io_stb, fw_io_ack;   // fw_io_err: declared by ovs_bad (telemetry)
-wire [127:0] fw_out_flat;
+wire [255:0] fw_out_flat;
 
 fw_cpu_sys #(.FW_HEX("dvd/fw/player.hex")) fw_cpu_inst (
     .clk      (clk_sys),
@@ -7519,7 +7529,7 @@ fw_cpu_sys #(.FW_HEX("dvd/fw/player.hex")) fw_cpu_inst (
     .irq      (32'd0)
 );
 
-fw_io #(.NIN(4), .NOUT(4), .NEV(8), .CLK_HZ(27_000_000)) fw_io_inst (
+fw_io #(.NIN(15), .NOUT(8), .NEV(1), .NPULSE(3), .NCAP(2), .CLK_HZ(27_000_000)) fw_io_inst (
     .clk      (clk_sys),
     .rst      (fw_rst),
     .io_addr  (fw_io_addr),
@@ -7529,14 +7539,27 @@ fw_io #(.NIN(4), .NOUT(4), .NEV(8), .CLK_HZ(27_000_000)) fw_io_inst (
     .io_stb   (fw_io_stb),
     .io_ack   (fw_io_ack),
     .io_rdata (fw_io_rdata),
-    // IN[3..0] (io.h IN_SECS3..0). Slot 2: a held scrub's TIME target while it has
-    // one, else lin_rate's preview (which still answers an audio CD's track skip).
-    .in_flat  ({15'd0, seek_prev_secs_w,
-                15'd0, (scrub_tgt_ok ? scrub_tgt_secs : lin_prev_secs_w),
-                15'd0, lin_total_secs_w,
-                15'd0, lin_cur_secs_w}),
+    // IN[14..0] (io.h, highest slot first)
+    .in_flat  ({scrub_jump_off,                                  // 14 IN_JUMP_OFF
+                scrub_jump_base,                                 // 13 IN_JUMP_BASE
+                8'd0, scrub_lin_blk10,                           // 12 IN_LIN_BLK10
+                16'd0, scrub_title_secs,                         // 11 IN_T_SECS
+                15'd0, scrub_live_secs,                          // 10 IN_LIVE_SECS
+                scrub_title_end_rbn,                             //  9 IN_T_END
+                scrub_title_start_rbn,                           //  8 IN_T_START
+                scrub_title_last_rbn,                            //  7 IN_T_LAST
+                scrub_title_first_rbn,                           //  6 IN_T_FIRST
+                scrub_cur_rbn,                                   //  5 IN_CUR_RBN
+                27'd0, scrub_jump_dir, scrub_lin_rate_ok,        //  4 IN_SCR_FLAGS
+                scrub_tm_title, scrub_live_ok, scrub_in_title,
+                15'd0, seek_prev_secs_w,                         //  3 IN_SECS3
+                15'd0, lin_prev_secs_w,                          //  2 IN_SECS2
+                15'd0, lin_total_secs_w,                         //  1 IN_SECS1
+                15'd0, lin_cur_secs_w}),                         //  0 IN_SECS0
     .out_flat (fw_out_flat),
-    .ev_pulse (8'd0),
+    .ev_pulse (jmp_fire),                                        // EV_JUMP
+    .pulse_out(fw_pulse),                                        // PULSE_*
+    .cap_in   ({scrub_want_bwd, scrub_want_fwd}),                // CAP_BWD, CAP_FWD
     .io_err   (fw_io_err)
 );
 // OUT[3..0] (io.h OUT_BCD3..0): packed {4'd0, h, m10, m1, s10, s1, 8'h00}
@@ -7544,6 +7567,17 @@ assign lin_cur_bcd_w    = fw_out_flat[31:0];
 assign lin_tot_bcd_w    = fw_out_flat[63:32];
 assign lin_prev_bcd_w   = fw_out_flat[95:64];
 assign seek_prev_time_w = fw_out_flat[127:96];
+// OUT[7..4] and PULSE: the scrub
+assign scrub_seek_rbn   = fw_out_flat[159:128];                  // OUT_SEEK_RBN
+assign bar_base_rbn_w   = fw_out_flat[191:160];                  // OUT_BAR_BASE
+assign bar_tgt_rbn_w    = fw_out_flat[223:192];                  // OUT_BAR_TGT
+assign scrub_tgt_secs   = fw_out_flat[240:224];                  // OUT_SCRUB [16:0]
+assign scrub_tgt_ok     = fw_out_flat[241];                      //           [17]
+assign bar_active_w     = fw_out_flat[242];                      //           [18]
+assign hud_dir_w        = fw_out_flat[243];                      //           [19]
+assign hud_tier_w       = fw_out_flat[245:244];                  //           [21:20]
+assign scrub_seek_pulse = fw_pulse[0];                           // PULSE_SEEK
+assign scrub_tm_req     = fw_pulse[1];                           // PULSE_SEEK_TM
 
 // LINEAR-MODE RATE + CLOCK -- dvd/lin_rate.sv. Two products from one measurement:
 // the blocks-per-10 s step dpad_seek needs to seek a flat .mpg/.VOB by time

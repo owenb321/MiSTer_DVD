@@ -154,7 +154,7 @@ set_global_assignment -name SYSTEMVERILOG_FILE dvd/pgc_palette.sv
 set_global_assignment -name SYSTEMVERILOG_FILE dvd/nav_pci.sv
 set_global_assignment -name SYSTEMVERILOG_FILE dvd/aud_drain.sv
 set_global_assignment -name SYSTEMVERILOG_FILE dvd/nav_dsi.sv
-set_global_assignment -name SYSTEMVERILOG_FILE dvd/scrub_ctrl.sv
+# dvd/scrub_ctrl.sv: player firmware since phase 2 (dvd/fw/scrub.h); kept as the bench oracle.
 set_global_assignment -name SYSTEMVERILOG_FILE dvd/trick_ctrl.sv
 set_global_assignment -name SYSTEMVERILOG_FILE dvd/trick_es_filter.sv
 set_global_assignment -name SYSTEMVERILOG_FILE dvd/kbd_hold.sv
@@ -174,8 +174,9 @@ set_global_assignment -name SYSTEMVERILOG_FILE dvd/seek_time.sv
 # The player firmware (docs/firmware_model.md): the soft CPU (generated Verilog, see
 # dvd/cpu/README.md), its TCM subsystem and register block. The image is the TCM's
 # power-up contents, dvd/fw/tcm.mif (ram_init_file): a firmware-only change can be
-# re-imaged without a refit. dvd/secs_bcd.sv, which the firmware replaced, stays in
-# the tree as the bench oracle (run_fw_xform.sh) but is no longer compiled.
+# re-imaged without a refit. dvd/secs_bcd.sv and dvd/scrub_ctrl.sv, which the firmware
+# replaced, stay in the tree as bench oracles (run_fw_xform.sh, run_fw_scrub.sh) but are
+# no longer compiled.
 set_global_assignment -name VERILOG_FILE dvd/cpu/VexRiscv_Lite.v
 set_global_assignment -name SYSTEMVERILOG_FILE dvd/fw_cpu_sys.sv
 set_global_assignment -name SYSTEMVERILOG_FILE dvd/fw_io.sv

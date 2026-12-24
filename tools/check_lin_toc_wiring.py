@@ -38,6 +38,10 @@ sys.path.insert(0, os.path.join(ROOT, 'tools'))
 from check_prov_scan_wiring import strip_comments, connections, tokens  # noqa: E402
 
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from check_fw_io_wiring import scrub_wire  # noqa: E402
+
+
 def assign_expr(src, name):
     """The right-hand side of `wire ... name = expr;`, or None."""
     m = re.search(r'\bwire\b[^;=]*?\b%s\s*=\s*([^;]*);' % re.escape(name), src)
@@ -64,14 +68,14 @@ def check(path):
                 bad(what, 'carries %r, must not use %s' % (expr, f))
 
     insts = {k: connections(src, k) for k in
-             ('cdda_toc', 'lin_rate', 'scrub_ctrl', 'seek_bar', 'transport_hud', 'seek_time')}
+             ('cdda_toc', 'lin_rate', 'seek_bar', 'transport_hud', 'seek_time')}
     for k, v in insts.items():
         if v is None:
             bad(k, 'no instantiation found')
     if fails:
         return fails
-    ct, lr, sc, sb, th, st = (insts[k] for k in
-                              ('cdda_toc', 'lin_rate', 'scrub_ctrl', 'seek_bar', 'transport_hud', 'seek_time'))
+    ct, lr, sb, th, st = (insts[k] for k in
+                          ('cdda_toc', 'lin_rate', 'seek_bar', 'transport_hud', 'seek_time'))
 
     need('toc_nav_on', assign_expr(src, 'toc_nav_on'), ['toc_nav_w'])
     need('cdda_toc.skip_req', ct.get('skip_req'), ['chap_pulse', 'toc_nav_on'], ['cdda_mode_w'])
@@ -84,8 +88,8 @@ def check(path):
         need('lin_rate.' + p, lr.get(p), ['toc_nav_on'])
 
     need('cdda_trk_span', assign_expr(src, 'cdda_trk_span'), ['toc_nav_on'])
-    for p in ('title_first_rbn', 'title_last_rbn'):
-        need('scrub_ctrl.' + p, sc.get(p), ['cdda_trk_span'])
+    for p in ('title_first_rbn', 'title_last_rbn'):     # hold-to-seek is firmware (phase 2)
+        need('scrub_' + p, scrub_wire(src, p), ['cdda_trk_span'])
     for p in ('first_rbn', 'last_rbn'):
         need('seek_bar.' + p, sb.get(p), ['toc_nav_on', 'cdda_cur_start_w' if p == 'first_rbn' else 'cdda_trk_last'])
     need('seek_bar.ticks_off', sb.get('ticks_off'), ['toc_nav_on', 'cdda_mode_w'])

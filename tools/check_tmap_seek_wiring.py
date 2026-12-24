@@ -37,6 +37,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.join(HERE, '..')
 sys.path.insert(0, HERE)
 from check_hl_btnn_wiring import strip_comments, instantiation_body  # noqa: E402
+from check_fw_io_wiring import scrub_wire                            # noqa: E402
+
+PLAYER_C = os.path.join(ROOT, 'dvd', 'fw', 'player.c')
 
 
 def port_expr(body, port):
@@ -58,7 +61,7 @@ def toks(e):
     return set(re.findall(r'[A-Za-z_]\w*', e or ''))
 
 
-def check(path):
+def check(path, player=PLAYER_C):
     src = strip_comments(open(path).read())
     bad = []
     rd = instantiation_body(src, 'dvd_iso_reader')
@@ -96,14 +99,17 @@ def check(path):
                        ('rst_seek_rbn', 'rst_seek_rbn')):
         if port_expr(vs, port) != want:
             bad.append('vm_snap .%s must drive %s' % (port, want))
-    sc = instantiation_body(src, 'scrub_ctrl')
-    if port_expr(sc, 'tm_title') != 'cell_ready':
-        bad.append("scrub_ctrl .tm_title is '%s', must be cell_ready (DVD titles only)" % port_expr(sc, 'tm_title'))
-    if 'seek_live_secs_w' not in toks(port_expr(sc, 'live_secs')):
-        bad.append("scrub_ctrl .live_secs must carry seek_time's live clock (seek_live_secs_w)")
-    sb = instantiation_body(src, 'secs_bcd')
-    if not {'scrub_tgt_ok', 'scrub_tgt_secs'} <= toks(port_expr(sb, 'secs2')):
-        bad.append("secs_bcd .secs2 is '%s' -- the scrub's time target is never converted" % port_expr(sb, 'secs2'))
+    # hold-to-seek is firmware (dvd/fw/scrub.h): its inputs are emu's scrub_* wires
+    if scrub_wire(src, 'tm_title') != 'cell_ready':
+        bad.append("scrub_tm_title is '%s', must be cell_ready (DVD titles only)" % scrub_wire(src, 'tm_title'))
+    if 'seek_live_secs_w' not in toks(scrub_wire(src, 'live_secs')):
+        bad.append("scrub_live_secs must carry seek_time's live clock (seek_live_secs_w)")
+    # ...and the third clock slot shows its time target while valid, chosen inside the
+    # firmware (the BCD converter is firmware too; IN_SECS2 itself is lin_prev, which
+    # check_fw_io_wiring.py checks)
+    pc = re.sub(r'/\*.*?\*/', '', open(player).read(), flags=re.S)
+    if not re.search(r'bcd_job\[k\]\[0\]\s*==\s*IN_SECS2\s*&&\s*tok\s*\)\s*secs\s*=\s*ts\s*;', pc):
+        bad.append("player.c no longer converts the scrub's time target in slot 2 (IN_SECS2 && tok -> ts)")
 
     # (the reset also assigns it: look for the latch among every assignment)
     if 'seek_prev_secs_w' not in [x.strip() for x in re.findall(r'dpad_tm_s\s*<=\s*([^;]*);', src)]:
@@ -162,9 +168,8 @@ def red():
         ('R3 time seeks outside a DVD title', 'dpad_tm_v     <= cell_ready && !menu_active && seek_prev_ok_w;',
          'dpad_tm_v     <= seek_prev_ok_w;'),
         ('R4 seek_time interpolation back on', ".bar_active      (1'b0),", '.bar_active      (bar_active_w),'),
-        ('R7 a held scrub seeks by time in a linear file', '.tm_title        (cell_ready),', ".tm_title        (1'b1),"),
-        ('R8 the scrub time never reaches the HUD', '.secs2 (scrub_tgt_ok ? scrub_tgt_secs : lin_prev_secs_w),',
-         '.secs2 (lin_prev_secs_w),'),
+        ('R7 a held scrub seeks by time in a linear file', 'wire        scrub_tm_title    = cell_ready;',
+         "wire        scrub_tm_title    = 1'b1;"),
         ('R5 HUD does not hold the answer', 'wire [31:0] hud_prev_time = (dpad_hold || dpad_pend) ? seek_prev_time_w',
          'wire [31:0] hud_prev_time = (dpad_pend) ? seek_prev_time_w'),
     ]
@@ -177,12 +182,25 @@ def red():
     cases.append(('R6 connection only in a comment',
                   emu.replace('.seek_tm_req    ((scrub_seek_pulse & (dpad_tm_v | scrub_tm_req)) | rst_seek_pulse),',
                               ".seek_tm_req    (1'b0), // was ((scrub_seek_pulse & (dpad_tm_v | scrub_tm_req)) | rst_seek_pulse)")))
-    for label, text in cases:
+    pc = open(PLAYER_C).read()
+    a = 'if (bcd_job[k][0] == IN_SECS2 && tok) secs = ts;'
+    if pc.count(a) != 1:
+        print('  BROKEN R8: anchor found %d times in player.c' % pc.count(a))
+        rc = 1
+    for label, text, ptext in [(lb, t, None) for lb, t in cases] + \
+            [('R8 the scrub time never reaches the HUD', emu, pc.replace(a, '/* gone */'))]:
         with tempfile.NamedTemporaryFile('w', suffix='.sv', delete=False) as f:
             f.write(text)
             tmp = f.name
-        bad = check(tmp)
+        ptmp = PLAYER_C
+        if ptext is not None:
+            with tempfile.NamedTemporaryFile('w', suffix='.c', delete=False) as f:
+                f.write(ptext)
+                ptmp = f.name
+        bad = check(tmp, ptmp)
         os.unlink(tmp)
+        if ptext is not None:
+            os.unlink(ptmp)
         print(('  ok     %s -> %s' % (label, bad[0])) if bad else ('  MISSED %s' % label))
         rc |= 0 if bad else 1
     return rc

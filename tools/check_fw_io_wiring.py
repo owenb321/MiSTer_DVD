@@ -12,14 +12,17 @@ either side is a clock that shows the wrong time; a bench sees none of it.
 What is checked (docs/firmware_model.md phase 2):
   [cpu]   one fw_cpu_sys and one fw_io, both on clk_sys and the same synchronous reset;
           every io_* port of the CPU is the same net as fw_io's; no irq yet (32'd0)
-  [map]   fw_io's NIN/NOUT equal io.h's FW_NIN/FW_NOUT; each io.h IN_/OUT_ slot is the
+  [map]   fw_io's NIN/NOUT/NEV/NPULSE/NCAP equal io.h's; each io.h IN_/OUT_ slot is the
           signal SLOTS below names, read out of fw_io's in_flat concatenation and the
           `assign <net> = fw_out_flat[..]` lines
   [image] the TCM's ram_init_file is the .mif DVD.qsf names, the Makefile builds it from
           the image emu.sv hands the simulation (FW_HEX), and DVD.qsf compiles the CPU,
           fw_cpu_sys and fw_io
   [err]   fw_io's io_err reaches telemetry word 26 bit 5 (never silent)
-  [retired] secs_bcd is no longer instantiated in emu.sv (two drivers otherwise)
+  [retired] secs_bcd and scrub_ctrl are no longer instantiated in emu.sv (two drivers)
+  Also in [map]: the scrub's OUT_SCRUB fields, the PULSE bits, the cap_in edge vector and
+  EV_JUMP against io.h; the jump operands latched at jmp_fire; the audio-CD disc-span
+  window held until the firmware's jump ack; hold_freeze from the want vector.
 
 Traps written against: strip_comments() first (the comments quote the old secs_bcd
 hookup); nested parentheses in port nets (balanced extraction, not a regex); a lookup
@@ -41,20 +44,54 @@ ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 from check_hl_btnn_wiring import strip_comments  # noqa: E402
 
-# io.h slot name -> the emu.sv expression (whitespace-free) that must sit in it
+# io.h slot name -> the concatenation elements emu.sv must put in it (whitespace-free,
+# most significant first). IN_SCR_FLAGS is built from io.h's SCR_F_* bits instead.
 SLOTS_IN = {
-    'IN_SECS0': '{15\'d0,lin_cur_secs_w}',
-    'IN_SECS1': '{15\'d0,lin_total_secs_w}',
-    'IN_SECS2': '{15\'d0,(scrub_tgt_ok?scrub_tgt_secs:lin_prev_secs_w)}',
-    'IN_SECS3': '{15\'d0,seek_prev_secs_w}',
+    'IN_SECS0': ["15'd0", 'lin_cur_secs_w'],
+    'IN_SECS1': ["15'd0", 'lin_total_secs_w'],
+    'IN_SECS2': ["15'd0", 'lin_prev_secs_w'],     # the scrub target is chosen in player.c
+    'IN_SECS3': ["15'd0", 'seek_prev_secs_w'],
+    'IN_CUR_RBN': ['scrub_cur_rbn'],
+    'IN_T_FIRST': ['scrub_title_first_rbn'],
+    'IN_T_LAST': ['scrub_title_last_rbn'],
+    'IN_T_START': ['scrub_title_start_rbn'],
+    'IN_T_END': ['scrub_title_end_rbn'],
+    'IN_LIVE_SECS': ["15'd0", 'scrub_live_secs'],
+    'IN_T_SECS': ["16'd0", 'scrub_title_secs'],
+    'IN_LIN_BLK10': ["8'd0", 'scrub_lin_blk10'],
+    'IN_JUMP_BASE': ['scrub_jump_base'],
+    'IN_JUMP_OFF': ['scrub_jump_off'],
 }
+FLAGS = {'SCR_F_IN_TITLE': 'scrub_in_title', 'SCR_F_LIVE_OK': 'scrub_live_ok',
+         'SCR_F_TM_TITLE': 'scrub_tm_title', 'SCR_F_LIN_OK': 'scrub_lin_rate_ok',
+         'SCR_F_JUMP_DIR': 'scrub_jump_dir'}
+# OUT slot -> the wire an `assign <wire> = fw_out_flat[..]` drives from the whole word
 SLOTS_OUT = {
     'OUT_BCD0': 'lin_cur_bcd_w',
     'OUT_BCD1': 'lin_tot_bcd_w',
     'OUT_BCD2': 'lin_prev_bcd_w',
     'OUT_BCD3': 'seek_prev_time_w',
+    'OUT_SEEK_RBN': 'scrub_seek_rbn',
+    'OUT_BAR_BASE': 'bar_base_rbn_w',
+    'OUT_BAR_TGT': 'bar_tgt_rbn_w',
 }
+# fields of OUT_SCRUB: wire -> (io.h bit name or literal low bit, width)
+SCRUB_FIELDS = {'scrub_tgt_secs': (0, 17), 'scrub_tgt_ok': ('SCRUB_O_TOK', 1),
+                'bar_active_w': ('SCRUB_O_BAR', 1), 'hud_dir_w': ('SCRUB_O_DIR', 1),
+                'hud_tier_w': ('SCRUB_O_TIER', 2)}
+PULSES = {'PULSE_SEEK': 'scrub_seek_pulse', 'PULSE_SEEK_TM': 'scrub_tm_req',
+          'PULSE_JUMP_ACK': 'fw_jump_ack'}
+CAPS = {'CAP_FWD': 'scrub_want_fwd', 'CAP_BWD': 'scrub_want_bwd'}
 IO_PORTS = ('io_addr', 'io_wdata', 'io_sel', 'io_we', 'io_stb', 'io_ack', 'io_rdata')
+
+
+def scrub_wire(src, port):
+    """The expression on `wire [..] scrub_<port> = <expr>;` in emu.sv (whitespace-free),
+    or None. These wires replaced dvd/scrub_ctrl.sv's input ports when hold-to-seek
+    became firmware; checkers that read `.port(...)` off the old instance read them
+    here instead (src: strip_comments()'d emu.sv)."""
+    m = re.findall(r'\bwire\s*(?:\[[^\]]*\]\s*)?scrub_' + re.escape(port) + r'\s*=\s*([^;]+);', src)
+    return re.sub(r'\s+', '', m[0]) if len(m) == 1 else None
 
 
 def balanced(src, i):
@@ -118,7 +155,7 @@ def split_concat(expr):
 
 def defines(hsrc):
     return {m.group(1): int(m.group(2), 0)
-            for m in re.finditer(r'(?m)^\s*#define\s+(\w+)\s+(\d+|0x[0-9a-fA-F]+)\b', hsrc)}
+            for m in re.finditer(r'(?m)^\s*#define\s+(\w+)\s+(0x[0-9a-fA-F]+|\d+)[uU]?\b', hsrc)}
 
 
 def check(emu_p, ioh_p, qsf_p, sys_p, make_p):
@@ -150,28 +187,78 @@ def check(emu_p, ioh_p, qsf_p, sys_p, make_p):
         got = conn(ip, prm)
         if key not in d or got is None or int(got) != d[key]:
             fails.append(f'[map] fw_io #(.{prm}({got})) vs io.h {key} = {d.get(key)}')
-    parts = split_concat(conn(ib, 'in_flat') or '')
-    nin = d.get('FW_NIN', 0)
-    if parts is None or len(parts) != 2 * nin:
-        fails.append(f'[map] in_flat is not a {nin}-slot concatenation of {{15\'d0, secs}} pairs')
-    else:
-        slot = ['{' + parts[i] + ',' + parts[i + 1] + '}' for i in range(0, len(parts), 2)][::-1]
-        for name, want in SLOTS_IN.items():
-            if name not in d or d[name] >= len(slot):
-                fails.append(f'[map] io.h has no usable {name}')
-            elif slot[d[name]] != want:
-                fails.append(f'[map] IN[{d[name]}] ({name}) is {slot[d[name]]}, want {want}')
-    outn = conn(ib, 'out_flat')
-    for name, net in SLOTS_OUT.items():
-        a = re.findall(r'\bassign\s+' + re.escape(net) + r'\s*=\s*([^;]+);', emu)
-        if len(a) != 1:
-            fails.append(f'[map] want one "assign {net} = ..." in emu.sv, found {len(a)}')
+    # in_flat: expected elements, highest slot first
+    exp, why = [], {}
+    for k in range(d.get('FW_NIN', 0) - 1, -1, -1):
+        names = [n for n, v in d.items() if n.startswith('IN_') and v == k]
+        if len(names) != 1:
+            fails.append(f'[map] io.h names IN slot {k} {len(names)} times')
             continue
-        m = re.fullmatch(re.escape(outn or '?') + r'\[(\d+):(\d+)\]', re.sub(r'\s+', '', a[0]))
-        if name not in d:
+        n = names[0]
+        if n == 'IN_SCR_FLAGS':
+            bits = sorted(((d[f].bit_length() - 1, w) for f, w in FLAGS.items() if f in d), reverse=True)
+            if len(bits) != len(FLAGS) or [b for b, _ in bits] != list(range(len(FLAGS) - 1, -1, -1)):
+                fails.append('[map] io.h SCR_F_* are not the bits 0..%d' % (len(FLAGS) - 1))
+            el = ["%d'd0" % (32 - len(FLAGS))] + [w for _, w in bits]
+        elif n in SLOTS_IN:
+            el = SLOTS_IN[n]
+        else:
+            fails.append(f'[map] io.h slot {n} has no expected wiring in this checker')
+            continue
+        for e in el:
+            why[len(exp)] = n
+            exp.append(e)
+    got = split_concat(conn(ib, 'in_flat') or '') or []
+    if got != exp:
+        i = next((i for i in range(min(len(got), len(exp))) if got[i] != exp[i]), min(len(got), len(exp)))
+        fails.append(f'[map] in_flat element {i} ({why.get(i, "past the end")}) is '
+                     f'{got[i] if i < len(got) else None}, want {exp[i] if i < len(exp) else None}')
+    outn = conn(ib, 'out_flat')
+
+    def assigned(net):
+        a = re.findall(r'\bassign\s+' + re.escape(net) + r'\s*=\s*([^;]+);', emu)
+        return re.sub(r'\s+', '', a[0]) if len(a) == 1 else None
+    for name, net in SLOTS_OUT.items():
+        k = d.get(name)
+        if k is None:
             fails.append(f'[map] io.h has no {name}')
-        elif not m or (int(m.group(1)), int(m.group(2))) != (32 * d[name] + 31, 32 * d[name]):
-            fails.append(f'[map] {net} = {a[0].strip()}, want {outn}[{32 * d[name] + 31}:{32 * d[name]}] ({name})')
+        elif assigned(net) != f'{outn}[{32 * k + 31}:{32 * k}]':
+            fails.append(f'[map] {net} = {assigned(net)}, want {outn}[{32 * k + 31}:{32 * k}] ({name})')
+    k = d.get('OUT_SCRUB', 0)
+    for net, (lo, w) in SCRUB_FIELDS.items():
+        lo = d.get(lo, -999) if isinstance(lo, str) else lo
+        b0 = 32 * k + lo
+        want = f'{outn}[{b0}]' if w == 1 else f'{outn}[{b0 + w - 1}:{b0}]'
+        if assigned(net) != want:
+            fails.append(f'[map] {net} = {assigned(net)}, want {want} (OUT_SCRUB)')
+    # PULSE / CAP / EVENT
+    for prm, key in (('NEV', 'FW_NEV'), ('NPULSE', 'FW_NPULSE'), ('NCAP', 'FW_NCAP')):
+        got = conn(ip, prm)
+        if key not in d or got is None or int(got) != d[key]:
+            fails.append(f'[map] fw_io #(.{prm}({got})) vs io.h {key} = {d.get(key)}')
+    pn = conn(ib, 'pulse_out')
+    for name, net in PULSES.items():
+        bit = d.get(name, 0).bit_length() - 1
+        rhs = assigned(net) or re.sub(r'\s+', '', (re.findall(r'\bwire\s+' + re.escape(net) + r'\s*=\s*([^;]+);', emu) or [''])[0])
+        if rhs != f'{pn}[{bit}]':
+            fails.append(f'[map] {net} is {rhs or None}, want {pn}[{bit}] ({name})')
+    cap = split_concat(conn(ib, 'cap_in') or '') or []
+    want_cap = [CAPS[n] for n in sorted(CAPS, key=lambda n: -d.get(n, 0))]
+    if cap != want_cap or any(d.get(n) != 1 << i for i, n in enumerate(sorted(CAPS, key=lambda n: d.get(n, 0)))):
+        fails.append(f'[map] cap_in is {cap}, want {want_cap} (io.h CAP_*)')
+    if d.get('EV_JUMP') != 1 or conn(ib, 'ev_pulse') != 'jmp_fire':
+        fails.append(f'[map] ev_pulse is {conn(ib, "ev_pulse")}, want jmp_fire as EV_JUMP (bit 0)')
+    # the jump operands are latched at the fire (the source mux switches back next cycle)
+    for q, src_ in (('scrub_jump_dir', 'jmp_dir'), ('scrub_jump_base', 'jmp_base'), ('scrub_jump_off', 'jmp_off')):
+        if not re.search(r'if\s*\(\s*jmp_fire\s*\)\s*begin(?:(?!\bend\b).)*?\b' + q + r'\s*<=\s*' + src_ + r'\s*;', emu, re.S):
+            fails.append(f'[map] {q} is not latched from {src_} on jmp_fire')
+    # the audio-CD disc-span window lasts until the firmware acks the jump
+    if not re.search(r'else\s+if\s*\(\s*fw_jump_ack\s*\)\s*cdda_skip_hold\s*<=\s*1\'b0', emu) or \
+            not re.search(r'else\s+if\s*\(\s*cdda_jump_fire\s*\)\s*cdda_skip_hold\s*<=\s*1\'b1', emu) or \
+            '!cdda_skip_hold' not in re.sub(r'\s+', '', (re.findall(r'\bwire\s+cdda_trk_span\s*=\s*([^;]+);', emu) or [''])[0]):
+        fails.append('[map] cdda_skip_hold is not set by cdda_jump_fire, cleared by fw_jump_ack and gating cdda_trk_span')
+    if re.sub(r'\s+', '', (re.findall(r'\bassign\s+hold_freeze\s*=\s*([^;]+);', emu) or [''])[0]) != 'scrub_want_fwd|scrub_want_bwd':
+        fails.append('[map] hold_freeze is not scrub_want_fwd | scrub_want_bwd')
     # [image]
     mif = re.search(r'ram_init_file\s*=\s*"([^"]+)"', sysv)
     if not mif or not re.search(r'(?m)^\s*set_global_assignment\s+-name\s+MIF_FILE\s+' + re.escape(mif.group(1)) + r'\s*$', qsf):
@@ -206,22 +293,30 @@ def check(emu_p, ioh_p, qsf_p, sys_p, make_p):
         if not ok or (5, err) not in bits:
             fails.append(f'[err] {err} is not dts_flags bit 5 ({flags})')
     # [retired]
-    if instances(emu, 'secs_bcd'):
-        fails.append('[retired] secs_bcd is still instantiated: two drivers on the BCD clocks')
+    for m in ('secs_bcd', 'scrub_ctrl'):
+        if instances(emu, m):
+            fails.append(f'[retired] {m} is still instantiated: two drivers on what the firmware drives')
     return fails
 
 
 RED = [  # (name, file key, regex, replacement, arm that must fail)
     ('in_swap',  'emu',  r'15\'d0, lin_total_secs_w', "15'd0, lin_cur_secs_w", '[map]'),
+    ('flag_swap', 'emu', r'scrub_tm_title, scrub_live_ok, scrub_in_title', 'scrub_live_ok, scrub_tm_title, scrub_in_title', '[map]'),
+    ('ioh_flag', 'ioh',  r'#define SCR_F_LIN_OK   0x08u', '#define SCR_F_LIN_OK   0x10u', '[map]'),
     ('out_swap', 'emu',  r'assign lin_tot_bcd_w    = fw_out_flat\[63:32\]', 'assign lin_tot_bcd_w = fw_out_flat[95:64]', '[map]'),
-    ('ioh_swap', 'ioh',  r'#define OUT_BCD1    1', '#define OUT_BCD1    2', '[map]'),
-    ('nout',     'emu',  r'\.NOUT\(4\)', '.NOUT(5)', '[map]'),
+    ('ioh_swap', 'ioh',  r'#define OUT_BCD1     1', '#define OUT_BCD1     2', '[map]'),
+    ('field',    'emu',  r'assign hud_dir_w        = fw_out_flat\[243\]', 'assign hud_dir_w = fw_out_flat[242]', '[map]'),
+    ('pulse',    'emu',  r'assign scrub_tm_req     = fw_pulse\[1\]', 'assign scrub_tm_req = fw_pulse[0]', '[map]'),
+    ('cap',      'emu',  r'\{scrub_want_bwd, scrub_want_fwd\}', '{scrub_want_fwd, scrub_want_bwd}', '[map]'),
+    ('latch',    'emu',  r'scrub_jump_base <= jmp_base;', 'scrub_jump_base <= dpad_jump_base;', '[map]'),
+    ('cd_window', 'emu', r"else if \(fw_jump_ack\)    cdda_skip_hold <= 1'b0;", "else                     cdda_skip_hold <= 1'b0;", '[map]'),
+    ('nout',     'emu',  r'\.NOUT\(8\)', '.NOUT(9)', '[map]'),
     ('bus',      'emu',  r'\.io_we    \(fw_io_we\),\n    \.io_stb   \(fw_io_stb\),\n    \.io_ack   \(fw_io_ack\),\n    \.io_rdata \(fw_io_rdata\),\n    \.irq', '.io_we (fw_io_stb),\n    .io_stb (fw_io_stb),\n    .io_ack (fw_io_ack),\n    .io_rdata (fw_io_rdata),\n    .irq', '[cpu]'),
     ('reset',    'emu',  r'\.rst      \(fw_rst\)', '.rst      (~reset_n)', '[cpu]'),
     ('err_bit',  'emu',  r"2'd0, fw_io_err, drc_capped_w", "fw_io_err, 2'd0, drc_capped_w", '[err]'),
     ('image',    'make', r'TCM_IMAGE \?= player', 'TCM_IMAGE ?= selftest', '[image]'),
     ('qsf',      'qsf',  r'(?m)^set_global_assignment -name SYSTEMVERILOG_FILE dvd/fw_io\.sv\n', '', '[image]'),
-    ('retired',  'emu',  r'// LINEAR-MODE RATE \+ CLOCK', 'secs_bcd x (.clk(clk_sys));\n// LINEAR-MODE RATE + CLOCK', '[retired]'),
+    ('retired',  'emu',  r'// LINEAR-MODE RATE \+ CLOCK', 'scrub_ctrl x (.clk(clk_sys));\n// LINEAR-MODE RATE + CLOCK', '[retired]'),
 ]
 
 
