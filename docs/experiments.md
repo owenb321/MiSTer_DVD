@@ -537,8 +537,8 @@ responsiveness rules, phases with a stop rule, and Main → firmware moves.
 **Gate:** a HIL benchmark against v0.12.0 with a measured noise floor. Any regression blocks a
 merge.
 
-**Status:** plan written 2026-12-23. Six decisions are open (`firmware_model.md` §10). Nothing is
-built.
+**Status:** plan written 2026-12-23, its decisions answered the same day (`firmware_model.md`
+§10; one scheduling point open). Nothing is built.
 
 ---
 

@@ -30,7 +30,10 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
 - **Decided (maintainer, 2026-12-23):** any regression against v0.12.0 blocks a merge, defined
   against a measured noise floor; port our own RTL behaviour (not libdvdnav); a spike decides the
   CPU clock (start on 27 MHz `clk_sys`).
-- **Open:** the six decisions in `firmware_model.md` §10.
+- **Answered the same day** (`firmware_model.md` §10): the headroom floor goes into CLAUDE.md;
+  phase 1 may use a reduced build; the toolchain is accepted; firmware updates without a refit
+  (update-MIF, to be verified on 17.0.2); VexRiscv proposed as the core. Open: whether the §7a
+  Main → firmware moves are scheduled inside the refactor or after it.
 - **Next concrete step:** phase 0, the v0.12.0 HIL baseline and noise floor (§6), and the reader
   pump/parse split (`logic_reclaim.md` §10b's first step).
 

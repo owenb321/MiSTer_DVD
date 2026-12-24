@@ -3,7 +3,7 @@
 ## 0. Status
 
 **Plan only. Nothing is built.** Written 2026-12-23 on the maintainer's request. The §10
-decisions are open. Benchmark: **v0.12.0** (tag `v0.12.0`, release commit `2f9d0750`).
+decisions were answered the same day; one point is still open (§10, item 6). Benchmark: **v0.12.0** (tag `v0.12.0`, release commit `2f9d0750`).
 
 Decided with the maintainer before writing (2026-12-23):
 
@@ -155,10 +155,14 @@ and the net saving is small, the old decision stands.
   from DDR3 through the cache.
 - **Stock Main keeps working**, because the firmware lives in fabric. Rejected: parsing on the
   HPS. It would make the custom Main mandatory and add SPI poll latency to every jump.
-- **Optional, each to be verified first:** updating the firmware without a refit
-  (`quartus_cdb --update_mif` + `quartus_asm`; unverified on 17.0.2 Lite with inferred RAMs,
-  same open question as `nav_engine.md` §6), and an ioctl dev-firmware override for HIL work,
-  with the bitstream image as the default.
+- **Firmware updates without a refit** (decided, §10): the image stays in the bitstream, and a
+  firmware-only change is applied to the fitted design with `quartus_cdb --update_mif` +
+  `quartus_asm`, so it needs no new place-and-route, seed or timing round. ⚠ This is unverified
+  on 17.0.2 Lite with inferred RAMs (the same open question as `nav_engine.md` §6), so phase 1
+  must prove it: change one word of the image, update, and confirm the `.rbf` differs only in
+  that RAM and the board boots the new firmware. If it fails, fall back to an explicit
+  `altsyncram` with an `init_file` for the host RAM, then retry. An ioctl dev-firmware override
+  for HIL stays optional and was not chosen.
 
 ## 5. Firmware structure and responsiveness
 
@@ -299,15 +303,27 @@ every new `emu.sv` seam. Added for firmware:
 - **A firmware toolchain as a contributor dependency:** commit the built image; Docker for the
   compiler.
 
-## 10. Decisions for the maintainer
+## 10. Decisions (maintainer, 2026-12-23)
 
-1. A standing headroom floor written into CLAUDE.md (for example ≤ 90 % ALMs needed and ≥ 20 M10K
-   free), so the reclaim isn't spent again.
-2. Whether phase 1 may temporarily drop a feature, or use a reduced build, to fit the CPU before
-   anything is retired.
-3. Accept the firmware toolchain as a dependency, with the built image committed.
-4. Update-MIF / the ioctl override: pursue it, or keep the image baked in like `vm.uasm` (the
-   2026-10-07 decision, `nav_engine.md` §6).
-5. The CPU core and its license.
-6. §7a: which Main → firmware moves to schedule, and whether stock-Main DVD-VR images are a goal
-   of this refactor or a follow-on.
+1. **Headroom floor: accepted.** ≤ 90 % ALMs needed and ≥ 20 M10K free, written into CLAUDE.md
+   ("Before adding a feature"). The device is above it today, so it binds once this refactor
+   brings the fit under it: from then on, a feature that would cross it needs a reclaim first.
+2. **Phase 1 may use a reduced build**, or drop a feature temporarily, so the CPU fits before
+   anything is retired. The reduced build is for measuring only; nothing ships from it, and the
+   §6 gate runs on full builds.
+3. **The firmware toolchain is accepted as a dependency**, with the built image committed so a
+   Quartus build does not need gcc.
+4. **Firmware updates without a refit** (update-MIF, §4). Phase 1 verifies it on 17.0.2.
+5. **CPU core: VexRiscv proposed** (the maintainer had no preference; confirm in the spike).
+   - VexRiscv (SpinalHDL; MIT, compatible with GPLv3). Configurable RV32IM with I/D caches; the
+     "small + cache" configs are about 1–1.5k LUTs and close well above 27 MHz on Cyclone V.
+     CPI is near 1, so ~20–25 MIPS on `clk_sys`. The generator needs Scala/SBT once; the
+     generated Verilog is committed, so builds need nothing new. It is widely used on Cyclone V
+     (LiteX), and a MiSTer core already ships its successor (CD-i's VexiiRiscv).
+   - Rejected: PicoRV32 (ISC, small, but CPI ~4, so ~7 MIPS at 27 MHz, too slow for the §5
+     budgets); SERV (bit-serial, far too slow); NEORV32 (BSD, VHDL, well documented, but larger
+     for the same performance). VexiiRiscv is newer and larger than this job needs.
+   - The spike fits VexRiscv alone and reports its real ALMs, M10K and fmax before phase 2.
+6. **DVD-VR is part of v0.12.0** (PR #213 and #215), so it is in the §6 baseline and its gates
+   are in the acceptance suite. ⏳ Still open: whether §7a's Main → firmware moves (DVD-VR images
+   on stock Main first) are scheduled inside this refactor or after it.
