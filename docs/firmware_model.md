@@ -2,7 +2,8 @@
 
 ## 0. Status
 
-**Plan only. Nothing is built.** Written 2026-12-23 on the maintainer's request. The §10
+**Phase 0 under way (2026-12-24): the bench instrument, the first disc's baseline (§6) and the
+reader-split measurement (§7) are done; no firmware is built.** Written 2026-12-23 on the maintainer's request. The §10
 decisions were answered the same day; none is open. Benchmark: **v0.12.0** (tag `v0.12.0`, release commit `2f9d0750`).
 
 Decided with the maintainer before writing (2026-12-23):
@@ -224,7 +225,50 @@ VCD/SVCD, a DVD-VR image.
 **Noise floor = the gate's definition.** Run v0.12.0 against itself N times. Record p50, p95 and
 max per measure per disc in a baseline table here. A firmware build regresses a measure when its
 p95 or max moves by more than max(v0.12.0's own spread, one display frame: 16.7 ms NTSC, 20 ms
-PAL). Score the tails, not the mean.
+PAL). Score the tails, not the mean. `fw_bench compare` also gates p50 on the same threshold
+(a median shift that leaves the tails alone is still a regression).
+
+**Baseline, first disc (2026-12-24, rig .149, I, Robot `bench` scenario, 2 × 10 reps).**
+Recorded on `dev-fwbaseline` (v0.12.0 + the X2 event), which is inert: `hil_suite` quick tier
+against plain v0.12.0, 14 checks, 0 regressions. Runs: `tools/streams/fw_bench/base_a`,
+`base_b` (gitignored). Each cell is set A / set B, ms, timed from the key's JOY event:
+
+| measure | p50 | p95 | max |
+|---|---|---|---|
+| highlight move → `sel` (4 moves) | 0.0 / 0.0 | 0.0 / 0.0 | 0.0 / 0.0 |
+| button → BTN_ACT | 0.0 / 0.0 | 0.0 / 0.0 | 0.0 / 0.0 |
+| button → flush | 1.1 / 0.4 | 1.1 / 1.1 | 1.1 / 1.1 |
+| button flush → cell (`parse`) | 4.4 / 4.6 | 4.9 / 8.7 | 5.0 / 9.2 |
+| button → first picture | 16.2 / 26.7 | 35.5 / 40.3 | 39.8 / 43.4 |
+| Menu (from the film) → flush | 1.1 / 1.2 | 2.0 / 2.0 | 2.1 / 2.1 |
+| Menu flush → cell (`parse`, ~10 PGC hops) | 84.8 / 87.7 | 92.0 / 98.3 | 92.5 / 99.9 |
+| Menu → first picture | 207.5 / 226.3 | 218.2 / 240.5 | 221.5 / 245.3 |
+| Menu again (from the feature) → `parse` | 11.0 / 11.7 | 12.6 / 32.2 | 12.8 / 42.3 |
+| Menu again → first picture | 97.4 / 99.4 | 102.8 / 240.3 | 104.9 / 252.1 |
+| chapter skip → flush (×3) | 499.9–500.1 | ≤ 501.0 | ≤ 501.0 |
+| chapter skip → first picture (×3) | 659–695 / 666–692 | 672–733 / 682–709 | 673–749 / 682–709 |
+| time seek → flush (×3) | 400.0–400.4 | ≤ 401.1 | ≤ 401.4 |
+| time seek → first picture (×3) | 578–603 | 629–658 | 641–669 |
+| mount flush → cell (`parse`) | 77.3 / 77.3 | 133.7 / 97.9 | 154.7 / 108.8 |
+| mount flush → first picture | 448.9 / 464.0 | 585.8 / 521.6 | 625.8 / 531.6 |
+
+What the baseline says about the gate:
+- **Decisions are tight; pictures are noisy.** Every key → decision measure (sel, BTN_ACT,
+  flush) is within ~1 ms across all 20 reps; the 400/500 ms are `dpad_seek`'s and the chapter
+  coalesce windows, by design. First-picture times spread by 50–300 ms, and set B's Menu-again
+  has 4 of 10 reps at 141–252 ms against ~97. That spread is share I/O and decoding, which the
+  firmware does not touch.
+- **`parse` isolates the firmware's part** (`fw_bench.py` `parse_time`: flush → the last CELL or
+  PGC event before the first picture). Chapter skips and time seeks have no CELL/PGC event in
+  that window, so for them flush → first picture stays the measure. ⏳ An X2 bit for "the
+  reader's first stream sector after a flush" would isolate it there too (18 payload bits free).
+- **There is session drift, not just rep noise.** Menu → first picture's p50 moved +19 ms from
+  set A to set B, with the same build on the same rig. Two sets underestimate that. So the gate
+  run for a firmware build should **interleave** the two builds (v0.12.0, candidate,
+  v0.12.0, … one flash per rep), so that drift lands on both arms equally, and take the floor
+  from the v0.12.0 reps within that same session.
+- ⏳ More discs before phase 1 ends: an interactive still menu, multi-angle, seamless branch,
+  VCD and DVD-VR (the VR images aren't on the share yet).
 
 **Also compared, strict:**
 - **Throughput:** sustained sector rate, lates and drops, the arbitration-occupancy telemetry,

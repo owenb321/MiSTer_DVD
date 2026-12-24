@@ -20,7 +20,7 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
 
 ---
 
-## Firmware model: plan only (2026-12-23, nothing built)
+## Firmware model: plan + phase 0 (2026-12-23/24; no firmware built)
 
 - **What:** a plan to move the control plane (the reader's parse states, the VM, `nav_pci`'s
   decisions, the transport math, telemetry) onto an RV32IM soft CPU running C, with the decoders
@@ -34,8 +34,17 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
   phase 1 may use a reduced build; the toolchain is accepted; firmware updates without a refit
   (update-MIF, to be verified on 17.0.2); VexRiscv proposed as the core; the §7a Main → firmware
   moves are in this refactor, as phase 6 (DVD-VR images on stock Main first).
-- **Next concrete step:** phase 0, the v0.12.0 HIL baseline and noise floor (§6), and the reader
-  pump/parse split (`logic_reclaim.md` §10b's first step).
+- **Phase 0 (2026-12-24, `feature/fw-baseline`, local):**
+  - **Instrument:** the X2 bench event (`dvd/fw_bench_ev.sv`: highlight change, first picture
+    after a flush) and `tools/fw_bench.py`. Fit SEED 9, +54 ALM. `hil_suite` against v0.12.0:
+    0 regressions.
+  - **Baseline:** the I, Robot table, 2 × 10 reps on rig .149 (`firmware_model.md` §6).
+    Decisions are within ~1 ms; first-picture times spread 50–300 ms from share I/O and
+    decoding, with session drift too. So the gate interleaves the builds.
+  - **Reader split, measured:** parse is −4,285 of the reader's 8,655 ALUTs with the cell junction
+    kept in logic (about −2,650 ALMs; `tools/reader_parse_measure.py`).
+- **Next concrete step:** more bench discs (still menu, angle, seamless branch, VCD, DVD-VR),
+  then phase 1, the CPU spike.
 
 ---
 

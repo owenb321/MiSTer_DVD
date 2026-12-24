@@ -104,6 +104,23 @@ def first(nav, t0, pred, t1):
     return None
 
 
+def parse_time(nav, t_flush, t_pic):
+    """Flush -> the last CELL or PGC event before the first picture: the reader has
+    parsed its way to the cell it streams. This is the part the firmware model moves
+    into C; the rest of flush -> pic1 is share I/O and decoding, which it does not
+    touch and which carries most of pic1's spread (2026-12-24 baseline). Absent (not
+    a miss) when the jump lands in the same cell and PGC, e.g. a short time seek."""
+    last = None
+    for n in nav:
+        if n['t_ev'] <= t_flush:
+            continue
+        if n['t_ev'] > t_pic:
+            break
+        if n.get('ev') in ('CELL', 'PGC'):
+            last = n
+    return None if last is None else last['t_ev'] - t_flush
+
+
 def score_run(d):
     """[{probe, idx, key_path, <measure>: seconds or None}] for one run, plus mount."""
     sc, keys, nav = load_run(d)
@@ -128,11 +145,20 @@ def score_run(d):
         for name, pred in MEASURES.get(probe, []):
             e = first(nav, joy['t_ev'], pred, t1)
             row[name] = None if e is None else e['t_ev'] - joy['t_ev']
+        if row.get('flush') is not None and row.get('pic1') is not None:
+            pz = parse_time(nav, joy['t_ev'] + row['flush'], joy['t_ev'] + row['pic1'])
+            if pz is not None:
+                row['parse'] = pz
         out.append(row)
     mf = first(nav, -1e18, lambda n: n.get('ev') == 'FLUSH' and n.get('mount'), 1e18)
     if mf is not None:
         p = first(nav, mf['t_ev'], is_pic1, mf['t_ev'] + 60)
-        out.append({'probe': 'mount', 'idx': 0, 'pic1': None if p is None else p['t_ev'] - mf['t_ev']})
+        row = {'probe': 'mount', 'idx': 0, 'pic1': None if p is None else p['t_ev'] - mf['t_ev']}
+        if p is not None:
+            pz = parse_time(nav, mf['t_ev'], p['t_ev'])
+            if pz is not None:
+                row['parse'] = pz
+        out.append(row)
     return out
 
 
@@ -212,7 +238,7 @@ def compare(base, cand, floor=None, pal=False):
         if c['miss'] > b['miss'] + (floor['summary'].get(k, {}).get('miss', 0) if floor else 0):
             lines.append((k, 'miss', b['miss'], c['miss'], None, 'REGRESSION (more misses)'))
             bad += 1
-        for stat in ('p95', 'max'):
+        for stat in ('p50', 'p95', 'max'):
             if b[stat] is None or c[stat] is None:
                 continue
             noise = 0.0
@@ -298,13 +324,16 @@ def selftest():
         sc = {'steps': [{'key': 'down', 'probe': 'key_highlight'},
                         {'key': 'right', 'probe': 'time_seek'}]}
         json.dump(sc, open(os.path.join(d, 'scenario.json'), 'w'))
-        L = [{'nav': {'t_ev': 1.0, 'ev': 'FLUSH', 'mount': 1, 'load': 1}},
+        L = [{'nav': {'t_ev': 0.9, 'ev': 'CELL'}},          # before the mount: not its parse
+             {'nav': {'t_ev': 1.0, 'ev': 'FLUSH', 'mount': 1, 'load': 1}},
              {'nav': {'t_ev': 1.5, 'ev': 'X2', 'raw': '0x%07x' % (1 << 24)}},
              {'step': 0, 'key': 'down', 't': 10.0},
              {'nav': {'t_ev': 10.003, 'ev': 'JOY'}},
              {'step': 1, 'key': 'right', 't': 20.0},
              {'nav': {'t_ev': 20.004, 'ev': 'JOY'}},
-             {'nav': {'t_ev': 20.004 + 0.02, 'ev': 'FLUSH', 'seek': 1, 'load': 1}}]
+             {'nav': {'t_ev': 20.004 + 0.02, 'ev': 'FLUSH', 'seek': 1, 'load': 1}},
+             {'nav': {'t_ev': 20.004 + 0.06, 'ev': 'CELL'}},
+             {'nav': {'t_ev': 20.004 + 0.10, 'ev': 'PGC'}}]
         if not missing:
             L.append({'nav': {'t_ev': 10.003 + lat_sel, 'ev': 'X2', 'raw': '0x%07x' % ((1 << 25) | 3)}})
         L.append({'nav': {'t_ev': 20.004 + lat_pic, 'ev': 'X2', 'raw': '0x%07x' % (1 << 24)}})
@@ -317,7 +346,11 @@ def selftest():
                                       ('base2', [.005] * 10, [.30] * 9 + [.33], False),
                                       ('same', [.005] * 10, [.30] * 9 + [.325], False),
                                       ('late', [.005] * 10, [.30] * 8 + [.40, .40], False),
-                                      ('miss', [.005] * 10, [.30] * 10, True)):
+                                      ('miss', [.005] * 10, [.30] * 10, True),
+                                      # a median shift that leaves p95 and max alone
+                                      ('bimod', [.005] * 10, [.30] * 5 + [.40] * 5, False),
+                                      ('bimod2', [.005] * 10, [.30] * 5 + [.40] * 5, False),
+                                      ('midshift', [.005] * 10, [.39] * 5 + [.40] * 5, False)):
             for i, (s, p) in enumerate(zip(sels, pics)):
                 mk(os.path.join(t, lab, 'run_%03d' % i), s, p, missing=miss)
         b, b2 = analyze(os.path.join(t, 'base')), analyze(os.path.join(t, 'base2'))
@@ -326,11 +359,16 @@ def selftest():
             ('exact sel', abs(s['key_highlight/0/sel']['p50'] - 0.005) < 1e-9),
             ('exact pic1', abs(s['time_seek/0/pic1']['max'] - 0.32) < 1e-9),
             ('mount', abs(s['mount/0/pic1']['p50'] - 0.5) < 1e-9),
+            ('parse = last CELL/PGC', abs(s['time_seek/0/parse']['p50'] - 0.08) < 1e-9),
+            ('no CELL = absent', 'mount/0/parse' not in s),
             ('key path', abs(s['key_highlight/0/key_path']['p50'] - 0.003) < 1e-9),
             ('noise passes', compare(b, analyze(os.path.join(t, 'same')), b2)[1] == 'PASS'),
             ('late fails', compare(b, analyze(os.path.join(t, 'late')), b2)[1] == 'FAIL'),
             ('missing fails', compare(b, analyze(os.path.join(t, 'miss')), b2)[1] == 'FAIL'),
             ('self passes', compare(b, b, b2)[1] == 'PASS'),
+            ('median shift fails', compare(analyze(os.path.join(t, 'bimod')),
+                                           analyze(os.path.join(t, 'midshift')),
+                                           analyze(os.path.join(t, 'bimod2')))[1] == 'FAIL'),
         ]
         for name, good in checks:
             print('%s %s' % ('ok  ' if good else 'FAIL', name))
