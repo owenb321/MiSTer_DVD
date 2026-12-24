@@ -4,8 +4,8 @@
 
 **Phase 2 under way (2026-12-24, `feature/fw-spike`, local).** Phase 0 (the bench instrument,
 the baselines in §6, the reader-split measurement in §7) and the phase 1 spike (§4a) are done.
-Phase 2's pilot is in the core (`secs_bcd` is firmware), but the full core does not fit until
-more modules move (§4b). Written 2026-12-23 on the maintainer's request. The §10
+In phase 2, `secs_bcd`, `scrub_ctrl` and `lin_rate` are firmware. The full core fits again,
+timing-clean on the pinned SEED 9 (41,382 ALMs), but M10K is at 549 / 553 (§4b). Written 2026-12-23 on the maintainer's request. The §10
 decisions were answered the same day; none is open. Benchmark: **v0.12.0** (tag `v0.12.0`, release commit `2f9d0750`).
 
 Decided with the maintainer before writing (2026-12-23):
@@ -302,7 +302,8 @@ release, one-cycle seek pulses. How it moved:
   count, sized for the RTL's next-cycle resolve. It is now held until the firmware
   acknowledges the jump (`PULSE_JUMP_ACK`, sent for every jump event, taken or refused).
 - **The third clock slot** shows the held scrub's time target while it is valid. The firmware
-  now chooses that internally, so `IN_SECS2` is just `lin_prev_secs_w`.
+  now chooses that internally (since lin_rate moved too, the slot's other source,
+  `prev_secs`, is internal as well).
 - **Gate** (`bench/dvd/run_fw_scrub.sh`): `fw_scrub_tb.sv` runs the CPU (bench image
   `player_b1000.hex`: every scrub time constant ÷ 1000) beside `scrub_ctrl.sv` with the same
   constants ÷ 1000, on random gestures: every tier, flips, leaving the title mid-hold, jumps
@@ -325,6 +326,97 @@ release, one-cycle seek pulses. How it moved:
   `tools/check_*_wiring.py` after retiring a module**, not only the new one.
 - `fw_io`'s OUT words became write-only: a read is an IO_ERR, because a `|=` would silently
   read 0. That saves a read-back mux.
+
+**The fit after `scrub_ctrl`** (SEED 9): 41,539 ALMs needed (99 %), 4,196 LABs of 4,191, so it
+missed by 5 LABs. A 4-seed sweep: SEEDs 7 and 11 do not route. **SEED 13 routes**: clk_dec
+83.75 MHz at 100 °C (the sweep's dev target is 81), clk_mem 93.85, 41,479 ALMs. It packs
+`MARGINAL`, because `fmax_check`'s release threshold for clk_dec is 86 MHz (the chroma-fringe
+lottery), so it is a testing build only. ⚠ **M10K: 549 / 553.** The CPU costs ~21 M10K (the
+16 KiB TCM plus VexRiscv's instruction cache) against `main`'s 528. §4's ledger said M10K only
+come back as blocks retire. Right now the core is below the ≥ 20-free floor in M10K as well as ALMs,
+so a phase 3 module must give M10K back before it may take any.
+
+**Third module: `dvd/lin_rate.sv` → `dvd/fw/linrate.h`** (the linear-stream rate and clock,
+350 ALMs). Its inputs are events, not edges: a video PTS paired with the reader position in
+that cycle, a mount, a flush, the 1 Hz tick. Its serial multiply-divide engine runs one job at
+a time, RATE first, then the preview, the clock and the total. The order of those events
+decides the result: a flush just before a PTS anchors the next window at that PTS, and a flush
+just after it does not. A tick before a PTS converts with the old rate, a tick after it with the
+new one. So:
+
+- **`fw_io` gains stamped events and an event data latch.** Events `0..NEVS-1` latch the
+  `CYCLES` value when they are *taken* (their bit was clear, or cleared in that very cycle),
+  at `EV_STAMP[k]` (`0x380 + 4k`). Event 0 also latches `NDAT` words of `ev_dat` at
+  `EV_DAT[k]` (`0x3C0 + 4k`). Stamp and data hold until the firmware clears the bit, so what it
+  reads belongs to that event. A pulse on a bit that is still set raises `EV_OVR[k]`
+  (`0x30C`, W1C) instead of overwriting them. `emu.sv` wires `EV_PTS` (event 0:
+  `ps_vid_pts_valid`, with `{lin_pos_blk, pts[32], pts[31:0]}`), `EV_MOUNT`, `EV_FLUSH`,
+  `EV_SEC` (stamped) and `EV_JUMP`.
+- **The firmware takes them in stamp order**, and same-cycle ties in lin_rate's priority
+  (mount, flush, PTS, tick). It runs the jobs each one queues before taking the next, so a
+  job that the RTL ran 60 cycles after its event sees the same state here. Ages are measured
+  from a `CYCLES` read taken *after* `EVENTS`, so no taken stamp is later than it.
+- **Position inputs** (`lin_pos_blk`, `lin_tot_blk`, `lin_prev_rbn`: the audio-CD track
+  re-base and the preview mux stay in `emu.sv`) and a control word (`IN_LIN_CTL`: host rate,
+  en, raw, CD-DA, fs, prev_req) replace the three seconds slots. lin_rate's cur/prev seconds
+  never leave the firmware, and neither does the scrub's rate and live time.
+- **Accepted differences, documented in `linrate.h`:** the clock, total and preview jobs read
+  their position when the firmware runs them, up to a pass after the tick, where the RTL read it
+  a cycle or a job later (a second boundary can land one tick apart). `en` is read once per
+  pass. A RATE job started < 60 cycles before a mount publishes after it in the RTL, so a stale
+  rate survives there; here the mount wins.
+- **An RTL bug the port found:** `lin_rate.sv` lost a preview re-request when the target
+  changed in the very cycle its engine started the PREV job. The start's `req <= 0` came after
+  the re-request in the same block and won. A jump raises `bar_active` one cycle before it moves
+  the target, so the preview clock kept the *old* target's time until the target moved again.
+  `fw_scrub_tb`'s `[bcd]` arm caught the firmware disagreeing (4:09, correct, against 4:15). The
+  oracle is fixed (`DVD-FORK FIX` in `lin_rate.sv`, which is no longer compiled), and
+  `fw_linrate_tb` now moves the target twice on consecutive cycles. In v0.12.0 the stale time
+  was mostly hidden: a D-pad gesture's HUD shows seek_time's answer instead.
+- **Arithmetic:** the RATE quotient is the one 64-bit divide (`__udivdi3`, once per window).
+  The seconds conversions fit in 32 bits, since the position is ≤ 24 bits × 10.
+
+**The pass budget.** VexRiscv_Lite's multiply and divide are iterative (~34 cycles each), so
+each `secs_bcd` costs ~400 cycles. Converting all four clock words every pass had made an idle
+pass 3,054 cycles once lin_rate joined (PC-sampled: 53 % in `secs_bcd`). Now each word is
+converted only when its seconds change (OUT resets to 0 = `secs_bcd(0)`, so the zeroed cache
+starts in step), and `lin_events` returns at once when no event is pending. **An idle pass is
+1,539 cycles (57 µs); one with a conversion is 2,365.** The update bound in `fw_xform_tb` is
+now 5,400 cycles (200 µs), a sixth of the HUD's ~1.2 ms reload. The old 2,700 bound (100 µs)
+had no consumer behind it, and every module ported into the loop lengthens the pass. The rule
+for the next modules is the same: do work when an input changed, never every pass.
+
+**The fit after `lin_rate`** (SEED 9, the pinned seed, no sweep): **41,382 ALMs needed (99 %),
+clk_dec 89.67 MHz, clk_mem 94.45: timing-clean**, the first full-core fit with the CPU that
+passes `fmax_check`'s release thresholds. M10K is unchanged at 549 / 553. The net saving is
+smaller than lin_rate's 350 ALMs because `fw_io` grew from 289 to 471 ALMs (four 32-bit
+stamps, the 96-bit data latch, the wider read mux). `fw_cpu_sys` is 908. ⏳ `fw_io` is now
+worth a look itself: the `IN` read mux (15 words) and the per-event stamps are most of it.
+
+**Gate** (`bench/dvd/run_fw_linrate.sh`): `fw_linrate_tb.sv` runs the **real** `player.hex`.
+lin_rate's constants are PTS units, which the bench drives, so nothing is scaled. It runs
+beside `lin_rate.sv` + `secs_bcd.sv`, wired as `emu.sv` is, over segments that each mount in a
+mode (host rate, raw, CD-DA 44.1/48, en off then on, measured), then stream pictures at a random
+rate. The streams include PTS going backwards, PTS jumping past 20 s, the reader going
+backwards or past 256 MB in a window, flushes a few cycles either side of a picture, ticks in
+the same cycle as one, positions and totals past 24 bits, PTS near the 33-bit wrap, and a
+moving preview. The position changes only in a PTS cycle, and a tick lands in a picture's cycle,
+one cycle before it, or ≥ LAG clear, so the accepted sampling skew stays out of the
+comparison. Arms:
+- `[order]`: a directed opening with a flush 5 cycles before a PTS, inside one pass, then a
+  tick one cycle before a window-completing PTS.
+- `[outputs]`: blk10, blk10_ok, time_ok, prev_ok and total_secs, by the same ring check as
+  the scrub.
+- `[bcd]`: the three clock words.
+- `[ioerr]`.
+- `[constants]` (`tools/fw_linrate_consts.py`): 11 constants against `lin_rate.sv`.
+
+Bench validity: `EV_OVR` never set, and every mode and outcome reached. The result: 10
+segments, 14 rates published, 14 rejected, time_ok reached 11 times, 46 previews. `fw_scrub_tb`
+now takes the scrub's rate, live time and `live_ok` from an oracle lin_rate (host-rate mode),
+because the firmware gets them from its own. `fw_xform_tb` keeps the conversion test on the one
+seconds slot still read from the core (`seek_prev_secs`) and requires the three lin_rate words
+to hold `0:00:00` while lin_rate is idle.
 
 ## 5. Firmware structure and responsiveness
 

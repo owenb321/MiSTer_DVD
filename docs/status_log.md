@@ -63,9 +63,30 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
   2,700 bound; 7 red arms), plus `check_fw_io_wiring.py` (10 red arms).
   **The full core does not fit with the CPU in it:** 42,344 ALMs needed (101 %), 4,271 / 4,191
   LABs. `fw_cpu_sys` costs 923 ALMs in the core; secs_bcd returned ~108.
-- **Next concrete step:** move `scrub_ctrl` (756 ALM), then `seek_time` / `lin_rate` /
-  `cdda_toc`, into the firmware until the full core fits again (about −900 ALMs needed). No
-  feature is dropped for a reduced build unless that stalls (`firmware_model.md` §4b).
+- **Phase 2, `scrub_ctrl` → `dvd/fw/scrub.h` (2026-12-24, commit 91d17090):** `fw_io` gained an
+  edge capture (each change of the hold vector stamped with its cycle), so ticks and tiers are
+  the RTL's bit for bit and only the outputs are late. It also gained a PULSE register for the
+  seek strobes and write-only OUT words. Two seams had assumed the RTL's next-cycle timing (the
+  jump operands, the audio-CD span window). They are now latched and handshaked.
+  `run_fw_scrub.sh`: 6 arms against the retired RTL, with directed crossing and refused-jump
+  gestures added after the red run found those mutants uncaught. Fit: SEED 9 missed by
+  5 LABs; **SEED 13 routes** (41,479 ALMs) but clk_dec is 83.75 MHz, under the 86 MHz release
+  threshold, so it packs `MARGINAL`. ⚠ **M10K 549 / 553**: the CPU's TCM and I-cache cost
+  ~21, and the core is below the ≥ 20-free floor in M10K too.
+- **Phase 2, `lin_rate` → `dvd/fw/linrate.h` (2026-12-24):** `fw_io` gained stamped events and an
+  event data latch (the PTS with the reader position of its own cycle), and an `EV_OVR` flag.
+  The firmware takes PTS, mount, flush and tick in the order they happened.
+  `run_fw_linrate.sh` runs the real image against `lin_rate.sv`: 10 segments over every
+  mode, with the event order directed. Pass budget: converting a clock word only when its
+  seconds change took an idle pass from 3,054 to 1,539 cycles. The update bound is now
+  200 µs (a sixth of the HUD's reload). Accepted differences are in `linrate.h`. The port
+  found an RTL bug: `lin_rate` lost a preview re-request in the cycle its engine started the job
+  (fixed in the oracle). **Fit SEED 9: 41,382 ALMs, clk_dec 89.67 MHz, timing-clean**;
+  `fw_io` grew to 471 ALMs.
+- **Next concrete step:** fit the lin_rate build, then HIL it on rig .149 against v0.12.0
+  (scrub every tier, D-pad jumps, audio-CD track skip, the linear clock on `.mpg`/VCD/DVD-VR).
+  Then `seek_time`, `cdda_toc`, `dpad_seek`. Each must give back M10K as well as ALMs before
+  phase 3 takes any (`firmware_model.md` §4b).
 
 ---
 

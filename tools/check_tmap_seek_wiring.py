@@ -105,11 +105,11 @@ def check(path, player=PLAYER_C):
     if 'seek_live_secs_w' not in toks(scrub_wire(src, 'live_secs')):
         bad.append("scrub_live_secs must carry seek_time's live clock (seek_live_secs_w)")
     # ...and the third clock slot shows its time target while valid, chosen inside the
-    # firmware (the BCD converter is firmware too; IN_SECS2 itself is lin_prev, which
-    # check_fw_io_wiring.py checks)
+    # firmware (the BCD converter is firmware too, and so is lin_rate, whose preview the
+    # slot shows otherwise: bench/dvd/fw_linrate_tb.sv)
     pc = re.sub(r'/\*.*?\*/', '', open(player).read(), flags=re.S)
-    if not re.search(r'bcd_job\[k\]\[0\]\s*==\s*IN_SECS2\s*&&\s*tok\s*\)\s*secs\s*=\s*ts\s*;', pc):
-        bad.append("player.c no longer converts the scrub's time target in slot 2 (IN_SECS2 && tok -> ts)")
+    if not re.search(r'put_bcd\(\s*2\s*,\s*tok\s*\?\s*ts\s*:', pc):
+        bad.append("player.c no longer converts the scrub's time target in slot 2 (put_bcd(2, tok ? ts : ...))")
 
     # (the reset also assigns it: look for the latch among every assignment)
     if 'seek_prev_secs_w' not in [x.strip() for x in re.findall(r'dpad_tm_s\s*<=\s*([^;]*);', src)]:
@@ -183,12 +183,12 @@ def red():
                   emu.replace('.seek_tm_req    ((scrub_seek_pulse & (dpad_tm_v | scrub_tm_req)) | rst_seek_pulse),',
                               ".seek_tm_req    (1'b0), // was ((scrub_seek_pulse & (dpad_tm_v | scrub_tm_req)) | rst_seek_pulse)")))
     pc = open(PLAYER_C).read()
-    a = 'if (bcd_job[k][0] == IN_SECS2 && tok) secs = ts;'
+    a = 'put_bcd(2, tok ? ts : lin.prev_secs);'
     if pc.count(a) != 1:
         print('  BROKEN R8: anchor found %d times in player.c' % pc.count(a))
         rc = 1
     for label, text, ptext in [(lb, t, None) for lb, t in cases] + \
-            [('R8 the scrub time never reaches the HUD', emu, pc.replace(a, '/* gone */'))]:
+            [('R8 the scrub time never reaches the HUD', emu, pc.replace(a, 'put_bcd(2, lin.prev_secs);'))]:
         with tempfile.NamedTemporaryFile('w', suffix='.sv', delete=False) as f:
             f.write(text)
             tmp = f.name

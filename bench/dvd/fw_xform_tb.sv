@@ -1,6 +1,9 @@
 // fw_xform_tb.sv -- the phase 2 pilot end to end: dvd/fw_cpu_sys.sv running
-// dvd/fw/player.hex behind dvd/fw_io.sv, against dvd/secs_bcd.sv (the RTL it replaces)
-// on the same four inputs. Scored with !== on every check; $fatal on the first failure.
+// dvd/fw/player.hex behind dvd/fw_io.sv, against dvd/secs_bcd.sv (the RTL it replaces).
+// Slot 3 (seek_prev_secs) is the one seconds input still read from the core: the other
+// three clocks are lin_rate's, now inside the firmware (bench/dvd/fw_linrate_tb.sv). Here
+// lin_rate is idle (en = 0) while its three position inputs take the same random values,
+// so OUT_BCD0..2 must hold 0:00:00 throughout. Scored with !==; $fatal on any failure.
 //   [conv]    after every input change, each OUT_BCDk reaches the expected BCD, and the
 //             RTL oracle settles to the same word (the expectation is a third, bench-side
 //             copy of the conversion, so the oracle is checked too)
@@ -13,7 +16,8 @@
 // input or all four at once.
 `timescale 1ns/1ps
 module fw_xform_tb;
-    parameter LAT_BOUND = 2700;          // 100 us at 27 MHz; the HUD reloads every ~1.2 ms
+    parameter LAT_BOUND = 5400;          // 200 us at 27 MHz, a sixth of the HUD's ~1.2 ms reload
+                                         // (docs/firmware_model.md §4b "The pass budget")
     parameter NCHG      = 120;
     parameter FW_HEX    = "dvd/fw/player.hex";
     reg clk = 0, rst = 1;
@@ -21,20 +25,23 @@ module fw_xform_tb;
 
     wire [31:0] io_addr, io_wdata, io_rdata;  wire [3:0] io_sel;  wire io_we, io_stb, io_ack;
     reg  [31:0] in_w [0:3];
-    // the player's whole map (io.h): the four seconds slots, the scrub's slots idle
+    // the player's whole map (io.h): slot 3 and lin_rate's positions driven, the rest
+    // idle (IN_LIN_CTL = 0: en low, no host rate)
     wire [15*32-1:0] in_flat = {{11{32'd0}}, in_w[3], in_w[2], in_w[1], in_w[0]};
-    wire [8*32-1:0] out_flat;  wire io_err;  wire [2:0] pulse;
+    wire [10*32-1:0] out_flat;  wire io_err;  wire [2:0] pulse;
     wire [31:0] rb [0:3];
 
     fw_cpu_sys #(.FW_HEX(FW_HEX)) cpu (.clk(clk), .reset(rst), .io_addr(io_addr),
         .io_wdata(io_wdata), .io_sel(io_sel), .io_we(io_we), .io_stb(io_stb),
         .io_ack(io_ack), .io_rdata(io_rdata), .irq(32'd0));
-    fw_io #(.NIN(15), .NOUT(8), .NEV(1), .NPULSE(3), .NCAP(2)) io (.clk(clk), .rst(rst),
+    fw_io #(.NIN(15), .NOUT(10), .NEV(5), .NPULSE(3), .NCAP(2), .NEVS(4), .NDAT(3)) io (
+        .clk(clk), .rst(rst),
         .io_addr(io_addr), .io_wdata(io_wdata), .io_sel(io_sel), .io_we(io_we),
         .io_stb(io_stb), .io_ack(io_ack), .io_rdata(io_rdata), .in_flat(in_flat),
-        .out_flat(out_flat), .ev_pulse(1'b0), .pulse_out(pulse), .cap_in(2'b00), .io_err(io_err));
-    secs_bcd oracle (.clk(clk), .rst_n(~rst), .secs0(in_w[0][16:0]), .secs1(in_w[1][16:0]),
-        .secs2(in_w[2][16:0]), .secs3(in_w[3][16:0]),
+        .out_flat(out_flat), .ev_pulse(5'd0), .pulse_out(pulse), .cap_in(2'b00),
+        .ev_dat(96'd0), .io_err(io_err));
+    secs_bcd oracle (.clk(clk), .rst_n(~rst), .secs0(17'd0), .secs1(17'd0),
+        .secs2(17'd0), .secs3(in_w[3][16:0]),
         .bcd0(rb[0]), .bcd1(rb[1]), .bcd2(rb[2]), .bcd3(rb[3]));
 
     function automatic [31:0] ref_bcd(input [31:0] s);
@@ -74,7 +81,8 @@ module fw_xform_tb;
             for (int j = 0; j < 4; j++) begin old_e[j] = new_e[j]; prev_o[j] = out_flat[j*32 +: 32]; end
             in_w[0] = v0; in_w[1] = v1; in_w[2] = v2; in_w[3] = v3;
             for (int j = 0; j < 4; j++) begin
-                new_e[j] = ref_bcd(in_w[j]); lat[j] = 0; nchg[j] = 0; hit[j] = 0;
+                new_e[j] = (j == 3) ? ref_bcd(in_w[j]) : 32'd0;
+                lat[j] = 0; nchg[j] = 0; hit[j] = 0;
             end
             armed = 1;
             // wait for every slot to arrive, then 300 cycles more (the oracle's round

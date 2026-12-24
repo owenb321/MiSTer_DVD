@@ -18,38 +18,49 @@
 #define FW_CAP_STAT  (*(volatile uint32_t *)0x30000314u)   /* {pend, ovr, .., val} */
 #define CAP_PEND     0x80000000u                            /* write it to clear pending */
 #define CAP_OVR      0x40000000u                            /* write it to clear overrun */
+#define FW_EV_OVR    (*(volatile uint32_t *)0x3000030Cu)   /* event k pulsed again before
+                                                             * its bit was cleared; W1C */
+#define FW_EV_STAMP(k) (*(volatile uint32_t *)(0x30000380u + 4u * (k)))  /* k < FW_NEVS */
+#define FW_EV_DAT(k)   (*(volatile uint32_t *)(0x300003C0u + 4u * (k)))  /* k < FW_NDAT */
 
 /* ---- IN slots ---- */
-#define IN_SECS0     0   /* secs_bcd: lin_cur_secs_w                        [16:0] */
-#define IN_SECS1     1   /*           lin_total_secs_w                      [16:0] */
-#define IN_SECS2     2   /*           lin_prev_secs_w (the scrub's own target replaces
-                          *           it while tgt_secs_ok, inside the firmware)  [16:0] */
-#define IN_SECS3     3   /*           seek_prev_secs_w                      [16:0] */
-#define IN_SCR_FLAGS 4   /* scrub: [0] in_title [1] live_ok [2] tm_title [3] lin_rate_ok
-                          *        [4] jump_dir (latched at jmp_fire, as base/off) */
+#define IN_LIN_BLK   0   /* lin_rate: lin_blk, the reader's fetch block (audio CD: track-
+                          *           relative); the same value is EV_DAT 2 at a PTS */
+#define IN_TOT_BLK   1   /*           total_blk (title_last_rbn + 1; audio CD: track) */
+#define IN_PREV_RBN  2   /*           prev_rbn, the seek-preview target */
+#define IN_SECS3     3   /* secs_bcd: seek_prev_secs_w                      [16:0] */
+#define IN_SCR_FLAGS 4   /* scrub: [0] in_title [2] tm_title (= cell_ready, which is also
+                          *        live_ok's other half) [4] jump_dir (latched at jmp_fire,
+                          *        as base/off); [1], [3] retired with lin_rate */
 #define IN_CUR_RBN   5   /*        cur_rbn: the playhead (DVD RBN or linear block) */
 #define IN_T_FIRST   6   /*        title_first_rbn (envelope low) */
 #define IN_T_LAST    7   /*        title_last_rbn  (envelope high) */
 #define IN_T_START   8   /*        title_start_rbn (first program's first sector) */
 #define IN_T_END     9   /*        title_end_rbn   (last program's last sector) */
-#define IN_LIVE_SECS 10  /*        live_secs, the clock on screen [16:0] */
+#define IN_LIVE_SECS 10  /*        seek_time's live_secs [16:0] (lin_rate's own clock
+                          *        replaces it while time_ok, inside the firmware) */
 #define IN_T_SECS    11  /*        title_secs [15:0] */
-#define IN_LIN_BLK10 12  /*        lin_blk10 [23:0] */
+#define IN_LIN_CTL   12  /* lin_rate: [15:0] host_blk10 [16] en [17] raw_mode [18] cdda_mode
+                          *           [20:19] cdda_fs [21] prev_req (bar_active) */
 #define IN_JUMP_BASE 13  /*        jmp_base, latched at jmp_fire (emu: the source mux */
 #define IN_JUMP_OFF  14  /*        jmp_off    switches back the next cycle) */
 #define FW_NIN       15
 
 #define SCR_F_IN_TITLE 0x01u
-#define SCR_F_LIVE_OK  0x02u
 #define SCR_F_TM_TITLE 0x04u
-#define SCR_F_LIN_OK   0x08u
 #define SCR_F_JUMP_DIR 0x10u
 
+#define LIN_C_EN       (1u << 16)
+#define LIN_C_RAW      (1u << 17)
+#define LIN_C_CDDA     (1u << 18)
+#define LIN_C_FS_SH    19
+#define LIN_C_PREV_REQ (1u << 21)
+
 /* ---- OUT slots ---- */
-#define OUT_BCD0     0   /* {4'd0, h, m10, m1, s10, s1, 8'h00} of IN_SECS0 */
-#define OUT_BCD1     1
-#define OUT_BCD2     2
-#define OUT_BCD3     3
+#define OUT_BCD0     0   /* {4'd0, h, m10, m1, s10, s1, 8'h00} of lin_rate's cur_secs */
+#define OUT_BCD1     1   /* ... of total_secs */
+#define OUT_BCD2     2   /* ... of prev_secs, or the held scrub's target while tgt_ok */
+#define OUT_BCD3     3   /* ... of IN_SECS3 */
 #define OUT_SEEK_RBN 4   /* scrub: the seek target, written before PULSE_SEEK */
 #define OUT_BAR_BASE 5   /*        bar_base_rbn */
 #define OUT_BAR_TGT  6   /*        bar_tgt_rbn */
@@ -58,7 +69,12 @@
 #define SCRUB_O_BAR  18  /*        bar_active */
 #define SCRUB_O_DIR  19  /*        hud_dir */
 #define SCRUB_O_TIER 20  /*        hud_tier [21:20] */
-#define FW_NOUT      8
+#define OUT_LIN      8   /* lin_rate: [23:0] blk10, then the bits below */
+#define LIN_O_OK     24  /*           blk10_ok */
+#define LIN_O_TIME   25  /*           time_ok */
+#define LIN_O_PREV   26  /*           prev_ok */
+#define OUT_LIN_TOT  9   /*           total_secs [16:0] */
+#define FW_NOUT      10
 
 /* ---- PULSE bits (fw_io NPULSE) ---- */
 #define PULSE_SEEK    0x1u   /* scrub_seek_pulse */
@@ -73,6 +89,13 @@
 #define CAP_BWD       0x2u   /* in_title && Rewind && !Fast Fwd */
 #define FW_NCAP       2
 
-/* ---- EVENT bits (fw_io NEV) ---- */
-#define EV_JUMP       0x1u   /* jmp_fire: a D-pad, A-B or audio-CD jump */
-#define FW_NEV        1
+/* ---- EVENT bits (fw_io NEV); the first FW_NEVS carry a stamp ---- */
+#define EV_PTS        0x01u  /* ps_vid_pts_valid; EV_DAT 0/1 = the PTS [31:0]/[32],
+                              * EV_DAT 2 = lin_blk in the same cycle */
+#define EV_MOUNT      0x02u  /* start_streaming */
+#define EV_FLUSH      0x04u  /* load_flush */
+#define EV_SEC        0x08u  /* sec_tick (1 Hz) */
+#define EV_JUMP       0x10u  /* jmp_fire: a D-pad, A-B or audio-CD jump */
+#define FW_NEV        5
+#define FW_NEVS       4
+#define FW_NDAT       3

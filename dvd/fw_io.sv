@@ -16,9 +16,23 @@
 //   0x3000_0308        PULSE    (W)   pulse_out[k] is high for the ONE cycle after a write
 //                                     with bit k set (a strobe for a consumer that wants a
 //                                     one-cycle pulse; write its data OUT words first)
+//   0x3000_030C        EV_OVR   (R)   sticky per event: ev_pulse[k] arrived while bit k was
+//                                     still set (and not being cleared): one was not seen
+//                               (W)   write 1s to clear (W1C)
 //   0x3000_0310        CAP_STAMP (R)  the CYCLES value at the last captured edge of cap_in
 //   0x3000_0314        CAP_STAT (R)   {pending, overrun, 0..., cap_val[NCAP-1:0]}
 //                               (W)   bit 31 clears pending, bit 30 clears overrun
+//   0x3000_0380 + 4k   EV_STAMP[k] (R) the CYCLES value when event k (k < NEVS) was taken
+//   0x3000_03C0 + 4k   EV_DAT[k] (R)  word k (k < NDAT) of ev_dat, latched when event 0
+//                                     was taken
+//
+// ★ Stamped events, so the firmware can ORDER what happened inside one loop pass: an
+// event is "taken" when its pulse arrives with its bit clear (or in the clearing cycle),
+// and only then are its stamp (and, for event 0, the ev_dat words) latched. They stay put
+// until the firmware clears the bit, so what it reads after seeing the bit belongs to
+// that event; a pulse arriving meanwhile sets EV_OVR instead of overwriting them.
+// (dvd/lin_rate.sv's video PTS, paired with the reader position in the same cycle, is
+// event 0, and mount, flush and the 1 Hz tick are ordered against it by their stamps.)
 //
 // ★ Edge capture, so the firmware can be exact about TIME without polling fast: when
 // cap_in differs from cap_val and nothing is pending, the new value and the cycle it
@@ -45,6 +59,8 @@ module fw_io #(
     parameter NEV    = 8,
     parameter NPULSE = 1,
     parameter NCAP   = 1,
+    parameter NEVS   = 0,         // events 0..NEVS-1 carry a stamp
+    parameter NDAT   = 0,         // ev_dat words latched with event 0
     parameter CLK_HZ = 27_000_000
 ) (
     input                       clk,
@@ -63,6 +79,7 @@ module fw_io #(
     input          [NEV-1:0]    ev_pulse,
     output reg  [NPULSE-1:0]    pulse_out,
     input         [NCAP-1:0]    cap_in,
+    input  [(NDAT>0?NDAT:1)*32-1:0] ev_dat,
     output reg                  io_err
 );
     localparam USDIV = CLK_HZ / 1_000_000;
@@ -85,11 +102,28 @@ module fw_io #(
     wire           a_pul  = io_addr == 32'h3000_0308;
     wire           a_cst  = io_addr == 32'h3000_0310;
     wire           a_cs   = io_addr == 32'h3000_0314;
+    wire           a_eo   = io_addr == 32'h3000_030C;
+    wire           a_es   = io_addr[31:6] == 26'hC0_000E && io_addr[5:2] < NEVS;   // 0x380
+    wire           a_ed   = io_addr[31:6] == 26'hC0_000F && io_addr[5:2] < NDAT;   // 0x3C0
     wire           a_ok   = a_in & ~io_we | a_out & io_we | (a_time | a_cyc | a_err | a_cst) & ~io_we
-                          | a_ev | a_pul & io_we | a_cs;
+                          | a_ev | a_pul & io_we | a_cs
+                          | a_eo | (a_es | a_ed) & ~io_we;
     wire           acc    = io_stb & ~io_ack;
     wire [NEV-1:0] clr    = (acc & io_we & a_ev) ? io_wdata[NEV-1:0] : {NEV{1'b0}};
 
+    wire [NEV-1:0] ev_take = ev_pulse & (~ev | clr);
+    wire [NEV-1:0] eoclr  = (acc & io_we & a_eo) ? io_wdata[NEV-1:0] : {NEV{1'b0}};
+    reg  [NEV-1:0] ev_ovr = 0;
+    localparam NS = NEVS > 0 ? NEVS : 1, ND = NDAT > 0 ? NDAT : 1;
+    reg  [31:0]    ev_stamp [0:NS-1];
+    reg  [ND*32-1:0] ev_dat_r = 0;
+    integer e;
+    initial for (e = 0; e < NS; e = e + 1) ev_stamp[e] = 0;
+    always @(posedge clk) begin
+        for (e = 0; e < NEVS; e = e + 1)
+            if (ev_take[e]) ev_stamp[e] <= cycles;
+        if (NDAT > 0 && ev_take[0]) ev_dat_r <= ev_dat;
+    end
     reg  [NCAP-1:0] cap_val = 0;
     reg      [31:0] cap_stamp = 0;
     reg             cap_pend = 0, cap_ovr = 0;
@@ -105,6 +139,7 @@ module fw_io #(
             io_rdata <= 32'd0;
             out_flat <= {NOUT*32{1'b0}};
             ev       <= {NEV{1'b0}};
+            ev_ovr   <= {NEV{1'b0}};
             io_err   <= 1'b0;
             pulse_out <= {NPULSE{1'b0}};
             cap_val  <= {NCAP{1'b0}};
@@ -113,6 +148,7 @@ module fw_io #(
             cap_ovr  <= 1'b0;
         end else begin
             ev     <= (ev & ~clr) | ev_pulse;
+            ev_ovr <= (ev_ovr & ~eoclr) | (ev_pulse & ev & ~clr);
             io_ack <= acc;
             pulse_out <= (acc & io_we & a_pul) ? io_wdata[NPULSE-1:0] : {NPULSE{1'b0}};
             if (cap_take) begin
@@ -135,6 +171,9 @@ module fw_io #(
                     if (a_err)  io_rdata <= {31'd0, io_err};
                     if (a_cst)  io_rdata <= cap_stamp;
                     if (a_cs)   io_rdata <= {cap_pend, cap_ovr, {(30-NCAP){1'b0}}, cap_val};
+                    if (a_eo)   io_rdata <= {{(32-NEV){1'b0}}, ev_ovr};
+                    if (a_es)   io_rdata <= ev_stamp[io_addr[5:2]];
+                    if (a_ed)   io_rdata <= ev_dat_r[io_addr[5:2]*32 +: 32];
                 end
             end
         end

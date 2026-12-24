@@ -9,8 +9,9 @@ these values and cannot see a wrong wire, and emu.sv has no bench, so:
 
     cdda_toc   .skip_req      chap_pulse & toc_nav_on   (was & cdda_mode_w: no VR skips)
                .nav_on/.cur_blk10/.kind -> toc_nav_w / toc_blk10_w / toc_kind_w
-    lin_rate   .host_blk10    toc_blk10_w               (the Main's exact rate)
-               .lin_blk/.total_blk/.prev_rbn re-based on the recording under toc_nav_on
+    lin_rate   (player firmware since phase 2: dvd/fw/linrate.h, behind fw_io)
+               IN_LIN_CTL carries toc_blk10_w            (the Main's exact rate)
+               lin_pos_blk/lin_tot_blk/lin_prev_rbn re-based on the recording under toc_nav_on
     scrub_ctrl .title_*_rbn   cdda_trk_span, itself keyed on toc_nav_on
     seek_bar   .first/last_rbn toc_nav_on; .ticks_off includes toc_nav_on
     transport_hud .trk_mode   toc_nav_on && kind != DVD-VR  ("TR": CD and VCD)
@@ -68,14 +69,14 @@ def check(path):
                 bad(what, 'carries %r, must not use %s' % (expr, f))
 
     insts = {k: connections(src, k) for k in
-             ('cdda_toc', 'lin_rate', 'seek_bar', 'transport_hud', 'seek_time')}
+             ('cdda_toc', 'fw_io', 'seek_bar', 'transport_hud', 'seek_time')}
     for k, v in insts.items():
         if v is None:
             bad(k, 'no instantiation found')
     if fails:
         return fails
     ct, lr, sb, th, st = (insts[k] for k in
-                          ('cdda_toc', 'lin_rate', 'seek_bar', 'transport_hud', 'seek_time'))
+                          ('cdda_toc', 'fw_io', 'seek_bar', 'transport_hud', 'seek_time'))
 
     need('toc_nav_on', assign_expr(src, 'toc_nav_on'), ['toc_nav_w'])
     need('cdda_toc.skip_req', ct.get('skip_req'), ['chap_pulse', 'toc_nav_on'], ['cdda_mode_w'])
@@ -83,9 +84,9 @@ def check(path):
     need('cdda_toc.cur_blk10', ct.get('cur_blk10'), ['toc_blk10_w'])
     need('cdda_toc.kind', ct.get('kind'), ['toc_kind_w'])
 
-    need('lin_rate.host_blk10', lr.get('host_blk10'), ['toc_blk10_w'])
-    for p in ('lin_blk', 'total_blk', 'prev_rbn'):
-        need('lin_rate.' + p, lr.get(p), ['toc_nav_on'])
+    need('lin_rate host_blk10 (fw_io in_flat)', lr.get('in_flat'), ['toc_blk10_w'])
+    for w in ('lin_pos_blk', 'lin_tot_blk', 'lin_prev_rbn'):
+        need('lin_rate ' + w, assign_expr(src, w), ['toc_nav_on'])
 
     need('cdda_trk_span', assign_expr(src, 'cdda_trk_span'), ['toc_nav_on'])
     for p in ('title_first_rbn', 'title_last_rbn'):     # hold-to-seek is firmware (phase 2)
@@ -128,10 +129,10 @@ def check(path):
 MUTANTS = [
     ('skips back on cdda_mode', 'cdda_toc.skip_req',
      r'\.skip_req\s*\(chap_pulse & toc_nav_on\)', '.skip_req       (chap_pulse & cdda_mode_w)'),
-    ('host rate not wired', 'lin_rate.host_blk10',
-     r'\.host_blk10\s*\(toc_blk10_w\)', ".host_blk10    (16'd0)"),
-    ('clock not re-based on a VR recording', 'lin_rate.lin_blk',
-     r'\.lin_blk\s*\(toc_nav_on \?', '.lin_blk       (cdda_mode_w ?'),
+    ('host rate not wired', 'lin_rate host_blk10 (fw_io in_flat)',
+     r'raw_mode_w, lin_mode_w, toc_blk10_w,', "raw_mode_w, lin_mode_w, 16'd0,"),
+    ('clock not re-based on a VR recording', 'lin_rate lin_pos_blk',
+     r'wire \[31:0\] lin_pos_blk  = toc_nav_on \?', 'wire [31:0] lin_pos_blk  = cdda_mode_w ?'),
     ('VR labelled TR', 'transport_hud.trk_mode',
      r"\.trk_mode\s*\(toc_nav_on && \(toc_kind_w != 2'd1\)\)", '.trk_mode     (toc_nav_on)'),
     ('scrub clamp ignores VR recordings', 'cdda_trk_span',

@@ -19,10 +19,12 @@ What is checked (docs/firmware_model.md phase 2):
           the image emu.sv hands the simulation (FW_HEX), and DVD.qsf compiles the CPU,
           fw_cpu_sys and fw_io
   [err]   fw_io's io_err reaches telemetry word 26 bit 5 (never silent)
-  [retired] secs_bcd and scrub_ctrl are no longer instantiated in emu.sv (two drivers)
-  Also in [map]: the scrub's OUT_SCRUB fields, the PULSE bits, the cap_in edge vector and
-  EV_JUMP against io.h; the jump operands latched at jmp_fire; the audio-CD disc-span
-  window held until the firmware's jump ack; hold_freeze from the want vector.
+  [retired] secs_bcd, scrub_ctrl and lin_rate are no longer instantiated in emu.sv
+  Also in [map]: the scrub's OUT_SCRUB and lin_rate's OUT_LIN fields, the PULSE bits, the
+  cap_in edge vector, the ev_pulse vector (EV_*) and the stamped-event/data counts against
+  io.h; EV_DAT's reader position is the very wire IN_LIN_BLK carries; the IN_LIN_CTL
+  word from io.h's LIN_C_* bits; the jump operands latched at jmp_fire; the audio-CD
+  disc-span window held until the firmware's jump ack; hold_freeze from the want vector.
 
 Traps written against: strip_comments() first (the comments quote the old secs_bcd
 hookup); nested parentheses in port nets (balanced extraction, not a regex); a lookup
@@ -47,9 +49,9 @@ from check_hl_btnn_wiring import strip_comments  # noqa: E402
 # io.h slot name -> the concatenation elements emu.sv must put in it (whitespace-free,
 # most significant first). IN_SCR_FLAGS is built from io.h's SCR_F_* bits instead.
 SLOTS_IN = {
-    'IN_SECS0': ["15'd0", 'lin_cur_secs_w'],
-    'IN_SECS1': ["15'd0", 'lin_total_secs_w'],
-    'IN_SECS2': ["15'd0", 'lin_prev_secs_w'],     # the scrub target is chosen in player.c
+    'IN_LIN_BLK': ['lin_pos_blk'],
+    'IN_TOT_BLK': ['lin_tot_blk'],
+    'IN_PREV_RBN': ['lin_prev_rbn'],
     'IN_SECS3': ["15'd0", 'seek_prev_secs_w'],
     'IN_CUR_RBN': ['scrub_cur_rbn'],
     'IN_T_FIRST': ['scrub_title_first_rbn'],
@@ -58,13 +60,23 @@ SLOTS_IN = {
     'IN_T_END': ['scrub_title_end_rbn'],
     'IN_LIVE_SECS': ["15'd0", 'scrub_live_secs'],
     'IN_T_SECS': ["16'd0", 'scrub_title_secs'],
-    'IN_LIN_BLK10': ["8'd0", 'scrub_lin_blk10'],
     'IN_JUMP_BASE': ['scrub_jump_base'],
     'IN_JUMP_OFF': ['scrub_jump_off'],
 }
-FLAGS = {'SCR_F_IN_TITLE': 'scrub_in_title', 'SCR_F_LIVE_OK': 'scrub_live_ok',
-         'SCR_F_TM_TITLE': 'scrub_tm_title', 'SCR_F_LIN_OK': 'scrub_lin_rate_ok',
+# IN_SCR_FLAGS: io.h bit -> wire; the word is 5 bits wide, an unnamed bit is 1'b0
+FLAGS = {'SCR_F_IN_TITLE': 'scrub_in_title', 'SCR_F_TM_TITLE': 'scrub_tm_title',
          'SCR_F_JUMP_DIR': 'scrub_jump_dir'}
+FLAGS_W = 5
+# IN_LIN_CTL: io.h bit (or shift) -> (wire, width); [15:0] is the host rate
+LIN_CTL = {'LIN_C_EN': ('lin_mode_w', 1), 'LIN_C_RAW': ('raw_mode_w', 1),
+           'LIN_C_CDDA': ('cdda_mode_w', 1), 'LIN_C_FS_SH': ('cdda_fs_w', 2),
+           'LIN_C_PREV_REQ': ('bar_active_w', 1), '': ('toc_blk10_w', 16)}
+# fields of OUT_LIN / OUT_LIN_TOT
+LIN_FIELDS = {'lin_blk10_w': ('OUT_LIN', 0, 24), 'lin_blk10_ok_w': ('OUT_LIN', 'LIN_O_OK', 1),
+              'lin_time_ok_w': ('OUT_LIN', 'LIN_O_TIME', 1), 'lin_prev_ok_w': ('OUT_LIN', 'LIN_O_PREV', 1),
+              'lin_total_secs_w': ('OUT_LIN_TOT', 0, 17)}
+EVENTS = {'EV_PTS': 'ps_vid_pts_valid', 'EV_MOUNT': 'start_streaming', 'EV_FLUSH': 'load_flush',
+          'EV_SEC': 'sec_tick', 'EV_JUMP': 'jmp_fire'}
 # OUT slot -> the wire an `assign <wire> = fw_out_flat[..]` drives from the whole word
 SLOTS_OUT = {
     'OUT_BCD0': 'lin_cur_bcd_w',
@@ -154,8 +166,11 @@ def split_concat(expr):
 
 
 def defines(hsrc):
-    return {m.group(1): int(m.group(2), 0)
-            for m in re.finditer(r'(?m)^\s*#define\s+(\w+)\s+(0x[0-9a-fA-F]+|\d+)[uU]?\b', hsrc)}
+    """io.h's numeric #defines: 12, 0x10u, or (1u << 16)."""
+    out = {}
+    for m in re.finditer(r'(?m)^\s*#define\s+(\w+)\s+(?:(0x[0-9a-fA-F]+|\d+)[uU]?\b|\(\s*1[uU]?\s*<<\s*(\d+)\s*\))', hsrc):
+        out[m.group(1)] = int(m.group(2), 0) if m.group(2) else 1 << int(m.group(3))
+    return out
 
 
 def check(emu_p, ioh_p, qsf_p, sys_p, make_p):
@@ -196,10 +211,22 @@ def check(emu_p, ioh_p, qsf_p, sys_p, make_p):
             continue
         n = names[0]
         if n == 'IN_SCR_FLAGS':
-            bits = sorted(((d[f].bit_length() - 1, w) for f, w in FLAGS.items() if f in d), reverse=True)
-            if len(bits) != len(FLAGS) or [b for b, _ in bits] != list(range(len(FLAGS) - 1, -1, -1)):
-                fails.append('[map] io.h SCR_F_* are not the bits 0..%d' % (len(FLAGS) - 1))
-            el = ["%d'd0" % (32 - len(FLAGS))] + [w for _, w in bits]
+            at = {d[f].bit_length() - 1: w for f, w in FLAGS.items() if f in d and d[f]}
+            if len(at) != len(FLAGS) or max(at) >= FLAGS_W:
+                fails.append('[map] io.h SCR_F_* are not %d distinct bits below %d' % (len(FLAGS), FLAGS_W))
+            el = ["%d'd0" % (32 - FLAGS_W)] + [at.get(b, "1'b0") for b in range(FLAGS_W - 1, -1, -1)]
+        elif n == 'IN_LIN_CTL':
+            fld, top = [], 0
+            for f, (w, wd) in LIN_CTL.items():
+                lo = 0 if f == '' else (d.get(f, -1) if f.endswith('_SH') else d.get(f, 0).bit_length() - 1)
+                if lo < 0:
+                    fails.append(f'[map] io.h has no {f}')
+                fld.append((lo, w, wd))
+                top = max(top, lo + wd)
+            fld.sort(reverse=True)
+            if any(fld[i][0] != fld[i + 1][0] + fld[i + 1][2] for i in range(len(fld) - 1)) or fld[-1][0] != 0:
+                fails.append('[map] io.h LIN_C_* fields are not contiguous from bit 0: %s' % fld)
+            el = ["%d'd0" % (32 - top)] + [w for _, w, _ in fld]
         elif n in SLOTS_IN:
             el = SLOTS_IN[n]
         else:
@@ -231,8 +258,15 @@ def check(emu_p, ioh_p, qsf_p, sys_p, make_p):
         want = f'{outn}[{b0}]' if w == 1 else f'{outn}[{b0 + w - 1}:{b0}]'
         if assigned(net) != want:
             fails.append(f'[map] {net} = {assigned(net)}, want {want} (OUT_SCRUB)')
+    for net, (slot, lo, w) in LIN_FIELDS.items():
+        lo = d.get(lo, -999) if isinstance(lo, str) else lo
+        b0 = 32 * d.get(slot, -999) + lo
+        want = f'{outn}[{b0}]' if w == 1 else f'{outn}[{b0 + w - 1}:{b0}]'
+        if assigned(net) != want:
+            fails.append(f'[map] {net} = {assigned(net)}, want {want} ({slot})')
     # PULSE / CAP / EVENT
-    for prm, key in (('NEV', 'FW_NEV'), ('NPULSE', 'FW_NPULSE'), ('NCAP', 'FW_NCAP')):
+    for prm, key in (('NEV', 'FW_NEV'), ('NPULSE', 'FW_NPULSE'), ('NCAP', 'FW_NCAP'),
+                     ('NEVS', 'FW_NEVS'), ('NDAT', 'FW_NDAT')):
         got = conn(ip, prm)
         if key not in d or got is None or int(got) != d[key]:
             fails.append(f'[map] fw_io #(.{prm}({got})) vs io.h {key} = {d.get(key)}')
@@ -246,8 +280,15 @@ def check(emu_p, ioh_p, qsf_p, sys_p, make_p):
     want_cap = [CAPS[n] for n in sorted(CAPS, key=lambda n: -d.get(n, 0))]
     if cap != want_cap or any(d.get(n) != 1 << i for i, n in enumerate(sorted(CAPS, key=lambda n: d.get(n, 0)))):
         fails.append(f'[map] cap_in is {cap}, want {want_cap} (io.h CAP_*)')
-    if d.get('EV_JUMP') != 1 or conn(ib, 'ev_pulse') != 'jmp_fire':
-        fails.append(f'[map] ev_pulse is {conn(ib, "ev_pulse")}, want jmp_fire as EV_JUMP (bit 0)')
+    evb = sorted(EVENTS, key=lambda n: -d.get(n, 0))
+    want_ev = [EVENTS[n] for n in evb]
+    if split_concat(conn(ib, 'ev_pulse') or '') != want_ev or \
+            sorted(d.get(n, 0) for n in EVENTS) != [1 << i for i in range(len(EVENTS))]:
+        fails.append(f'[map] ev_pulse is {conn(ib, "ev_pulse")}, want {{{",".join(want_ev)}}} (io.h EV_*)')
+    # EV_DAT: {lin_blk, pts[32], pts[31:0]} = words 2, 1, 0, the reader position being the
+    # very wire IN_LIN_BLK carries (so the window and the clock see one position)
+    if split_concat(conn(ib, 'ev_dat') or '') != [SLOTS_IN['IN_LIN_BLK'][0], "31'd0", 'ps_vid_pts']:
+        fails.append(f'[map] ev_dat is {conn(ib, "ev_dat")}, want {{{SLOTS_IN["IN_LIN_BLK"][0]},31\'d0,ps_vid_pts}}')
     # the jump operands are latched at the fire (the source mux switches back next cycle)
     for q, src_ in (('scrub_jump_dir', 'jmp_dir'), ('scrub_jump_base', 'jmp_base'), ('scrub_jump_off', 'jmp_off')):
         if not re.search(r'if\s*\(\s*jmp_fire\s*\)\s*begin(?:(?!\bend\b).)*?\b' + q + r'\s*<=\s*' + src_ + r'\s*;', emu, re.S):
@@ -293,16 +334,22 @@ def check(emu_p, ioh_p, qsf_p, sys_p, make_p):
         if not ok or (5, err) not in bits:
             fails.append(f'[err] {err} is not dts_flags bit 5 ({flags})')
     # [retired]
-    for m in ('secs_bcd', 'scrub_ctrl'):
+    for m in ('secs_bcd', 'scrub_ctrl', 'lin_rate'):
         if instances(emu, m):
             fails.append(f'[retired] {m} is still instantiated: two drivers on what the firmware drives')
     return fails
 
 
 RED = [  # (name, file key, regex, replacement, arm that must fail)
-    ('in_swap',  'emu',  r'15\'d0, lin_total_secs_w', "15'd0, lin_cur_secs_w", '[map]'),
-    ('flag_swap', 'emu', r'scrub_tm_title, scrub_live_ok, scrub_in_title', 'scrub_live_ok, scrub_tm_title, scrub_in_title', '[map]'),
-    ('ioh_flag', 'ioh',  r'#define SCR_F_LIN_OK   0x08u', '#define SCR_F_LIN_OK   0x10u', '[map]'),
+    ('in_swap',  'emu',  r'lin_tot_blk,( +)//  1', r'lin_prev_rbn,\1//  1', '[map]'),
+    ('flag_swap', 'emu', r"scrub_tm_title, 1'b0, scrub_in_title", "1'b0, scrub_tm_title, scrub_in_title", '[map]'),
+    ('ioh_flag', 'ioh',  r'#define SCR_F_TM_TITLE 0x04u', '#define SCR_F_TM_TITLE 0x02u', '[map]'),
+    ('ctl_swap', 'emu',  r'cdda_mode_w,( +)// 12 IN_LIN_CTL\n( +)raw_mode_w,', r'raw_mode_w,\1// 12 IN_LIN_CTL\n\2cdda_mode_w,', '[map]'),
+    ('ioh_ctl',  'ioh',  r'#define LIN_C_PREV_REQ \(1u << 21\)', '#define LIN_C_PREV_REQ (1u << 22)', '[map]'),
+    ('lin_field', 'emu', r'assign lin_time_ok_w    = fw_out_flat\[281\]', 'assign lin_time_ok_w = fw_out_flat[282]', '[map]'),
+    ('ev_swap',  'emu',  r'\{jmp_fire, sec_tick, load_flush,', '{jmp_fire, load_flush, sec_tick,', '[map]'),
+    ('ev_dat',   'emu',  r'\.ev_dat   \(\{lin_pos_blk,', '.ev_dat   ({lin_blk_w,', '[map]'),
+    ('nevs',     'emu',  r'\.NEVS\(4\)', '.NEVS(3)', '[map]'),
     ('out_swap', 'emu',  r'assign lin_tot_bcd_w    = fw_out_flat\[63:32\]', 'assign lin_tot_bcd_w = fw_out_flat[95:64]', '[map]'),
     ('ioh_swap', 'ioh',  r'#define OUT_BCD1     1', '#define OUT_BCD1     2', '[map]'),
     ('field',    'emu',  r'assign hud_dir_w        = fw_out_flat\[243\]', 'assign hud_dir_w = fw_out_flat[242]', '[map]'),
@@ -310,13 +357,14 @@ RED = [  # (name, file key, regex, replacement, arm that must fail)
     ('cap',      'emu',  r'\{scrub_want_bwd, scrub_want_fwd\}', '{scrub_want_fwd, scrub_want_bwd}', '[map]'),
     ('latch',    'emu',  r'scrub_jump_base <= jmp_base;', 'scrub_jump_base <= dpad_jump_base;', '[map]'),
     ('cd_window', 'emu', r"else if \(fw_jump_ack\)    cdda_skip_hold <= 1'b0;", "else                     cdda_skip_hold <= 1'b0;", '[map]'),
-    ('nout',     'emu',  r'\.NOUT\(8\)', '.NOUT(9)', '[map]'),
+    ('nout',     'emu',  r'\.NOUT\(10\)', '.NOUT(11)', '[map]'),
     ('bus',      'emu',  r'\.io_we    \(fw_io_we\),\n    \.io_stb   \(fw_io_stb\),\n    \.io_ack   \(fw_io_ack\),\n    \.io_rdata \(fw_io_rdata\),\n    \.irq', '.io_we (fw_io_stb),\n    .io_stb (fw_io_stb),\n    .io_ack (fw_io_ack),\n    .io_rdata (fw_io_rdata),\n    .irq', '[cpu]'),
     ('reset',    'emu',  r'\.rst      \(fw_rst\)', '.rst      (~reset_n)', '[cpu]'),
     ('err_bit',  'emu',  r"2'd0, fw_io_err, drc_capped_w", "fw_io_err, 2'd0, drc_capped_w", '[err]'),
     ('image',    'make', r'TCM_IMAGE \?= player', 'TCM_IMAGE ?= selftest', '[image]'),
     ('qsf',      'qsf',  r'(?m)^set_global_assignment -name SYSTEMVERILOG_FILE dvd/fw_io\.sv\n', '', '[image]'),
     ('retired',  'emu',  r'// LINEAR-MODE RATE \+ CLOCK', 'scrub_ctrl x (.clk(clk_sys));\n// LINEAR-MODE RATE + CLOCK', '[retired]'),
+    ('retired2', 'emu',  r'// LINEAR-MODE RATE \+ CLOCK', 'lin_rate y (.clk(clk_sys));\n// LINEAR-MODE RATE + CLOCK', '[retired]'),
 ]
 
 

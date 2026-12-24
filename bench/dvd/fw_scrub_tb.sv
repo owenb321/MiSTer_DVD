@@ -2,7 +2,10 @@
 //
 // dvd/fw_cpu_sys.sv runs dvd/fw/player_b1000.hex (every scrub time constant / 1000)
 // behind dvd/fw_io.sv; dvd/scrub_ctrl.sv runs beside it with the same constants / 1000
-// on the same inputs, and is the oracle. Random gestures: holds of every tier, taps
+// on the same inputs, and is the oracle. Its rate, live time and live_ok come from a
+// dvd/lin_rate.sv wired as emu.sv wired the two (a linear title runs on a host rate, a
+// 1 Hz tick refreshes the clock after each new title), because the firmware takes them
+// from its own lin_rate the same way. Random gestures: holds of every tier, taps
 // shorter than a tick, direction flips, leaving the title mid-hold, D-pad jumps,
 // titles with span 1, program order != physical order, playheads outside the
 // program, linear rates, title_secs 0 and odd buckets, live_ok / tm_title off.
@@ -15,7 +18,7 @@
 //             hud_dir: at every cycle the firmware's value is one the RTL held within the
 //             last LAG cycles (the firmware may be late, never different)
 //   [bcd]     the third clock slot shows the held scrub's target while it is valid,
-//             else lin_prev (an RTL secs_bcd on the RTL's own outputs is the oracle)
+//             else lin_rate's preview (an RTL secs_bcd on the RTL's own outputs is the oracle)
 //   [ack]     every jump event is acknowledged (PULSE_JUMP_ACK) exactly once, within LAG
 //             cycles, taken or refused: emu holds the audio-CD disc-span window until it
 //   [ioerr]   the firmware never touches an address outside fw_io's map
@@ -37,51 +40,64 @@ module fw_scrub_tb;
     // ---- stimulus ----
     reg        held_right = 0, held_left = 0, in_title = 1;
     reg [31:0] cur_rbn = 100000, t_first = 0, t_last = 1000000, t_start = 0, t_end = 1000000;
-    reg [16:0] live_secs = 1000;  reg live_ok = 1, tm_title = 1;
-    reg [15:0] title_secs = 7200;  reg [23:0] lin_blk10 = 0;  reg lin_ok = 0;
+    reg [16:0] seek_live = 1000;  reg tm_title = 1;
+    reg [15:0] title_secs = 7200;  reg lin_ok = 0, en_l = 0, tick = 0;  reg [15:0] host_l = 0;
     reg        jump_fire = 0, jump_dir = 0;  reg [31:0] jump_base = 0, jump_off = 0;
-    reg [16:0] secs0 = 61, secs1 = 7200, lin_prev = 3725, secs3 = 99;
+    reg [16:0] secs3 = 99;
 
     // ---- the oracle ----
     wire        r_pulse, r_tm, r_tok, r_hold, r_bar, r_dir;
-    wire [31:0] r_seek, r_base, r_tgt;  wire [16:0] r_tsecs;  wire [1:0] r_tier;
+    wire [23:0] lr_b10;  wire lr_ok, lr_pok, lr_tok;  wire [16:0] lr_cur, lr_tot, lr_prev;
+    wire [31:0] r_tgt;
+    lin_rate oracle_lin (.clk(clk), .rst_n(~rst), .en(en_l), .raw_mode(1'b0), .cdda_mode(1'b0),
+        .cdda_fs(2'd0), .host_blk10(host_l), .mount(1'b0), .flush(1'b0), .sec_tick(tick),
+        .vid_pts(33'd0), .vid_pts_valid(1'b0), .lin_blk(cur_rbn), .total_blk(t_last + 32'd1),
+        .prev_rbn(r_tgt), .prev_req(r_bar), .blk10(lr_b10), .blk10_ok(lr_ok),
+        .cur_secs(lr_cur), .total_secs(lr_tot), .prev_secs(lr_prev), .prev_ok(lr_pok),
+        .time_ok(lr_tok));
+    wire [16:0] live_secs = lr_tok ? lr_cur : seek_live;    // emu's old scrub_live_secs
+    wire        live_ok   = lr_tok | tm_title;              //            scrub_live_ok
+    wire [31:0] r_seek, r_base;  wire [16:0] r_tsecs;  wire [1:0] r_tier;
     scrub_ctrl #(.T1(54_000_000/S), .T2(121_500_000/S), .T3(216_000_000/S),
                  .TICK(1_620_000/S), .LINGER(40_000_000/S)) oracle (
         .clk(clk), .rst_n(~rst), .held_right(held_right), .held_left(held_left),
         .in_title(in_title), .cur_rbn(cur_rbn), .live_secs(live_secs), .live_ok(live_ok),
         .tm_title(tm_title), .title_first_rbn(t_first), .title_last_rbn(t_last),
         .title_start_rbn(t_start), .title_end_rbn(t_end), .title_secs(title_secs),
-        .lin_blk10(lin_blk10), .lin_rate_ok(lin_ok), .jump_fire(jump_fire),
+        .lin_blk10(lr_b10), .lin_rate_ok(en_l & lr_ok), .jump_fire(jump_fire),
         .jump_dir(jump_dir), .jump_base(jump_base), .jump_off(jump_off),
         .seek_rbn_pulse(r_pulse), .seek_rbn(r_seek), .seek_tm_req(r_tm),
         .tgt_secs(r_tsecs), .tgt_secs_ok(r_tok), .hold_freeze(r_hold),
         .bar_active(r_bar), .bar_base_rbn(r_base), .bar_tgt_rbn(r_tgt),
         .hud_tier(r_tier), .hud_dir(r_dir));
     wire [31:0] rb0, rb1, rb2, rb3;
-    secs_bcd oracle_bcd (.clk(clk), .rst_n(~rst), .secs0(secs0), .secs1(secs1),
-        .secs2(r_tok ? r_tsecs : lin_prev), .secs3(secs3),
+    secs_bcd oracle_bcd (.clk(clk), .rst_n(~rst), .secs0(lr_cur), .secs1(lr_tot),
+        .secs2(r_tok ? r_tsecs : lr_prev), .secs3(secs3),
         .bcd0(rb0), .bcd1(rb1), .bcd2(rb2), .bcd3(rb3));
 
     // ---- the firmware (emu.sv's wiring, io.h's slots) ----
     wire [31:0] io_addr, io_wdata, io_rdata;  wire [3:0] io_sel;  wire io_we, io_stb, io_ack;
-    wire [8*32-1:0] out_flat;  wire [2:0] pulse;  wire io_err;
+    wire [10*32-1:0] out_flat;  wire [2:0] pulse;  wire io_err;
     wire want_fwd = in_title & held_right & ~held_left;
     wire want_bwd = in_title & held_left & ~held_right;
+    wire [31:0] f_tgt;  wire [31:0] f_scr;
+    wire [31:0] lin_ctl = {10'd0, f_scr[18] /* bar_active */, 2'd0, 1'b0, 1'b0, en_l, host_l};
     wire [15*32-1:0] in_flat = {
-        jump_off, jump_base, {8'd0, lin_blk10}, {16'd0, title_secs}, {15'd0, live_secs},
+        jump_off, jump_base, lin_ctl, {16'd0, title_secs}, {15'd0, seek_live},
         t_end, t_start, t_last, t_first, cur_rbn,
-        {27'd0, jump_dir, lin_ok, tm_title, live_ok, in_title},
-        {15'd0, secs3}, {15'd0, lin_prev}, {15'd0, secs1}, {15'd0, secs0}};
+        {27'd0, jump_dir, 1'b0, tm_title, 1'b0, in_title},
+        {15'd0, secs3}, f_tgt /* prev_rbn */, t_last + 32'd1, cur_rbn /* lin_blk */};
     fw_cpu_sys #(.FW_HEX(FW_HEX)) cpu (.clk(clk), .reset(rst), .io_addr(io_addr),
         .io_wdata(io_wdata), .io_sel(io_sel), .io_we(io_we), .io_stb(io_stb),
         .io_ack(io_ack), .io_rdata(io_rdata), .irq(32'd0));
-    fw_io #(.NIN(15), .NOUT(8), .NEV(1), .NPULSE(3), .NCAP(2)) io (.clk(clk), .rst(rst),
+    fw_io #(.NIN(15), .NOUT(10), .NEV(5), .NPULSE(3), .NCAP(2), .NEVS(4), .NDAT(3)) io (
+        .clk(clk), .rst(rst),
         .io_addr(io_addr), .io_wdata(io_wdata), .io_sel(io_sel), .io_we(io_we),
         .io_stb(io_stb), .io_ack(io_ack), .io_rdata(io_rdata), .in_flat(in_flat),
-        .out_flat(out_flat), .ev_pulse(jump_fire), .pulse_out(pulse),
-        .cap_in({want_bwd, want_fwd}), .io_err(io_err));
-    wire [31:0] f_seek = out_flat[4*32 +: 32], f_base = out_flat[5*32 +: 32],
-                f_tgt = out_flat[6*32 +: 32], f_scr = out_flat[7*32 +: 32], f_bcd2 = out_flat[2*32 +: 32];
+        .out_flat(out_flat), .ev_pulse({jump_fire, tick, 3'b000}), .pulse_out(pulse),
+        .ev_dat({cur_rbn, 64'd0}), .cap_in({want_bwd, want_fwd}), .io_err(io_err));
+    wire [31:0] f_seek = out_flat[4*32 +: 32], f_base = out_flat[5*32 +: 32], f_bcd2 = out_flat[2*32 +: 32];
+    assign f_tgt = out_flat[6*32 +: 32];  assign f_scr = out_flat[7*32 +: 32];
 
     // ---- [seek]: the two seek streams, in order ----
     reg [49:0] rq [0:255];  integer rq_n = 0, fq_n = 0;  reg [31:0] rq_t [0:255];
@@ -121,6 +137,7 @@ module fw_scrub_tb;
         end
         if (io_err !== 1'b0 && !f_ioerr) begin f_ioerr = 1; $display("fw_scrub_tb: [ioerr] unmapped access"); end
         if (io.cap_ovr) $fatal(1, "fw_scrub_tb: bench invalid -- two want edges inside one firmware pass");
+        if (io.ev_ovr !== 5'd0) $fatal(1, "fw_scrub_tb: bench invalid -- event overrun %b", io.ev_ovr);
     end
 
     // ---- [outputs] / [bcd]: the firmware's value is one the RTL held in the last LAG cycles
@@ -184,15 +201,6 @@ module fw_scrub_tb;
         end
     end
 
-`ifdef SCRUB_DBG
-    reg [31:0] d_rb2, d_fb2;  reg d_rt, d_ft;
-    always @(posedge clk) begin
-        if (!rst && cyc > 17000 && cyc < 31000 && (rb2 !== d_rb2 || f_bcd2 !== d_fb2 || r_tok !== d_rt || f_scr[17] !== d_ft))
-            $display("%0d: r_tok %b r_tsecs %0d lin_prev %0d rb2 %08x | f_tok %b f_ts %0d fbcd2 %08x | want %b%b",
-                     cyc, r_tok, r_tsecs, lin_prev, rb2, f_scr[17], f_scr[16:0], f_bcd2, want_bwd, want_fwd);
-        d_rb2 <= rb2; d_fb2 <= f_bcd2; d_rt <= r_tok; d_ft <= f_scr[17];
-    end
-`endif
     // ---- the gestures ----
     integer seed = 32'h5c2b;
     integer g, kind, d;
@@ -200,6 +208,9 @@ module fw_scrub_tb;
     function automatic integer rnd(input integer lo, input integer hi);
         rnd = lo + {$random(seed)} % (hi - lo + 1);
     endfunction
+    task automatic tick_now();
+        begin @(negedge clk); tick = 1; @(negedge clk); tick = 0; wait_c(LAG + 2000); end
+    endtask
     task automatic new_title();
         integer k;
         begin
@@ -216,19 +227,54 @@ module fw_scrub_tb;
                 0: title_secs = 0;  1: title_secs = rnd(1, 200);  2: title_secs = 7200;
                 3: title_secs = rnd(4096, 8191);  4: title_secs = 16'hffff;  default: title_secs = rnd(200, 40000);
             endcase
-            lin_ok = rnd(0, 3) == 0;  lin_blk10 = rnd(0, 4) == 0 ? 0 : rnd(1, 24'hffffff);
-            live_secs = rnd(0, 3) == 0 ? rnd(0, 17'h1ffff) : rnd(0, 9000);
-            live_ok = rnd(0, 4) != 0;  tm_title = rnd(0, 2) != 0;
-            lin_prev = rnd(0, 40000);
+            // a linear title runs on a host rate (en and the rate valid); otherwise lin_rate
+            // is off, or on without a rate (no PTS here), or rated but not enabled
+            lin_ok = rnd(0, 3) == 0;
+            en_l   = lin_ok ? 1 : rnd(0, 1);
+            host_l = lin_ok ? rnd(1, 16'hffff) : en_l ? 16'd0 : (rnd(0, 1) ? rnd(1, 16'hffff) : 16'd0);
+            seek_live = rnd(0, 3) == 0 ? rnd(0, 17'h1ffff) : rnd(0, 9000);
+            tm_title = rnd(0, 2) != 0;
+        end
+    endtask
+
+    // Directed gestures, run first so no claim depends on the seed (the --red run found
+    // the random ones never crossed an in-envelope program end, nor fired a refused jump
+    // with a non-zero offset, at NGEST_RED).
+    task automatic directed_title(input integer which);
+        begin
+            t_first = 1000; t_last = 2_001_000;
+            t_start = (which == 1) ? 601_000 : 1000;
+            t_end   = (which == 0) ? 601_000 : 2_001_000;
+            cur_rbn = (which == 0) ? 600_900 : 601_100;   // just inside the program
+            title_secs = 7200; lin_ok = 0; en_l = 0; host_l = 0;
+            seek_live = 3000; tm_title = 0;
+        end
+    endtask
+    task automatic directed();
+        begin
+            // [D0] forward past a program end inside the envelope: the release seeks to t_end
+            directed_title(0); wait_c(LAG + 2000);
+            held_right = 1; wait_c(30000); held_right = 0; wait_c(LAG + 50000);
+            // [D1] backward past a program start inside the envelope: seeks to t_start
+            directed_title(1); wait_c(LAG + 2000);
+            held_left = 1; wait_c(30000); held_left = 0; wait_c(LAG + 50000);
+            // [D2] a jump outside a title is refused (no seek) and still acked
+            directed_title(2); wait_c(LAG + 2000);
+            jump_dir = 1; jump_base = cur_rbn; jump_off = 200000;
+            in_title = 0; wait_c(LAG + 2000);
+            @(negedge clk); jump_fire = 1; @(negedge clk); jump_fire = 0;
+            wait_c(LAG + 2000); in_title = 1; wait_c(LAG + 50000);
         end
     endtask
 
     initial begin
         wait_c(4); rst = 0;
         wait_c(LAG);
+        directed();
         for (g = 0; g < NGEST; g++) begin
             new_title();
             wait_c(LAG + 2000);                         // inputs settle before any edge
+            tick_now();                                 // the 1 Hz clock catches up on cur_rbn
             kind = rnd(0, 9);
             if (kind <= 5) begin                        // a hold, of a random tier
                 case (rnd(0, 4))

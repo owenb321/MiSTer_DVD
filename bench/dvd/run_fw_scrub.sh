@@ -28,7 +28,7 @@ run_arms() {
     mkdir -p "$d"
     python3 tools/fw_scrub_consts.py --fw "$hdr" >"$d/consts.log" 2>&1 || fails="$fails constants"
     if iverilog -g2012 -o "$d/sim" -Pfw_scrub_tb.FW_HEX=\"$fw/player_b1000.hex\" -Pfw_scrub_tb.NGEST=$ng \
-            dvd/cpu/VexRiscv_Lite.v dvd/fw_cpu_sys.sv dvd/fw_io.sv dvd/scrub_ctrl.sv dvd/secs_bcd.sv \
+            dvd/cpu/VexRiscv_Lite.v dvd/fw_cpu_sys.sv dvd/fw_io.sv dvd/scrub_ctrl.sv dvd/secs_bcd.sv dvd/lin_rate.sv \
             bench/dvd/fw_scrub_tb.sv 2>"$d/build.log"; then
         timeout 1200 vvp -n "$d/sim" >"$d/sim.log" 2>&1
         grep -q '^fw_scrub_tb: PASS' "$d/sim.log" || {
@@ -80,5 +80,5 @@ mut_fw jump_gate scrub.h  's/if (!in->in_title || s->want) return;/if (s->want) 
 # a refused or taken jump never acknowledged: emu's CD window would never close
 mut_fw no_ack    player.c 's/scr.pulse |= PULSE_JUMP_ACK;/(void)0;/' "ack"
 # the third clock slot never shows the scrub's target
-mut_fw slot2     player.c 's/if (bcd_job\[k\]\[0\] == IN_SECS2 \&\& tok) secs = ts;/(void)ts;/' "bcd"
+mut_fw slot2     player.c 's/put_bcd(2, tok ? ts : lin.prev_secs);/put_bcd(2, lin.prev_secs);/' "bcd"
 [ $bad = 0 ] && { echo "RESULT: PASS (red)"; exit 0; } || { echo "RESULT: FAIL (red)"; exit 1; }

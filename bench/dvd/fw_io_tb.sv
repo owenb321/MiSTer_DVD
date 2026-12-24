@@ -3,7 +3,9 @@
 // advance, [ev] event latch + W1C (incl. a pulse in the clearing cycle), [pulse] PULSE
 // is exactly one cycle wide, [cap] edge capture (true stamp, pending holds, overrun,
 // a change in the clearing cycle keeps its true stamp), [err] an unmapped access or an
-// OUT read acks, reads 0 and sets IO_ERR. $fatal on any failure.
+// OUT read acks, reads 0 and sets IO_ERR, [stamp] a taken event's stamp and ev_dat hold
+// until its bit is cleared (a pulse meanwhile sets EV_OVR, W1C), and a pulse in the
+// clearing cycle is taken with its true stamp and data. $fatal on any failure.
 `timescale 1ns/1ps
 module fw_io_tb;
     reg clk = 0, rst = 1;
@@ -12,8 +14,8 @@ module fw_io_tb;
     wire ack;  wire [31:0] rdata;
     reg  [4*32-1:0] in_flat = 0;  wire [4*32-1:0] out_flat;
     reg  [7:0] ev_pulse = 0;  wire io_err;
-    wire [1:0] pulse_out;  reg [1:0] cap_in = 0;
-    fw_io #(.NIN(4), .NOUT(4), .NEV(8), .NPULSE(2), .NCAP(2)) dut (.clk(clk), .rst(rst),
+    wire [1:0] pulse_out;  reg [1:0] cap_in = 0;  reg [63:0] ev_dat = 0;
+    fw_io #(.NIN(4), .NOUT(4), .NEV(8), .NPULSE(2), .NCAP(2), .NEVS(2), .NDAT(2)) dut (.clk(clk), .rst(rst), .ev_dat(ev_dat),
         .io_addr(addr), .io_wdata(wdata), .io_sel(sel), .io_we(we), .io_stb(stb), .io_ack(ack),
         .io_rdata(rdata), .in_flat(in_flat), .out_flat(out_flat), .ev_pulse(ev_pulse),
         .pulse_out(pulse_out), .cap_in(cap_in), .io_err(io_err));
@@ -93,6 +95,39 @@ module fw_io_tb;
         bus(32'h3000_0314, 0, 0, 4'hf); chk(r, 0, "cap idle again");
         chk({31'd0, io_err}, 0, "cap: no io_err");
         $display("[cap] PASS");
+        // [stamp]: event 0 (stamp + data) and event 1 (stamp only)
+        bus(32'h3000_0300, 1, 32'hff, 4'hf);
+        @(negedge clk); ev_pulse = 8'h01; ev_dat = 64'h0000_0001_dead_beef; ce = dut.cycles;
+        @(negedge clk); ev_pulse = 0; ev_dat = 64'h5555_5555_5555_5555;
+        repeat (3) @(posedge clk);
+        @(negedge clk); ev_pulse = 8'h02; c0 = dut.cycles; @(negedge clk); ev_pulse = 0;
+        bus(32'h3000_0380, 0, 0, 4'hf); chk(r, ce, "stamp ev0");
+        bus(32'h3000_0384, 0, 0, 4'hf); chk(r, c0, "stamp ev1");
+        bus(32'h3000_03C0, 0, 0, 4'hf); chk(r, 32'hdead_beef, "dat0");
+        bus(32'h3000_03C4, 0, 0, 4'hf); chk(r, 32'h0000_0001, "dat1");
+        bus(32'h3000_030C, 0, 0, 4'hf); chk(r, 0, "no overrun yet");
+        // a second event 0 while its bit is set: stamp and data held, overrun set
+        @(negedge clk); ev_pulse = 8'h01; ev_dat = 64'h2; @(negedge clk); ev_pulse = 0;
+        bus(32'h3000_0380, 0, 0, 4'hf); chk(r, ce, "stamp ev0 held");
+        bus(32'h3000_03C0, 0, 0, 4'hf); chk(r, 32'hdead_beef, "dat0 held");
+        bus(32'h3000_030C, 0, 0, 4'hf); chk(r, 32'h1, "overrun ev0");
+        bus(32'h3000_030C, 1, 32'h1, 4'hf);
+        bus(32'h3000_030C, 0, 0, 4'hf); chk(r, 0, "overrun W1C");
+        // event 0 in the very cycle its clear is accepted: taken, true stamp and data
+        @(negedge clk); addr = 32'h3000_0300; we = 1; wdata = 32'h01; stb = 1;
+        ev_pulse = 8'h01; ev_dat = 64'h7; ce = dut.cycles;
+        @(posedge clk); @(negedge clk); ev_pulse = 0; ev_dat = 0; stb = 0; we = 0;
+        @(posedge clk);
+        bus(32'h3000_0300, 0, 0, 4'hf); chk(r & 32'h1, 32'h1, "ev0 taken in the clear cycle");
+        bus(32'h3000_0380, 0, 0, 4'hf); chk(r, ce, "ev0 clear-cycle stamp");
+        bus(32'h3000_03C0, 0, 0, 4'hf); chk(r, 32'h7, "ev0 clear-cycle data");
+        bus(32'h3000_030C, 0, 0, 4'hf); chk(r, 0, "clear-cycle pulse is no overrun");
+        chk({31'd0, io_err}, 0, "stamp: no io_err");
+        bus(32'h3000_0388, 0, 0, 4'hf); chk({31'd0, io_err}, 1, "stamp past NEVS is an IO_ERR");
+        rst = 1; @(posedge clk); @(negedge clk); rst = 0;
+        bus(32'h3000_03C8, 0, 0, 4'hf); chk({31'd0, io_err}, 1, "dat past NDAT is an IO_ERR");
+        rst = 1; @(posedge clk); @(negedge clk); rst = 0;
+        $display("[stamp] PASS");
         // [err]
         chk({31'd0, io_err}, 0, "err reset");
         bus(32'h3000_0800, 0, 0, 4'hf); chk(r, 0, "unmapped reads 0");

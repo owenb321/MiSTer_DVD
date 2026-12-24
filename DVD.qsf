@@ -169,7 +169,7 @@ set_global_assignment -name SYSTEMVERILOG_FILE dvd/ab_repeat.sv
 # DVD-FORK (issue #35): keyboard / TV-remote transport. See docs/dvd_nav.md
 # "Keyboard / CEC input".
 set_global_assignment -name SYSTEMVERILOG_FILE dvd/kbd_map.sv
-set_global_assignment -name SYSTEMVERILOG_FILE dvd/lin_rate.sv
+# dvd/lin_rate.sv: player firmware since phase 2 (dvd/fw/linrate.h); kept as the bench oracle.
 set_global_assignment -name SYSTEMVERILOG_FILE dvd/seek_time.sv
 # The player firmware (docs/firmware_model.md): the soft CPU (generated Verilog, see
 # dvd/cpu/README.md), its TCM subsystem and register block. The image is the TCM's
@@ -1695,4 +1695,6 @@ set_global_assignment -name PHYSICAL_SYNTHESIS_COMBO_LOGIC OFF
 # sweep: clk_dec 91.22/90.03, clk_mem 91.0/93.52 (@100C / @-40C). 41,337 / 41,910 ALMs (99 %),
 # 528 / 553 M10K, 86 / 112 DSP. clock_check PASS (0 fail, 0 warn); clk_mem setup slack
 # +0.122 ns. Build releases/DVD_20261223.rbf.
-set_global_assignment -name SEED 9
+set_global_assignment -name SEED 13
+
+set_global_assignment -name SYSTEMVERILOG_FILE dvd/lin_rate.sv

@@ -2733,7 +2733,7 @@ wire        hud_dir_w;                             // Phase 11: scrub direction
 wire        lin_mode_w = lin_seek_ok_w && !cell_ready;
 wire [23:0] lin_blk10_w;                           // blocks per 10 s of file
 wire        lin_blk10_ok_w;
-wire [16:0] lin_cur_secs_w, lin_total_secs_w, lin_prev_secs_w;
+wire [16:0] lin_total_secs_w;                      // (cur/prev secs: inside the firmware)
 wire        lin_time_ok_w, lin_prev_ok_w;
 wire [31:0] lin_cur_bcd_w, lin_tot_bcd_w, lin_prev_bcd_w, seek_prev_time_w;
 // =========================================================================
@@ -2860,16 +2860,15 @@ wire [31:0] scrub_title_start_rbn = title_start_rbn_w;
 wire [31:0] scrub_title_end_rbn   = title_end_rbn_w;
 // ---- what the span is WORTH, so the ramp is an absolute content rate ----
 // A DVD title's duration BUCKET biases the shift; a linear file has an exact rate.
-// ⚠ lin_blk10_ok_w is ANDed here the way dvd/dpad_seek.sv's .lin_mode is:
-// gate on the rate being VALID, never let a zero through.
+// A linear file's rate (lin_blk10, gated on en && blk10_ok, the way dvd/dpad_seek.sv's
+// .lin_mode is: never let a zero through) is lin_rate's, inside the firmware.
 wire [15:0] scrub_title_secs  = title_secs_w;
-wire [23:0] scrub_lin_blk10   = lin_blk10_w;
-wire        scrub_lin_rate_ok = lin_mode_w && lin_blk10_ok_w;
 // TIME (issue #127): the scrub counts seconds from the clock on screen. A
 // linear file previews them but keeps its sector seek; a DVD title seeks to
-// them through the disc's time map (the sector is the fallback).
-wire [16:0] scrub_live_secs   = lin_time_ok_w ? lin_cur_secs_w : seek_live_secs_w;
-wire        scrub_live_ok     = lin_time_ok_w || cell_ready;
+// them through the disc's time map (the sector is the fallback). The firmware
+// uses lin_rate's own clock while time_ok, else seek_time's, and live_ok is
+// time_ok || cell_ready (= scrub_tm_title).
+wire [16:0] scrub_live_secs   = seek_live_secs_w;
 wire        scrub_tm_title    = cell_ready;
 // ---- JUMP MODE: D-pad, A-B and audio-CD jumps, pre-resolved ----
 // ★ Latched at the fire: jmp_dir/base/off are a mux keyed on the one-cycle fire flags,
@@ -7496,11 +7495,15 @@ seek_time seek_time_inst (
 //   * the seconds->BCD converter every transport clock shares (was dvd/secs_bcd.sv);
 //     slot 2 shows the held scrub's time target while it is valid, chosen inside the
 //     firmware, else lin_rate's preview;
+//   * the linear-stream rate and clock (was dvd/lin_rate.sv): the video PTS is an
+//     event that latches the reader position in its own cycle (ev_dat), and mount,
+//     flush and the 1 Hz tick are stamped events, so the firmware takes them in the
+//     order they happened (dvd/fw/linrate.h);
 //   * hold-to-seek (was dvd/scrub_ctrl.sv): its inputs are the scrub_* wires by the
 //     old instance site, its edges are stamped by fw_io (cap_in), and jmp_fire is an
 //     event latched by fw_io (ev_pulse).
 // The retired modules stay in the tree as bench oracles (run_fw_xform.sh,
-// run_fw_scrub.sh). Every OUT word is one full-word store and the PULSE strobes are
+// run_fw_scrub.sh, run_fw_linrate.sh). Every OUT word is one full-word store and the PULSE strobes are
 // written last, so the seek path sees scrub_seek_rbn and scrub_tgt_secs already
 // updated when scrub_seek_pulse fires. Outputs lag their inputs by up to one main-loop
 // pass (~100 us), against consumers that work in frames.
@@ -7514,7 +7517,17 @@ wire       fw_rst = fw_rst_q[1];
 wire [31:0] fw_io_addr, fw_io_wdata, fw_io_rdata;
 wire  [3:0] fw_io_sel;
 wire        fw_io_we, fw_io_stb, fw_io_ack;   // fw_io_err: declared by ovs_bad (telemetry)
-wire [255:0] fw_out_flat;
+wire [319:0] fw_out_flat;
+// lin_rate's position inputs. ★ On an audio CD the CLOCK is TRACK-relative -- a CD
+// player counts within the track -- and so is the seek bar (per-track since
+// 2026-09-10): lin_rate's MEASUREMENT is bypassed in cdda mode (the fixed-rate arm),
+// so shifting its position inputs cannot corrupt the rate estimate. The seek preview
+// converts the bar's own cursor target, so the clock and the cursor can never
+// disagree about where a gesture is heading.
+wire [31:0] lin_pos_blk  = toc_nav_on ? (lin_blk_w - cdda_cur_start_w) : lin_blk_w;
+wire [31:0] lin_tot_blk  = toc_nav_on ? (cdda_cur_end_w - cdda_cur_start_w)
+                                      : (title_last_rbn_w + 32'd1);
+wire [31:0] lin_prev_rbn = toc_nav_on ? cdda_prev_rel : bar_tgt_rbn_w;
 
 fw_cpu_sys #(.FW_HEX("dvd/fw/player.hex")) fw_cpu_inst (
     .clk      (clk_sys),
@@ -7529,7 +7542,8 @@ fw_cpu_sys #(.FW_HEX("dvd/fw/player.hex")) fw_cpu_inst (
     .irq      (32'd0)
 );
 
-fw_io #(.NIN(15), .NOUT(8), .NEV(1), .NPULSE(3), .NCAP(2), .CLK_HZ(27_000_000)) fw_io_inst (
+fw_io #(.NIN(15), .NOUT(10), .NEV(5), .NPULSE(3), .NCAP(2), .NEVS(4), .NDAT(3),
+        .CLK_HZ(27_000_000)) fw_io_inst (
     .clk      (clk_sys),
     .rst      (fw_rst),
     .io_addr  (fw_io_addr),
@@ -7542,7 +7556,8 @@ fw_io #(.NIN(15), .NOUT(8), .NEV(1), .NPULSE(3), .NCAP(2), .CLK_HZ(27_000_000)) 
     // IN[14..0] (io.h, highest slot first)
     .in_flat  ({scrub_jump_off,                                  // 14 IN_JUMP_OFF
                 scrub_jump_base,                                 // 13 IN_JUMP_BASE
-                8'd0, scrub_lin_blk10,                           // 12 IN_LIN_BLK10
+                10'd0, bar_active_w, cdda_fs_w, cdda_mode_w,     // 12 IN_LIN_CTL
+                raw_mode_w, lin_mode_w, toc_blk10_w,
                 16'd0, scrub_title_secs,                         // 11 IN_T_SECS
                 15'd0, scrub_live_secs,                          // 10 IN_LIVE_SECS
                 scrub_title_end_rbn,                             //  9 IN_T_END
@@ -7550,14 +7565,18 @@ fw_io #(.NIN(15), .NOUT(8), .NEV(1), .NPULSE(3), .NCAP(2), .CLK_HZ(27_000_000)) 
                 scrub_title_last_rbn,                            //  7 IN_T_LAST
                 scrub_title_first_rbn,                           //  6 IN_T_FIRST
                 scrub_cur_rbn,                                   //  5 IN_CUR_RBN
-                27'd0, scrub_jump_dir, scrub_lin_rate_ok,        //  4 IN_SCR_FLAGS
-                scrub_tm_title, scrub_live_ok, scrub_in_title,
+                27'd0, scrub_jump_dir, 1'b0,                     //  4 IN_SCR_FLAGS
+                scrub_tm_title, 1'b0, scrub_in_title,
                 15'd0, seek_prev_secs_w,                         //  3 IN_SECS3
-                15'd0, lin_prev_secs_w,                          //  2 IN_SECS2
-                15'd0, lin_total_secs_w,                         //  1 IN_SECS1
-                15'd0, lin_cur_secs_w}),                         //  0 IN_SECS0
+                lin_prev_rbn,                                    //  2 IN_PREV_RBN
+                lin_tot_blk,                                     //  1 IN_TOT_BLK
+                lin_pos_blk}),                                   //  0 IN_LIN_BLK
     .out_flat (fw_out_flat),
-    .ev_pulse (jmp_fire),                                        // EV_JUMP
+    // EV_JUMP, EV_SEC, EV_FLUSH, EV_MOUNT, EV_PTS (the first four stamped). ⚠ rst is
+    // reset_n's, and a flush restarts only lin_rate's measurement WINDOW: on pipe_rst_n
+    // the estimate would be wiped by the very seek it enabled.
+    .ev_pulse ({jmp_fire, sec_tick, load_flush, start_streaming, ps_vid_pts_valid}),
+    .ev_dat   ({lin_pos_blk, 31'd0, ps_vid_pts}),                // EV_DAT 2, 1, 0
     .pulse_out(fw_pulse),                                        // PULSE_*
     .cap_in   ({scrub_want_bwd, scrub_want_fwd}),                // CAP_BWD, CAP_FWD
     .io_err   (fw_io_err)
@@ -7578,49 +7597,18 @@ assign hud_dir_w        = fw_out_flat[243];                      //           [1
 assign hud_tier_w       = fw_out_flat[245:244];                  //           [21:20]
 assign scrub_seek_pulse = fw_pulse[0];                           // PULSE_SEEK
 assign scrub_tm_req     = fw_pulse[1];                           // PULSE_SEEK_TM
+// OUT[9..8]: lin_rate. blk10 is the blocks-per-10 s step dpad_seek needs to seek a
+// flat .mpg/.VOB by time (issue #39); the clock is the one the HUD shows in every
+// linear mode. Raw VCD/SVCD and CD-DA use their fixed geometry, a DVD-VR recording
+// or flat file the Main's exact rate (toc_blk10_w), else the PTS measurement.
+assign lin_blk10_w      = fw_out_flat[279:256];                  // OUT_LIN [23:0]
+assign lin_blk10_ok_w   = fw_out_flat[280];                      //         [24]
+assign lin_time_ok_w    = fw_out_flat[281];                      //         [25]
+assign lin_prev_ok_w    = fw_out_flat[282];                      //         [26]
+assign lin_total_secs_w = fw_out_flat[304:288];                  // OUT_LIN_TOT [16:0]
 
-// LINEAR-MODE RATE + CLOCK -- dvd/lin_rate.sv. Two products from one measurement:
-// the blocks-per-10 s step dpad_seek needs to seek a flat .mpg/.VOB by time
-// (issue #39), and the elapsed/total clock the HUD has shown as 0:00:00 in every
-// linear mode until now. Raw VCD/SVCD bypasses the measurement combinationally
-// (a CD's geometry is fixed), so this is a no-op on that path.
-// ⚠ rst_n is reset_n, and `flush` restarts only the measurement WINDOW -- on
-// pipe_rst_n the estimate would be wiped by the very seek it enabled.
-lin_rate lin_rate_inst (
-    .clk           (clk_sys),
-    .rst_n         (reset_n),
-    .en            (lin_mode_w),
-    .cdda_mode     (cdda_mode_w),         // WAV/CD-DA: exact rate, no PTS to measure
-    .cdda_fs       (cdda_fs_w),
-    // The Main's exact rate for the current recording (0 = none): a DVD-VR
-    // disc's per-recording rate from the IFO, a flat file's from its PTS span.
-    .host_blk10    (toc_blk10_w),
-    .raw_mode      (raw_mode_w),
-    .mount         (start_streaming),
-    .flush         (load_flush),
-    .sec_tick      (sec_tick),
-    .vid_pts       (ps_vid_pts),
-    .vid_pts_valid (ps_vid_pts_valid),
-    // ★ On an audio CD the CLOCK is TRACK-relative -- a CD player counts within
-    // the track -- and so is the seek bar (per-track since 2026-09-10).
-    // This costs two subtracts and two muxes and no new arithmetic: lin_rate's
-    // MEASUREMENT path is bypassed in cdda mode (the fixed-rate arm), so
-    // shifting its position inputs cannot corrupt the rate estimate.
-    .lin_blk       (toc_nav_on ? (lin_blk_w - cdda_cur_start_w) : lin_blk_w),
-    .total_blk     (toc_nav_on ? (cdda_cur_end_w - cdda_cur_start_w)
-                                   : (title_last_rbn_w + 32'd1)),
-    // Seek preview: the bar's own cursor target, so the clock and the cursor
-    // can never disagree about where a gesture is heading.
-    .prev_rbn      (toc_nav_on ? cdda_prev_rel : bar_tgt_rbn_w),
-    .prev_req      (bar_active_w),
-    .blk10         (lin_blk10_w),
-    .blk10_ok      (lin_blk10_ok_w),
-    .cur_secs      (lin_cur_secs_w),
-    .total_secs    (lin_total_secs_w),
-    .prev_secs     (lin_prev_secs_w),
-    .prev_ok       (lin_prev_ok_w),
-    .time_ok       (lin_time_ok_w)
-);
+// LINEAR-MODE RATE + CLOCK: was dvd/lin_rate.sv, now the player firmware's
+// dvd/fw/linrate.h (the fw_io instance above; the module is the bench oracle).
 
 wire [31:0] hud_time_live = lin_time_ok_w ? lin_cur_bcd_w
                           : (cell_ready ? whole_eltm_w : dsi_c_eltm);

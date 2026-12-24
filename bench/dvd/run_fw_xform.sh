@@ -2,7 +2,7 @@
 # run_fw_xform.sh -- the firmware-model phase 2 gate (docs/firmware_model.md): the
 # transport layer's conversions, in C on the soft CPU, against the RTL they replace.
 #   [io]       bench/dvd/fw_io_tb.sv: fw_io's register map (IN, OUT + byte selects,
-#              TIME_US/CYCLES, the W1C event latch, IO_ERR)
+#              TIME_US/CYCLES, the W1C event latch, IO_ERR, event stamps + data, EV_OVR)
 #   [host]     dvd/fw/test_xform.c: xform.h exhaustively on the host (2^18 inputs)
 #   [conv] [glitch] [latency] [ioerr]
 #              bench/dvd/fw_xform_tb.sv: fw_cpu_sys running dvd/fw/player.hex behind
@@ -74,17 +74,22 @@ mut_io() { local name=$1 expr=$2 want=$3 m="$R/$1"
 
 # the 9:59:59 clamp moved to 10:59:59: the host test and the RTL comparison both see it
 mut_fw clamp   xform.h    's/35999u/39599u/g'                                       "host conv"
-# two firmware slots swapped in io.h: the pure function is right, the wiring is not
-mut_fw slot    io.h       's/#define IN_SECS1 *1/#define IN_SECS1 2/; s/#define IN_SECS2 *2/#define IN_SECS2 1/' "conv"
+# the seconds slot read from the wrong IN word: the pure function is right, the wiring is not
+mut_fw slot    io.h       's/#define IN_SECS3 *3/#define IN_SECS3 2/' "conv"
 # each OUT word written as two halfwords: the final value is right, a reader can see it torn
-mut_fw torn    player.c   's|FW_OUT(bcd_job\[k\]\[1\]) = secs_bcd(secs);|{ uint32_t v = secs_bcd(secs); volatile uint16_t *p = (volatile uint16_t *)\&FW_OUT(bcd_job[k][1]); p[1] = v >> 16; p[0] = v; }|' "glitch"
+mut_fw torn    player.c   's|FW_OUT(OUT_BCD0 + k) = secs_bcd(secs);|{ uint32_t v = secs_bcd(secs); volatile uint16_t *p = (volatile uint16_t *)\&FW_OUT(OUT_BCD0 + k); p[1] = v >> 16; p[0] = v; }|' "glitch"
 # a busy-wait in every pass: right values, too late
-mut_fw slow    player.c   's|for (uint32_t k = 0; k < 4; k++)|for (volatile uint32_t w = 0; w < 400; w++) { } for (uint32_t k = 0; k < 4; k++)|' "latency"
+mut_fw slow    player.c   's|put_bcd(0, lin.cur_secs);|for (volatile uint32_t w = 0; w < 1000; w++) { } put_bcd(0, lin.cur_secs);|' "latency"
 # a read one slot past the map: fw_io acks it, reads 0 and raises IO_ERR
 mut_fw oob     player.c   's/for (;;) {/for (;;) { (void)FW_IN(FW_NIN);/'           "ioerr"
 # fw_io drops byte lane 1 on OUT writes: the register test and the firmware both see it
 mut_io io_lane 's/if (io_sel\[b\])/if (io_sel[b] \&\& b != 1)/'                                "io conv"
 # the W1C clear loses a pulse that lands in its own cycle (only the register test drives events)
 mut_io io_w1c  's/ev *<= (ev \& ~clr) | ev_pulse;/ev <= (ev | ev_pulse) \& ~clr;/'   "io"
+# an event's stamp follows every pulse, not just the taken one: a second pulse before the
+# clear overwrites the stamp the firmware is about to read
+mut_io io_stamp 's/if (ev_take\[e\]) ev_stamp\[e\] <= cycles;/if (ev_pulse[e]) ev_stamp[e] <= cycles;/' "io"
+# a pulse on a set bit no longer raises EV_OVR: a lost event goes unseen
+mut_io io_ovr  's/| (ev_pulse \& ev \& ~clr);/;/'                                  "io"
 python3 tools/check_fw_io_wiring.py --red | sed 's/^/  wiring:/' | grep -v 'RESULT' ; python3 tools/check_fw_io_wiring.py --red >/dev/null || bad=1
 [ $bad = 0 ] && { echo "RESULT: PASS (red)"; exit 0; } || { echo "RESULT: FAIL (red)"; exit 1; }
