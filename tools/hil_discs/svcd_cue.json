@@ -1,0 +1,62 @@
+{
+ "name": "svcd_cue",
+ "title": "SVCD from a .cue sheet (CSVCD_98-005)",
+ "image": {
+  "fingerprint": null,
+  "name_hints": [
+   "hil_vr/CSVCD_98-005.cue"
+  ]
+ },
+ "pal": false,
+ "policy": {},
+ "macros": {},
+ "notes": [
+  {
+   "text": "An SVCD .cue/.bin: the linear (non-IFO) path; the Main builds its track table.",
+   "why": "Covers mount and seek on the raw-sector path for the firmware-model baseline."
+  },
+  {
+   "text": "A .cue has no VIDEO_TS, so the profile resolves it by name hint only (fingerprint null).",
+   "why": "hil_disc.fingerprint() reads VIDEO_TS.IFO."
+  }
+ ],
+ "scenarios": {
+  "bench": {
+   "description": "Firmware-model latency bench (docs/firmware_model.md section 6): the SVCD .cue: mount and D-pad seeks.",
+   "opts": {
+    "D-Pad Seek": "On"
+   },
+   "capture_s": 0,
+   "steps": [
+    {
+     "wait": "live",
+     "timeout": 90
+    },
+    {
+     "sleep": 5
+    },
+    {
+     "key": "right",
+     "probe": "time_seek"
+    },
+    {
+     "sleep": 6
+    },
+    {
+     "key": "right",
+     "probe": "time_seek"
+    },
+    {
+     "sleep": 6
+    },
+    {
+     "key": "left",
+     "probe": "time_seek"
+    },
+    {
+     "sleep": 6
+    }
+   ]
+  }
+ }
+}

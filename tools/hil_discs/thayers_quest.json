@@ -282,6 +282,77 @@
      "max_s": 0.5
     }
    ]
+  },
+  "bench": {
+   "description": "Firmware-model latency bench (docs/firmware_model.md section 6): interactive stills. From power-on, Select the default button at each of the first four armed menus/stills (attract loop, main menu, ...): button -> jump -> first picture on a still-driven disc.",
+   "opts": {
+    "Disc Menus": "On"
+   },
+   "capture_s": 0,
+   "steps": [
+    {
+     "macro": "start"
+    },
+    {
+     "wait": "nav.get('armed')",
+     "timeout": 90
+    },
+    {
+     "sleep": 1.5
+    },
+    {
+     "key": "select",
+     "probe": "button_jump"
+    },
+    {
+     "sleep": 1
+    },
+    {
+     "wait": "nav.get('armed')",
+     "timeout": 90
+    },
+    {
+     "sleep": 1.5
+    },
+    {
+     "key": "select",
+     "probe": "button_jump"
+    },
+    {
+     "sleep": 1
+    },
+    {
+     "wait": "nav.get('armed')",
+     "timeout": 90
+    },
+    {
+     "sleep": 1.5
+    },
+    {
+     "key": "select",
+     "probe": "button_jump"
+    },
+    {
+     "sleep": 1
+    },
+    {
+     "wait": "nav.get('armed')",
+     "timeout": 90
+    },
+    {
+     "sleep": 1.5
+    },
+    {
+     "key": "select",
+     "probe": "button_jump"
+    },
+    {
+     "sleep": 1
+    },
+    {
+     "sleep": 5
+    }
+   ]
   }
  }
 }
