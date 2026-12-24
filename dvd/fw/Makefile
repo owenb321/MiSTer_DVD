@@ -11,16 +11,16 @@ LDFLAGS  = $(ARCH) -nostdlib -nostartfiles -Wl,--gc-sections,-T,link.ld,--build-
 
 .PRECIOUS: %.elf %.bin
 
-# the image synthesis puts in the TCM (dvd/fw_cpu_sys.sv's ram_init_file); the spike's
-# is the selftest. 4096 words = the 16 KiB TCM.
-TCM_IMAGE ?= selftest
+# the image synthesis puts in the TCM (dvd/fw_cpu_sys.sv's ram_init_file): the player
+# firmware. 4096 words = the 16 KiB TCM.
+TCM_IMAGE ?= player
 
-all: selftest.hex selftest.host.trace bench_pgc.hex bench_pgc.host tcm.mif
+all: selftest.hex selftest.host.trace bench_pgc.hex bench_pgc.host player.hex tcm.mif test
 
 tcm.mif: $(TCM_IMAGE).hex ../../tools/fw_mif.py
 	python3 ../../tools/fw_mif.py $< $@ --words 4096
 
-%.elf: start.S %.c mmio.h link.ld
+%.elf: start.S %.c mmio.h io.h xform.h link.ld
 	$(CC) $(CFLAGS) -o $@ start.S $*.c $(LDFLAGS) -Wl,-Map,$*.map
 	$(OBJDUMP) -d $@ > $*.lst
 
@@ -37,5 +37,9 @@ tcm.mif: $(TCM_IMAGE).hex ../../tools/fw_mif.py
 %.host: %.c mmio.h
 	gcc -DFW_HOST -O1 -std=c11 -Wall -o $@ $*.c
 
+# host tests of the pure functions (xform.h)
+test: test_xform.c xform.h
+	gcc -O1 -std=c11 -Wall -Wextra -Werror -o test_xform test_xform.c && ./test_xform
+
 clean:
-	rm -f *.elf *.bin *.hex *.map *.lst *.host *.host.trace
+	rm -f *.elf *.bin *.hex *.map *.lst *.host *.host.trace test_xform

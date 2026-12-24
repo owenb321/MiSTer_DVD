@@ -1,0 +1,75 @@
+// fw_io_tb.sv -- dvd/fw_io.sv's register map, driven directly on its io_* bus.
+// Arms: [in] IN reads, [out] OUT writes/byte selects/readback/reset, [time] TIME_US and
+// CYCLES advance, [ev] event latch + W1C (incl. a pulse in the clearing cycle),
+// [err] an unmapped access acks, reads 0 and sets IO_ERR. $fatal on any failure.
+`timescale 1ns/1ps
+module fw_io_tb;
+    reg clk = 0, rst = 1;
+    always #18.5 clk = ~clk;
+    reg  [31:0] addr = 0, wdata = 0;  reg [3:0] sel = 4'hf;  reg we = 0, stb = 0;
+    wire ack;  wire [31:0] rdata;
+    reg  [4*32-1:0] in_flat = 0;  wire [4*32-1:0] out_flat;
+    reg  [7:0] ev_pulse = 0;  wire io_err;
+    fw_io #(.NIN(4), .NOUT(4), .NEV(8)) dut (.clk(clk), .rst(rst), .io_addr(addr),
+        .io_wdata(wdata), .io_sel(sel), .io_we(we), .io_stb(stb), .io_ack(ack),
+        .io_rdata(rdata), .in_flat(in_flat), .out_flat(out_flat), .ev_pulse(ev_pulse),
+        .io_err(io_err));
+
+    reg [31:0] r;
+    task automatic bus(input [31:0] a, input w, input [31:0] d, input [3:0] s);
+        begin
+            @(negedge clk); addr = a; we = w; wdata = d; sel = s; stb = 1;
+            @(posedge clk); while (!ack) @(posedge clk);
+            r = rdata; @(negedge clk); stb = 0; we = 0;
+        end
+    endtask
+    task automatic chk(input [31:0] got, input [31:0] want, input [8*24-1:0] what);
+        if (got !== want) $fatal(1, "fw_io_tb: %0s: got %08x want %08x", what, got, want);
+    endtask
+
+    reg [31:0] t0, c0;
+    initial begin
+        repeat (3) @(posedge clk); rst = 0;
+        // [in]
+        in_flat = {32'hdddd0003, 32'hcccc0002, 32'hbbbb0001, 32'haaaa0000};
+        bus(32'h3000_0000, 0, 0, 4'hf); chk(r, 32'haaaa0000, "in0");
+        bus(32'h3000_000c, 0, 0, 4'hf); chk(r, 32'hdddd0003, "in3");
+        $display("[in] PASS");
+        // [out]
+        chk(out_flat, 0, "out reset");
+        bus(32'h3000_0104, 1, 32'h11223344, 4'hf); chk(out_flat[63:32], 32'h11223344, "out1");
+        bus(32'h3000_0104, 1, 32'hffffffff, 4'b0100); chk(out_flat[63:32], 32'h11ff3344, "out1 sel");
+        bus(32'h3000_0104, 0, 0, 4'hf); chk(r, 32'h11ff3344, "out1 readback");
+        chk(out_flat[31:0], 0, "out0 untouched");
+        $display("[out] PASS");
+        // [time]
+        bus(32'h3000_0200, 0, 0, 4'hf); t0 = r; bus(32'h3000_0204, 0, 0, 4'hf); c0 = r;
+        repeat (270) @(posedge clk);
+        bus(32'h3000_0200, 0, 0, 4'hf); if (r - t0 < 9 || r - t0 > 11) $fatal(1, "fw_io_tb: TIME_US moved %0d in 10 us", r - t0);
+        bus(32'h3000_0204, 0, 0, 4'hf); if (r - c0 < 270) $fatal(1, "fw_io_tb: CYCLES moved %0d", r - c0);
+        $display("[time] PASS");
+        // [ev]
+        @(negedge clk); ev_pulse = 8'h05; @(negedge clk); ev_pulse = 0;
+        bus(32'h3000_0300, 0, 0, 4'hf); chk(r, 32'h05, "ev latched");
+        bus(32'h3000_0300, 1, 32'h01, 4'hf);
+        bus(32'h3000_0300, 0, 0, 4'hf); chk(r, 32'h04, "ev W1C");
+        // a pulse on bit 0 in the very cycle the clear of bit 0 is accepted must survive
+        @(negedge clk); addr = 32'h3000_0300; we = 1; wdata = 32'h01; stb = 1;
+        ev_pulse = 8'h01;                     // same cycle as the accepted write
+        @(posedge clk); @(negedge clk); ev_pulse = 0; stb = 0; we = 0;
+        @(posedge clk);
+        bus(32'h3000_0300, 0, 0, 4'hf); chk(r & 32'h1, 32'h1, "ev pulse during clear");
+        $display("[ev] PASS");
+        // [err]
+        chk({31'd0, io_err}, 0, "err reset");
+        bus(32'h3000_0800, 0, 0, 4'hf); chk(r, 0, "unmapped reads 0");
+        chk({31'd0, io_err}, 1, "err set");
+        bus(32'h3000_0110, 1, 32'h1, 4'hf);   // OUT[4] with NOUT=4: unmapped too
+        chk(out_flat, {32'h0, 32'h0, 32'h11ff3344, 32'h0}, "out past NOUT ignored");
+        bus(32'h3000_0304, 0, 0, 4'hf); chk(r, 1, "IO_ERR register");
+        $display("[err] PASS");
+        $display("fw_io_tb: PASS");
+        $finish;
+    end
+    initial begin #2_000_000; $fatal(1, "fw_io_tb: timeout"); end
+endmodule

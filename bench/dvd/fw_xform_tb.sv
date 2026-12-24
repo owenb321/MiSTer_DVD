@@ -1,0 +1,132 @@
+// fw_xform_tb.sv -- the phase 2 pilot end to end: dvd/fw_cpu_sys.sv running
+// dvd/fw/player.hex behind dvd/fw_io.sv, against dvd/secs_bcd.sv (the RTL it replaces)
+// on the same four inputs. Scored with !== on every check; $fatal on the first failure.
+//   [conv]    after every input change, each OUT_BCDk reaches the expected BCD, and the
+//             RTL oracle settles to the same word (the expectation is a third, bench-side
+//             copy of the conversion, so the oracle is checked too)
+//   [glitch]  every cycle, each OUT_BCDk is its previous value or its new one: a reader
+//             in another module never sees a half-written or wrong word
+//   [latency] each update lands within LAT_BOUND cycles of the input change
+//   [ioerr]   the firmware never touches an address outside fw_io's map
+// Inputs: edge values (0, 9:59:59, 36,000, 2^16, 2^17-1), garbage above bit 16 (the
+// emu wiring zero-extends, but the firmware masks), and random values, changing one
+// input or all four at once.
+`timescale 1ns/1ps
+module fw_xform_tb;
+    parameter LAT_BOUND = 2700;          // 100 us at 27 MHz; the HUD reloads every ~1.2 ms
+    parameter NCHG      = 120;
+    parameter FW_HEX    = "dvd/fw/player.hex";
+    reg clk = 0, rst = 1;
+    always #18.5 clk = ~clk;
+
+    wire [31:0] io_addr, io_wdata, io_rdata;  wire [3:0] io_sel;  wire io_we, io_stb, io_ack;
+    reg  [31:0] in_w [0:3];
+    wire [127:0] in_flat = {in_w[3], in_w[2], in_w[1], in_w[0]};
+    wire [127:0] out_flat;  wire io_err;
+    wire [31:0] rb [0:3];
+
+    fw_cpu_sys #(.FW_HEX(FW_HEX)) cpu (.clk(clk), .reset(rst), .io_addr(io_addr),
+        .io_wdata(io_wdata), .io_sel(io_sel), .io_we(io_we), .io_stb(io_stb),
+        .io_ack(io_ack), .io_rdata(io_rdata), .irq(32'd0));
+    fw_io #(.NIN(4), .NOUT(4), .NEV(8)) io (.clk(clk), .rst(rst), .io_addr(io_addr),
+        .io_wdata(io_wdata), .io_sel(io_sel), .io_we(io_we), .io_stb(io_stb),
+        .io_ack(io_ack), .io_rdata(io_rdata), .in_flat(in_flat), .out_flat(out_flat),
+        .ev_pulse(8'd0), .io_err(io_err));
+    secs_bcd oracle (.clk(clk), .rst_n(~rst), .secs0(in_w[0][16:0]), .secs1(in_w[1][16:0]),
+        .secs2(in_w[2][16:0]), .secs3(in_w[3][16:0]),
+        .bcd0(rb[0]), .bcd1(rb[1]), .bcd2(rb[2]), .bcd3(rb[3]));
+
+    function automatic [31:0] ref_bcd(input [31:0] s);
+        integer t, h, a, b, c;
+        begin
+            t = s & 32'h1ffff; if (t > 35999) t = 35999;
+            h = 0; while (t >= 3600) begin t = t - 3600; h = h + 1; end
+            a = 0; while (t >= 600)  begin t = t - 600;  a = a + 1; end
+            b = 0; while (t >= 60)   begin t = t - 60;   b = b + 1; end
+            c = 0; while (t >= 10)   begin t = t - 10;   c = c + 1; end
+            ref_bcd = {4'd0, h[3:0], a[3:0], b[3:0], c[3:0], t[3:0], 8'h00};
+        end
+    endfunction
+
+    reg  [31:0] old_e [0:3], new_e [0:3], prev_o [0:3];
+    integer     lat [0:3], nchg [0:3];
+    reg         hit [0:3];
+    reg         armed = 0;
+    reg         f_conv = 0, f_glitch = 0, f_lat = 0, f_ioerr = 0;
+    integer     n, cyc, worst = 0;
+    // per-cycle watcher: changes, first arrival at the new value, io_err
+    always @(posedge clk) begin
+        if (armed) for (int j = 0; j < 4; j++) begin
+            if (out_flat[j*32 +: 32] !== prev_o[j]) nchg[j] = nchg[j] + 1;
+            prev_o[j] = out_flat[j*32 +: 32];
+            if (!hit[j] && out_flat[j*32 +: 32] === new_e[j]) hit[j] = 1;
+            else if (!hit[j]) lat[j] = lat[j] + 1;
+        end
+        if (!rst && io_err !== 1'b0 && !f_ioerr) begin
+            f_ioerr = 1; $display("fw_xform_tb: [ioerr] firmware accessed an unmapped address");
+        end
+    end
+
+    task automatic apply(input [31:0] v0, input [31:0] v1, input [31:0] v2, input [31:0] v3);
+        begin
+            @(negedge clk);
+            for (int j = 0; j < 4; j++) begin old_e[j] = new_e[j]; prev_o[j] = out_flat[j*32 +: 32]; end
+            in_w[0] = v0; in_w[1] = v1; in_w[2] = v2; in_w[3] = v3;
+            for (int j = 0; j < 4; j++) begin
+                new_e[j] = ref_bcd(in_w[j]); lat[j] = 0; nchg[j] = 0; hit[j] = 0;
+            end
+            armed = 1;
+            // wait for every slot to arrive, then 300 cycles more (the oracle's round
+            // robin is ~150); give up at 8x the bound so a slow image is still judged
+            cyc = 0;
+            while (!(hit[0] && hit[1] && hit[2] && hit[3]) && cyc < 8 * LAT_BOUND) begin
+                @(posedge clk); cyc = cyc + 1;
+            end
+            repeat (300) @(posedge clk);
+            @(negedge clk); armed = 0;
+            for (int j = 0; j < 4; j++) begin
+                if (out_flat[j*32 +: 32] !== new_e[j] || rb[j] !== new_e[j]) begin
+                    if (!f_conv) $display("fw_xform_tb: [conv] slot %0d secs %0d: OUT %08x, oracle %08x, want %08x",
+                                          j, in_w[j], out_flat[j*32 +: 32], rb[j], new_e[j]);
+                    f_conv = 1;
+                end
+                if (nchg[j] > 1) begin
+                    if (!f_glitch) $display("fw_xform_tb: [glitch] slot %0d changed %0d times going %08x -> %08x",
+                                            j, nchg[j], old_e[j], new_e[j]);
+                    f_glitch = 1;
+                end
+                if (hit[j] && lat[j] > worst) worst = lat[j];
+                if (hit[j] && lat[j] > LAT_BOUND) begin
+                    if (!f_lat) $display("fw_xform_tb: [latency] slot %0d took %0d cycles", j, lat[j]);
+                    f_lat = 1;
+                end
+            end
+        end
+    endtask
+
+    integer seed = 32'h5ec5bcd;
+    reg [31:0] r0, r1, r2, r3;
+    initial begin
+        for (int j = 0; j < 4; j++) begin in_w[j] = 0; new_e[j] = 32'd0; end
+        repeat (4) @(posedge clk); rst = 0;
+        // the outputs reset to 0 = secs_bcd(0) = "0:00:00 00": first a no-change apply
+        apply(0, 0, 0, 0);
+        apply(35999, 36000, 17'h10000, 17'h1ffff);
+        apply(32'hfffe0000 | 59, 3599, 3600, 60);       // garbage above bit 16
+        apply(1, 9, 10, 599);
+        for (n = 0; n < NCHG; n++) begin
+            r0 = $random(seed); r1 = $random(seed); r2 = $random(seed); r3 = $random(seed);
+            if (n % 3 == 0) apply(r0 % 40000, in_w[1], in_w[2], in_w[3]);         // one input
+            else if (n % 3 == 1) apply(in_w[0], in_w[1], in_w[2], r3);
+            else apply(r0 % 40000, r1 & 32'h1ffff, r2 % 7200, r3);                // all four
+        end
+        $display("fw_xform_tb: %0d changes, worst update %0d cycles (bound %0d)", NCHG + 4, worst, LAT_BOUND);
+        $display("[conv] %s",    f_conv   ? "FAIL" : "PASS");
+        $display("[glitch] %s",  f_glitch ? "FAIL" : "PASS");
+        $display("[latency] %s", f_lat    ? "FAIL" : "PASS");
+        $display("[ioerr] %s",   f_ioerr  ? "FAIL" : "PASS");
+        if (f_conv | f_glitch | f_lat | f_ioerr) $fatal(1, "fw_xform_tb: FAIL");
+        $display("fw_xform_tb: PASS");
+        $finish;
+    end
+endmodule
