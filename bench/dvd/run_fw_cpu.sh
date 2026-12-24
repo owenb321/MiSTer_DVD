@@ -72,6 +72,10 @@ if [ "${1:-}" != "--red" ]; then
     f=$(run_arms "$OUT/green" $CPU $TB $ISS $HEX $HOST | tail -1)
     grep -h "DONE" "$OUT/green/rtl.log" | sed 's/^/  selftest: /'
     echo "  spec-max PGC parse: $(cat "$OUT/green/pgc.cycles") cycles (budget $PGC_BUDGET)"
+    # code size against the 16 KiB TCM: the on-chip-first decision (firmware_model.md 4a)
+    for h in dvd/fw/*.hex; do
+        echo "  image $(basename "$h" .hex): $(( $(grep -c . "$h") * 4 )) bytes of 16384"
+    done
     for a in rtl_iss rtl_host ackwait iss pgc sys; do
         case " $f " in *" $a "*) echo "[$a] FAIL";; *) echo "[$a] PASS";; esac
     done

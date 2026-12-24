@@ -140,7 +140,8 @@ and the net saving is small, the old decision stands.
 
   Phase 1 adds the CPU **before** anything is retired, so it may need a reduced build or a
   temporarily dropped feature to fit (§10).
-- **Firmware image:** follow `dts_decoder.md` D4. Store the image as the power-up contents of a
+- **Firmware image:** ⏸ on hold by the 2026-12-24 "on-chip first" decision (§4a): this applies
+  only if the firmware outgrows on-chip RAM. Follow `dts_decoder.md` D4. Store the image as the power-up contents of a
   RAM that is always written before it is read, and copy it once over `ram2` to a reserved DDR3
   region (~1 ms for 64 KB).
   - Host candidate: `spu_decode`'s `spubuf` (`SPU_CAP = 53248`, `dvd/spu_decode.sv`). A bench
@@ -223,9 +224,18 @@ from A in 2,121 bytes (the RAM contents). The recipe is now in `dvd/fw_cpu_sys.s
 RAM's `INIT_FILE`), `$readmemh(FW_HEX)` inside `translate_off` for simulation, and
 `tools/fw_mif.py` / `make -C dvd/fw tcm.mif` to write the file.
 
-⏳ **Still open in phase 1:** the boot copy into DDR3 over `ram2` with its checksum and reset
-hold (the image is the TCM's power-up contents for now), the `ram2` arbiter, and a VM-handler
-budget.
+**Decision (maintainer, 2026-12-24): on-chip first.** All firmware stays in on-chip RAM. The
+TCM grows as code arrives, paid for by the M10K that retired blocks give back (§4's ledger:
+the reader and the VM alone return 50 or more). Code size is tracked every phase
+(`run_fw_cpu.sh` prints each image's size against the TCM). The DDR3 path (the image in a host
+RAM, the boot copy and checksum, a `ram2` arbiter shared with the DTS codebooks, cache-miss
+stalls on cold code) is built **only if the firmware outgrows what fits on chip**. Why: it is
+the simplest option, its timing is deterministic, and it puts nothing at risk on `ram2`, which
+DTS depends on. The full firmware's size isn't known until phases 3–4 port the reader and the
+VM. So §4's "Firmware image" and "`ram2` gains a second user" bullets are on hold, not dropped.
+
+⏳ **Still open in phase 1:** a VM-handler budget (phase 4 ports the VM; its commands are tens
+of instructions each against the PGC parse's 82k, so it is not expected to move the clock).
 
 ## 5. Firmware structure and responsiveness
 

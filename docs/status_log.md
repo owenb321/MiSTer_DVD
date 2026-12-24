@@ -52,8 +52,11 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
   so 27 MHz is enough for parsing (`firmware_model.md` §4a).
   Update-MIF without a refit is proven on 17.0.2: an updated `.rbf` is bit-identical to a full
   compile of the new image (the `ram_init_file` attribute on the TCM).
-- **Next concrete step:** the rest of phase 1: the boot copy over `ram2` (checksum, reset
-  hold), the `ram2` arbiter, a VM-handler budget.
+  Decided (maintainer, 2026-12-24): **on-chip first**. All firmware stays in an on-chip TCM
+  paid for by retired blocks' M10K; the DDR3 boot copy and `ram2` arbiter are built only if the
+  code outgrows it.
+- **Next concrete step:** phase 2, the transport math into C, which puts `fw_cpu_sys` in the core
+  (a reduced build is allowed) and retires its first modules.
 
 ---
 
