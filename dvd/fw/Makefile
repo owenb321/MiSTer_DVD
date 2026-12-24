@@ -1,0 +1,30 @@
+# dvd/fw -- the player firmware (docs/firmware_model.md). Built in the pinned image:
+# tools/fw_build.sh. Outputs land beside the sources; *.hex is what the RTL loads.
+CROSS   ?= riscv64-unknown-elf-
+CC       = $(CROSS)gcc
+OBJCOPY  = $(CROSS)objcopy
+OBJDUMP  = $(CROSS)objdump
+ARCH     = -march=rv32im -mabi=ilp32
+CFLAGS   = $(ARCH) -Os -ffreestanding -fno-builtin -nostdlib -Wall -Wextra -Werror \
+           -ffunction-sections -fdata-sections -std=c11
+LDFLAGS  = $(ARCH) -nostdlib -nostartfiles -Wl,--gc-sections,-T,link.ld,--build-id=none,--no-warn-rwx-segments -lgcc
+
+.PRECIOUS: %.elf %.bin
+
+all: selftest.hex selftest.host.trace
+
+%.elf: start.S %.c mmio.h link.ld
+	$(CC) $(CFLAGS) -o $@ start.S $*.c $(LDFLAGS) -Wl,-Map,$*.map
+	$(OBJDUMP) -d $@ > $*.lst
+
+# one 32-bit word per line, little-endian, for $readmemh
+%.hex: %.elf
+	$(OBJCOPY) -O binary $< $*.bin
+	python3 -c "import sys;b=open('$*.bin','rb').read();b+=b'\0'*(-len(b)%4);sys.stdout.write(''.join('%08x\n'%int.from_bytes(b[i:i+4],'little') for i in range(0,len(b),4)))" > $@
+
+# the host's expected trace (native gcc; runs in the image too)
+%.host.trace: %.c mmio.h
+	gcc -DFW_HOST -O1 -std=c11 -o $*.host $*.c && ./$*.host > $@
+
+clean:
+	rm -f *.elf *.bin *.hex *.map *.lst *.host *.host.trace
