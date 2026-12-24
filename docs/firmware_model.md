@@ -180,13 +180,34 @@ risks are design mistakes, so these are rules:
 
 ## 6. The v0.12.0 benchmark (phase 0, before any firmware RTL)
 
-**Instrument.** `dvd/nav_trace.sv`'s two timestamps (the free-running 90 kHz tick and the STC;
-`hil_play_harness.md` "Nav event FIFO"), read through `tools/hil_play.py` and
-`tools/hil_timeline.py`, plus captured pictures.
+**Instrument (built 2026-12-24, `feature/fw-baseline`).** `tools/fw_bench.py` scores each
+probe press from the nav event FIFO (`dvd/nav_trace.sv`, `hil_play_harness.md` "Nav event
+FIFO"), whose timestamps resolve 0.356 ms on the board's clock. Each measure runs from **JOY**,
+the key arriving in the fabric, so the ssh / key daemon / Main path (2–13 ms, not the core's)
+stays outside it. That path is still recorded as `key_path` so a harness change shows up.
 
-⚠ nav_trace has no "first picture" event today. Phase 0 may need one, in a free X slot (codes
-14–16). If so, build **v0.12.0 + the event only**, A/B it against plain v0.12.0 to show the
-instrument is inert, and take the baseline from that build.
+- **Why not the capture or telemetry.** The capture resolves 16.7 ms. The fast telemetry rows
+  come every ~21 ms with up to 150 ms of jitter (measured on .149). Either alone would put the
+  noise floor at about the one-frame gate.
+- **Two new events** (`dvd/fw_bench_ev.sv`, nav_trace X2, code 16). Neither existed:
+  - **SEL**: nav_pci's selected button changed. In a firmware build the CPU writes the same
+    register for the highlight renderer, so the event means the same thing in both builds.
+  - **PIC1**: the first picture picked up after a load/seek/mount/soft flush ends. The
+    decoder stays hardware in every build.
+  - Gates: `bench/dvd/run_fw_bench_ev.sh --red`, `tools/check_fw_bench_wiring.py --red`.
+- **The baseline build** is v0.12.0 plus this event only (`dev-fwbaseline`). It is A/B'd
+  against plain v0.12.0 (`hil_suite.py`, and the latencies the old events can already see:
+  JOY → FLUSH, JOY → BTN_ACT) to show the instrument is inert.
+- **Scenarios** are `"bench"` scenarios in the disc profiles (`tools/hil_discs/`), whose steps
+  carry `"probe": "<kind>"`. The first is `i_robot.json`: Menu from the studio intro, four
+  highlight moves, Select, three chapter skips, three D-pad seeks, Menu.
+- **What v0.12.0 already shows** (one run, 2026-12-24): a chapter skip flushes 500 ms after
+  the key and a D-pad seek 400 ms after. Both are deliberate coalesce windows (`dpad_seek.sv`
+  `COALESCE`, ~400 ms; the chapter burst likewise), and a firmware port must keep them.
+  Menu flushes in the same 0.36 ms tick as the key, then runs about ten VM/reader PGC hops in
+  ~60 ms before the picture returns at ~150 ms. That chain is what firmware would slow.
+- **Capture end-to-end** (press → new picture on the wire) is not scored yet. PIC1 is the
+  core's own "first picture", and display after it is unchanged hardware.
 
 **Latency measures:**
 - key → highlight;

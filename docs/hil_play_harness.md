@@ -791,7 +791,8 @@ Code = priority index + 1. Lower codes are drained first when events coincide.
 | 11 | FLUSH | `{20'd0, rise[5:0]}`: [0] load_flush [1] aud_flush [2] aud_resync [3] seek_flush [4] mount_flush [5] soft_flush (rising edges) | `flush_ctl` outputs |
 | 12 | AUD_LOW | `{9'd0, low, frames[15:0]}`: emu's `aud_ring_low` hysteresis flag (<6 frames low, ≥12 ok) changed | `aud_ring_low`, `aud_frames_avail` |
 | 13 | STATE | `{18'd0, chg[3:0], now[3:0]}`: [0] pause [1] still [2] video_live [3] menu_active | `pause_q`, `still_active`, `video_live_s2`, `menu_active` |
-| 14–16 | X0–X2 | `x_pl[k*26 +: 26]` | tied off on main; the issue #176 hooks (below) |
+| 14–15 | X0–X1 | `x_pl[k*26 +: 26]` | the issue #176 hooks (below) |
+| 16 | X2 | `{sel_chg, pic1, 18'd0, btn_sel[5:0]}`: the firmware-model bench's events (`dvd/fw_bench_ev.sv`, from `dev-fwbaseline`): the selected button changed, or the first picture after a load/seek/mount/soft flush was picked up | `fw_bench_ev` (`docs/firmware_model.md` §6) |
 
 **Issue #176 hooks.** The issue #176 branch (`fix/cell-cmd-display`) wires three signals
 that exist only there as X0..X2 (codes 14..16): nav_pci's re-judge and fallback
@@ -803,7 +804,7 @@ scoring lead:
 |---|---|---|---|
 | 14 | X0 | `{nxt_sptm[24:0], ok}` | nav_pci re-judged its pending window at a content re-anchor (a pulse); `ok` = taken onto the new timeline; its `hli_s_ptm` |
 | 15 | X1 | `{nxt_sptm[24:0], 1}` | nav_pci promoted a pending through the ~1 s FALLBACK (a pulse); its `hli_s_ptm` |
-| 16 | X2 | — | tied off again from `dev-cellcmdhold10` (it logged the cell-command hold's `cc_aud_low` release, removed there; AUD_LOW, code 12, still logs the ring's low flag) |
+| 16 | X2 | — | tied off from `dev-cellcmdhold10` (it logged the cell-command hold's `cc_aud_low` release, removed there; AUD_LOW, code 12, still logs the ring's low flag) until `dev-fwbaseline` gave it to the firmware-model bench (table above) |
 
 `tools/check_cmd_hold_wiring.py --red` gates that wiring. Main's `dvd_ctl.cpp` logs them
 as `"raw"`, and the host decodes them. On main they are tied off; main has no
