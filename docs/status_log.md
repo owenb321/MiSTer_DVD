@@ -20,7 +20,7 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
 
 ---
 
-## Firmware model: plan + phase 0 (2026-12-23/24; no firmware built)
+## Firmware model: plan, phase 0, phase 1, phase 2 under way (2026-12-23/24; local branches)
 
 - **What:** a plan to move the control plane (the reader's parse states, the VM, `nav_pci`'s
   decisions, the transport math, telemetry) onto an RV32IM soft CPU running C, with the decoders
@@ -55,8 +55,17 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
   Decided (maintainer, 2026-12-24): **on-chip first**. All firmware stays in an on-chip TCM
   paid for by retired blocks' M10K; the DDR3 boot copy and `ram2` arbiter are built only if the
   code outgrows it.
-- **Next concrete step:** phase 2, the transport math into C, which puts `fw_cpu_sys` in the core
-  (a reduced build is allowed) and retires its first modules.
+- **Phase 2 pilot (2026-12-24, `feature/fw-spike`, local):** `secs_bcd` is now firmware.
+  `dvd/fw_io.sv` is the CPU's register block (IN/OUT words, TIME_US, a W1C event latch, a sticky
+  IO_ERR that goes to telemetry word 26 [5]). `dvd/fw/io.h` holds the slot map,
+  `dvd/fw/xform.h` the pure functions, and `dvd/fw/player.c` the main loop. Gate:
+  `run_fw_xform.sh` uses the retired RTL as the oracle (worst update 1,923 cycles against a
+  2,700 bound; 7 red arms), plus `check_fw_io_wiring.py` (10 red arms).
+  **The full core does not fit with the CPU in it:** 42,344 ALMs needed (101 %), 4,271 / 4,191
+  LABs. `fw_cpu_sys` costs 923 ALMs in the core; secs_bcd returned ~108.
+- **Next concrete step:** move `scrub_ctrl` (756 ALM), then `seek_time` / `lin_rate` /
+  `cdda_toc`, into the firmware until the full core fits again (about −900 ALMs needed). No
+  feature is dropped for a reduced build unless that stalls (`firmware_model.md` §4b).
 
 ---
 

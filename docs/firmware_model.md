@@ -2,8 +2,10 @@
 
 ## 0. Status
 
-**Phase 0 under way (2026-12-24): the bench instrument, the first disc's baseline (§6) and the
-reader-split measurement (§7) are done; no firmware is built.** Written 2026-12-23 on the maintainer's request. The §10
+**Phase 2 under way (2026-12-24, `feature/fw-spike`, local).** Phase 0 (the bench instrument,
+the baselines in §6, the reader-split measurement in §7) and the phase 1 spike (§4a) are done.
+Phase 2's pilot is in the core (`secs_bcd` is firmware), but the full core does not fit until
+more modules move (§4b). Written 2026-12-23 on the maintainer's request. The §10
 decisions were answered the same day; none is open. Benchmark: **v0.12.0** (tag `v0.12.0`, release commit `2f9d0750`).
 
 Decided with the maintainer before writing (2026-12-23):
@@ -236,6 +238,49 @@ VM. So §4's "Firmware image" and "`ram2` gains a second user" bullets are on ho
 
 ⏳ **Still open in phase 1:** a VM-handler budget (phase 4 ports the VM; its commands are tens
 of instructions each against the PGC parse's 82k, so it is not expected to move the clock).
+
+### 4b. Phase 2: the integration pattern and the first fit (2026-12-24)
+
+**The pilot: `dvd/secs_bcd.sv` → C.** It is the smallest transport module (four seconds → BCD
+slots) and the one every clock goes through. It sets the pattern each later module follows:
+
+- **`dvd/fw_io.sv`**, the firmware's register block on `fw_cpu_sys`'s io port:
+  `IN[k]` at `0x3000_0000 + 4k` (core → firmware, read only), `OUT[k]` at `0x3000_0100 + 4k`
+  (firmware → core, registered, byte selects, reset 0), `TIME_US` / `CYCLES`, `EVENTS` (sticky
+  bits from one-cycle pulses, write 1 to clear; a pulse in the clearing cycle survives), and
+  `IO_ERR` (sticky, set by any access outside the map, which is acked and reads 0, so a bad
+  pointer cannot hang the bus). `IO_ERR` goes to telemetry word 26 [5] (Main JSON `fw_io_err`):
+  never silent.
+- **`dvd/fw/io.h`** is the one place the slot map lives. **`dvd/fw/xform.h`** holds the pure
+  functions, each naming the RTL module whose behaviour (clamps included) is its specification,
+  tested exhaustively on the host (`test_xform.c`). **`dvd/fw/player.c`** is the main loop: every
+  pass services every job once, and each `OUT` word is written with one full-word store, so a
+  consumer never sees a torn value.
+- **The retired RTL stays as the oracle.** `bench/dvd/fw_xform_tb.sv` runs the CPU with the
+  player image beside `secs_bcd.sv` on the same inputs: `[conv]` (the settled word `!==` the
+  oracle's and a third, bench-side copy), `[glitch]` (each output changes at most once per input
+  change), `[latency]` (worst measured 1,923 cycles = 71 µs against a 2,700-cycle bound; the HUD
+  reads every ~1.2 ms), `[ioerr]`. `run_fw_xform.sh --red`: 7 mutations, firmware ones rebuilt in
+  the pinned image (`tools/fw_build.sh` with `FW_DIR`), each failing only its own arms.
+- **`tools/check_fw_io_wiring.py`** reads `emu.sv` against `io.h`: which signal feeds each `IN`
+  slot, which wire each `OUT` slot drives, the bus and reset nets, `NIN`/`NOUT`, the `.mif` in
+  `DVD.qsf`, the image `emu.sv` simulates against the one the Makefile puts in the `.mif`, and
+  `IO_ERR` at word 26 [5]. 10 mutations.
+- **Reset:** a 2-FF synchronous copy of `reset_n`. The CPU restarts but the TCM keeps its
+  contents (it is only loaded at configuration), so `link.ld` refuses any initialized mutable
+  data: a `.data` variable would restart from its last value. Use `const` or initialize at run
+  time.
+
+**The first full fit fails** (SEED 9, CORE_VERSION `dev-fwspike`): **42,344 / 41,910 ALMs needed
+(101 %)**; the fitter needs 4,271 LABs and the device has 4,191. In the core, `fw_cpu_sys` is
+923 ALMs (`VexRiscv` 910 of it); `secs_bcd` gave back ~108. This is the transition cost §9
+predicted. Decision 2 allows a reduced build, but the phase 2 modules that are still RTL hold
+~2,300 ALMs (scrub_ctrl 756, cdda_toc 403, seek_time 376, lin_rate 350, dpad_seek ~250,
+trick_ctrl ~100, ab_repeat ~80). Moving them is the job anyway, so **the plan is to move modules
+until the full core fits (about −900 ALMs, starting with `scrub_ctrl`) rather than drop a
+feature.** Those modules are timing-driven (holds, tiers, one-cycle seek pulses), so `fw_io`
+gains a pulse register for one-cycle strobes. Their oracle benches compare event times within
+the firmware's loop latency, not cycle for cycle.
 
 ## 5. Firmware structure and responsiveness
 
