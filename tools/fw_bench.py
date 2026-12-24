@@ -294,7 +294,10 @@ def cmd_run(a):
                '--scenario', a.scenario, '--out', d]
         if a.rig:
             cmd += ['--rig', a.rig]
-        if not a.capture:
+        if a.capture:
+            # override the scenario's capture_s: bench scenarios set it to 0
+            cmd += ['--capture-s', str(a.capture)]
+        else:
             cmd.append('--no-capture')
         p = subprocess.run(cmd, capture_output=True, text=True)
         with open(os.path.join(d if os.path.isdir(d) else label_dir, 'hil_play.log'), 'w') as f:
@@ -411,7 +414,9 @@ def main():
     p.add_argument('--label', required=True, help='run set name, e.g. v0120_a')
     p.add_argument('--rbf', help='deploy this core first')
     p.add_argument('--rig')
-    p.add_argument('--capture', action='store_true', help='also record the capture card')
+    p.add_argument('--capture', type=float, nargs='?', const=900.0, default=None, metavar='SECS',
+                   help='also record the capture card (up to SECS, default 900), whatever '
+                   "the scenario's capture_s says")
     p.add_argument('--out', help='root (default tools/streams/fw_bench, gitignored)')
     p = sp.add_parser('analyze')
     p.add_argument('dirs', nargs='+')

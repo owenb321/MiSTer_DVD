@@ -298,8 +298,10 @@ Menu (~86 ms): those are where a slow firmware parse would show first.
 ⚠ **One Castle rep (of 5) did not finish.** In `run_004`, Select reached the feature (VTS 2,
 51.2 s, identical to the other reps), then nav events and `video_live` stopped 0.6 s later and
 the 90 s wait timed out. No CIFS errors on the rig. Unexplained, on v0.12.0 behaviour (the
-inert bench build): ⏳ reproduce with capture on, to tell a frozen picture from a stopped event
-drain. Since then `fw_bench` counts such runs (`incomplete`) and `compare` fails a candidate
+inert bench build). Six more reps the same day all finished (so 1 in 11), but recorded no
+picture: `fw_bench --capture` did not override the scenario's `capture_s: 0` then (fixed:
+`hil_play --capture-s`). ⏳ If it recurs: `fw_bench run --disc castle_in_the_sky --capture`
+to tell a frozen picture from a stopped event drain. Since then `fw_bench` counts such runs (`incomplete`) and `compare` fails a candidate
 that has more of them than the baseline, because a rep that stops early only lowered `n`.
 
 **Also compared, strict:**

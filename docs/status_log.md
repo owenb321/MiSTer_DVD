@@ -45,7 +45,7 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
     kept in logic (about −2,650 ALMs; `tools/reader_parse_measure.py`).
   - **Five more bench discs** (angle, interactive stills, seamless branch, DVD-VR, SVCD `.cue`),
     5 reps each: decisions within ~2 ms everywhere. One Castle rep stalled after the
-    VTS 3 → 2 join (⏳ unexplained, reproduce with capture); `fw_bench` now gates unfinished runs.
+    VTS 3 → 2 join (1 in 11; ⏳ unexplained, not reproduced); `fw_bench` now gates unfinished runs.
 - **Next concrete step:** phase 1, the CPU spike (VexRiscv in sim, ISS lockstep, boot copy,
   `ram2` arbiter, toolchain, cycle budget at 27 MHz).
 
