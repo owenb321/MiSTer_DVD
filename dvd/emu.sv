@@ -7141,15 +7141,30 @@ nav_pci nav_pci_inst (
 // arm file exists). Placed here, below every source it reads (Verilog declaration
 // order). Wiring gated by tools/check_nav_trace_wiring.py.
 // #176 HOOKS: x_ev/x_pl carry nav_pci's re-judge and fallback promotions as X0..X1
-// (codes 14..15); X2 is tied off. See trc_x_ev below.
+// (codes 14..15); X2 (16) is the firmware-model bench's events. See trc_x_ev below.
 // =========================================================================
-// Issue #176 events, X0..X1 (codes 14..15); X2 (16) is tied off:
+// Issue #176 events, X0..X1 (codes 14..15), and the bench's X2 (16):
 //   X0 re-judge  : nav_pci re-judged its pending window at a content re-anchor (pulse);
 //                  payload {nxt_sptm[24:0], taken onto the new timeline}
 //   X1 fallback  : nav_pci promoted a pending through the ~1 s FALLBACK (pulse);
 //                  payload {nxt_sptm[24:0], 1}
-wire [2:0]  trc_x_ev = {1'b0, hl_fb_promo_w, hl_rj_w};
-wire [77:0] trc_x_pl = {26'd0,
+//   X2 fw bench  : the firmware-model latency bench (docs/firmware_model.md §6,
+//                  dvd/fw_bench_ev.sv): the selected button changed, or the first
+//                  picture after a flush was picked up; payload {sel_chg, pic1, 18'd0, sel}
+// Wiring gated by tools/check_fw_bench_wiring.py.
+wire        fwb_ev;
+wire [25:0] fwb_pl;
+fw_bench_ev fw_bench_ev_inst (
+    .clk       (clk_sys),
+    .rst_n     (reset_n),
+    .btn_sel   (hl_btn_sel),
+    .pickup_b0 (core_pickups[0]),
+    .flush_any (load_flush | seek_flush | mount_flush | soft_flush),
+    .ev        (fwb_ev),
+    .pl        (fwb_pl)
+);
+wire [2:0]  trc_x_ev = {fwb_ev, hl_fb_promo_w, hl_rj_w};
+wire [77:0] trc_x_pl = {fwb_pl,
                         {hl_nxt_sptm_w[24:0], 1'b1},
                         {hl_nxt_sptm_w[24:0], hl_rj_ok_w}};
 nav_trace nav_trace_inst (
