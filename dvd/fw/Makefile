@@ -11,7 +11,7 @@ LDFLAGS  = $(ARCH) -nostdlib -nostartfiles -Wl,--gc-sections,-T,link.ld,--build-
 
 .PRECIOUS: %.elf %.bin
 
-all: selftest.hex selftest.host.trace
+all: selftest.hex selftest.host.trace bench_pgc.hex bench_pgc.host
 
 %.elf: start.S %.c mmio.h link.ld
 	$(CC) $(CFLAGS) -o $@ start.S $*.c $(LDFLAGS) -Wl,-Map,$*.map
@@ -23,8 +23,12 @@ all: selftest.hex selftest.host.trace
 	python3 -c "import sys;b=open('$*.bin','rb').read();b+=b'\0'*(-len(b)%4);sys.stdout.write(''.join('%08x\n'%int.from_bytes(b[i:i+4],'little') for i in range(0,len(b),4)))" > $@
 
 # the host's expected trace (native gcc; runs in the image too)
-%.host.trace: %.c mmio.h
-	gcc -DFW_HOST -O1 -std=c11 -o $*.host $*.c && ./$*.host > $@
+%.host.trace: %.host
+	./$*.host > $@
+
+# a host binary that takes its input file (bench_pgc: the IFO), for disc-dependent traces
+%.host: %.c mmio.h
+	gcc -DFW_HOST -O1 -std=c11 -Wall -o $@ $*.c
 
 clean:
 	rm -f *.elf *.bin *.hex *.map *.lst *.host *.host.trace

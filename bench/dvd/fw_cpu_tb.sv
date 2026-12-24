@@ -12,6 +12,7 @@
 //
 // +HEX=<file>    the image ($readmemh, one 32-bit word per line)
 // +ACKWAIT=<n>   extra wait states on every bus ack (0 default): the result must not move
+// +IFO=<file>    words for the read-only window at 0x2000_0000 (tools/fw_ifo.py)
 `timescale 1ns/1ps
 module fw_cpu_tb;
     reg clk = 0, reset = 1;
@@ -19,6 +20,8 @@ module fw_cpu_tb;
 
     localparam WORDS = 4096;
     reg [31:0] mem [0:WORDS-1];
+    localparam IFO_WORDS = 16384;             // +IFO: a read-only 64 KiB window at 0x2000_0000
+    reg [31:0] ifo [0:IFO_WORDS-1];
 
     wire        i_cyc, i_stb, i_we;  wire [29:0] i_adr;  wire [31:0] i_mosi;  wire [3:0] i_sel;
     wire        d_cyc, d_stb, d_we;  wire [29:0] d_adr;  wire [31:0] d_mosi;  wire [3:0] d_sel;
@@ -43,6 +46,8 @@ module fw_cpu_tb;
     reg [1023:0] hex, trace;
     initial begin
         for (i = 0; i < WORDS; i = i + 1) mem[i] = 32'h0;
+        for (i = 0; i < IFO_WORDS; i = i + 1) ifo[i] = 32'h0;
+        if ($value$plusargs("IFO=%s", hex)) $readmemh(hex, ifo);
         if (!$value$plusargs("HEX=%s", hex)) $fatal(1, "fw_cpu_tb: +HEX=<image> missing");
         if (!$value$plusargs("TRACE=%s", trace)) $fatal(1, "fw_cpu_tb: +TRACE=<file> missing");
         if (!$value$plusargs("ACKWAIT=%d", ackwait)) ackwait = 0;
@@ -73,6 +78,7 @@ module fw_cpu_tb;
     // data bus: RAM below 16 KiB, MMIO at 0x1000_0000
     wire [31:0] d_addr = {d_adr, 2'b00};
     wire        d_mmio = d_addr[31:28] == 4'h1;
+    wire        d_ifo  = d_addr[31:28] == 4'h2;
     reg  [31:0] nw;
     always @(posedge clk) begin
         d_ack <= 1'b0;
@@ -97,6 +103,9 @@ module fw_cpu_tb;
                         end
                         default: $fatal(1, "fw_cpu_tb: MMIO write to %08x", d_addr);
                     endcase
+                end else if (d_ifo) begin
+                    if (d_we || d_addr[27:16] != 0) $fatal(1, "fw_cpu_tb: IFO window access %08x (we=%0d)", d_addr, d_we);
+                    d_miso <= ifo[d_adr[13:0]];
                 end else if (d_adr >= WORDS) begin
                     $fatal(1, "fw_cpu_tb: data access outside RAM: %08x", d_addr);
                 end else if (d_we) begin

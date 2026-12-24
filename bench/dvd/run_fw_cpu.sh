@@ -7,6 +7,9 @@
 #   [rtl_host] the RTL CPU's TRACE/DONE vs the host build of the same C
 #   [ackwait]  the RTL CPU with 3 wait states on every bus ack: the same T/S/D lines
 #   [iss]      rv32_iss.py --selftest (its hand-assembled encodings)
+#   [pgc]      dvd/fw/bench_pgc.hex on the spec-maximum PGC (tools/fw_ifo.py --specmax:
+#              255 cells, 99 programs, 128 commands): RTL vs ISS vs host, and the parse
+#              must finish inside PGC_BUDGET cycles (one NTSC field at 27 MHz)
 # Prints RESULT: PASS / FAIL. --red runs mutations that must each fail EXACTLY the
 # arms listed beside them (and pass the rest).
 #
@@ -18,6 +21,10 @@ OUT="${FW_CPU_OUT:-$ROOT/.sim/fw_cpu}"
 mkdir -p "$OUT"
 HEX=dvd/fw/selftest.hex
 HOST=dvd/fw/selftest.host.trace
+PGC_HEX=dvd/fw/bench_pgc.hex
+PGC_BUDGET=${PGC_BUDGET:-450450}      # 16.68 ms x 27 MHz
+python3 tools/fw_ifo.py --specmax -o "$OUT/specmax.hex" >/dev/null || exit 2
+make -s -C dvd/fw bench_pgc.host CROSS=none >/dev/null 2>&1 || gcc -DFW_HOST -O1 -std=c11 -o dvd/fw/bench_pgc.host dvd/fw/bench_pgc.c
 [ -s "$HEX" ] && [ -s "$HOST" ] || { echo "run_fw_cpu: build the firmware first (tools/fw_build.sh)"; exit 2; }
 
 # one full run in directory $1 with sources: $2 cpu, $3 bench, $4 iss, $5 hex, $6 host trace
@@ -25,7 +32,7 @@ run_arms() {
     local d=$1 cpu=$2 tb=$3 iss=$4 hex=$5 host=$6 fails=""
     mkdir -p "$d"
     if ! iverilog -g2012 -o "$d/sim" "$cpu" "$tb" 2>"$d/build.log"; then
-        echo "  build failed"; echo "rtl_iss rtl_host ackwait"; return
+        echo "  build failed"; echo "rtl_iss rtl_host ackwait pgc"; return
     fi
     timeout 300 vvp -n "$d/sim" +HEX="$hex" +TRACE="$d/rtl.trace" >"$d/rtl.log" 2>&1
     timeout 300 vvp -n "$d/sim" +HEX="$hex" +TRACE="$d/rtl3.trace" +ACKWAIT=3 >"$d/rtl3.log" 2>&1
@@ -35,14 +42,24 @@ run_arms() {
     grep -E '^(T|D) ' "$d/rtl.ts" | cmp -s - "$host" && [ -s "$host" ]   || fails="$fails rtl_host"
     grep -qE '^D 00000001$' "$d/rtl3.ts" && cmp -s "$d/rtl.ts" "$d/rtl3.ts" || fails="$fails ackwait"
     python3 "$iss" --selftest >"$d/isssel.log" 2>&1 || fails="$fails iss"
+    timeout 300 vvp -n "$d/sim" +HEX="$PGC_HEX" +IFO="$OUT/specmax.hex" +TRACE="$d/pgc.trace" >"$d/pgc.log" 2>&1
+    python3 "$iss" "$PGC_HEX" --ifo "$OUT/specmax.bin" -o "$d/pgc_iss.trace" >/dev/null 2>&1
+    dvd/fw/bench_pgc.host "$OUT/specmax.bin" > "$d/pgc_host.trace" 2>/dev/null
+    local pc; pc=$(awk '/^M 1 /{a=$3} /^M 2 /{print $3-a}' "$d/pgc.trace" 2>/dev/null)
+    echo "${pc:-none}" > "$d/pgc.cycles"
+    { grep -qE '^D 00000001$' "$d/pgc.trace" \
+      && cmp -s <(grep -vE '^M' "$d/pgc.trace") <(grep -vE '^M' "$d/pgc_iss.trace") \
+      && cmp -s <(grep -E '^(T|D)' "$d/pgc.trace") "$d/pgc_host.trace" \
+      && [ -n "$pc" ] && [ "$pc" -le "$PGC_BUDGET" ]; } || fails="$fails pgc"
     echo "${fails# }"
 }
 
 CPU=dvd/cpu/VexRiscv_Lite.v TB=bench/dvd/fw_cpu_tb.sv ISS=tools/rv32_iss.py
 if [ "${1:-}" != "--red" ]; then
     f=$(run_arms "$OUT/green" $CPU $TB $ISS $HEX $HOST | tail -1)
-    grep -h "MARK\|DONE" "$OUT/green/rtl.log" | sed 's/^/  /'
-    for a in rtl_iss rtl_host ackwait iss; do
+    grep -h "DONE" "$OUT/green/rtl.log" | sed 's/^/  selftest: /'
+    echo "  spec-max PGC parse: $(cat "$OUT/green/pgc.cycles") cycles (budget $PGC_BUDGET)"
+    for a in rtl_iss rtl_host ackwait iss pgc; do
         case " $f " in *" $a "*) echo "[$a] FAIL";; *) echo "[$a] PASS";; esac
     done
     [ -z "$f" ] && { echo "RESULT: PASS"; exit 0; } || { echo "RESULT: FAIL"; exit 1; }
@@ -69,11 +86,19 @@ mut() {
 mut iss_divzero  iss  's/r = -1 if sb == 0 else/r = 0 if sb == 0 else/'         "rtl_iss"
 # the bench drops byte lane 1 on stores: the RTL's memory diverges from the ISS and the host
 # (not [ackwait]: that arm compares the RTL with itself, and both runs share the bad lane)
-mut tb_lane      tb   's/if (d_sel\[1\]) nw\[15:8\]  = d_mosi\[15:8\];//'   "rtl_iss rtl_host"
+mut tb_lane      tb   's/if (d_sel\[1\]) nw\[15:8\]  = d_mosi\[15:8\];//'   "rtl_iss rtl_host pgc"
 # the image's mul table: one instruction's rd changed (word 30, inside main)
 mut hex_bitflip  hex  '30s/^\(.\)\(.......\)$/\2\1/'                          "rtl_iss rtl_host ackwait"
 # the host's expected trace is wrong in one word
 mut host_word    host '5s/^T ......../T deadbeef/'                            "rtl_host"
 # wait states shift the read data a beat late: only the ACKWAIT run sees it
+# the parse budget: a budget of one cycle must fail only [pgc]
+mut_env() { local name=$1 want=$2; local m="$R/$name"; mkdir -p "$m"
+    local got; got=$(PGC_BUDGET=1 run_arms "$m/run" $CPU $TB $ISS $HEX $HOST | tail -1)
+    if [ "$got" = "$want" ]; then echo "  red $name: fails [$got] as expected"
+    else echo "  red $name: FAILS [$got], expected [$want]"; bad=1; fi; }
+mut_env budget_1 "pgc"
+# the IFO window returns the wrong word: only the parse benchmark reads it
+mut tb_ifo       tb   's/d_miso <= ifo\[d_adr\[13:0\]\];/d_miso <= ifo[d_adr[13:0] ^ 14'"'"'d1];/' "pgc"
 mut tb_ackdata   tb   's/i_miso <= (i_adr < WORDS) ? mem\[i_adr\] : 32.hxxxxxxxx;/i_miso <= (ackwait > 0) ? mem[i_adr + 1] : mem[i_adr];/' "ackwait"
 [ $bad = 0 ] && { echo "RESULT: PASS (red)"; exit 0; } || { echo "RESULT: FAIL (red)"; exit 1; }

@@ -10,7 +10,7 @@ run_fw_cpu.sh diffs the T/S/D lines against the RTL CPU's: that is the lockstep 
 (docs/firmware_model.md section 8). Written from the RISC-V unprivileged spec, not from
 VexRiscv; the host build of the same C is the third opinion when the two disagree.
 
-Usage: rv32_iss.py <image.hex> [-o trace] [--words 4096] [--max 50000000]
+Usage: rv32_iss.py <image.hex> [-o trace] [--words 4096] [--max 50000000] [--ifo x.bin]
        rv32_iss.py --selftest      # hand-assembled checks of the encodings it decodes
 """
 import argparse, sys
@@ -32,11 +32,19 @@ class ISS:
         self.retired = 0
         self.out = []
         self.done = None
+        self.ifo = b''
 
     # ---- memory (little-endian words) ----
     def load(self, a, size, signed):
         if a >> 28 == 1:
             return 0
+        if a >> 28 == 2:                        # the read-only IFO window
+            o = a & 0x0fffffff
+            if o >= len(self.ifo):
+                v = 0
+            else:
+                v = int.from_bytes(self.ifo[o:o + size].ljust(size, b'\0'), 'little')
+            return sx(v, 8 * size) & MASK if signed else v
         w = a >> 2
         if w >= self.n:
             raise RuntimeError('load outside RAM: %08x at pc %08x' % (a, self.pc))
@@ -197,11 +205,14 @@ def main():
     ap.add_argument('--words', type=int, default=4096)
     ap.add_argument('--max', type=int, default=50_000_000)
     ap.add_argument('--selftest', action='store_true')
+    ap.add_argument('--ifo', help='raw bytes for the 0x2000_0000 window (fw_ifo.py .bin)')
     a = ap.parse_args()
     if a.selftest:
         return selftest()
     words = [int(l, 16) for l in open(a.hex) if l.strip()]
     s = ISS(words, a.words)
+    if a.ifo:
+        s.ifo = open(a.ifo, 'rb').read()[:65536]
     try:
         s.run(a.max)
     except RuntimeError as e:
