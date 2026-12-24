@@ -564,7 +564,9 @@ instruction set that `dvd_vm` decodes with hardwired muxes.
   trace-equal emulator and RED microcode arms (`tools/test_dts_isa.py` pattern).
 - **What stays hardwired:** the sector pump, the read-ahead ring, straddle refills and
   seamless junctions. These are a real-time data path, not parsing.
-- **★ First step (measurement only):** classify every reader `S_*` state as either
+- **★ First step (measurement only):** ✅ done 2026-12-24 (`tools/reader_parse_measure.py`,
+  `firmware_model.md` §7 phase 0): parse is −4,285 of 8,655 ALUTs with the junction kept, about
+  −2,650 ALMs. The original wording: classify every reader `S_*` state as either
   "drives `sd_*` or the stream FIFO" or "only parses the sector buffer", and attribute
   ALUTs to each side (`DVD.map.rpt` per entity, after splitting the module if needed).
   The saving is unknown until that split exists. The audio engine's sequencer, without

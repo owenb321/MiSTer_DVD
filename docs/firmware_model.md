@@ -93,8 +93,8 @@ and the net saving is small, the old decision stands.
 
 **Into firmware:**
 - the reader's parse/nav states: ISO9660, IFO, PGC, title and chapter resolution, the time map,
-  the angle scan, attributes, WAV/raw sniffing (about 45 of the reader's 59 `S_*` states by name;
-  phase 0 measures it);
+  the angle scan, attributes, WAV/raw sniffing (46 of the state case's 58 arms; measured in
+  §7 phase 0: −4,285 of the reader's 8,655 ALUTs);
 - `dvd_vm` and `nav_seq` (the VM semantics, §7 phase 4);
 - `nav_pci`'s button decisions: navigation, activation, forced select, the promotion model;
 - the transport math: `scrub_ctrl`, `dpad_seek`, `lin_rate`, `seek_time`, `cdda_toc`,
@@ -242,8 +242,34 @@ its fit by entity here.
 
 0. **Baseline and the reader split.** Record the §6 baseline and its noise floor. Then do
    `logic_reclaim.md` §10b's first step: classify every reader `S_*` state as pump (drives `sd_*`
-   or the stream FIFO) or parse (only reads the sector buffer), and split the module so the two
-   sides' ALUTs can be measured. The split is bit-identical, gated by `run_reader_regress.sh`.
+   or the stream FIFO) or parse (only reads the sector buffer), and measure the two sides'
+   ALUTs. ✅ **Measured 2026-12-24** (below): parse is half to three-fifths of the reader.
+
+   **The reader split, measured** (`tools/reader_parse_measure.py`). Only two of the state
+   case's 58 arms drive the pump: `S_SECREAD` and `S_STREAM` (524 of 2,922 arm lines). The
+   tool synthesizes the reader alone (`quartus_map`, the reader as top) as it is, then with
+   the parse arms replaced by one firmware-style write port: every register a parse arm
+   wrote becomes writable from an input, and the next state comes from one. So the pump's
+   logic stays alive, the port's own cost is paid, and registers only parse logic read
+   drop out (they become firmware variables).
+
+   | reader (standalone synthesis, Quartus 17.0.2) | ALUTs | regs | M10K bits |
+   |---|---|---|---|
+   | as is | 8,655 | 5,093 | 237,809 |
+   | junction kept (46 arms → port): also keeps the cell junction, NAV probe, angle pick | 4,370 (**−4,285, −50 %**) | 2,931 | 208,528 |
+   | pump only (56 arms → port) | 3,567 (**−5,088, −59 %**) | 2,586 | 208,528 |
+
+   In the core the reader is 8,144 ALUTs ≈ 5,072 ALMs (some inputs are tied there), so the
+   saving is about **−2,650 ALMs** with the junction kept in logic, as §3 plans, and about
+   −3,150 if it moved too. That is the top of `logic_reclaim.md` §10b's −2,000…−3,000 guess,
+   before the CPU's cost. ⚠ An estimate: a stub synthesis, not a fit, and the real firmware
+   port will be narrower than 255 registers (fewer ALUTs) but needs handshakes the stub has
+   not got (more).
+
+   Why a stub and not the bit-identical module split this phase first planned: the two
+   sides share one `always` block and ~250 registers, so a physical split would be a large
+   refactor whose only product is this number, and phase 3 deletes the parse arms anyway.
+   `run_reader_regress.sh` stays the gate for whatever phase 3 changes.
 1. **Spike.** The CPU core in sim with ISS lockstep benches; the boot copy and checksum; the
    `ram2` arbiter; the C toolchain (a pinned riscv gcc, reproducible and runnable in Docker like
    Quartus; commit the built image so a Quartus build doesn't need gcc). Measure each handler's
