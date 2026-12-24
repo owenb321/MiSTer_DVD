@@ -46,8 +46,12 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
   - **Five more bench discs** (angle, interactive stills, seamless branch, DVD-VR, SVCD `.cue`),
     5 reps each: decisions within ~2 ms everywhere. One Castle rep stalled after the
     VTS 3 → 2 join (1 in 11; ⏳ unexplained, not reproduced); `fw_bench` now gates unfinished runs.
-- **Next concrete step:** phase 1, the CPU spike (VexRiscv in sim, ISS lockstep, boot copy,
-  `ram2` arbiter, toolchain, cycle budget at 27 MHz).
+- **Phase 1 spike (2026-12-24, `feature/fw-spike`, local):** VexRiscv_Lite + a 16 KiB shared
+  TCM fits standalone in 1,022 ALMs and 21 M10K, closing at 80 MHz. A pinned Docker toolchain;
+  `run_fw_cpu.sh` (RTL = ISS = host, 10 red arms). A spec-maximum PGC parses in 8.5 ms at 27 MHz,
+  so 27 MHz is enough for parsing (`firmware_model.md` §4a).
+- **Next concrete step:** the rest of phase 1: the boot copy over `ram2` (checksum, reset
+  hold), the `ram2` arbiter, update-MIF without a refit, a VM-handler budget.
 
 ---
 

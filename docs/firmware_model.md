@@ -125,6 +125,7 @@ and the net saving is small, the old decision stands.
   commit it, so Quartus builds don't need the generator. The spike names the candidates and picks
   one.
 - **On chip:** ~8 KB of I-cache or ITCM plus 8–16 KB of DTCM or D-cache, about 16–24 M10K.
+  Measured (§4a): VexRiscv_Lite + a 16 KiB shared TCM = 21 M10K, 1,022 ALMs.
   ⚠ **Only 25 M10K are free.** The budget closes only as retired blocks give theirs back. Keep
   this ledger per phase in this doc:
 
@@ -164,6 +165,56 @@ and the net saving is small, the old decision stands.
   that RAM and the board boots the new firmware. If it fails, fall back to an explicit
   `altsyncram` with an `init_file` for the host RAM, then retry. An ioctl dev-firmware override
   for HIL stays optional and was not chosen.
+
+### 4a. Phase 1 spike results (2026-12-24, `feature/fw-spike`, local)
+
+**The core: VexRiscv_Lite** (`dvd/cpu/`, generated Verilog from
+`litex-hub/pythondata-cpu-vexriscv` `642ecfed`, MIT; provenance in `dvd/cpu/README.md`):
+RV32IM, 5 stages, a 2 KiB instruction cache, no data cache, iterative multiply/divide,
+Wishbone buses. `Min` (RV32I, no cache) synthesizes to 875 ALUTs against Lite's 1,435, but
+Lite's cache is what lets one single-port TCM serve both buses (below), and RV32IM keeps
+multiplies out of libgcc.
+
+**The subsystem** (`dvd/fw_cpu_sys.sv`): the CPU, a 16 KiB TCM whose power-up contents are the
+image (`FW_HEX`), and an `io_*` port for everything outside it. Fitted standalone (Quartus
+17.0.2, 27 MHz constraint): **1,022 ALMs, 21 M10K (16 TCM + 5 CPU), 0 DSP, Fmax 80 MHz** at the
+slow corner.
+- ⚠ The TCM had to be **single-port, shared**: a per-lane byte-enable write was not inferred as
+  RAM at all (132k registers), and the template-correct true dual-port version was inferred as
+  two copies (32 M10K). One port with data-first arbitration costs 8 cycles on the spec-max parse
+  (229,151 vs 229,143), because the I-cache absorbs fetches.
+
+**Toolchain** (`tools/fw/Dockerfile`, `tools/fw_build.sh`): Debian bookworm pinned by digest,
+its packaged `riscv64-unknown-elf` gcc 12.2 and picolibc 1.8, plus native gcc for the host
+build, each pinned by version. The image rebuilds bit-identically; the `.hex` images are
+committed, so Quartus builds never need it.
+
+**Gate** (`bench/dvd/run_fw_cpu.sh`, `--red`): one image run three ways must agree: the RTL CPU,
+`tools/rv32_iss.py` (a reference RV32IM ISS written from the spec: every TRACE word and every
+RAM store, in order), and the same C compiled natively. Arms: `rtl_iss`, `rtl_host`, `ackwait`
+(3 bus wait states change nothing), `iss` (hand-assembled encodings), `pgc` (the spec-max parse
+inside one field), `sys` (the real subsystem with io wait states). 10 mutations, each failing
+exactly its own arms. Two things the red arms caught on the way: the selftest's C `/` let gcc
+branch around divide-by-zero, so the hardware never ran it (the M ops are now inline asm), and
+main's prologue stored never-written registers (start.S now zeroes all 31).
+
+**Cycle budget at 27 MHz** (`dvd/fw/bench_pgc.c`: everything the reader's PGC states extract,
+into spec-maximum structures; the IFO from a read-only window, as the sector buffer would be):
+
+| PGC | instructions | cycles | at 27 MHz |
+|---|---|---|---|
+| real discs, worst of 6 title sets (I, Robot VTS 3, 56 cells) | 19,831 | 56,269 | 2.1 ms |
+| spec maximum (`fw_ifo.py --specmax`: 255 cells, 99 programs, 128 commands) | 82,032 | 229,151 | **8.5 ms** |
+
+About 2.8 cycles per instruction: data loads wait on the registered M10K read. **Clock
+decision: 27 MHz `clk_sys` is enough for parsing.** The spec maximum fits in one field (the
+gate's one-frame floor), and a menu entry's ~10 small PGCs add a few ms to I, Robot's ~86 ms
+`parse` baseline. The subsystem closes at 80 MHz, so a 2× clock stays available if the VM's
+handlers (phase 4) or a title jump that parses several tables need it.
+
+⏳ **Still open in phase 1:** the boot copy into DDR3 over `ram2` with its checksum and reset
+hold (the image is the TCM's power-up contents for now), the `ram2` arbiter, update-MIF without a
+refit, and a VM-handler budget.
 
 ## 5. Firmware structure and responsiveness
 
