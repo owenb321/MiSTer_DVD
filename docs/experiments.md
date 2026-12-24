@@ -538,7 +538,7 @@ responsiveness rules, phases with a stop rule, and Main → firmware moves.
 merge.
 
 **Status:** plan written 2026-12-23, its decisions answered the same day (`firmware_model.md`
-§10; one scheduling point open). Nothing is built.
+§10). Nothing is built.
 
 ---
 

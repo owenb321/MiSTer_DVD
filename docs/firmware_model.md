@@ -3,7 +3,7 @@
 ## 0. Status
 
 **Plan only. Nothing is built.** Written 2026-12-23 on the maintainer's request. The §10
-decisions were answered the same day; one point is still open (§10, item 6). Benchmark: **v0.12.0** (tag `v0.12.0`, release commit `2f9d0750`).
+decisions were answered the same day; none is open. Benchmark: **v0.12.0** (tag `v0.12.0`, release commit `2f9d0750`).
 
 Decided with the maintainer before writing (2026-12-23):
 
@@ -237,11 +237,13 @@ its fit by entity here.
    `nav_pci`'s decisions move here too.
 5. **Telemetry, nav_trace and vm_snap** become firmware ring buffers and RAM dumps. Keep the UIO
    command numbers (0x7C, 0x7D) and their wire formats, so Main and the tools don't change.
+6. **Main → firmware moves (§7a)**, in this refactor (maintainer, 2026-12-23). Builds on phase
+   3's sector-read API and parsers. DVD-VR images on stock Main come first.
 
 **Stop rule:** if phase 1's measured CPU cost, or phase 2's net saving, falls outside the
 estimate band (net −4k to −6k ALMs overall), stop and report before phase 3.
 
-### 7a. Main → firmware (after phase 3)
+### 7a. Main → firmware (phase 6, part of this refactor)
 
 Once the firmware has a sector-read API and a parser framework, some of the custom Main's work
 can move into it. **Rule:** move only what is in `main/support/dvd/` because the fabric was full,
@@ -325,5 +327,5 @@ every new `emu.sv` seam. Added for firmware:
      for the same performance). VexiiRiscv is newer and larger than this job needs.
    - The spike fits VexRiscv alone and reports its real ALMs, M10K and fmax before phase 2.
 6. **DVD-VR is part of v0.12.0** (PR #213 and #215), so it is in the §6 baseline and its gates
-   are in the acceptance suite. ⏳ Still open: whether §7a's Main → firmware moves (DVD-VR images
-   on stock Main first) are scheduled inside this refactor or after it.
+   are in the acceptance suite. **The §7a Main → firmware moves are part of this refactor**, as
+   phase 6, with DVD-VR images on stock Main first.
