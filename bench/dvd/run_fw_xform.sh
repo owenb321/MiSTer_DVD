@@ -7,6 +7,8 @@
 #   [conv] [glitch] [latency] [ioerr]
 #              bench/dvd/fw_xform_tb.sv: fw_cpu_sys running dvd/fw/player.hex behind
 #              fw_io, with dvd/secs_bcd.sv on the same inputs as the oracle
+#   [wiring]   tools/check_fw_io_wiring.py: emu.sv's slots match dvd/fw/io.h (its own
+#              mutations run under --red)
 # Prints RESULT: PASS / FAIL. --red runs mutations (of the firmware sources, rebuilt in
 # the pinned image by tools/fw_build.sh FW_DIR=..., or of the RTL) that must each fail
 # EXACTLY the arms listed beside them.
@@ -17,7 +19,7 @@ ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$ROOT"
 OUT="${FW_XFORM_OUT:-$ROOT/.sim/fw_xform}"
 mkdir -p "$OUT"
-ARMS="io host conv glitch latency ioerr"
+ARMS="io host conv glitch latency ioerr wiring"
 [ -s dvd/fw/player.hex ] || { echo "run_fw_xform: build the firmware first (tools/fw_build.sh)"; exit 2; }
 
 # one run in $1 with firmware dir $2 (its player.hex, xform.h, test_xform.c) and fw_io $3
@@ -43,6 +45,7 @@ run_arms() {
 
 if [ "${1:-}" != "--red" ]; then
     f=$(run_arms "$OUT/green" dvd/fw dvd/fw_io.sv | tail -1)
+    python3 tools/check_fw_io_wiring.py >"$OUT/green/wiring.log" 2>&1 || f="$f wiring"
     grep -h "worst update" "$OUT/green/xf.log" | sed 's/^fw_xform_tb: /  /'
     echo "  image player: $(( $(grep -c . dvd/fw/player.hex) * 4 )) bytes of 16384"
     for a in $ARMS; do
@@ -83,4 +86,5 @@ mut_fw oob     player.c   's/for (;;) {/for (;;) { (void)FW_IN(FW_NIN);/'       
 mut_io io_lane 's/if (io_sel\[b\])/if (io_sel[b] \&\& b != 1)/'                                "io conv"
 # the W1C clear loses a pulse that lands in its own cycle (only the register test drives events)
 mut_io io_w1c  's/ev *<= (ev \& ~clr) | ev_pulse;/ev <= (ev | ev_pulse) \& ~clr;/'   "io"
+python3 tools/check_fw_io_wiring.py --red | sed 's/^/  wiring:/' | grep -v 'RESULT' ; python3 tools/check_fw_io_wiring.py --red >/dev/null || bad=1
 [ $bad = 0 ] && { echo "RESULT: PASS (red)"; exit 0; } || { echo "RESULT: FAIL (red)"; exit 1; }

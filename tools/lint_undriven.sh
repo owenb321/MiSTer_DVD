@@ -31,6 +31,10 @@ cd "$(dirname "$0")/.."
 # Stock MiSTer framework, inside the `if(PS2DIV)` block that this core disables.
 # Present since the upstream import; not ours, and not reachable.
 ALLOW='kbd_data_host|mouse_data_host'
+# The generated CPU (dvd/cpu/VexRiscv_Lite.v, SpinalHDL output, committed as is):
+# plugin ports its configuration leaves open (no fetch-remove, no MMU, mtvec direct
+# mode). Allowed by name AND file, so a new undriven net in our own code still fails.
+ALLOW_CPU='IBusCachedPlugin_cache_io_cpu_fetch_isRemoved|IBusCachedPlugin_mmuBus_rsp_bypassTranslation|CsrPlugin_mtvec_mode'
 
 FILES=$(sed -n 's/^[[:space:]]*set_global_assignment[[:space:]]\+-name[[:space:]]\+\(VERILOG_FILE\|SYSTEMVERILOG_FILE\)[[:space:]]\+//p' DVD.qsf \
         | grep -vE '\.vhd$')
@@ -38,7 +42,8 @@ FILES=$(sed -n 's/^[[:space:]]*set_global_assignment[[:space:]]\+-name[[:space:]
 
 OUT=$(verilator --lint-only -Wno-fatal --top-module emu -Wwarn-UNDRIVEN \
         +incdir+rtl/mpeg2 +incdir+dvd +incdir+dvd/ac3 +incdir+dvd/mem_override +incdir+sys \
-        $FILES dvd/emu.sv 2>&1 | grep "Signal is not driven" | grep -vE "'($ALLOW)'")
+        $FILES dvd/emu.sv 2>&1 | grep "Signal is not driven" | grep -vE "'($ALLOW)'" \
+        | grep -vE "dvd/cpu/VexRiscv_Lite\.v:.*'($ALLOW_CPU)'")
 
 if [ -n "$OUT" ]; then
   echo "lint_undriven: FAIL -- a declared, consumed signal has no driver."

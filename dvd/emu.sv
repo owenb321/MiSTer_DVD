@@ -340,6 +340,7 @@ wire  [1:0] disp_vscale_ratio;   // disp_vscale: 0 = 3/4, 1 = 5/6, 2 = 5/8; assi
 // Overscan (docs/overscan.md): dvd/ovs_geom.sv's committed outputs (instanced beside the
 // Analog Aspect resolve), declared here because the decoder instance reads them first.
 wire        ovs_gen, ovs_ok, ovs_ok_h, ovs_ok_v, ovs_bad;
+wire        fw_io_err;        // the player firmware's sticky IO_ERR (fw_io_inst), word 26 [5]
 wire [11:0] ovs_hcon, ovs_hpad_tot, ovs_padl, ovs_top, ovs_hpic, ovs_dlines, ovs_voff, ovs_nlines;
 wire signed [11:0] ovs_raw_dx;
 wire [15:0] ovs_rcp_pic, ovs_rcp_con;
@@ -1422,7 +1423,7 @@ dvd_telem dvd_telem_inst (
     // [15:13] overscan (docs/overscan.md): ovs_geom refused the geometry, disp_vscale's
     // sticky f_late (a line start found its weight divider busy) and q_ovf (a third scan
     // pair pending). All three "cannot happen"; visible rather than silent.
-    .dts_flags    ({ovs_bad, vs_flags_sys, eng_last_err_w, 3'd0, drc_capped_w, dts_dynf_w, dts_active_w,
+    .dts_flags    ({ovs_bad, vs_flags_sys, eng_last_err_w, 2'd0, fw_io_err, drc_capped_w, dts_dynf_w, dts_active_w,
                     cb_tables_ok, ~cb_busy}),
     .cb_sum       (cb_sum_seen),
     .eng_frames   (eng_frames_w),
@@ -7485,26 +7486,64 @@ seek_time seek_time_inst (
     .live_secs_o     (seek_live_secs_w)
 );
 
-// ONE seconds->BCD converter for every clock in the transport layer. lin_rate
-// and seek_time both used to carry a private copy; only one clock is ever
-// displayed at a time, so the second copy was 166 ALUTs and 56 registers of
-// nothing. It walks its four inputs round-robin (~4.4 us for all four) rather
-// than arbitrating -- an arbiter would be more logic than the conversion, and
-// nothing here changes faster than once a scrub tick. See dvd/secs_bcd.sv.
-secs_bcd secs_bcd_inst (
-    .clk   (clk_sys),
-    .rst_n (reset_n),
-    .secs0 (lin_cur_secs_w),
-    .secs1 (lin_total_secs_w),
-    // slot 2: a held scrub's TIME target while it has one, else lin_rate's
-    // preview (which still answers an audio CD's track skip)
-    .secs2 (scrub_tgt_ok ? scrub_tgt_secs : lin_prev_secs_w),
-    .secs3 (seek_prev_secs_w),
-    .bcd0  (lin_cur_bcd_w),
-    .bcd1  (lin_tot_bcd_w),
-    .bcd2  (lin_prev_bcd_w),
-    .bcd3  (seek_prev_time_w)
+// THE PLAYER FIRMWARE (docs/firmware_model.md): a soft CPU (dvd/fw_cpu_sys.sv,
+// VexRiscv RV32IM, the image in a 16 KiB TCM's power-up contents = dvd/fw/tcm.mif)
+// behind a register block (dvd/fw_io.sv). Phase 2 moves the transport layer's
+// conversions into it. Its first job is the one seconds->BCD converter every clock in
+// the transport layer shares (it replaced dvd/secs_bcd.sv, which stays as the bench
+// oracle): dvd/fw/player.c walks the four slots below, each one a full-word store, so
+// a consumer never sees a torn word. The worst update is ~1.9k cycles (~70 us,
+// bench/dvd/run_fw_xform.sh), and the fastest consumer (transport_hud's formatter)
+// reloads every ~1.2 ms. The slot map is dvd/fw/io.h. ⚠ Keep the two in step:
+// tools/check_fw_io_wiring.py reads this block against io.h.
+// ★ Never silent: an access outside fw_io's map sets fw_io_err (sticky until the
+// reset), which telemetry word 26 [5] carries.
+reg  [1:0] fw_rst_q = 2'b11;                    // reset_n is not clk_sys-synchronous
+always @(posedge clk_sys) fw_rst_q <= {fw_rst_q[0], ~reset_n};
+wire       fw_rst = fw_rst_q[1];
+wire [31:0] fw_io_addr, fw_io_wdata, fw_io_rdata;
+wire  [3:0] fw_io_sel;
+wire        fw_io_we, fw_io_stb, fw_io_ack;   // fw_io_err: declared by ovs_bad (telemetry)
+wire [127:0] fw_out_flat;
+
+fw_cpu_sys #(.FW_HEX("dvd/fw/player.hex")) fw_cpu_inst (
+    .clk      (clk_sys),
+    .reset    (fw_rst),
+    .io_addr  (fw_io_addr),
+    .io_wdata (fw_io_wdata),
+    .io_sel   (fw_io_sel),
+    .io_we    (fw_io_we),
+    .io_stb   (fw_io_stb),
+    .io_ack   (fw_io_ack),
+    .io_rdata (fw_io_rdata),
+    .irq      (32'd0)
 );
+
+fw_io #(.NIN(4), .NOUT(4), .NEV(8), .CLK_HZ(27_000_000)) fw_io_inst (
+    .clk      (clk_sys),
+    .rst      (fw_rst),
+    .io_addr  (fw_io_addr),
+    .io_wdata (fw_io_wdata),
+    .io_sel   (fw_io_sel),
+    .io_we    (fw_io_we),
+    .io_stb   (fw_io_stb),
+    .io_ack   (fw_io_ack),
+    .io_rdata (fw_io_rdata),
+    // IN[3..0] (io.h IN_SECS3..0). Slot 2: a held scrub's TIME target while it has
+    // one, else lin_rate's preview (which still answers an audio CD's track skip).
+    .in_flat  ({15'd0, seek_prev_secs_w,
+                15'd0, (scrub_tgt_ok ? scrub_tgt_secs : lin_prev_secs_w),
+                15'd0, lin_total_secs_w,
+                15'd0, lin_cur_secs_w}),
+    .out_flat (fw_out_flat),
+    .ev_pulse (8'd0),
+    .io_err   (fw_io_err)
+);
+// OUT[3..0] (io.h OUT_BCD3..0): packed {4'd0, h, m10, m1, s10, s1, 8'h00}
+assign lin_cur_bcd_w    = fw_out_flat[31:0];
+assign lin_tot_bcd_w    = fw_out_flat[63:32];
+assign lin_prev_bcd_w   = fw_out_flat[95:64];
+assign seek_prev_time_w = fw_out_flat[127:96];
 
 // LINEAR-MODE RATE + CLOCK -- dvd/lin_rate.sv. Two products from one measurement:
 // the blocks-per-10 s step dpad_seek needs to seek a flat .mpg/.VOB by time
