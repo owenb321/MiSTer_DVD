@@ -1,0 +1,152 @@
+{
+ "name": "i_robot",
+ "title": "I, Robot (16:9)",
+ "image": {
+  "fingerprint": "2090783c0f62b5c5632b3bfb0116e1212d4e9906",
+  "name_hints": [
+   "I_ROBOT_16X9_20260916_141530.iso"
+  ]
+ },
+ "pal": false,
+ "policy": {},
+ "macros": {},
+ "notes": [
+  {
+   "text": "Firmware-model latency bench disc (docs/firmware_model.md section 6).",
+   "why": "A plain feature disc with a main menu, chapters and a TMAP: covers key, jump, skip, seek and menu probes."
+  },
+  {
+   "text": "The menu flag is up during the FBI/Interpol warnings (VMGM PGC 10/13), long before the main menu: wait on nav armed and menu, not on menu alone.",
+   "why": "The first exploration run pressed Down/Up/Select into the warnings (2026-12-24)."
+  },
+  {
+   "text": "After the warnings First Play runs VTS 5 PGC 4 (studio intro and promos), more than 150 s before any menu. The bench presses Menu as soon as it plays.",
+   "why": "A wait for the main menu timed out at 150 s (2026-12-24)."
+  }
+ ],
+ "scenarios": {
+  "bench": {
+   "description": "Firmware-model latency bench (docs/firmware_model.md section 6): Menu from the studio intro (VTS 5), four highlight moves on the main menu, Select (the default button starts the film), three chapter skips, three D-pad seeks, Menu.",
+   "opts": {
+    "D-Pad Seek": "On",
+    "Disc Menus": "On"
+   },
+   "capture_s": 0,
+   "steps": [
+    {
+     "wait": "nav.get('vts')==5 and live and not menu",
+     "timeout": 90
+    },
+    {
+     "sleep": 2
+    },
+    {
+     "key": "menu",
+     "probe": "menu_entry"
+    },
+    {
+     "wait": "nav.get('armed') and menu",
+     "timeout": 40
+    },
+    {
+     "sleep": 3
+    },
+    {
+     "key": "down",
+     "probe": "key_highlight"
+    },
+    {
+     "sleep": 2
+    },
+    {
+     "key": "down",
+     "probe": "key_highlight"
+    },
+    {
+     "sleep": 2
+    },
+    {
+     "key": "up",
+     "probe": "key_highlight"
+    },
+    {
+     "sleep": 2
+    },
+    {
+     "key": "up",
+     "probe": "key_highlight"
+    },
+    {
+     "sleep": 2
+    },
+    {
+     "key": "select",
+     "probe": "button_jump"
+    },
+    {
+     "wait": "live and not menu",
+     "timeout": 40
+    },
+    {
+     "sleep": 10
+    },
+    {
+     "key": "next-chapter",
+     "probe": "chapter_skip"
+    },
+    {
+     "sleep": 7
+    },
+    {
+     "key": "next-chapter",
+     "probe": "chapter_skip"
+    },
+    {
+     "sleep": 7
+    },
+    {
+     "key": "prev-chapter",
+     "probe": "chapter_skip"
+    },
+    {
+     "sleep": 7
+    },
+    {
+     "key": "right",
+     "probe": "time_seek"
+    },
+    {
+     "sleep": 6
+    },
+    {
+     "key": "right",
+     "probe": "time_seek"
+    },
+    {
+     "sleep": 6
+    },
+    {
+     "key": "left",
+     "probe": "time_seek"
+    },
+    {
+     "sleep": 6
+    },
+    {
+     "key": "menu",
+     "probe": "menu_entry"
+    },
+    {
+     "sleep": 1
+    },
+    {
+     "wait": "nav.get('armed') and menu",
+     "timeout": 30
+    },
+    {
+     "sleep": 2
+    }
+   ]
+  }
+ }
+}
