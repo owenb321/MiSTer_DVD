@@ -568,6 +568,55 @@ authored start) and their landings all match the control to the second, with `fl
 after every seek. On a linear `.MPG` the D-pad previews and landings match the control within
 a second. The late SEEK BACK preview on `.mpg` shows on both builds (pre-existing).
 
+**Sixth module (parallel port): `dvd/cdda_toc.sv` → `dvd/fw/toc.h`** (the linear-stream track
+table's walk and skip resolver, 420 ALMs and 5 M10K in the 4 KiB fit; branch `fw/toc-port`,
+local). What moved: the sweep (current entry, the recording's bounds, rate, count and number,
+Previous's past-3 s test) and the skip resolver. What stays in logic, as **`dvd/toc_store.sv`**:
+the ioctl capture, the 1024 × 49 entry RAM (still 5 M10K), the commit checks copied verbatim,
+and one synchronous read port the firmware reads through a window (`OUT_TOC_ADDR` → `IN_TOC_LO`
+/ `IN_TOC_HI`, the nav_dsi pattern). The RTL walked all n entries every n + 1 cycles; a pass
+cannot read 1,024 entries, so the firmware **scans** each new table once (16 entries a pass,
+~70 passes at 1,024, a few ms), lists the recording starts in a 2 KiB `.bss` array and checks
+the starts ascend, then compares the playhead only with the cached entry interval. Leaving
+it costs one binary search (≤ 11 reads) plus ≤ 3 reads for the recording.
+- **The skip target never crosses the bus.** The firmware points the window at the target
+  entry and pulses `PULSE_TOC_FIRE` (or `PULSE_TOC_FIRE_END` for the image end), and the store
+  takes the start from its own read port that cycle. The pulse rides the **same `FW_PULSE`
+  store as a jump ack**: emu's `cdda_skip_hold` is set by the fire and cleared by
+  `fw_jump_ack`, the fire winning a tie, so a fire in a store of its own after the ack would
+  leave the hold up, and one before it would see it cleared.
+- **Order and latency.** `OUT_TOC_START` and `OUT_TOC_END` are written before `OUT_TOC_TRK`
+  (recording number, count, rate, past flag), because emu's `toc_rec_chg` is registered off
+  `cur_track`. The store masks every number (not `past_start`) until the firmware echoes the
+  table's 4-bit commit generation in `OUT_TOC_ADDR`, written last. A crossing is published
+  within 2 passes of the reader's block moving (~0.4 ms; the RTL took ≤ ~2,050 cycles); a
+  skip resolves in the pass that takes `EV_TOC_SKIP`; a commit is served after the scan
+  (bench worst 154,086 cycles, ~5.7 ms at 1,024 entries; the RTL took one sweep).
+- **Never silent:** a skip that cannot fire (no table, a table refused or replaced under
+  it, or one taken in the pass that first sees a new table or the next, when the firmware
+  cannot tell which table it was pressed on) sets a sticky **`toc_err`**, telemetry word 26
+  bit 7 (`toc_err` in the Main's JSON). So does a table whose starts do not ascend, which is
+  refused (the RTL gave it a defined but meaningless walk); the Main sorts, so it never sends
+  one. The RTL's pend timeout has no counterpart: nothing waits.
+- **The pass budget.** The hot path is one interval compare and a `trk` write; the scan,
+  lookup and resolver are `FW_COLD` in `toc_slow`. A 64-entry scan chunk measured 7,482 cycles;
+  register locals and 16 entries a pass fixed it. `main`'s hot run grew 164 bytes.
+  Worst passes before → after: linrate 4,394 → see below, dpad 2,963, scrub 2,639, xform
+  (worst update) 2,258, fw_toc 4,413.
+
+**Gates:** `run_fw_toc.sh` runs `cdda_toc.sv` as the oracle beside the CPU, `fw_io` and
+`toc_store`, on the same downloads and playhead: directed tables (rated VR, 1,024 entries,
+v1, flat, refused) and 40 random segments. Arms: `[store]` (the commit and its checks),
+`[outputs]` (every number against the oracle's, delayed 2,300 cycles), `[skip]` (each fire's
+target, queued either side), `[seam]` (bounds at each `cur_track` change were the oracle's;
+`cdda_skip_hold` is never cleared before the skip's jump is taken), `[settle]`, `[err]`,
+`[ioerr]`, `[pass]`, plus an Icarus X run on the directed cases. `--red`: 23 mutants, each
+must fail exactly its arms. Two windows are not exercisable and have no mutant: a table
+changing between a skip's resolution and its strobe (`toc_recheck`), and a fire landing on an
+invalid store. `check_fw_io_wiring.py` gains the slot map, the store's port map, the order
+checks in `toc.h` and `player.c`, and `cdda_toc` in `[retired]`; `check_lin_toc_wiring.py`
+now reads `toc_store` and requires the skip request to be an event. ⏳ The fit and the HIL.
+
 #### Parallel ports (2026-12-25)
 
 `cdda_toc` and `trick_ctrl` are ported in two worktrees at once (maintainer's request): the

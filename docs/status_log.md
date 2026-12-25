@@ -136,7 +136,15 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
   2,963, scrub 3,840 → 2,639, xform 3,092 → 2,258. All firmware gates green.
 - **The 4 KiB fit (SEED 13): timing-clean** (clk_dec 94.3, clk_mem 94.88), 41,339 ALMs,
   548 M10K (+2); `fw_cpu_sys` 898.8 ALMs (unchanged). ✅ Seek HIL on .149 = the 2 KiB build.
-- **Next concrete step:** `cdda_toc`, then an `fw_io` trim (`firmware_model.md` §4b).
+- **The cdda_toc port (2026-12-25, `fw/toc-port`, local, parallel with `trick_ctrl`):** the
+  track table's walk and skip resolver are `dvd/fw/toc.h`; the capture, the 1024 × 49 RAM,
+  the commit checks and a read window stay in logic as `dvd/toc_store.sv`. The firmware
+  scans each table once, then tracks the playhead's entry interval; a skip's target is read
+  by the store from its own port, its fire riding the jump ack's `FW_PULSE` store. A dropped
+  skip or a non-ascending table sets `toc_err` (telemetry word 26 [7]). Gate
+  `run_fw_toc.sh --red` (`cdda_toc.sv` is the oracle). Expected ≈ −150 to −250 ALM by
+  entity, M10K unchanged. ⏳ fit and HIL (`firmware_model.md` §4b "Sixth module").
+- **Next concrete step:** fit and HIL the `cdda_toc` and `trick_ctrl` ports one at a time, then an `fw_io` trim (`firmware_model.md` §4b).
 
 ---
 
