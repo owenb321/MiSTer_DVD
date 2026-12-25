@@ -1,6 +1,6 @@
 /* player.c -- the player firmware (docs/firmware_model.md). Phase 2: the transport
- * layer, replacing dvd/secs_bcd.sv, dvd/scrub_ctrl.sv, dvd/lin_rate.sv and
- * dvd/dpad_seek.sv.
+ * layer, replacing dvd/secs_bcd.sv, dvd/scrub_ctrl.sv, dvd/lin_rate.sv,
+ * dvd/dpad_seek.sv, dvd/seek_time.sv and dvd/trick_ctrl.sv.
  *
  * One main loop, no interrupts (section 5): each pass services every job once, with
  * bounded work. Edges and events are latched by fw_io (CAP_STAMP, EVENTS), so nothing
@@ -14,11 +14,14 @@
 #include "linrate.h"
 #include "dpad.h"
 #include "seek.h"
+#include "trick.h"
 
 static scrub_t scr;                    /* .bss: all zero = scrub_ctrl's reset state */
 static lin_t lin;                      /* ... and lin_rate's */
 static dpad_t dp;                      /* ... and dpad_seek's */
 static seek_t sk;                      /* ... and seek_time's */
+static trick_t tk;                     /* ... and trick_ctrl's */
+static uint32_t tk_outw;               /* OUT_TRICK as last written (OUT resets to 0) */
 static uint32_t sk_out;                /* OUT_SEEK_PREV as last written */
 static uint32_t dp_hud;                /* OUT_DPAD as last written (OUT resets to 0) */
 static uint32_t cap_overruns;          /* two want edges inside one pass (a bounce) */
@@ -48,6 +51,9 @@ static uint32_t sk_map(uint32_t i)
     (void)FW_IN(IN_SMAP);
     return FW_IN(IN_SMAP);
 }
+/* trick play's two seek targets, read at the decision (trick.h) */
+static uint32_t tk_in_nav(void) { return FW_IN(IN_TRK_NAV); }
+static uint32_t tk_in_cur(void) { return FW_IN(IN_TRK_CUR); }
 static void dp_dsi(uint32_t *ea, uint32_t *next, uint32_t *prev)
 {
     *ea = FW_IN(IN_DSI_EA); *next = FW_IN(IN_DSI_NEXT); *prev = FW_IN(IN_DSI_PREV);
@@ -259,13 +265,30 @@ int main(void)
         uint32_t hud_pre = (dp.fire || dp.fail) ? hud | 1u << DPAD_O_PEND : hud;
         if (hud_pre != dp_hud) { FW_OUT(OUT_DPAD) = hud_pre; dp_hud = hud_pre; }
 
+        /* Trick play (trick.h). Its levels word goes out BEFORE the strobe: rev and tier 0
+         * must be up when PULSE_TRK_ENTER raises emu's trick_active, and need_rel when
+         * PULSE_TRK_EXIT drops it, or trick_owns dips and the scrub takes the held button
+         * (fw_trick_tb [seam]). EV_TRK_BRK is raised only while trick_active, so a pending
+         * one belongs to this session. */
+        uint32_t tev = ev & EV_TRK_BRK;
+        if (tev) FW_EVENTS = tev;
+        uint32_t tf = FW_IN(IN_TRICK);
+        if (tk_busy(&tk, tf)) {
+            tk_pass(&tk, now, tf, tev);
+            uint32_t tw = tk_word(&tk);
+            if (tw != tk_outw) { FW_OUT(OUT_TRICK) = tw; tk_outw = tw; }
+        }
+
         uint32_t pul = scr.pulse | (dp.fire ? PULSE_DPAD_FIRE : 0u)
-                     | (dp.evt ? PULSE_DPAD_EVT : 0u) | (dp.fail ? PULSE_DPAD_FAIL : 0u);
+                     | (dp.evt ? PULSE_DPAD_EVT : 0u) | (dp.fail ? PULSE_DPAD_FAIL : 0u)
+                     | tk.pulse;
         if (pul) {                        /* the strobe goes last */
             if (scr.pulse) FW_OUT(OUT_SEEK_RBN) = scr.seek_rbn;
             if (dp.fire) { FW_OUT(OUT_DPAD_BASE) = dp.jump_base; FW_OUT(OUT_DPAD_OFF) = dp.jump_off; }
+            if (tk.pulse & (PULSE_TRK_ENTER | PULSE_TRK_EXIT)) FW_OUT(OUT_TRK_RBN) = tk.seek_rbn;
             FW_PULSE = pul;
             scr.pulse = 0; dp.fire = 0; dp.evt = 0; dp.fail = 0;
+            tk.pulse = 0;
         }
 
         if (hud != dp_hud) { FW_OUT(OUT_DPAD) = hud; dp_hud = hud; }   /* pend falls, after */

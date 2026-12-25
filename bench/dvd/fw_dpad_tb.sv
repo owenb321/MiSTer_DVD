@@ -113,7 +113,7 @@ module fw_dpad_tb;
         .jump_base(r_base), .jump_off(r_off), .pend(r_pend), .pend_dir(r_pdir), .pend_n(r_n),
         .pend_min(r_min), .pend_sec(r_sec), .pend_evt(r_evt), .pend_fail(r_fail));
 
-    wire [16*32-1:0] out_flat;
+    wire [22*32-1:0] out_flat;
     // seek_time as emu.sv wired it before the port: the RTL D-pad's pend fields, the mode's
     // live clock (lin_rate's while time_ok, as packed BCD, else the DVD playhead) and title
     wire [16:0] r_psecs;  wire r_pok;
@@ -135,10 +135,11 @@ module fw_dpad_tb;
 
     // ---- the firmware (emu.sv's wiring, io.h's slots) ----
     wire [31:0] io_addr, io_wdata, io_rdata;  wire [3:0] io_sel;  wire io_we, io_stb, io_ack;
-    wire [5:0] pulse;  wire io_err;  wire [10:0] ev_ovr;
+    wire [11:0] pulse;  wire io_err;  wire [14:0] ev_ovr;
     wire [31:0] cur_rbn = dvd ? f_nv : lin_blk;
     wire [31:0] lin_ctl = {15'd0, en_l, host_l};
-    wire [20*32-1:0] in_flat = {
+    wire [29*32-1:0] in_flat = {
+        {9{32'd0}} /* 28..20: trick play idle (IN_TRICK 0), the cdda_toc reservation */,
         8'd0, sm_rd,                                             // 19 IN_SMAP
         f_rd, f_pv, f_nx, f_ea,                                  // 18..15
         32'd0, 32'd0, lin_ctl, {16'd0, title_s}, live_bcd,       // 14..10
@@ -149,12 +150,12 @@ module fw_dpad_tb;
     fw_cpu_sys #(.FW_HEX(FW_HEX)) cpu (.clk(clk), .reset(rst), .io_addr(io_addr),
         .io_wdata(io_wdata), .io_sel(io_sel), .io_we(io_we), .io_stb(io_stb),
         .io_ack(io_ack), .io_rdata(io_rdata), .irq(32'd0));
-    fw_io #(.NIN(20), .NOUT(16), .NEV(11), .NPULSE(6), .NCAP(2), .NEVS(4), .NDAT(3)) io (
+    fw_io #(.NIN(29), .NOUT(22), .NEV(15), .NPULSE(12), .NCAP(2), .NEVS(4), .NDAT(3)) io (
         .clk(clk), .rst(rst),
         .io_addr(io_addr), .io_wdata(io_wdata), .io_sel(io_sel), .io_we(io_we),
         .io_stb(io_stb), .io_ack(io_ack), .io_rdata(io_rdata), .in_flat(in_flat),
         .out_flat(out_flat),
-        .ev_pulse({dn, up, lf, rt, cancel, f_commit, 1'b0, 1'b0, flush, mount, 1'b0}),
+        .ev_pulse({4'd0, dn, up, lf, rt, cancel, f_commit, 1'b0, 1'b0, flush, mount, 1'b0}),
         .pulse_out(pulse), .ev_dat({lin_blk, 64'd0}), .cap_in({1'b0, want}), .io_err(io_err));
     assign ev_ovr = io.ev_ovr;
     assign f_ra = out_flat[13*32 +: 6];
@@ -265,7 +266,7 @@ module fw_dpad_tb;
             end
         end
         r_pw_d <= r_pw;
-        if (ev_ovr !== 11'd0) $fatal(1, "fw_dpad_tb: bench invalid -- event overrun %b", ev_ovr);
+        if (ev_ovr !== 15'd0) $fatal(1, "fw_dpad_tb: bench invalid -- event overrun %b", ev_ovr);
     end
 
     // ---- [hud]: a ring of the last 32 RTL values per output (see fw_scrub_tb) ----

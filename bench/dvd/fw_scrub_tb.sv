@@ -91,12 +91,13 @@ module fw_scrub_tb;
 
     // ---- the firmware (emu.sv's wiring, io.h's slots) ----
     wire [31:0] io_addr, io_wdata, io_rdata;  wire [3:0] io_sel;  wire io_we, io_stb, io_ack;
-    wire [16*32-1:0] out_flat;  wire [5:0] pulse;  wire io_err;
+    wire [22*32-1:0] out_flat;  wire [11:0] pulse;  wire io_err;
     wire want_fwd = in_title & held_right & ~held_left;
     wire want_bwd = in_title & held_left & ~held_right;
     wire [31:0] f_tgt;  wire [31:0] f_scr;
     wire [31:0] lin_ctl = {10'd0, f_scr[18] /* bar_active */, 2'd0, 1'b0, 1'b0, en_l, host_l};
-    wire [20*32-1:0] in_flat = {
+    wire [29*32-1:0] in_flat = {
+        {9{32'd0}} /* 28..20: trick play idle (IN_TRICK 0), the cdda_toc reservation */,
         32'd0 /* IN_SMAP */, {4{32'd0}} /* the D-pad's DSI slots */, jump_off, jump_base, lin_ctl,
         {16'd0, title_secs}, to_bcd(seek_live) /* IN_LIVE_BCD */,
         t_end, t_start, t_last, t_first, cur_rbn,
@@ -105,11 +106,11 @@ module fw_scrub_tb;
     fw_cpu_sys #(.FW_HEX(FW_HEX)) cpu (.clk(clk), .reset(rst), .io_addr(io_addr),
         .io_wdata(io_wdata), .io_sel(io_sel), .io_we(io_we), .io_stb(io_stb),
         .io_ack(io_ack), .io_rdata(io_rdata), .irq(32'd0));
-    fw_io #(.NIN(20), .NOUT(16), .NEV(11), .NPULSE(6), .NCAP(2), .NEVS(4), .NDAT(3)) io (
+    fw_io #(.NIN(29), .NOUT(22), .NEV(15), .NPULSE(12), .NCAP(2), .NEVS(4), .NDAT(3)) io (
         .clk(clk), .rst(rst),
         .io_addr(io_addr), .io_wdata(io_wdata), .io_sel(io_sel), .io_we(io_we),
         .io_stb(io_stb), .io_ack(io_ack), .io_rdata(io_rdata), .in_flat(in_flat),
-        .out_flat(out_flat), .ev_pulse({6'd0, jump_fire, tick, 3'b000}), .pulse_out(pulse),
+        .out_flat(out_flat), .ev_pulse({10'd0, jump_fire, tick, 3'b000}), .pulse_out(pulse),
         .ev_dat({cur_rbn, 64'd0}), .cap_in({want_bwd, want_fwd}), .io_err(io_err));
     wire [31:0] f_seek = out_flat[4*32 +: 32], f_base = out_flat[5*32 +: 32], f_bcd2 = out_flat[2*32 +: 32];
     assign f_tgt = out_flat[6*32 +: 32];  assign f_scr = out_flat[7*32 +: 32];
@@ -158,7 +159,7 @@ module fw_scrub_tb;
         end
         if (io_err !== 1'b0 && !f_ioerr) begin f_ioerr = 1; $display("fw_scrub_tb: [ioerr] unmapped access"); end
         if (io.cap_ovr) $fatal(1, "fw_scrub_tb: bench invalid -- two want edges inside one firmware pass");
-        if (io.ev_ovr !== 11'd0) $fatal(1, "fw_scrub_tb: bench invalid -- event overrun %b", io.ev_ovr);
+        if (io.ev_ovr !== 15'd0) $fatal(1, "fw_scrub_tb: bench invalid -- event overrun %b", io.ev_ovr);
     end
 
     // ---- [outputs] / [bcd]: the firmware's value is one the RTL held in the last LAG cycles

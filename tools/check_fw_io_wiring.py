@@ -19,8 +19,8 @@ What is checked (docs/firmware_model.md phase 2):
           the image emu.sv hands the simulation (FW_HEX), and DVD.qsf compiles the CPU,
           fw_cpu_sys and fw_io
   [err]   fw_io's io_err reaches telemetry word 26 bit 5 (never silent)
-  [retired] secs_bcd, scrub_ctrl, lin_rate, dpad_seek and seek_time are no longer
-          instantiated in emu.sv
+  [retired] secs_bcd, scrub_ctrl, lin_rate, dpad_seek, seek_time and trick_ctrl are no
+          longer instantiated in emu.sv
   The seek preview (dvd/fw/seek.h): IN_CHAP's chapter fields and seek_map's counts,
   IN_LIVE_BCD = the DVD playhead, OUT_SEEK_PREV on seek_prev_secs_w/ok_w, seek_map fed by
   the reader's streams with the firmware its table's only reader, its ovr in telemetry
@@ -34,6 +34,14 @@ What is checked (docs/firmware_model.md phase 2):
   instance gated them (the keyboard/pad taps not), the cancel, dsi_busy's set and clear,
   nav_dsi's one table read port on OUT_DSI_ADDR / IN_DSI_TBL with no other reader, the
   OUT_DPAD fields and PULSE_DPAD_* on the dpad_* wires, and dpad_jump_fire into jmp_fire.
+  Trick play (dvd/fw/trick.h): IN_TRICK from io.h's TRK_F_* bits (the pad|keyboard holds,
+  trick_allowed, the reader's edge), IN_TRK_NAV = the reader's trick_nav, IN_TRK_CUR =
+  dsi_nv_pck_lbn (the HUD's NAV pack, not IN_CUR_RBN's linear mux), the OUT_TRICK fields
+  and OUT_TRK_RBN on the trick_* wires, PULSE_TRK_*, EV_TRK_BRK = trick_brk_ev and the
+  break's definition (a clean allowed hold falling, gated by trick_active). The flops the
+  pulses drive are tools/check_trick_wiring.py's.
+  Reserved ranges (io.h's table): IN slots another port owns are tied to 32'd0 in in_flat,
+  and its EVENT bits to a zero literal in ev_pulse.
 
 Traps written against: strip_comments() first (the comments quote the old secs_bcd
 hookup); nested parentheses in port nets (balanced extraction, not a regex); a lookup
@@ -76,7 +84,25 @@ SLOTS_IN = {
     'IN_DSI_PREV': ['dsi_prev_vobu'],
     'IN_DSI_TBL': ['dsi_tbl_rdata'],
     'IN_SMAP': ["8'd0", 'smap_rdata'],
+    'IN_TRK_NAV': ['trick_nav_w'],
+    'IN_TRK_CUR': ['dsi_nv_pck_lbn'],
 }
+# IN slots another port owns (io.h's RESERVED RANGES): tied to 0 until that port merges
+RESERVED_IN = {20: 'cdda_toc', 21: 'cdda_toc', 22: 'cdda_toc', 23: 'cdda_toc', 24: 'cdda_toc', 25: 'cdda_toc'}
+# IN_TRICK: io.h bit -> wire; the word is 4 bits wide
+TRK_FLAGS = {'TRK_F_FF': 'trick_held_ff', 'TRK_F_REW': 'trick_held_rew',
+             'TRK_F_ALLOW': 'trick_allowed', 'TRK_F_EDGE': 'trick_edge_w'}
+TRK_FLAGS_W = 4
+# the trick wires behind IN_TRICK and EV_TRK_BRK (whitespace-free): the holds that drove
+# trick_ctrl's .held_ff/.held_rew, and the break = a clean allowed hold falling, gated by
+# trick_active (so a pending break belongs to the firmware's current session)
+TRK_WIRES = {'trick_held_ff': 'pad_ff_held|kbd_ff_held', 'trick_held_rew': 'pad_rew_held|kbd_rew_held',
+             'trick_ok_ff': 'trick_allowed&trick_held_ff&~trick_held_rew',
+             'trick_ok_rew': 'trick_allowed&trick_held_rew&~trick_held_ff',
+             'trick_brk_ev': 'trick_active&((trick_ok_q[0]&~trick_ok_ff)|(trick_ok_q[1]&~trick_ok_rew))'}
+# fields of OUT_TRICK: wire -> (io.h bit name, width)
+TRK_FIELDS = {'trick_tier': ('TRK_O_TIER', 2), 'trick_rev': ('TRK_O_REV', 1),
+              'trick_need_rel': ('TRK_O_REL', 1), 'trick_entries_w': ('TRK_O_NENT', 16)}
 # IN_SCR_FLAGS: io.h bit -> wire; the word is 5 bits wide, an unnamed bit is 1'b0
 FLAGS = {'SCR_F_IN_TITLE': 'scrub_in_title', 'SCR_F_TM_TITLE': 'scrub_tm_title',
          'SCR_F_JUMP_DIR': 'scrub_jump_dir', 'SCR_F_MENU_NAV': 'menu_nav',
@@ -96,7 +122,9 @@ LIN_FIELDS = {'lin_blk10_w': ('OUT_LIN', 0, 24), 'lin_blk10_ok_w': ('OUT_LIN', '
 EVENTS = {'EV_PTS': 'ps_vid_pts_valid', 'EV_MOUNT': 'start_streaming', 'EV_FLUSH': 'load_flush',
           'EV_SEC': 'sec_tick', 'EV_JUMP': 'jmp_fire', 'EV_DSI': 'dsi_commit',
           'EV_CANCEL': 'dpad_cancel_ev', 'EV_RT': 'dpad_rt_ev', 'EV_LF': 'dpad_lf_ev',
-          'EV_UP': 'dpad_up_ev', 'EV_DN': 'dpad_dn_ev'}
+          'EV_UP': 'dpad_up_ev', 'EV_DN': 'dpad_dn_ev', 'EV_TRK_BRK': 'trick_brk_ev'}
+# EVENT bits another port owns: a zero literal in ev_pulse until it merges
+RESERVED_EV = {11: 'cdda_toc', 12: 'cdda_toc', 13: 'cdda_toc'}
 # the D-pad's event wires, as dpad_seek_inst's ports were (whitespace-free)
 DPAD_EV = {'dpad_rt_ev': '(dpad_seek_en&rt_edge)|kbd_ff_jump|pad_ff_jump',
            'dpad_lf_ev': '(dpad_seek_en&lf_edge)|kbd_rew_jump|pad_rew_jump',
@@ -117,6 +145,7 @@ SLOTS_OUT = {
     'OUT_BAR_TGT': 'bar_tgt_rbn_w',
     'OUT_DPAD_BASE': 'dpad_jump_base',
     'OUT_DPAD_OFF': 'dpad_jump_off',
+    'OUT_TRK_RBN': 'trick_seek_rbn',
 }
 # fields of OUT_SCRUB: wire -> (io.h bit name or literal low bit, width)
 SCRUB_FIELDS = {'scrub_tgt_secs': (0, 17), 'scrub_tgt_ok': ('SCRUB_O_TOK', 1),
@@ -124,7 +153,9 @@ SCRUB_FIELDS = {'scrub_tgt_secs': (0, 17), 'scrub_tgt_ok': ('SCRUB_O_TOK', 1),
                 'hud_tier_w': ('SCRUB_O_TIER', 2)}
 PULSES = {'PULSE_SEEK': 'scrub_seek_pulse', 'PULSE_SEEK_TM': 'scrub_tm_req',
           'PULSE_JUMP_ACK': 'fw_jump_ack', 'PULSE_DPAD_FIRE': 'dpad_jump_fire',
-          'PULSE_DPAD_EVT': 'dpad_pend_evt', 'PULSE_DPAD_FAIL': 'dpad_pend_fail'}
+          'PULSE_DPAD_EVT': 'dpad_pend_evt', 'PULSE_DPAD_FAIL': 'dpad_pend_fail',
+          'PULSE_TRK_ENTER': 'trick_enter_p', 'PULSE_TRK_EXIT': 'trick_exit_p',
+          'PULSE_TRK_GO': 'trick_go', 'PULSE_TRK_TAILEND': 'trick_tail_end'}
 CAPS = {'CAP_FWD': 'scrub_want_fwd', 'CAP_BWD': 'scrub_want_bwd'}
 IO_PORTS = ('io_addr', 'io_wdata', 'io_sel', 'io_we', 'io_stb', 'io_ack', 'io_rdata')
 
@@ -238,6 +269,10 @@ def check(emu_p, ioh_p, qsf_p, sys_p, make_p):
     exp, why = [], {}
     for k in range(d.get('FW_NIN', 0) - 1, -1, -1):
         names = [n for n, v in d.items() if n.startswith('IN_') and v == k]
+        if not names and k in RESERVED_IN:
+            why[len(exp)] = f'IN {k} reserved: {RESERVED_IN[k]}'
+            exp.append("32'd0")
+            continue
         if len(names) != 1:
             fails.append(f'[map] io.h names IN slot {k} {len(names)} times')
             continue
@@ -247,6 +282,11 @@ def check(emu_p, ioh_p, qsf_p, sys_p, make_p):
             if len(at) != len(FLAGS) or max(at) >= FLAGS_W:
                 fails.append('[map] io.h SCR_F_* are not %d distinct bits below %d' % (len(FLAGS), FLAGS_W))
             el = ["%d'd0" % (32 - FLAGS_W)] + [at.get(b, "1'b0") for b in range(FLAGS_W - 1, -1, -1)]
+        elif n == 'IN_TRICK':
+            at = {d[f].bit_length() - 1: w for f, w in TRK_FLAGS.items() if f in d and d[f]}
+            if len(at) != len(TRK_FLAGS) or max(at) >= TRK_FLAGS_W:
+                fails.append('[map] io.h TRK_F_* are not %d distinct bits below %d' % (len(TRK_FLAGS), TRK_FLAGS_W))
+            el = ["%d'd0" % (32 - TRK_FLAGS_W)] + [at.get(b, "1'b0") for b in range(TRK_FLAGS_W - 1, -1, -1)]
         elif n == 'IN_LIN_CTL':
             fld, top = [], 0
             for f, (w, wd) in LIN_CTL.items():
@@ -295,6 +335,11 @@ def check(emu_p, ioh_p, qsf_p, sys_p, make_p):
         want = f'{outn}[{b0}]' if w == 1 else f'{outn}[{b0 + w - 1}:{b0}]'
         if assigned(net) != want:
             fails.append(f'[map] {net} = {assigned(net)}, want {want} (OUT_DPAD)')
+    for net, (lo, w) in TRK_FIELDS.items():
+        b0 = 32 * d.get('OUT_TRICK', -999) + d.get(lo, -999)
+        want = f'{outn}[{b0}]' if w == 1 else f'{outn}[{b0 + w - 1}:{b0}]'
+        if assigned(net) != want:
+            fails.append(f'[map] {net} = {assigned(net)}, want {want} (OUT_TRICK)')
     b0 = 32 * d.get('OUT_DSI_ADDR', -999)
     if assigned('dsi_tbl_raddr') != f'{outn}[{b0 + 5}:{b0}]':
         fails.append(f'[map] dsi_tbl_raddr = {assigned("dsi_tbl_raddr")}, want {outn}[{b0 + 5}:{b0}] (OUT_DSI_ADDR)')
@@ -320,11 +365,35 @@ def check(emu_p, ioh_p, qsf_p, sys_p, make_p):
     want_cap = [CAPS[n] for n in sorted(CAPS, key=lambda n: -d.get(n, 0))]
     if cap != want_cap or any(d.get(n) != 1 << i for i, n in enumerate(sorted(CAPS, key=lambda n: d.get(n, 0)))):
         fails.append(f'[map] cap_in is {cap}, want {want_cap} (io.h CAP_*)')
-    evb = sorted(EVENTS, key=lambda n: -d.get(n, 0))
-    want_ev = [EVENTS[n] for n in evb]
-    if split_concat(conn(ib, 'ev_pulse') or '') != want_ev or \
-            sorted(d.get(n, 0) for n in EVENTS) != [1 << i for i in range(len(EVENTS))]:
+    # ev_pulse, highest bit first: each named EV_* bit is its wire, and a run of bits
+    # another port owns (RESERVED_EV) is one zero literal; every bit below NEV is one or
+    # the other, and no EV_* bit is reserved or repeated
+    bit_of = {d.get(n, 0).bit_length() - 1: n for n in EVENTS if d.get(n, 0)}
+    want_ev, b, ev_ok = [], d.get('FW_NEV', 0) - 1, len(bit_of) == len(EVENTS)
+    while b >= 0:
+        if b in bit_of and b not in RESERVED_EV:
+            want_ev.append(EVENTS[bit_of[b]])
+            b -= 1
+        elif b in RESERVED_EV and b not in bit_of:
+            run = 0
+            while b >= 0 and b in RESERVED_EV and b not in bit_of:
+                run += 1
+                b -= 1
+            want_ev.append("%d'd0" % run)
+        else:
+            ev_ok = False
+            b -= 1
+    if not ev_ok or any(d.get(n, 0) != 1 << (d.get(n, 0).bit_length() - 1) for n in EVENTS) or \
+            split_concat(conn(ib, 'ev_pulse') or '') != want_ev:
         fails.append(f'[map] ev_pulse is {conn(ib, "ev_pulse")}, want {{{",".join(want_ev)}}} (io.h EV_*)')
+    # trick play's input wires (as trick_ctrl_inst's ports were) and its break event
+    for net, want in TRK_WIRES.items():
+        got = re.findall(r'\bwire\s+(?:\[[^\]]*\]\s*)?' + net + r'\s*=\s*([^;]+);', emu)
+        got = re.sub(r'\s+', '', got[0]) if len(got) == 1 else None
+        if got != want:
+            fails.append(f'[map] {net} = {got}, want {want}')
+    if not re.search(r'always\s*@\s*\(\s*posedge\s+clk_sys\s*\)\s*trick_ok_q\s*<=\s*\{\s*trick_ok_rew\s*,\s*trick_ok_ff\s*\}\s*;', emu):
+        fails.append('[map] trick_ok_q is not {trick_ok_rew, trick_ok_ff} one clk_sys cycle late')
     # EV_DAT: {lin_blk, pts[32], pts[31:0]} = words 2, 1, 0, the reader position being the
     # very wire IN_LIN_BLK carries (so the window and the clock see one position)
     if split_concat(conn(ib, 'ev_dat') or '') != [SLOTS_IN['IN_LIN_BLK'][0], "31'd0", 'ps_vid_pts']:
@@ -412,7 +481,7 @@ def check(emu_p, ioh_p, qsf_p, sys_p, make_p):
         if not ok or (6, 'smap_ovr') not in bits:
             fails.append(f'[err] smap_ovr is not dts_flags bit 6 ({flags})')
     # [retired]
-    for m in ('secs_bcd', 'scrub_ctrl', 'lin_rate', 'dpad_seek', 'seek_time'):
+    for m in ('secs_bcd', 'scrub_ctrl', 'lin_rate', 'dpad_seek', 'seek_time', 'trick_ctrl'):
         if instances(emu, m):
             fails.append(f'[retired] {m} is still instantiated: two drivers on what the firmware drives')
     return fails
@@ -435,11 +504,11 @@ RED = [  # (name, file key, regex, replacement, arm that must fail)
     ('cap',      'emu',  r'\{scrub_want_bwd, scrub_want_fwd\}', '{scrub_want_fwd, scrub_want_bwd}', '[map]'),
     ('latch',    'emu',  r'scrub_jump_base <= jmp_base;', 'scrub_jump_base <= dpad_jump_base;', '[map]'),
     ('cd_window', 'emu', r"else if \(fw_jump_ack\)    cdda_skip_hold <= 1'b0;", "else                     cdda_skip_hold <= 1'b0;", '[map]'),
-    ('nout',     'emu',  r'\.NOUT\(16\)', '.NOUT(15)', '[map]'),
+    ('nout',     'emu',  r'\.NOUT\(22\)', '.NOUT(21)', '[map]'),
     ('dp_ev',    'emu',  r'wire dpad_up_ev  = dpad_seek_en & up_edge;', 'wire dpad_up_ev  = up_edge;', '[map]'),
     ('dp_tap',   'emu',  r'\| kbd_ff_jump  \| pad_ff_jump;', '| kbd_ff_jump;', '[map]'),
     ('dp_cancel', 'emu', r'wire dpad_cancel_ev = jump_ack \| chap_pulse;', 'wire dpad_cancel_ev = chap_pulse;', '[map]'),
-    ('dp_evswap', 'emu', r'\{dpad_dn_ev, dpad_up_ev,', '{dpad_up_ev, dpad_dn_ev,', '[map]'),
+    ('dp_evswap', 'emu', r'dpad_dn_ev, dpad_up_ev,', 'dpad_up_ev, dpad_dn_ev,', '[map]'),
     ('dp_busy',  'emu',  r'else if \(ps_dsi_valid && ps_dsi_frame_start\) dsi_busy', 'else if (ps_dsi_valid) dsi_busy', '[map]'),
     ('dp_busy2', 'emu',  r'else if \(load_flush \|\| dsi_commit\) dsi_busy', 'else if (dsi_commit) dsi_busy', '[map]'),
     ('dp_flag',  'emu',  r'26\'d0, dsi_busy, scrub_jump_dir,', "26'd0, 1'b0, scrub_jump_dir,", '[map]'),
@@ -468,6 +537,28 @@ RED = [  # (name, file key, regex, replacement, arm that must fail)
     ('sk_qsf',   'qsf',  r'(?m)^set_global_assignment -name SYSTEMVERILOG_FILE dvd/seek_map\.sv\n', '', '[map]'),
     ('retired4', 'emu',  r'// LINEAR-MODE RATE \+ CLOCK', 'seek_time w (.clk(clk_sys));\n// LINEAR-MODE RATE + CLOCK', '[retired]'),
     ('retired3', 'emu',  r'// LINEAR-MODE RATE \+ CLOCK', 'dpad_seek z (.clk(clk_sys));\n// LINEAR-MODE RATE + CLOCK', '[retired]'),
+    # trick play (dvd/fw/trick.h)
+    ('tk_cur',   'emu',  r'dsi_nv_pck_lbn,( +)// 28 IN_TRK_CUR', r'scrub_cur_rbn,\1// 28 IN_TRK_CUR', '[map]'),
+    ('tk_nav',   'emu',  r'trick_nav_w,( +)// 27 IN_TRK_NAV', r'dsi_nv_pck_lbn,\1// 27 IN_TRK_NAV', '[map]'),
+    ('tk_flag',  'emu',  r"28'd0, trick_edge_w, trick_allowed,", "28'd0, trick_allowed, trick_edge_w,", '[map]'),
+    ('tk_ioh',   'ioh',  r'#define TRK_F_EDGE   0x8u', '#define TRK_F_EDGE   0x10u', '[map]'),
+    ('tk_resv',  'emu',  r"32'd0,( +)// 23 reserved: cdda_toc\n", '', '[map]'),
+    ('tk_nin',   'emu',  r'\.NIN\(29\)', '.NIN(28)', '[map]'),
+    ('tk_field', 'emu',  r'assign trick_rev        = fw_out_flat\[642\]', 'assign trick_rev = fw_out_flat[643]', '[map]'),
+    ('tk_rel',   'ioh',  r'#define TRK_O_REL    3', '#define TRK_O_REL    4', '[map]'),
+    ('tk_rbn',   'emu',  r'assign trick_seek_rbn   = fw_out_flat\[703:672\]', 'assign trick_seek_rbn = fw_out_flat[671:640]', '[map]'),
+    ('tk_pulse', 'emu',  r'wire   trick_exit_p     = fw_pulse\[9\]', 'wire   trick_exit_p = fw_pulse[8]', '[map]'),
+    ('tk_go',    'emu',  r'assign trick_go         = fw_pulse\[10\]', 'assign trick_go = fw_pulse[11]', '[map]'),
+    ('tk_npul',  'emu',  r'\.NPULSE\(12\)', '.NPULSE(10)', '[map]'),
+    ('tk_ev',    'emu',  r'\{trick_brk_ev, 3\'d0, dpad_dn_ev,', "{3'd0, trick_brk_ev, dpad_dn_ev,", '[map]'),
+    ('tk_evres', 'emu',  r'\{trick_brk_ev, 3\'d0, dpad_dn_ev,', "{trick_brk_ev, 2'd0, dpad_dn_ev,", '[map]'),
+    ('tk_nev',   'emu',  r'\.NEV\(15\)', '.NEV(14)', '[map]'),
+    ('tk_held',  'emu',  r'wire        trick_held_ff  = pad_ff_held  \| kbd_ff_held;', 'wire        trick_held_ff  = pad_ff_held;', '[map]'),
+    ('tk_raw',   'emu',  r'wire        trick_held_rew = pad_rew_held \| kbd_rew_held;', 'wire        trick_held_rew = joy_rew | kbd_rew_held;', '[map]'),
+    ('tk_brk',   'emu',  r'wire        trick_brk_ev = trick_active & ', 'wire        trick_brk_ev = ', '[map]'),
+    ('tk_ok',    'emu',  r'wire        trick_ok_ff  = trick_allowed & ', 'wire        trick_ok_ff  = ', '[map]'),
+    ('tk_okq',   'emu',  r'trick_ok_q <= \{trick_ok_rew, trick_ok_ff\};', 'trick_ok_q <= {trick_ok_ff, trick_ok_rew};', '[map]'),
+    ('retired5', 'emu',  r'// LINEAR-MODE RATE \+ CLOCK', 'trick_ctrl v (.clk(clk_sys));\n// LINEAR-MODE RATE + CLOCK', '[retired]'),
 ]
 
 

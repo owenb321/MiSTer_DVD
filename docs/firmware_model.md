@@ -568,6 +568,79 @@ authored start) and their landings all match the control to the second, with `fl
 after every seek. On a linear `.MPG` the D-pad previews and landings match the control within
 a second. The late SEEK BACK preview on `.mpg` shows on both builds (pre-existing).
 
+**Seventh module (parallel port): `dvd/trick_ctrl.sv` → `dvd/fw/trick.h`** (branch
+`fw/trick-port`, 2026-12-25, local; not yet fitted or HIL-tested). Trick play's controller: the
+state machine (idle, a session, waiting for the release), the hold timer and the
+16×/40×/120×/480× ladder, the 250 ms `go`, the entry and exit seeks and their targets, and the
+tail's TAIL_MAX bound. It uses trick's reserved ranges: IN 26–28, OUT 20–21, PULSE 8–11,
+EVENT 14; IN 29, OUT 22–23, EVENT 15–17 and both CAP bits went back unused, and IN 20–25 are
+tied to 0 for `cdda_toc`. What stayed in logic is decided by what each consumer tolerates, a
+firmware pass being up to 5,400 cycles (200 µs):
+
+- **`trick_active` and `trick_tail` stay flops, but the firmware drives them.**
+  `PULSE_TRK_ENTER` sets `active`, `PULSE_TRK_EXIT` clears it and sets `tail`, and `seek_ack`
+  (or `PULSE_TRK_TAILEND`, the firmware's TAIL_MAX) clears `tail`. So both change in the seek
+  strobe's own cycle, as `trick_ctrl`'s registers did. An OUT bit cannot: the firmware writes
+  OUT words a few cycles before the strobe, so the reader would see `trick_en` without its
+  seek, and if `tail` (a flop set by the strobe) and `active` (an OUT bit cleared before it)
+  came from different sources, `trick_hold` would dip for those cycles, and two flops carry it
+  into `clk_dec`'s cadence. The tail must also end in the RTL's cycle: ended a pass after
+  `seek_ack`, the ES filter, the audio drop and the cadence would run over the landing's first
+  pictures, the leak "The tail" in `trick_play.md` exists to stop.
+- **`tier`, `rev` and `need_rel` are OUT bits (`OUT_TRICK`), written before the strobe.**
+  The reader reads `tier` at each NAV arm and the HUD shows it, both on a 250 ms rhythm, so a
+  pass of latency is invisible. `rev` and tier 0 must already be up when the entry strobe
+  raises `trick_active`. **`need_rel` must be up when the exit strobe drops it**:
+  `trick_owns = trick_active | need_rel` gates the scrub's want vector, so a dip of a few
+  cycles while `allowed` is low and the button is held would start a scrub (this port's
+  instance of the dpad lesson). `need_rel` clears up to a pass after the release, which only
+  keeps the claim 200 µs longer, after both buttons are already up.
+- **`go` is a PULSE.** The reader keeps a credit, and the firmware schedules each `go` from
+  the session's start, not from the pass that sent the last one, so the pacing does not drift.
+- **A break is an event, `EV_TRK_BRK`.** `trick_ctrl` exited on any single cycle in which the
+  held direction stopped being a clean allowed hold. The firmware samples levels once a pass,
+  so `emu.sv` latches the falling edge of that condition, gated by `trick_active` so a pending
+  break always belongs to the session the firmware is running.
+- **No event for the reader's arms.** `trick_ctrl` kept `nav_last` and exited at the edge on
+  `ex_last = trick_vobu ? trick_nav : nav_last`. The reader's `trick_nav` is that value: it
+  changes only with `trick_vobu`, in the same clock, only while `trick_en`, and holds once
+  `trick_edge` is up. So the firmware reads `IN_TRK_NAV` after the edge flag. The release
+  target is `IN_TRK_CUR` = `dsi_nv_pck_lbn`, not `IN_CUR_RBN`, which becomes the linear block
+  once `cell_ready` falls (one of the exits).
+- **Accepted differences** (in `trick.h`): entry, release exit and `need_rel`'s clear happen a
+  pass late, and the tiers and `go` follow from the entry pass; a `go` due in the exit's own
+  pass is not sent. Two gestures differ in outcome, both inside one pass of a press: if
+  `allowed` falls within a pass of a press, the RTL entered and left at once (two seeks, then
+  waited for the release) where the firmware never enters, and a held button not owned by
+  trick play then goes to the scrub; and a dip of `allowed` in the pass before the firmware's
+  entry is unseen, so it enters where the RTL entered, exited and waited.
+
+The pass cost: `tk_pass` inlined into `main` grew it by ~430 bytes. It is out of line behind
+an inline idle test (`tk_busy`: a session, its release wait or tail bound, or a button held),
+so an idle pass reads one IN slot. `main` is now 1,676 bytes (1,520 before) and the hot run
+0x99c–0x1bf8. **Worst pass per bench, before → after:** `fw_linrate` 4,394 → 4,497,
+`fw_dpad` 2,963 → 3,049, `fw_scrub` 2,639 → 2,974 (worst seek lag 3,672 → 4,003),
+`fw_xform` update 2,258 → 2,159, `fw_trick` 2,544 (new).
+
+**Gate** (`bench/dvd/run_fw_trick.sh`): `fw_trick_tb.sv` runs `player_b1000.hex` (trick play's
+constants ÷ 100, `-DTRICK_SCALE=100u`: at ÷ 1000 the 250 ms `go` would be about one pass, so
+pulses would merge) beside `trick_ctrl.sv` ÷ 100, with `emu.sv`'s flops and break event copied
+in. The reader is a script (arms, the edge held until both sides have left the session); the
+reader's `seek_ack` answers the firmware side's seeks, or never (TAIL_MAX). Directed gestures
+first (tier 3, both edge forms, the other button, `allowed` falling, one-cycle dips of
+`allowed` and of the button, both buttons, a hold through `allowed` rising, no flush), then
+random ones. Arms: `[seek]` (kind and target at the strobe, in order), `[go]` (paired, within
+LAG either way), `[levels]` (the ring check), `[tail]` (an end the flush caused in the SAME
+cycle as the RTL's, a TAIL_MAX end within LAG), `[seam]` (the claim never low where the RTL's
+is high, cycle for cycle; `rev` and tier 0 at the entry strobe; `need_rel` at the exit strobe;
+`trick_hold` rises only with an entry strobe), `[ioerr]`, `[pass]`, `[constants]`
+(`tools/fw_trick_consts.py`). Green: 34 sessions, 68 seeks, 309 gos, 32 tails ended by the
+flush and 2 by TAIL_MAX, every exit cause; worst seek lag 2,678 cycles, worst `go` lag 2,861, no `go` lead. Red: 13 firmware mutants, each failing exactly its own arms (a tier dwell below the bench's resolution → `[constants]` only; the tier-1 dwell → `[levels]`; no `go`, a drifting `go` → `[go]`; either exit target, the target written after the strobe → `[seek]`; no EV_TRK_BRK → `[seek] [go] [levels]`; no release wait → `[seek] [levels] [tail] [seam]`; entry while not allowed → `[seek] [go] [levels] [tail]`; both buttons → `[seek] [levels] [tail]`; no TAIL_MAX → `[levels] [tail]`; OUT_TRICK after the strobe → `[levels] [seam]`). The validity counters are scored after the arms, so a broken firmware reports its arms instead of voiding the run. The script keeps the accepted differences out of the
+comparison (no exit within LAG of a `go` boundary, no playhead move near an entry or exit, no
+`allowed` change near an entry). `run_trick_ctrl.sh` still gates the oracle itself, and
+`check_trick_wiring.py` now reads the strobe-driven flops (R30/R34–R38) instead of the old
+instance's ports.
+
 #### Parallel ports (2026-12-25)
 
 `cdda_toc` and `trick_ctrl` are ported in two worktrees at once (maintainer's request): the

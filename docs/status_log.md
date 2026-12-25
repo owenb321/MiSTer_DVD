@@ -136,6 +136,16 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
   2,963, scrub 3,840 → 2,639, xform 3,092 → 2,258. All firmware gates green.
 - **The 4 KiB fit (SEED 13): timing-clean** (clk_dec 94.3, clk_mem 94.88), 41,339 ALMs,
   548 M10K (+2); `fw_cpu_sys` 898.8 ALMs (unchanged). ✅ Seek HIL on .149 = the 2 KiB build.
+- **`trick_ctrl` → `dvd/fw/trick.h` (parallel port, branch `fw/trick-port`, 2026-12-25,
+  local; ⏳ fit and HIL by the parent session):** the state machine, tier ladder, `go`
+  pacing, entry/exit targets and TAIL_MAX are firmware. `trick_active`/`trick_tail` stay
+  flops in `emu.sv`, set and cleared by the firmware's strobes, so they change in the seek
+  strobe's cycle and the tail still ends at `seek_ack` in the RTL's cycle. `need_rel` (the
+  scrub's claim) and `rev`/tier go out before the strobe; a one-cycle break of the hold is an
+  event (`EV_TRK_BRK`). Trick's ranges: IN 26–28, OUT 20–21, PULSE 8–11, EVENT 14 (the rest
+  returned). `run_fw_trick.sh` (new, 8 arms incl. `[seam]` and a same-cycle `[tail]`);
+  worst pass linrate 4,394 → 4,497, dpad 2,963 → 3,049, scrub 2,639 → 2,974, trick 2,544
+  (`firmware_model.md` §4b "Seventh module").
 - **Next concrete step:** `cdda_toc`, then an `fw_io` trim (`firmware_model.md` §4b).
 
 ---

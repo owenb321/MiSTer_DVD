@@ -1817,10 +1817,12 @@ wire [31:0] scrub_seek_rbn;          // its target RBN (2048-sector, VTSTT_VOBS-
 wire        rst_seek_pulse;
 wire [16:0] rst_seek_secs;
 wire [31:0] rst_seek_rbn;
-// TRICK PLAY (dvd/trick_ctrl.sv, docs/trick_play.md): hold FF/REW in a DVD title. Its
-// entry and exit seeks ride the same raw-RBN port, through mode_realign's arbitration.
+// TRICK PLAY (player firmware dvd/fw/trick.h, was dvd/trick_ctrl.sv; docs/trick_play.md):
+// hold FF/REW in a DVD title. Its entry and exit seeks ride the same raw-RBN port, through
+// mode_realign's arbitration. The levels below are driven beside the fw_io instance.
 wire        trick_active;            // trick play on (clk_sys)
 wire        trick_owns;              // ...or exited and waiting for FF/REW to be released
+wire        trick_need_rel;          // fw OUT_TRICK: exited, FF/REW not yet both released
 wire        trick_allowed;           // a playing DVD title trick play may enter (assigned below)
 wire        trick_claim;             // FF/REW belong to trick play, not scrub_ctrl
 wire [1:0]  trick_tier;
@@ -2031,7 +2033,7 @@ kbd_map kbd_map_inst (
 // the 10 s jump (dpad_seek below); a hold, or a remote's ~9 taps a second, drives trick
 // play like the gamepad's held B10/B11 (maintainer, 2026-11-24). Where trick play does
 // NOT claim FF/REW (a .mpg, a VCD, a menu) the raw press pulse still jumps at once, as
-// before; there kbd_*_held reaches trick_ctrl too, which ignores it (`allowed` low).
+// before; there kbd_*_held reaches trick play too, which ignores it (`allowed` low).
 wire       kbd_ff_tap, kbd_ff_held, kbd_rew_tap, kbd_rew_held;
 kbd_hold kbd_hold_ff  (.clk(clk_sys), .rst_n(reset_n), .press(kbd_joy[13]), .release_(kbd_rel[0]),
                        .tap(kbd_ff_tap),  .held(kbd_ff_held));
@@ -2835,7 +2837,7 @@ wire [31:0] cdda_prev_rel = (bar_tgt_rbn_w <= cdda_cur_start_w) ? 32'd0
 // ports, one per name, feeding fw_io_inst's IN slots (dvd/fw/io.h); the outputs come
 // back from its OUT slots and PULSE bits next to the instance.
 // tools/check_fw_io_wiring.py checks each scrub_<port> reaches its slot.
-// B10/B11 go to trick play (dvd/trick_ctrl.sv below) whenever it may take the
+// B10/B11 go to trick play (dvd/fw/trick.h, wired below) whenever it may take the
 // gesture or still holds it; the scrub keeps .mpg/VCD and the DVD states trick play
 // refuses (a still, armed buttons...).
 wire        scrub_held_right = joy_ff  & ~trick_claim;   // B10 Fast Fwd = seek forward
@@ -2881,7 +2883,7 @@ always @(posedge clk_sys)
     end
 
 // =========================================================================
-// TRICK PLAY - dvd/trick_ctrl.sv (docs/trick_play.md)
+// TRICK PLAY - player firmware dvd/fw/trick.h, was dvd/trick_ctrl.sv (docs/trick_play.md)
 // =========================================================================
 // Allowed in a playing DVD title: cell mode, not a menu or an in-title menu, no
 // buttons armed, not a still, not stopped. Nothing here is a state trick play itself
@@ -2891,27 +2893,22 @@ assign trick_allowed = cell_ready && !menu_active && !in_title_menu && !menu_nav
                        !hl_btns_armed && !still_active && !stopped_w &&
                        !status[30];             // O[30] Trick Play = Off: FF/REW scrub
 assign trick_claim   = trick_allowed || trick_owns;
-trick_ctrl trick_ctrl_inst (
-    .clk        (clk_sys),
-    .rst_n      (reset_n),
-    .held_ff    (pad_ff_held  | kbd_ff_held),   // a gamepad or keyboard / remote HOLD
-    .held_rew   (pad_rew_held | kbd_rew_held),
-    .allowed    (trick_allowed),
-    .cur_rbn    (dsi_nv_pck_lbn),
-    .trick_vobu (trick_vobu_w),
-    .trick_nav  (trick_nav_w),
-    .trick_edge (trick_edge_w),
-    .flush      (seek_ack),
-    .tail       (trick_tail),
-    .active     (trick_active),
-    .tier       (trick_tier),
-    .rev        (trick_rev),
-    .go         (trick_go),
-    .seek_pulse (trick_seek_pulse),
-    .seek_rbn   (trick_seek_rbn),
-    .n_entries  (trick_entries_w),
-    .owns       (trick_owns)
-);
+// The controller is player firmware (dvd/fw/trick.h, docs/firmware_model.md 4b "Seventh
+// module"); dvd/trick_ctrl.sv, whose header still explains every rule, is the bench oracle
+// (bench/dvd/run_fw_trick.sh). Its inputs are these wires, into fw_io's IN_TRICK /
+// IN_TRK_NAV / IN_TRK_CUR (dvd/fw/io.h); its outputs come back beside the fw_io instance.
+wire        trick_held_ff  = pad_ff_held  | kbd_ff_held;    // a gamepad or keyboard / remote HOLD
+wire        trick_held_rew = pad_rew_held | kbd_rew_held;
+// ★ A BREAK IS AN EVENT, not only a level. trick_ctrl exited in ANY cycle the held
+// direction stopped being a clean allowed hold (released, the other button, `allowed`
+// falling); the firmware samples the levels once a pass, so a dip shorter than a pass
+// would be lost. trick_brk_ev latches it (EV_TRK_BRK). Gated by trick_active, so a
+// pending one always belongs to the session the firmware is running.
+wire        trick_ok_ff  = trick_allowed & trick_held_ff  & ~trick_held_rew;
+wire        trick_ok_rew = trick_allowed & trick_held_rew & ~trick_held_ff;
+reg   [1:0] trick_ok_q;
+always @(posedge clk_sys) trick_ok_q <= {trick_ok_rew, trick_ok_ff};
+wire        trick_brk_ev = trick_active & ((trick_ok_q[0] & ~trick_ok_ff) | (trick_ok_q[1] & ~trick_ok_rew));
 
 // =========================================================================
 // A-B REPEAT (B17) - dvd/ab_repeat.sv
@@ -4119,7 +4116,7 @@ dvd_iso_reader dvd_iso_reader_inst (
     // Issue #176: buttons on screen OR on the way. Pending matters: the reader
     // reaches a cell's end ~a VBUF ahead of the display, where a window opening in
     // the cell's last second is still parsed-but-not-promoted.
-    // Trick play (docs/trick_play.md): the walk, driven by dvd/trick_ctrl.sv.
+    // Trick play (docs/trick_play.md): the walk, driven by the firmware's dvd/fw/trick.h.
     .trick_en       (trick_active),
     .trick_tier     (trick_tier),
     .trick_rev      (trick_rev),
@@ -7503,7 +7500,7 @@ fw_cpu_sys #(.FW_HEX("dvd/fw/player.hex")) fw_cpu_inst (
     .irq      (32'd0)
 );
 
-fw_io #(.NIN(20), .NOUT(16), .NEV(11), .NPULSE(6), .NCAP(2), .NEVS(4), .NDAT(3),
+fw_io #(.NIN(29), .NOUT(22), .NEV(15), .NPULSE(12), .NCAP(2), .NEVS(4), .NDAT(3),
         .CLK_HZ(27_000_000)) fw_io_inst (
     .clk      (clk_sys),
     .rst      (fw_rst),
@@ -7514,8 +7511,18 @@ fw_io #(.NIN(20), .NOUT(16), .NEV(11), .NPULSE(6), .NCAP(2), .NEVS(4), .NDAT(3),
     .io_stb   (fw_io_stb),
     .io_ack   (fw_io_ack),
     .io_rdata (fw_io_rdata),
-    // IN[19..0] (io.h, highest slot first)
-    .in_flat  ({8'd0, smap_rdata,                                // 19 IN_SMAP
+    // IN[28..0] (io.h, highest slot first)
+    .in_flat  ({dsi_nv_pck_lbn,                                  // 28 IN_TRK_CUR
+                trick_nav_w,                                     // 27 IN_TRK_NAV
+                28'd0, trick_edge_w, trick_allowed,              // 26 IN_TRICK
+                trick_held_rew, trick_held_ff,
+                32'd0,                                           // 25 reserved: cdda_toc
+                32'd0,                                           // 24 reserved: cdda_toc
+                32'd0,                                           // 23 reserved: cdda_toc
+                32'd0,                                           // 22 reserved: cdda_toc
+                32'd0,                                           // 21 reserved: cdda_toc
+                32'd0,                                           // 20 reserved: cdda_toc
+                8'd0, smap_rdata,                                // 19 IN_SMAP
                 dsi_tbl_rdata,                                   // 18 IN_DSI_TBL
                 dsi_prev_vobu,                                   // 17 IN_DSI_PREV
                 dsi_next_vobu,                                   // 16 IN_DSI_NEXT
@@ -7539,11 +7546,11 @@ fw_io #(.NIN(20), .NOUT(16), .NEV(11), .NPULSE(6), .NCAP(2), .NEVS(4), .NDAT(3),
                 lin_tot_blk,                                     //  1 IN_TOT_BLK
                 lin_pos_blk}),                                   //  0 IN_LIN_BLK
     .out_flat (fw_out_flat),
-    // EV_DN, EV_UP, EV_LF, EV_RT, EV_CANCEL, EV_DSI, EV_JUMP, EV_SEC, EV_FLUSH, EV_MOUNT,
-    // EV_PTS (the last four stamped). ⚠ rst is reset_n's, and a flush restarts only
-    // lin_rate's measurement WINDOW: on pipe_rst_n the estimate would be wiped by the
-    // very seek it enabled.
-    .ev_pulse ({dpad_dn_ev, dpad_up_ev, dpad_lf_ev, dpad_rt_ev, dpad_cancel_ev, dsi_commit,
+    // EV_TRK_BRK, [13:11] reserved: cdda_toc, EV_DN, EV_UP, EV_LF, EV_RT, EV_CANCEL, EV_DSI,
+    // EV_JUMP, EV_SEC, EV_FLUSH, EV_MOUNT, EV_PTS (the last four stamped). ⚠ rst is
+    // reset_n's, and a flush restarts only lin_rate's measurement WINDOW: on pipe_rst_n the
+    // estimate would be wiped by the very seek it enabled.
+    .ev_pulse ({trick_brk_ev, 3'd0, dpad_dn_ev, dpad_up_ev, dpad_lf_ev, dpad_rt_ev, dpad_cancel_ev, dsi_commit,
                 jmp_fire, sec_tick, load_flush, start_streaming, ps_vid_pts_valid}),
     .ev_dat   ({lin_pos_blk, 31'd0, ps_vid_pts}),                // EV_DAT 2, 1, 0
     .pulse_out(fw_pulse),                                        // PULSE_*
@@ -7592,6 +7599,39 @@ assign smap_raddr       = fw_out_flat[487:480];                  // OUT_SMAP_ADD
 assign dpad_jump_fire   = fw_pulse[3];                           // PULSE_DPAD_FIRE
 assign dpad_pend_evt    = fw_pulse[4];                           // PULSE_DPAD_EVT
 assign dpad_pend_fail   = fw_pulse[5];                           // PULSE_DPAD_FAIL
+// OUT[21..20] and PULSE[11:8]: trick play (dvd/fw/trick.h). OUT 16-19 and PULSE 6-7 are
+// reserved for the cdda_toc port.
+assign trick_tier       = fw_out_flat[641:640];                  // OUT_TRICK [1:0]
+assign trick_rev        = fw_out_flat[642];                      //           [2]
+assign trick_need_rel   = fw_out_flat[643];                      //           [3]
+assign trick_entries_w  = fw_out_flat[671:656];                  //           [31:16]
+assign trick_seek_rbn   = fw_out_flat[703:672];                  // OUT_TRK_RBN
+wire   trick_enter_p    = fw_pulse[8];                           // PULSE_TRK_ENTER
+wire   trick_exit_p     = fw_pulse[9];                           // PULSE_TRK_EXIT
+assign trick_go         = fw_pulse[10];                          // PULSE_TRK_GO
+wire   trick_tail_end   = fw_pulse[11];                          // PULSE_TRK_TAILEND
+// ★ trick_active and trick_tail are flops the firmware's strobes set and clear, so they
+// change in the cycle of the seek strobe, as trick_ctrl's registers did (an OUT bit would
+// change a few cycles before it): the reader sees trick_en and the seek together, and
+// trick_hold = active | tail never dips at the exit. The tail ends at the reader's
+// seek_ack in the cycle trick_ctrl ended it (a pass later would run the ES filter, the
+// audio drop and the cadence over the landing); TAIL_MAX, two seconds, is the firmware's.
+// tools/check_trick_wiring.py reads these lines.
+reg    trick_act_q, trick_tail_q;
+assign trick_active     = (trick_act_q | trick_enter_p) & ~trick_exit_p;
+assign trick_tail       = trick_exit_p | (trick_tail_q & ~trick_enter_p);
+always @(posedge clk_sys or negedge reset_n)
+    if (!reset_n) begin
+        trick_act_q  <= 1'b0;
+        trick_tail_q <= 1'b0;
+    end else begin
+        trick_act_q  <= trick_active;
+        trick_tail_q <= trick_tail & ~seek_ack & ~trick_tail_end;
+    end
+assign trick_seek_pulse = trick_enter_p | trick_exit_p;
+// The gesture is trick play's: active, or exited and waiting for the release. need_rel
+// goes out before the exit strobe, so owns does not dip between them (fw_trick_tb [seam]).
+assign trick_owns       = trick_active | trick_need_rel;
 
 // LINEAR-MODE RATE + CLOCK: was dvd/lin_rate.sv, now the player firmware's
 // dvd/fw/linrate.h (the fw_io instance above; the module is the bench oracle).
