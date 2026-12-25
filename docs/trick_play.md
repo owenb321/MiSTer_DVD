@@ -6,6 +6,9 @@ Status: ✅ HW-confirmed and MERGED (PR #206, 2026-11-28): the ES filter
 (`dvd/trick_ctrl.sv`), wired into `dvd/emu.sv`; image and physical drive, angle blocks, the
 release at the HUD clock and the maintainer's hands-on all passed on the rig. The sections
 below are in the order the work happened.
+**2026-12-25 (branch `fw/trick-port`, local, ⏳ fit and HIL):** the controller is now player
+firmware, `dvd/fw/trick.h`; `dvd/trick_ctrl.sv` stays in the tree as its bench oracle and no
+longer compiles. "The controller is firmware" below has what moved and what stayed in logic.
 The background is `docs/dvd_nav.md` §2d, which records why this is not a seek mode.
 
 ## Decisions (maintainer, 2026-11-22)
@@ -336,6 +339,27 @@ cycle. After an exit both buttons must be released before trick play can start a
   nothing: `nav_dsi` parses each spliced VOBU's DSI as it passes the demux;
 - `DVD.qsf` names `dvd/trick_ctrl.sv` and `dvd/trick_es_filter.sv`.
 `tools/lint_undriven.sh` passes.
+
+### The controller is firmware (2026-12-25)
+
+The rules above are unchanged, and `trick_ctrl.sv`'s header still explains them. The code
+moved to `dvd/fw/trick.h` (`docs/firmware_model.md` §4b, "Seventh module"):
+- **In the firmware:** the session's state, the hold timer and tiers, the `go` every 250 ms,
+  the entry seek (to `dsi_nv_pck_lbn`, `IN_TRK_CUR`), the exit seek (the same, or at the edge
+  the reader's `trick_nav`, `IN_TRK_NAV`), the release wait (`need_rel`) and TAIL_MAX.
+- **In `emu.sv`:** `trick_active` and `trick_tail` are two flops the firmware's strobes drive
+  (`PULSE_TRK_ENTER` / `_EXIT` / `_TAILEND`), and `seek_ack` still ends the tail, so the
+  reader, the ES filter, the audio drop and the cadence see the same cycles as before.
+  `trick_owns = trick_active | need_rel`, `trick_claim = trick_allowed | trick_owns`. A
+  one-cycle break of the hold (release, the other button, `allowed` falling) is latched as
+  `EV_TRK_BRK`, because the firmware samples levels once a pass.
+- **What is a pass late (≤ 200 µs):** the entry, a release exit, the tiers, each `go` and the
+  end of the release wait. Two outcomes differ inside one pass of a press (an `allowed` fall
+  or dip in that pass); `trick.h` lists them.
+- **Gates:** `bench/dvd/run_fw_trick.sh --red` (the firmware against `trick_ctrl.sv`),
+  `run_trick_ctrl.sh --red` (the oracle), `tools/check_trick_wiring.py --red` and
+  `tools/check_fw_io_wiring.py --red` (the seams). The reader, demux, decode and ES-filter
+  gates are untouched.
 
 **Open, for the maintainer:** a tap of the GAMEPAD's FF/REW on a DVD now enters and leaves
 trick play at once and lands back on the VOBU on screen; on `scrub_ctrl` a tap nudged ~1 s.
