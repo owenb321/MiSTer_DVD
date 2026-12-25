@@ -17,6 +17,7 @@
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$ROOT"
+. bench/dvd/fw_sim.sh   # fw_par only: this bench is short under Icarus
 OUT="${FW_XFORM_OUT:-$ROOT/.sim/fw_xform}"
 mkdir -p "$OUT"
 ARMS="io host conv glitch latency ioerr wiring"
@@ -58,38 +59,40 @@ R="$OUT/red"; rm -rf "$R"; mkdir -p "$R"
 bad=0
 judge() { local name=$1 got=$2 want=$3
     if [ "$got" = "$want" ]; then echo "  red $name: fails [$got] as expected"
-    else echo "  red $name: FAILS [$got], expected [$want]"; bad=1; fi; }
+    else echo "  red $name: FAILS [$got], expected [$want]"; touch "$R/$name.bad"; fi; }
 # a firmware mutation: copy dvd/fw, apply a sed to one file, rebuild player.hex
 mut_fw() { local name=$1 file=$2 expr=$3 want=$4 m="$R/$1"
     mkdir -p "$m"; cp -r dvd/fw "$m/fw"; rm -f "$m/fw"/player.{elf,bin,hex}
     sed -i "$expr" "$m/fw/$file"
-    cmp -s "dvd/fw/$file" "$m/fw/$file" && { echo "  red $name: sed matched nothing"; bad=1; return; }
+    cmp -s "dvd/fw/$file" "$m/fw/$file" && { echo "  red $name: sed matched nothing"; touch "$R/$name.bad"; return; }
     FW_DIR="$m/fw" tools/fw_build.sh player.hex >"$m/build.log" 2>&1 \
-      || { echo "  red $name: firmware build failed (see $m/build.log)"; bad=1; return; }
+      || { echo "  red $name: firmware build failed (see $m/build.log)"; touch "$R/$name.bad"; return; }
     judge "$name" "$(run_arms "$m/run" "$m/fw" dvd/fw_io.sv | tail -1)" "$want"; }
 mut_io() { local name=$1 expr=$2 want=$3 m="$R/$1"
     mkdir -p "$m"; sed "$expr" dvd/fw_io.sv > "$m/fw_io.sv"
-    cmp -s dvd/fw_io.sv "$m/fw_io.sv" && { echo "  red $name: sed matched nothing"; bad=1; return; }
+    cmp -s dvd/fw_io.sv "$m/fw_io.sv" && { echo "  red $name: sed matched nothing"; touch "$R/$name.bad"; return; }
     judge "$name" "$(run_arms "$m/run" dvd/fw "$m/fw_io.sv" | tail -1)" "$want"; }
 
 # the 9:59:59 clamp moved to 10:59:59: the host test and the RTL comparison both see it
-mut_fw clamp   xform.h    's/35999u/39599u/g'                                       "host conv"
+fw_par mut_fw clamp   xform.h    's/35999u/39599u/g'                                       "host conv"
 # the seconds slot read from the wrong IN word: the pure function is right, the wiring is not
-mut_fw slot    io.h       's/#define IN_SECS3 *3/#define IN_SECS3 2/' "conv"
+fw_par mut_fw slot    io.h       's/#define IN_SECS3 *3/#define IN_SECS3 2/' "conv"
 # each OUT word written as two halfwords: the final value is right, a reader can see it torn
-mut_fw torn    player.c   's|FW_OUT(OUT_BCD0 + k) = secs_bcd(secs);|{ uint32_t v = secs_bcd(secs); volatile uint16_t *p = (volatile uint16_t *)\&FW_OUT(OUT_BCD0 + k); p[1] = v >> 16; p[0] = v; }|' "glitch"
+fw_par mut_fw torn    player.c   's|FW_OUT(OUT_BCD0 + k) = secs_bcd(secs);|{ uint32_t v = secs_bcd(secs); volatile uint16_t *p = (volatile uint16_t *)\&FW_OUT(OUT_BCD0 + k); p[1] = v >> 16; p[0] = v; }|' "glitch"
 # a busy-wait in every pass: right values, too late
-mut_fw slow    player.c   's|put_bcd(0, lin.cur_secs);|for (volatile uint32_t w = 0; w < 1000; w++) { } put_bcd(0, lin.cur_secs);|' "latency"
+fw_par mut_fw slow    player.c   's|put_bcd(0, lin.cur_secs);|for (volatile uint32_t w = 0; w < 1000; w++) { } put_bcd(0, lin.cur_secs);|' "latency"
 # a read one slot past the map: fw_io acks it, reads 0 and raises IO_ERR
-mut_fw oob     player.c   's/for (;;) {/for (;;) { (void)FW_IN(FW_NIN);/'           "ioerr"
+fw_par mut_fw oob     player.c   's/for (;;) {/for (;;) { (void)FW_IN(FW_NIN);/'           "ioerr"
 # fw_io drops byte lane 1 on OUT writes: the register test and the firmware both see it
-mut_io io_lane 's/if (io_sel\[b\])/if (io_sel[b] \&\& b != 1)/'                                "io conv"
+fw_par mut_io io_lane 's/if (io_sel\[b\])/if (io_sel[b] \&\& b != 1)/'                                "io conv"
 # the W1C clear loses a pulse that lands in its own cycle (only the register test drives events)
-mut_io io_w1c  's/ev *<= (ev \& ~clr) | ev_pulse;/ev <= (ev | ev_pulse) \& ~clr;/'   "io"
+fw_par mut_io io_w1c  's/ev *<= (ev \& ~clr) | ev_pulse;/ev <= (ev | ev_pulse) \& ~clr;/'   "io"
 # an event's stamp follows every pulse, not just the taken one: a second pulse before the
 # clear overwrites the stamp the firmware is about to read
-mut_io io_stamp 's/if (ev_take\[e\]) ev_stamp\[e\] <= cycles;/if (ev_pulse[e]) ev_stamp[e] <= cycles;/' "io"
+fw_par mut_io io_stamp 's/if (ev_take\[e\]) ev_stamp\[e\] <= cycles;/if (ev_pulse[e]) ev_stamp[e] <= cycles;/' "io"
 # a pulse on a set bit no longer raises EV_OVR: a lost event goes unseen
-mut_io io_ovr  's/| (ev_pulse \& ev \& ~clr);/;/'                                  "io"
-python3 tools/check_fw_io_wiring.py --red | sed 's/^/  wiring:/' | grep -v 'RESULT' ; python3 tools/check_fw_io_wiring.py --red >/dev/null || bad=1
+fw_par mut_io io_ovr  's/| (ev_pulse \& ev \& ~clr);/;/'                                  "io"
+python3 tools/check_fw_io_wiring.py --red | sed 's/^/  wiring:/' | grep -v 'RESULT' ; python3 tools/check_fw_io_wiring.py --red >/dev/null || touch "$R/wiring.bad"
+fw_par_wait
+ls "$R"/*.bad >/dev/null 2>&1 && bad=1
 [ $bad = 0 ] && { echo "RESULT: PASS (red)"; exit 0; } || { echo "RESULT: FAIL (red)"; exit 1; }

@@ -67,11 +67,9 @@ static uint32_t dp_abs(int32_t v) { return v < 0 ? (uint32_t)-v : (uint32_t)v; }
 
 /* the RTL's sat_add: 24-bit saturating (acc <= 2^24 - 1 and add < 2^30 cannot wrap, so
  * the clamp alone gives its "an addend >= 2^24 saturates outright" too) */
-static uint32_t dp_sat(uint32_t acc, uint32_t add)
-{
-    uint32_t s = acc + (add & 0x3fffffffu);
-    return s > 0xffffffu ? 0xffffffu : s;
-}
+/* the one 24-bit clamp: every offset sum goes through it (the batched ladder too) */
+static uint32_t dp_c24(uint64_t s) { return s > 0xffffffu ? 0xffffffu : (uint32_t)s; }
+static uint32_t dp_sat(uint32_t acc, uint32_t add) { return dp_c24((uint64_t)acc + (add & 0x3fffffffu)); }
 
 static uint32_t dp_ent_ok(uint32_t e) { return (e >> 31) && (e & DP_EOC) != DP_EOC; }
 
@@ -121,13 +119,19 @@ FW_COLD static uint32_t dp_ladder(const dpad_t *d)
         if (!(have >> r & 1u)) { ent[r] = dp_tbl(dp_addr(d->req_dir, r)); have |= 1u << r; }
         uint32_t e = ent[r];
         if (dp_ent_ok(e)) {
-            off = dp_sat(off, e);
-            if (r >= 4) return off;               /* a fine rung: take it and stop */
-            uint32_t use = dp_rung_u(r);
-            uint32_t last = left <= use || terms + 1u >= DP_MAXTERMS;
-            terms++;
-            left = left > use ? left - use : 0u;
-            if (last) return off;
+            if (r >= 4) return dp_sat(off, e);    /* a fine rung: take it and stop */
+            /* k greedy terms on this rung at once (the RTL takes one per state). While
+             * left >= use the next pick lands here again: a rung above it is either too
+             * big for `left` or one the descent already found unusable. A saturating add
+             * repeated k times is one add of k*e, saturated. Without this a MAXTERMS
+             * gesture walked 64 terms in one pass: 7,151 cycles against the 5,400 budget
+             * (fw_pass.svh). left >= use holds on entry, so k >= 1. */
+            uint32_t use = dp_rung_u(r), n = left / use, cap = DP_MAXTERMS - terms;
+            uint32_t k = n < cap ? n : cap;
+            off = dp_c24((uint64_t)off + (uint64_t)k * (e & 0x3fffffffu));
+            terms += k;
+            left -= k * use;
+            if (k == cap || left == 0u) return off;   /* MAXTERMS, or an exact fit */
             r = dp_pick(left);
         } else if (r >= 15) {
             break;                                /* the whole ladder is END_OF_CELL */

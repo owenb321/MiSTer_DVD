@@ -759,6 +759,45 @@ every new `emu.sv` seam. Added for firmware:
   reader oracles;
 - a boot-path bench: the image copy, the checksum, a failure arm that must raise the flag.
 
+**Simulators (2026-12-24).** The CPU-in-the-loop benches (`fw_scrub_tb`, `fw_dpad_tb`,
+`fw_linrate_tb`) simulate VexRiscv running the real image for millions of cycles. Under
+Icarus a run took 5–10 minutes and a module's `--red` suite 15–25, which made the bench the
+slowest step of each port. `bench/dvd/fw_sim.sh` (sourced by the runners) now builds them under
+**Verilator** by default: `fw_scrub_tb`'s 40 gestures run in 3.7 s, and each `--red` suite runs
+its mutants at full size, `FW_JOBS` (default 4) at once, in about a minute.
+- **What Verilator cannot see:** it is two-state, so a bench's `!==` against X is vacuous
+  under it. The green run therefore also builds the bench under Icarus at a small size
+  (`NGEST_X`/`NSEG_X`) with `+xrun`, which skips the coverage floors (the main run owns them)
+  and keeps the X checks. `FW_SIM=iverilog` runs everything under Icarus.
+- **Directed, not random, coverage.** Verilator's random stream differs from Icarus's. Two
+  coverage floors had silently depended on Icarus's (linrate's out-of-range rates; scrub's
+  taken jump at the red size), and they are directed cases now. Rule: a claim's coverage must
+  not depend on the seed or the simulator.
+- `FW_JOBS` is capped for memory, not cores: a Quartus fit takes 6–8 GB, so a fit and a
+  parallel `--red` should not share a workstation that is already busy.
+- `fw_xform_tb` is short under Icarus (6 s) and stays there; only its mutants run in parallel.
+
+**The pass budget is a gate (`[pass]`, `bench/dvd/fw_pass.svh`).** No main-loop pass may
+exceed 5,400 cycles (200 µs), measured between the loop's reads of `CAP_STAT`. The ring
+benches' `LAG` is derived from it: 2 × 5,400, because a value the firmware times itself trails
+by the pass that saw its cause plus the pass that posts it. A fixed `LAG = 8000`, picked when
+passes were 2–3k, failed spuriously at 8,013 once the D-pad port lengthened them. Once the
+budget was measured instead of assumed, it showed the firmware over it in two places, both
+fixed without changing results:
+- `dp_ladder` walked a MAXTERMS gesture's 64 terms one per loop trip (7,151 cycles). It now
+  takes k terms of one rung at once (one multiply, one saturating add; exact, because a rung
+  above the current one is either too big or known unusable). Worst D-pad pass: 3,155.
+- linrate passes ran ~1,100 instructions in ~5,800 cycles: stalls in `secs_bcd`'s four
+  divides and four multiplies (the core's MUL/DIV are iterative, ~34 cycles each), up to four
+  conversions a pass, and libgcc's 64-bit divide in `lin_rate_q` (~600 cycles). `secs_bcd`
+  now uses subtraction loops (the RTL's own method; host test exhaustive), and `lin_rate_q`
+  uses two 32-bit divides (`x*100/d = (x/d)*100 + (x%d)*100/d`, exact; 10.5 M host checks).
+  Worst linrate pass: 5,181, **96 % of the budget** and the closest of the four. ⏳ The next
+  module that adds per-pass work to the loop has to buy room first: the candidates are
+  `put_bcd` (four slots in one pass; one a pass would do) and the I-cache misses (§4b).
+- A PC profile is how both were found: sample `cpu.cpu.lastStagePc` per cycle in a long pass
+  and attribute it through `player.map`. Do that before guessing.
+
 ## 9. Risks
 
 - **The M10K ledger** (§4): 25 free against 16–24 for the CPU before anything is retired.

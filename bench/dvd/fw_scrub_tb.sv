@@ -34,7 +34,7 @@
 `timescale 1ns/1ps
 module fw_scrub_tb;
     parameter FW_HEX = "dvd/fw/player_b1000.hex";
-    parameter LAG    = 8000;            // cycles; one main-loop pass is ~2-3k
+    parameter LAG    = 10800;           // cycles: 2 x the pass budget (fw_pass.svh)
     parameter NGEST  = 40;
     localparam S = 1000;
     reg clk = 0, rst = 1;
@@ -107,6 +107,7 @@ module fw_scrub_tb;
     reg f_seek_fail = 0, f_out_fail = 0, f_bcd_fail = 0, f_ioerr = 0, f_ack = 0;
     integer n_fire = 0, n_ack = 0, fire_t = 0;  reg took [0:255];  integer n_took = 0;
     integer cyc = 0, worst_seek = 0;
+    `include "fw_pass.svh"
     always @(posedge clk) if (!rst) begin
         cyc <= cyc + 1;
         if (r_pulse) begin rq[rq_n] <= {r_tsecs, r_tm, r_seek}; rq_t[rq_n] <= cyc; rq_n <= rq_n + 1; end
@@ -272,6 +273,12 @@ module fw_scrub_tb;
             in_title = 0; wait_c(LAG + 2000);
             @(negedge clk); jump_fire = 1; @(negedge clk); jump_fire = 0;
             wait_c(LAG + 2000); in_title = 1; wait_c(LAG + 50000);
+            // [D3] a short jump inside the title is taken: the seek comes in its ack's
+            // cycle. Directed, so a short (--red) run still has one of each for [ack]
+            directed_title(2); wait_c(LAG + 2000);
+            jump_dir = 1; jump_base = cur_rbn; jump_off = 1000;
+            @(negedge clk); jump_fire = 1; @(negedge clk); jump_fire = 0;
+            wait_c(LAG + 50000);
         end
     endtask
 
@@ -323,15 +330,16 @@ module fw_scrub_tb;
         if (rq_n != fq_n && !f_seek_fail) begin
             $display("fw_scrub_tb: [seek] %0d RTL seeks, %0d firmware seeks", rq_n, fq_n); f_seek_fail = 1;
         end
-        if (rq_n < NGEST / 3) $fatal(1, "fw_scrub_tb: bench invalid -- only %0d seeks", rq_n);
-        if (n_took < 1 || n_fire - n_took < 1)
+        if (!$test$plusargs("xrun") && rq_n < NGEST / 3) $fatal(1, "fw_scrub_tb: bench invalid -- only %0d seeks", rq_n);
+        if (!$test$plusargs("xrun") && (n_took < 1 || n_fire - n_took < 1))
             $fatal(1, "fw_scrub_tb: bench invalid -- jumps taken %0d, refused %0d", n_took, n_fire - n_took);
         $display("[seek] %s",    f_seek_fail ? "FAIL" : "PASS");
         $display("[outputs] %s", f_out_fail  ? "FAIL" : "PASS");
         $display("[bcd] %s",     f_bcd_fail  ? "FAIL" : "PASS");
         $display("[ack] %s",     f_ack       ? "FAIL" : "PASS");
         $display("[ioerr] %s",   f_ioerr     ? "FAIL" : "PASS");
-        if (f_seek_fail | f_out_fail | f_bcd_fail | f_ack | f_ioerr) $fatal(1, "fw_scrub_tb: FAIL");
+        $display("[pass] %s (worst %0d cycles over %0d passes, budget %0d)", f_pass ? "FAIL" : "PASS", pass_worst, pass_n, PASS_MAX);
+        if (f_seek_fail | f_out_fail | f_bcd_fail | f_ack | f_ioerr | f_pass) $fatal(1, "fw_scrub_tb: FAIL");
         $display("fw_scrub_tb: PASS");
         $finish;
     end

@@ -80,11 +80,18 @@ static inline uint32_t lin_blk10_ok(const lin_t *l, const lin_in_t *in)
 static inline uint32_t lin_c24(uint32_t v) { return v > 0xffffffu ? 0xffffffu : v; }
 
 /* the RATE job: d_blk * 900000 / d_pts, saturated to 24 bits. The RTL's 38-bit product
- * holds it (18 x 20 bits); here it takes the one 64-bit divide (libgcc), once a window. */
+ * holds it (18 x 20 bits). Not as one 64-bit divide: libgcc's __udivdi3 cost ~600 cycles
+ * and pushed passes past fw_pass.svh's budget. d_blk < 2^18, so x = d_blk * 9000 fits
+ * 32 bits, and x*100/d = (x/d)*100 + (x%d)*100/d exactly ((x%d)*100 < 2^28, d < 2^21).
+ * d_pts >= LIN_WIN_ARM: a window closes only past it. */
+_Static_assert(LIN_K_RATE == 9000u * 100u, "lin_rate_q splits LIN_K_RATE");
 static inline uint32_t lin_rate_q(uint32_t d_blk, uint32_t d_pts)
 {
-    uint64_t q = ((uint64_t)d_blk * LIN_K_RATE) / d_pts;
-    return q > 0xffffffu ? 0xffffffu : (uint32_t)q;
+    uint32_t x = (d_blk & 0x3ffffu) * 9000u;
+    uint32_t q = x / d_pts, r = x % d_pts;
+    if (q > 0xffffffu / 100u + 1u) return 0xffffffu;
+    uint32_t v = q * 100u + r * 100u / d_pts;
+    return v < 0xffffffu ? v : 0xffffffu;
 }
 
 /* a position in seconds: blk (<= 24 bits) * 10 / blk10, so 32 bits hold the product;
