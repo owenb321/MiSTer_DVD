@@ -2856,11 +2856,9 @@ always @(posedge clk_sys or negedge reset_n)
     if (!reset_n) cdda_mode_q <= 1'b0;
     else          cdda_mode_q <= cdda_mode_w;
 wire cdda_rise = cdda_mode_w & ~cdda_mode_q;
-// Seek-preview position on a CD is TRACK-relative like the clock it feeds
-// (lin_blk/total_blk below). Floored at the track start: a previous-track skip's
-// target lies before it, and an unsigned subtract would preview ~2^32 blocks.
-wire [31:0] cdda_prev_rel = (bar_tgt_rbn_w <= cdda_cur_start_w) ? 32'd0
-                                                                : (bar_tgt_rbn_w - cdda_cur_start_w);
+// (The CD seek preview's track-relative floor, cdda_prev_rel, is in the firmware now:
+// player.c read_lin_in floors IN_PREV_RBN at the track start, or a previous-track
+// skip's target would preview ~2^32 blocks.)
 
 // HOLD-TO-SEEK is player firmware (dvd/fw/scrub.h, docs/firmware_model.md §4b): it
 // replaced dvd/scrub_ctrl.sv, whose header still explains every rule and which stays as
@@ -7479,10 +7477,12 @@ wire [703:0] fw_out_flat;                 // NOUT * 32 (tools/check_fw_io_wiring
 // so shifting its position inputs cannot corrupt the rate estimate. The seek preview
 // converts the bar's own cursor target, so the clock and the cursor can never
 // disagree about where a gesture is heading.
+//   The firmware forms these itself (player.c read_lin_in) from IN_TOC_LIN, IN_T_LAST,
+// IN_PREV_RBN (bar_tgt_rbn_w, raw) and the track bounds it publishes, gated by
+// TOC_H_NAV and its echoed generation exactly as toc_store gates cur_start/cur_end.
+// Only EV_DAT 2 still needs the relative position IN HARDWARE: it is latched in the
+// PTS's own cycle, with the bounds live in that cycle (fw_io's stamped-event rule).
 wire [31:0] lin_pos_blk  = toc_nav_on ? (lin_blk_w - cdda_cur_start_w) : lin_blk_w;
-wire [31:0] lin_tot_blk  = toc_nav_on ? (cdda_cur_end_w - cdda_cur_start_w)
-                                      : (title_last_rbn_w + 32'd1);
-wire [31:0] lin_prev_rbn = toc_nav_on ? cdda_prev_rel : bar_tgt_rbn_w;
 
 // D-PAD FIXED-TIME SEEK: was dvd/dpad_seek.sv, now the player firmware's dvd/fw/dpad.h
 // (the module is the bench oracle, bench/dvd/run_fw_dpad.sh). Its inputs are these
@@ -7531,8 +7531,7 @@ fw_cpu_sys #(.FW_HEX("dvd/fw/player.hex")) fw_cpu_inst (
     .irq      (32'd0)
 );
 
-fw_io #(.NIN(29), .NOUT(22), .NEV(15), .NPULSE(12), .NCAP(2), .NEVS(4), .NDAT(3),
-        .CLK_HZ(27_000_000)) fw_io_inst (
+fw_io #(.NIN(29), .NOUT(22), .NEV(15), .NPULSE(12), .NCAP(2), .NEVS(4), .NDAT(3)) fw_io_inst (
     .clk      (clk_sys),
     .rst      (fw_rst),
     .io_addr  (fw_io_addr),
@@ -7552,7 +7551,7 @@ fw_io #(.NIN(29), .NOUT(22), .NEV(15), .NPULSE(12), .NCAP(2), .NEVS(4), .NDAT(3)
                 15'd0, toc_rdata_w[48:32],                       // 23 IN_TOC_HI
                 toc_rdata_w[31:0],                               // 22 IN_TOC_LO
                 toc_total_w,                                     // 21 IN_TOC_TOT
-                10'd0, chap_mag, chap_dir, toc_gen_w,            // 20 IN_TOC_HDR
+                9'd0, toc_nav_w, chap_mag, chap_dir, toc_gen_w,  // 20 IN_TOC_HDR
                 cdda_toc_valid_w, toc_n_ent_w,
                 8'd0, smap_rdata,                                // 19 IN_SMAP
                 dsi_tbl_rdata,                                   // 18 IN_DSI_TBL
@@ -7574,9 +7573,9 @@ fw_io #(.NIN(29), .NOUT(22), .NEV(15), .NPULSE(12), .NCAP(2), .NEVS(4), .NDAT(3)
                 scrub_tm_title, menu_nav, scrub_in_title,
                 smap_cell_n, smap_pm_n, 7'd0,                    //  3 IN_CHAP
                 chap_disp_act & ~toc_nav_on, hud_cur_ch,
-                lin_prev_rbn,                                    //  2 IN_PREV_RBN
-                lin_tot_blk,                                     //  1 IN_TOT_BLK
-                lin_pos_blk}),                                   //  0 IN_LIN_BLK
+                bar_tgt_rbn_w,                                   //  2 IN_PREV_RBN (raw)
+                32'd0,                                           //  1 unused (IN_TOT_BLK, formed in firmware)
+                32'd0}),                                         //  0 unused (IN_LIN_BLK, formed in firmware)
     .out_flat (fw_out_flat),
     // EV_TRK_BRK, [13:12] unused, EV_TOC_SKIP, EV_DN, EV_UP, EV_LF, EV_RT, EV_CANCEL, EV_DSI,
     // EV_JUMP, EV_SEC, EV_FLUSH, EV_MOUNT, EV_PTS (the last four stamped). ⚠ rst is

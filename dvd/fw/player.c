@@ -130,9 +130,20 @@ static void read_lin_in(lin_in_t *in)
     in->cdda     = (c & LIN_C_CDDA) != 0;
     in->fs       = (c >> LIN_C_FS_SH) & 3u;
     in->prev_req = (c & LIN_C_PREV_REQ) != 0;
-    in->lin_blk   = FW_IN(IN_LIN_BLK);
-    in->total_blk = FW_IN(IN_TOT_BLK);
-    in->prev_rbn  = FW_IN(IN_PREV_RBN);
+    /* what emu.sv formed until the fw_io trim (lin_pos_blk, lin_tot_blk, lin_prev_rbn):
+     * on a navigating table the clock and the preview are track-relative, the preview
+     * floored at the track start (a previous-track target lies before it) */
+    uint32_t hdr = FW_IN(IN_TOC_HDR), lin = FW_IN(IN_TOC_LIN), prev = FW_IN(IN_PREV_RBN);
+    uint32_t s, e;
+    if (toc_bounds(&tc, hdr, &s, &e)) {
+        in->lin_blk   = lin - s;
+        in->total_blk = e - s;
+        in->prev_rbn  = prev <= s ? 0u : prev - s;
+    } else {
+        in->lin_blk   = lin;
+        in->total_blk = FW_IN(IN_T_LAST) + 1u;
+        in->prev_rbn  = prev;
+    }
 }
 
 /* the clock's events, taken in the order they happened (their fw_io stamps; a tie in

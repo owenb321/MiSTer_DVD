@@ -1,6 +1,6 @@
 // fw_io_tb.sv -- dvd/fw_io.sv's register map, driven directly on its io_* bus.
-// Arms: [in] IN reads, [out] OUT writes/byte selects/reset, [time] TIME_US and CYCLES
-// advance, [ev] event latch + W1C (incl. a pulse in the clearing cycle), [pulse] PULSE
+// Arms: [in] IN reads, [out] OUT writes/byte selects/reset, [time] CYCLES advances
+// (TIME_US, retired, is an unmapped IO_ERR: [err]), [ev] event latch + W1C (incl. a pulse in the clearing cycle), [pulse] PULSE
 // is exactly one cycle wide, [cap] edge capture (true stamp, pending holds, overrun,
 // a change in the clearing cycle keeps its true stamp), [err] an unmapped access or an
 // OUT read acks, reads 0 and sets IO_ERR, [stamp] a taken event's stamp and ev_dat hold
@@ -49,9 +49,8 @@ module fw_io_tb;
         chk(out_flat[31:0], 0, "out0 untouched");
         $display("[out] PASS");
         // [time]
-        bus(32'h3000_0200, 0, 0, 4'hf); t0 = r; bus(32'h3000_0204, 0, 0, 4'hf); c0 = r;
+        bus(32'h3000_0204, 0, 0, 4'hf); c0 = r;
         repeat (270) @(posedge clk);
-        bus(32'h3000_0200, 0, 0, 4'hf); if (r - t0 < 9 || r - t0 > 11) $fatal(1, "fw_io_tb: TIME_US moved %0d in 10 us", r - t0);
         bus(32'h3000_0204, 0, 0, 4'hf); if (r - c0 < 270) $fatal(1, "fw_io_tb: CYCLES moved %0d", r - c0);
         $display("[time] PASS");
         // [ev]
@@ -137,6 +136,9 @@ module fw_io_tb;
         bus(32'h3000_0304, 0, 0, 4'hf); chk(r, 1, "IO_ERR register");
         rst = 1; @(posedge clk); @(negedge clk); rst = 0;
         chk({31'd0, io_err}, 0, "err cleared by reset");
+        bus(32'h3000_0200, 0, 0, 4'hf); chk(r, 0, "retired TIME_US reads 0");
+        chk({31'd0, io_err}, 1, "retired TIME_US is an IO_ERR");
+        rst = 1; @(posedge clk); @(negedge clk); rst = 0;
         bus(32'h3000_0104, 0, 0, 4'hf); chk(r, 0, "OUT read returns 0");
         chk({31'd0, io_err}, 1, "OUT read is an IO_ERR");
         rst = 1; @(posedge clk); @(negedge clk); rst = 0;

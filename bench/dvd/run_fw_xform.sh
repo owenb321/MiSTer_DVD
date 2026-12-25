@@ -2,7 +2,7 @@
 # run_fw_xform.sh -- the firmware-model phase 2 gate (docs/firmware_model.md): the
 # transport layer's conversions, in C on the soft CPU, against the RTL they replace.
 #   [io]       bench/dvd/fw_io_tb.sv: fw_io's register map (IN, OUT + byte selects,
-#              TIME_US/CYCLES, the W1C event latch, IO_ERR, event stamps + data, EV_OVR)
+#              CYCLES (TIME_US retired), the W1C event latch, IO_ERR, event stamps + data, EV_OVR)
 #   [host]     dvd/fw/test_xform.c: xform.h exhaustively on the host (2^18 inputs)
 #   [conv] [glitch] [latency] [ioerr]
 #              bench/dvd/fw_xform_tb.sv: fw_cpu_sys running dvd/fw/player.hex behind

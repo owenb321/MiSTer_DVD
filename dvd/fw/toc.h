@@ -74,6 +74,8 @@ typedef struct {
                                        * start: Previous's restart point */
     uint32_t r_lo, r_hi, r_b10, r_cur;  /* the current RECORDING; r_cur 1-based, 0 = none */
     uint32_t echo, err, addr;         /* OUT_TOC_ADDR's fields as last written */
+    uint32_t o_start, o_end;          /* OUT_TOC_START / END as last written (r_lo/r_hi are
+                                       * reset without a write): toc_bounds() reads these */
     uint32_t trk;                     /* OUT_TOC_TRK as last written */
     uint32_t trk_base, w;             /* ... less past_start; the restart window, blocks */
     uint32_t hdr, busy;               /* IN_TOC_HDR as last handled; the slow path is needed
@@ -178,8 +180,19 @@ FW_COLD static void toc_lookup(toc_t *t, uint32_t lin)
         t->r_b10 = h & 0xffffu;
     } else { t->r_lo = 0; t->r_b10 = 0; }
     t->r_hi = a < t->n_rec ? toc_rd(t, toc_rec[a], 0) : t->tot;
-    FW_OUT(OUT_TOC_START) = t->r_lo;           /* before TRK: emu's toc_rec_chg */
-    FW_OUT(OUT_TOC_END)   = t->r_hi;
+    FW_OUT(OUT_TOC_START) = t->o_start = t->r_lo;   /* before TRK: emu's toc_rec_chg */
+    FW_OUT(OUT_TOC_END)   = t->o_end   = t->r_hi;
+}
+
+/* toc_store's cur_start/cur_end as the core sees them now: the bounds published for the
+ * current table (the echoed generation matches), else 0. Returns TOC_H_NAV: the bounds
+ * mean anything only while the table navigates (valid and not a flat file's). */
+static inline uint32_t toc_bounds(const toc_t *t, uint32_t hdr, uint32_t *s, uint32_t *e)
+{
+    uint32_t fresh = (hdr & TOC_H_VALID) && ((hdr >> TOC_H_GEN_SH) & 15u) == t->echo;
+    *s = fresh ? t->o_start : 0u;
+    *e = fresh ? t->o_end : 0u;
+    return (hdr & TOC_H_NAV) != 0;
 }
 
 /* "past ~3 s into this entry", with cdda_toc's rate scaling (blk10 x 5/16 = 3.1 s) */

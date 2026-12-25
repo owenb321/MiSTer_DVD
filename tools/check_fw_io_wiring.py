@@ -27,7 +27,7 @@ What is checked (docs/firmware_model.md phase 2):
   word 26 bit 6 ([err]).
   Also in [map]: the scrub's OUT_SCRUB and lin_rate's OUT_LIN fields, the PULSE bits, the
   cap_in edge vector, the ev_pulse vector (EV_*) and the stamped-event/data counts against
-  io.h; EV_DAT's reader position is the very wire IN_LIN_BLK carries; the IN_LIN_CTL
+  io.h; EV_DAT's reader position is lin_pos_blk, the form read_lin_in reproduces; the IN_LIN_CTL
   word from io.h's LIN_C_* bits; the jump operands latched at jmp_fire; the audio-CD
   disc-span window held until the firmware's jump ack; hold_freeze from the want vector.
   The D-pad seek (dvd/fw/dpad.h): the press edges gated by O[45] exactly as dpad_seek's
@@ -77,9 +77,7 @@ from check_hl_btnn_wiring import strip_comments  # noqa: E402
 # io.h slot name -> the concatenation elements emu.sv must put in it (whitespace-free,
 # most significant first). IN_SCR_FLAGS is built from io.h's SCR_F_* bits instead.
 SLOTS_IN = {
-    'IN_LIN_BLK': ['lin_pos_blk'],
-    'IN_TOT_BLK': ['lin_tot_blk'],
-    'IN_PREV_RBN': ['lin_prev_rbn'],
+    'IN_PREV_RBN': ['bar_tgt_rbn_w'],
     'IN_CHAP': ['smap_cell_n', 'smap_pm_n', "7'd0", 'chap_disp_act&~toc_nav_on', 'hud_cur_ch'],
     'IN_CUR_RBN': ['scrub_cur_rbn'],
     'IN_T_FIRST': ['scrub_title_first_rbn'],
@@ -103,11 +101,16 @@ SLOTS_IN = {
     'IN_TOC_LIN': ['lin_blk_w'],
 }
 # IN slots no port uses (io.h's RESERVED RANGES, returned): tied to 0
-RESERVED_IN = {25: 'unused (cdda_toc returned it)'}
+RESERVED_IN = {25: 'unused (cdda_toc returned it)',
+               1: 'unused (IN_TOT_BLK: the firmware forms it, fw_io trim)',
+               0: 'unused (IN_LIN_BLK: the firmware forms it, fw_io trim)'}
+# EV_DAT 2: the track-relative position, latched in hardware with the PTS (the one place
+# the core still forms it), with toc_store's gated bounds
+LIN_POS = 'toc_nav_on?(lin_blk_w-cdda_cur_start_w):lin_blk_w'
 # IN_TOC_HDR: io.h field (mask/bit/shift name) -> (wire, width), contiguous from bit 0
 TOC_HDR = {'TOC_H_N': ('toc_n_ent_w', 11), 'TOC_H_VALID': ('cdda_toc_valid_w', 1),
            'TOC_H_GEN_SH': ('toc_gen_w', 4), 'TOC_H_DIR': ('chap_dir', 1),
-           'TOC_H_MAG_SH': ('chap_mag', 5)}
+           'TOC_H_MAG_SH': ('chap_mag', 5), 'TOC_H_NAV': ('toc_nav_w', 1)}
 # toc_store: port -> net
 TOC_STORE = {'clk': 'clk_sys', 'rst_n': 'reset_n', 'ioctl_download': 'ioctl_download',
              'ioctl_wr': 'ioctl_wr', 'ioctl_addr': 'ioctl_addr', 'ioctl_dout': 'ioctl_dout',
@@ -450,7 +453,7 @@ def check(emu_p, ioh_p, qsf_p, sys_p, make_p, toc_p, pc_p, th_p):
             if depth == 0:
                 return th[i + 1:j]
         return ''
-    lk = fn_body('toc_lookup').endswith('FW_OUT(OUT_TOC_START)=t->r_lo;FW_OUT(OUT_TOC_END)=t->r_hi;')
+    lk = fn_body('toc_lookup').endswith('FW_OUT(OUT_TOC_START)=t->o_start=t->r_lo;FW_OUT(OUT_TOC_END)=t->o_end=t->r_hi;')
     sl = fn_body('toc_slow')
     i_trk, i_echo = sl.find('FW_OUT(OUT_TOC_TRK)=trk;'), sl.find('t->echo=t->gen;toc_put_addr(t);')
     i_look = sl.find('toc_lookup(t,lin);')
@@ -510,10 +513,27 @@ def check(emu_p, ioh_p, qsf_p, sys_p, make_p, toc_p, pc_p, th_p):
             fails.append(f'[map] {net} = {got}, want {want}')
     if not re.search(r'always\s*@\s*\(\s*posedge\s+clk_sys\s*\)\s*trick_ok_q\s*<=\s*\{\s*trick_ok_rew\s*,\s*trick_ok_ff\s*\}\s*;', emu):
         fails.append('[map] trick_ok_q is not {trick_ok_rew, trick_ok_ff} one clk_sys cycle late')
-    # EV_DAT: {lin_blk, pts[32], pts[31:0]} = words 2, 1, 0, the reader position being the
-    # very wire IN_LIN_BLK carries (so the window and the clock see one position)
-    if split_concat(conn(ib, 'ev_dat') or '') != [SLOTS_IN['IN_LIN_BLK'][0], "31'd0", 'ps_vid_pts']:
-        fails.append(f'[map] ev_dat is {conn(ib, "ev_dat")}, want {{{SLOTS_IN["IN_LIN_BLK"][0]},31\'d0,ps_vid_pts}}')
+    # EV_DAT: {lin_blk, pts[32], pts[31:0]} = words 2, 1, 0, the reader position being
+    # lin_pos_blk: what the firmware forms in read_lin_in (so the window and the clock see
+    # one position), here from toc_store's gated bounds in the PTS's own cycle
+    if split_concat(conn(ib, 'ev_dat') or '') != ['lin_pos_blk', "31'd0", 'ps_vid_pts']:
+        fails.append(f'[map] ev_dat is {conn(ib, "ev_dat")}, want {{lin_pos_blk,31\'d0,ps_vid_pts}}')
+    got = re.findall(r'\bwire\s+\[31:0\]\s*lin_pos_blk\s*=\s*([^;]+);', emu)
+    if len(got) != 1 or re.sub(r'\s+', '', got[0]) != LIN_POS:
+        fails.append(f'[map] lin_pos_blk = {got}, want {LIN_POS}')
+    # read_lin_in: the firmware's form of the removed lin_pos_blk / lin_tot_blk / lin_prev_rbn
+    rl = re.search(r'staticvoidread_lin_in\(lin_in_t\*in\)\{(.*?)\n?\}staticvoid', pc, re.S)
+    rl = rl.group(1) if rl else ''
+    for want in ('uint32_thdr=FW_IN(IN_TOC_HDR),lin=FW_IN(IN_TOC_LIN),prev=FW_IN(IN_PREV_RBN);',
+                 'if(toc_bounds(&tc,hdr,&s,&e)){in->lin_blk=lin-s;in->total_blk=e-s;'
+                 'in->prev_rbn=prev<=s?0u:prev-s;}else{in->lin_blk=lin;'
+                 'in->total_blk=FW_IN(IN_T_LAST)+1u;in->prev_rbn=prev;}'):
+        if want not in rl:
+            fails.append(f'[map] player.c read_lin_in lacks {want}')
+    tb = re.search(r'staticinlineuint32_ttoc_bounds\([^)]*\)\{(.*?)\}', th, re.S)
+    if not tb or tb.group(1) != ('uint32_tfresh=(hdr&TOC_H_VALID)&&((hdr>>TOC_H_GEN_SH)&15u)==t->echo;'
+                                 '*s=fresh?t->o_start:0u;*e=fresh?t->o_end:0u;return(hdr&TOC_H_NAV)!=0;'):
+        fails.append('[map] toc.h toc_bounds is not toc_store\'s fresh ? fw_start/fw_end : 0 under TOC_H_NAV')
     # the jump operands are latched at the fire (the source mux switches back next cycle)
     for q, src_ in (('scrub_jump_dir', 'jmp_dir'), ('scrub_jump_base', 'jmp_base'), ('scrub_jump_off', 'jmp_off')):
         if not re.search(r'if\s*\(\s*jmp_fire\s*\)\s*begin(?:(?!\bend\b).)*?\b' + q + r'\s*<=\s*' + src_ + r'\s*;', emu, re.S):
@@ -606,7 +626,13 @@ def check(emu_p, ioh_p, qsf_p, sys_p, make_p, toc_p, pc_p, th_p):
 
 
 RED = [  # (name, file key, regex, replacement, arm that must fail)
-    ('in_swap',  'emu',  r'lin_tot_blk,( +)//  1', r'lin_prev_rbn,\1//  1', '[map]'),
+    ('in_swap',  'emu',  r'bar_tgt_rbn_w,( +)//  2', r'bar_base_rbn_w,\1//  2', '[map]'),
+    ('in_resv',  'emu',  r"32'd0,( +)//  1 unused", r"lin_blk_w,\1//  1 unused", '[map]'),
+    ('pos_expr', 'emu',  r'wire \[31:0\] lin_pos_blk  = toc_nav_on \? \(lin_blk_w - cdda_cur_start_w\)', 'wire [31:0] lin_pos_blk  = toc_nav_on ? (lin_blk_w - toc_fw_start)', '[map]'),
+    ('rl_tot',   'pc',   r'in->total_blk = FW_IN\(IN_T_LAST\) \+ 1u;', 'in->total_blk = FW_IN(IN_T_LAST);', '[map]'),
+    ('rl_floor', 'pc',   r'in->prev_rbn  = prev <= s \? 0u : prev - s;', 'in->prev_rbn  = prev - s;', '[map]'),
+    ('tb_fresh', 'toch', r'\(\(hdr >> TOC_H_GEN_SH\) & 15u\) == t->echo;', '1;', '[map]'),
+    ('tc_nav',   'emu',  r"9'd0, toc_nav_w, chap_mag,", "9'd0, cdda_toc_valid_w, chap_mag,", '[map]'),
     ('flag_swap', 'emu', r"scrub_tm_title, menu_nav, scrub_in_title", "menu_nav, scrub_tm_title, scrub_in_title", '[map]'),
     ('ioh_flag', 'ioh',  r'#define SCR_F_TM_TITLE 0x04u', '#define SCR_F_TM_TITLE 0x02u', '[map]'),
     ('ctl_swap', 'emu',  r'cdda_mode_w,( +)// 12 IN_LIN_CTL\n( +)raw_mode_w,', r'raw_mode_w,\1// 12 IN_LIN_CTL\n\2cdda_mode_w,', '[map]'),
@@ -680,7 +706,7 @@ RED = [  # (name, file key, regex, replacement, arm that must fail)
     ('tk_okq',   'emu',  r'trick_ok_q <= \{trick_ok_rew, trick_ok_ff\};', 'trick_ok_q <= {trick_ok_ff, trick_ok_rew};', '[map]'),
     ('retired5', 'emu',  r'// LINEAR-MODE RATE \+ CLOCK', 'trick_ctrl v (.clk(clk_sys));\n// LINEAR-MODE RATE + CLOCK', '[retired]'),
     # the track table (dvd/fw/toc.h, dvd/toc_store.sv)
-    ('tc_hdr',   'emu',  r'10\'d0, chap_mag, chap_dir, toc_gen_w,', "10'd0, chap_dir, chap_mag, toc_gen_w,", '[map]'),
+    ('tc_hdr',   'emu',  r'toc_nav_w, chap_mag, chap_dir, toc_gen_w,', "toc_nav_w, chap_dir, chap_mag, toc_gen_w,", '[map]'),
     ('tc_ioh',   'ioh',  r'#define TOC_H_MAG_SH 17', '#define TOC_H_MAG_SH 18', '[map]'),
     ('tc_lin',   'emu',  r'lin_blk_w,( +)// 24 IN_TOC_LIN', r'lin_pos_blk,\1// 24 IN_TOC_LIN', '[map]'),
     ('tc_hi',    'emu',  r"15'd0, toc_rdata_w\[48:32\],", "15'd0, toc_rdata_w[47:31],", '[map]'),
@@ -702,7 +728,7 @@ RED = [  # (name, file key, regex, replacement, arm that must fail)
     ('tc_order', 'pc',   r'        toc_pass\(&tc, ev\);[^\n]*\n', '', '[seam]'),
     ('tc_trkord', 'toch', r'    if \(t->state == TOC_READY && t->echo != t->gen\) \{ t->echo = t->gen; toc_put_addr\(t\); \}\n    if \(t->recent\)',
      '    if (t->recent)', '[seam]'),
-    ('tc_startord', 'toch', r'    FW_OUT\(OUT_TOC_START\) = t->r_lo;           /\* before TRK: emu\'s toc_rec_chg \*/\n    FW_OUT\(OUT_TOC_END\)   = t->r_hi;\n',
+    ('tc_startord', 'toch', r'    FW_OUT\(OUT_TOC_START\) = t->o_start = t->r_lo;   /\* before TRK: emu\'s toc_rec_chg \*/\n    FW_OUT\(OUT_TOC_END\)   = t->o_end   = t->r_hi;\n',
      '', '[seam]'),
 ]
 

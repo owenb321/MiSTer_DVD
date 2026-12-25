@@ -97,12 +97,14 @@ module fw_scrub_tb;
     wire [31:0] f_tgt;  wire [31:0] f_scr;
     wire [31:0] lin_ctl = {10'd0, f_scr[18] /* bar_active */, 2'd0, 1'b0, 1'b0, en_l, host_l};
     wire [29*32-1:0] in_flat = {
-        {9{32'd0}} /* 28..20: trick play idle (IN_TRICK 0), the track table (IN_TOC_HDR 0: no table) */,
+        {4{32'd0}} /* 28..25: trick play idle (IN_TRICK 0), 25 unused */,
+        cur_rbn /* 24 IN_TOC_LIN: lin_rate's lin_blk */,
+        {4{32'd0}} /* 23..20: the track table (IN_TOC_HDR 0: no table, TOC_H_NAV 0) */,
         32'd0 /* IN_SMAP */, {4{32'd0}} /* the D-pad's DSI slots */, jump_off, jump_base, lin_ctl,
         {16'd0, title_secs}, to_bcd(seek_live) /* IN_LIVE_BCD */,
         t_end, t_start, t_last, t_first, cur_rbn,
         {27'd0, jump_dir, 1'b0, tm_title, 1'b0, in_title},
-        32'd0 /* IN_CHAP: no chapter preview */, f_tgt /* prev_rbn */, t_last + 32'd1, cur_rbn /* lin_blk */};
+        32'd0 /* IN_CHAP: no chapter preview */, f_tgt /* prev_rbn */, 32'd0, 32'd0 /* 1, 0 unused */};
     fw_cpu_sys #(.FW_HEX(FW_HEX)) cpu (.clk(clk), .reset(rst), .io_addr(io_addr),
         .io_wdata(io_wdata), .io_sel(io_sel), .io_we(io_we), .io_stb(io_stb),
         .io_ack(io_ack), .io_rdata(io_rdata), .irq(32'd0));

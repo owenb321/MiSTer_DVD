@@ -34,10 +34,13 @@ module fw_xform_tb;
     reg  [7:0]  pgm = 8'd1;
     reg         pm_we = 0, cf_we = 0;  reg [7:0] pm_a = 0, pm_d = 0, cf_i = 0;  reg [15:0] cf_s = 0;
     wire [23:0] sm_rd;  wire [7:0] sm_pm_n, sm_cell_n;  wire sm_ovr;
-    wire [29*32-1:0] in_flat = {{9{32'd0}} /* 28..20: trick play idle (IN_TRICK 0), the track table (IN_TOC_HDR 0: no table) */,
-                                8'd0, sm_rd, {15{32'd0}},
+    // lin_rate's three positions (idle: en = 0) on the slots read_lin_in reads them from
+    wire [29*32-1:0] in_flat = {{4{32'd0}} /* 28..25: trick play idle (IN_TRICK 0), 25 unused */,
+                                in_w[0] /* 24 IN_TOC_LIN */, {4{32'd0}} /* 23..20: the track table (IN_TOC_HDR 0: no table, TOC_H_NAV 0) */,
+                                8'd0, sm_rd, {11{32'd0}},
+                                in_w[1] /* 7 IN_T_LAST */, {3{32'd0}},
                                 sm_cell_n, sm_pm_n, 7'd0, 1'b1, pgm,      //  3 IN_CHAP
-                                in_w[2], in_w[1], in_w[0]};
+                                in_w[2] /* 2 IN_PREV_RBN */, 32'd0, 32'd0};
     wire [22*32-1:0] out_flat;  wire io_err;  wire [11:0] pulse;
     wire [31:0] rb [0:3];
 

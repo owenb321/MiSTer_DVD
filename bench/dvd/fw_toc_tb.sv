@@ -34,8 +34,17 @@
 //             a skip whose table is re-downloaded before the firmware takes it is dropped
 //             (no fire) and sets toc_err; a table whose starts do not ascend is never
 //             published (fresh stays 0) and sets toc_err, and its skip is dropped
+//   [lin]     the clock's track-relative inputs, formed in the firmware since the fw_io trim
+//             (player.c read_lin_in, toc.h toc_bounds) where emu.sv formed them: dvd/lin_rate.sv
+//             (+ secs_bcd) runs on emu's old expressions over the STORE's gated bounds
+//             (nav_on ? clamp(bar - cur_start) : bar), and the firmware's preview clock
+//             (OUT_BCD2) is a value it held within LAG. The preview request is held on and the
+//             rate is the fixed CD rate, so the PREV job re-runs on every change of its input
+//             on both sides (no tick placement, no rate publish between). The position and
+//             total share toc_bounds; check_fw_io_wiring.py pins their text.
 //   [ioerr] [pass]
-// Bench validity ($fatal): no event overrun; every table kind, path and skip kind reached.
+// Bench validity ($fatal): no event overrun; every table kind, path and skip kind reached;
+// previews floored (target before the start), relative and raw (no navigating table).
 `timescale 1ns/1ps
 module fw_toc_tb;
     parameter FW_HEX = "dvd/fw/player.hex";
@@ -49,7 +58,7 @@ module fw_toc_tb;
     reg         dl = 0, wr = 0;  reg [26:0] addr = 0;  reg [7:0] dout = 0;  reg [15:0] idx = 16'd250;
     reg         mount = 0, chap = 0, chap_dir = 0, ojump = 0;
     reg  [4:0]  chap_mag = 5'd1;
-    reg  [31:0] lin = 0;
+    reg  [31:0] lin = 0, bar = 0;           // bar: the seek bar's target (IN_PREV_RBN, raw)
     reg         cmp_on = 1, skip_cmp = 1;
 
     // ---- the oracle ----
@@ -83,6 +92,23 @@ module fw_toc_tb;
     always @(posedge clk) if (jmp_fire) jmp_base_q <= s_fire ? s_tgt : 32'd12345;
     wire        toc_skip_ev = chap & s_nav;
 
+    // ---- [lin]: the clock on an audio CD (fixed rate), the preview request held on ----
+    wire [31:0] lin_ctl = {10'd0, 1'b1 /* prev_req */, 2'd0 /* fs */, 1'b1 /* cdda */,
+                           1'b0 /* raw */, 1'b1 /* en */, 16'd0};
+    // emu.sv's expressions before the trim, over the store's outputs (its cur_start/cur_end
+    // are fresh ? fw_start/fw_end : 0)
+    wire [31:0] o_lpos  = s_nav ? (lin - s_start) : lin;
+    wire [31:0] o_ltot  = s_nav ? (s_end - s_start) : 32'd1;          // IN_T_LAST 0, + 1
+    wire [31:0] o_lprev = s_nav ? ((bar <= s_start) ? 32'd0 : (bar - s_start)) : bar;
+    wire [16:0] l_cur, l_tot, l_prev;  wire [31:0] lb0, lb1, lb2, lb3;
+    lin_rate lin_oracle (.clk(clk), .rst_n(~rst), .en(1'b1), .raw_mode(1'b0), .cdda_mode(1'b1),
+        .cdda_fs(2'd0), .host_blk10(16'd0), .mount(mount), .flush(1'b0), .sec_tick(1'b0),
+        .vid_pts(33'd0), .vid_pts_valid(1'b0), .lin_blk(o_lpos), .total_blk(o_ltot),
+        .prev_rbn(o_lprev), .prev_req(1'b1), .blk10(), .blk10_ok(), .cur_secs(l_cur),
+        .total_secs(l_tot), .prev_secs(l_prev), .prev_ok(), .time_ok());
+    secs_bcd lin_bcd (.clk(clk), .rst_n(~rst), .secs0(l_cur), .secs1(l_tot), .secs2(l_prev),
+        .secs3(17'd0), .bcd0(lb0), .bcd1(lb1), .bcd2(lb2), .bcd3(lb3));
+
     wire [31:0] io_addr, io_wdata, io_rdata;  wire [3:0] io_sel;  wire io_we, io_stb, io_ack;
     wire        io_err;  wire [14:0] ev_ovr;
     wire [29*32-1:0] in_flat = {
@@ -91,11 +117,11 @@ module fw_toc_tb;
         15'd0, s_rd[48:32],                                      // 23 IN_TOC_HI
         s_rd[31:0],                                              // 22 IN_TOC_LO
         s_tot,                                                   // 21 IN_TOC_TOT
-        10'd0, chap_mag, chap_dir, s_gen, s_valid, s_n,          // 20 IN_TOC_HDR
+        9'd0, s_nav, chap_mag, chap_dir, s_gen, s_valid, s_n,    // 20 IN_TOC_HDR
         32'd0, 32'd0, 32'd0, 32'd0, 32'd0, 32'd0,                // 19..14
-        jmp_base_q, 32'd0, 32'd0, 32'd0,                         // 13..10
-        32'd0, 32'd0, 32'd0, 32'd0, 32'd0, 32'd0,                // 9..4: not in a title
-        32'd0, 32'd0, 32'd0, 32'd0};                             // 3..0
+        jmp_base_q, lin_ctl, 32'd0, 32'd0,                       // 13..10 (12 IN_LIN_CTL)
+        32'd0, 32'd0, 32'd0, 32'd0, 32'd0, 32'd0,                // 9..4: not in a title (7 IN_T_LAST 0)
+        32'd0, bar, 32'd0, 32'd0};                               // 3..0 (2 IN_PREV_RBN)
     fw_cpu_sys #(.FW_HEX(FW_HEX)) cpu (.clk(clk), .reset(rst), .io_addr(io_addr),
         .io_wdata(io_wdata), .io_sel(io_sel), .io_we(io_we), .io_stb(io_stb),
         .io_ack(io_ack), .io_rdata(io_rdata), .irq(32'd0));
@@ -236,6 +262,10 @@ module fw_toc_tb;
         end
     end else begin t_commit <= -1; gen_d <= 0; end
 
+    wire f_lin;
+    toc_ring #(.W(32), .LAG(LAG), .NAME("lin")) r_lin (.clk(clk), .rst(rst), .on(cmp_on & !rst),
+        .r(lb2), .f(out_flat[2*32 +: 32]), .fail(f_lin));
+
     // ---- [ioerr], validity ----
     reg f_ioerr = 0;
     integer n_lookup = 0, n_rec_chg = 0;  reg [7:0] o_cur_d = 0;
@@ -251,6 +281,14 @@ module fw_toc_tb;
     task automatic wait_c(input integer n); repeat (n) @(posedge clk); endtask
     function automatic integer rnd(input integer lo, input integer hi);
         rnd = lo + ({$random} % (hi - lo + 1));
+    endfunction
+    // the [lin] arm's own stream: drawing from $random's would move every later table,
+    // burst and playhead, and with them the coverage the validity check counts on
+    // (an LCG of its own: Verilator's $random(seed) is not independent of $random)
+    reg [31:0] lseed = 32'h5eed_0b0b;
+    function automatic integer lrnd(input integer lo, input integer hi);
+        lseed = lseed * 32'd1103515245 + 32'd12345;
+        lrnd = lo + ({1'b0, lseed[30:0]} % (hi - lo + 1));
     endfunction
 
     // the table under construction
@@ -346,7 +384,7 @@ module fw_toc_tb;
     endtask
 
     // a playhead in the current table; dwell long enough for both models to settle
-    integer n_out_lo = 0, n_out_hi = 0, n_edge = 0;
+    integer n_out_lo = 0, n_out_hi = 0, n_edge = 0, n_lraw = 0, n_lfloor = 0, n_lrel = 0;
     task automatic place(input integer how);
         integer k, lo, hi, w;
         begin
@@ -362,7 +400,17 @@ module fw_toc_tb;
                 4: begin lin = t_tot + rnd(0, 3) * rnd(0, 100000); n_out_hi = n_out_hi + 1; end
                 default: begin lin = lo + w + rnd(0, 2) - 1; n_edge = n_edge + 1; end
             endcase
+            // the seek bar's target: before this recording's start (the floor), inside, raw
+            case (lrnd(0, 3))
+                0: bar = lo > 0 ? lrnd(0, lo - 1) : 0;
+                1: bar = lin;
+                2: bar = lo + lrnd(0, 5000);
+                default: bar = lrnd(0, 2_000_000);
+            endcase
             wait_c(LAG + 500);
+            if (!s_nav) n_lraw = n_lraw + 1;
+            else if (s_fresh && bar < s_start) n_lfloor = n_lfloor + 1;
+            else if (s_fresh && bar > s_start) n_lrel = n_lrel + 1;
         end
     endtask
     // a burst; the playhead holds still
@@ -464,7 +512,8 @@ module fw_toc_tb;
                 k = rnd(0, 9);
                 if (k < 2)      ld_table(2, 1, rnd(1, 8), rnd(0, 2), 0);
                 else if (k < 5) ld_table(2, rnd(0, 2), rnd(9, 200), rnd(0, 2), 0);
-                else if (k < 6) ld_table(2, 1, rnd(1000, 1024), rnd(0, 2), 0);
+                // 1024 exactly one time in four (validity wants two: D2's and one here)
+                else if (k < 6) ld_table(2, 1, rnd(0, 3) == 0 ? 1024 : rnd(1000, 1023), rnd(0, 2), 0);
                 else if (k < 7) ld_table(1, 0, rnd(1, 99), 1, 0);
                 else if (k < 8) ld_table(2, 1, rnd(2, 50), 0, rnd(1, 7));
                 else            ld_table(2, rnd(0, 3), rnd(1, 120), rnd(0, 2), 0);
@@ -521,10 +570,11 @@ module fw_toc_tb;
         $display("fw_toc_tb: %0d lookups, %0d recording changes, playhead before the table %0d, past the end %0d, at the 3 s edge %0d",
                  n_lookup, n_rec_chg, n_out_lo, n_out_hi, n_edge);
         $display("fw_toc_tb: %0d tuples at track changes; settle worst %0d cycles over %0d commits", se_n, settle_worst, n_settle);
+        $display("fw_toc_tb: previews: %0d floored, %0d relative, %0d raw", n_lfloor, n_lrel, n_lraw);
         if (!$test$plusargs("xrun") && (n_ok < 20 || n_bad < 8 || n_vr < 5 || n_vcd < 2 || n_flat < 1 ||
             n_v1 < 2 || n_1024 < 2 || n_fwd < 40 || n_back < 40 || n_end < 3 || oq_n < 60 ||
             n_ojump_near < 10 || n_same < 2 || n_lookup < 100 || n_rec_chg < 30 || n_out_lo < 3 || n_out_hi < 3 ||
-            n_edge < 5 || se_n < 30))
+            n_edge < 5 || se_n < 30 || n_lraw < 3 || n_lfloor < 10 || n_lrel < 10))
             $fatal(1, "fw_toc_tb: bench invalid -- a path was not reached");
         $display("[store] %s",   f_store  ? "FAIL" : "PASS");
         $display("[outputs] %s", f_outputs ? "FAIL" : "PASS");
@@ -532,9 +582,10 @@ module fw_toc_tb;
         $display("[seam] %s",    (!ok || f_seam_b) ? "FAIL" : "PASS");
         $display("[settle] %s (worst %0d cycles)", f_settle ? "FAIL" : "PASS", settle_worst);
         $display("[err] %s",     f_err    ? "FAIL" : "PASS");
+        $display("[lin] %s",     f_lin    ? "FAIL" : "PASS");
         $display("[ioerr] %s",   f_ioerr  ? "FAIL" : "PASS");
         $display("[pass] %s (worst %0d cycles over %0d passes, budget %0d)", f_pass ? "FAIL" : "PASS", pass_worst, pass_n, PASS_MAX);
-        if (f_store | f_outputs | f_skip | !ok | f_seam_b | f_settle | f_err | f_ioerr | f_pass)
+        if (f_store | f_outputs | f_skip | !ok | f_seam_b | f_settle | f_err | f_lin | f_ioerr | f_pass)
             $fatal(1, "fw_toc_tb: FAIL");
         $display("fw_toc_tb: PASS");
         $finish;

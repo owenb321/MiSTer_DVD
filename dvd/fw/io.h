@@ -20,7 +20,7 @@
 
 #define FW_IN(k)     (*(volatile uint32_t *)(0x30000000u + 4u * (k)))
 #define FW_OUT(k)    (*(volatile uint32_t *)(0x30000100u + 4u * (k)))  /* write only */
-#define FW_TIME_US   (*(volatile uint32_t *)0x30000200u)
+/* 0x30000200 (TIME_US) retired: no reader; CYCLES serves every timing need */
 #define FW_CYCLES    (*(volatile uint32_t *)0x30000204u)
 #define FW_EVENTS    (*(volatile uint32_t *)0x30000300u)   /* read; write 1s to clear */
 #define FW_IO_ERR    (*(volatile uint32_t *)0x30000304u)
@@ -35,10 +35,11 @@
 #define FW_EV_DAT(k)   (*(volatile uint32_t *)(0x300003C0u + 4u * (k)))  /* k < FW_NDAT */
 
 /* ---- IN slots ---- */
-#define IN_LIN_BLK   0   /* lin_rate: lin_blk, the reader's fetch block (audio CD: track-
-                          *           relative); the same value is EV_DAT 2 at a PTS */
-#define IN_TOT_BLK   1   /*           total_blk (title_last_rbn + 1; audio CD: track) */
-#define IN_PREV_RBN  2   /*           prev_rbn, the seek-preview target */
+/* IN 0, 1: unused (were lin_rate's lin_blk and total_blk, formed in emu.sv; the firmware
+ * forms them now from IN_TOC_LIN, IN_T_LAST and the track bounds: player.c read_lin_in.
+ * EV_DAT 2 is still the track-relative lin_blk, latched in hardware at a PTS) */
+#define IN_PREV_RBN  2   /* lin_rate: the seek-preview target, RAW (bar_tgt_rbn); the
+                          *           firmware makes it track-relative under TOC_H_NAV */
 #define IN_CHAP      3   /* seek: [7:0] chap_pgm (hud_cur_ch) [8] chap_prev (a chapter
                           *       burst's preview, DVD maps only) [23:16] seek_map pm_n
                           *       [31:24] seek_map cell_n */
@@ -74,14 +75,15 @@
 #define IN_TOC_TOT   21  /*      total_blk */
 #define IN_TOC_LO    22  /*      the entry at OUT_TOC_ADDR, one cycle later: start_blk */
 #define IN_TOC_HI    23  /*      ... [15:0] blk10 [16] recording-start flag */
-#define IN_TOC_LIN   24  /*      lin_blk_w, the reader's absolute linear block (IN_LIN_BLK
-                          *      is that re-based on the recording this module finds) */
+#define IN_TOC_LIN   24  /*      lin_blk_w, the reader's absolute linear block (read_lin_in
+                          *      re-bases it on the recording this module publishes) */
 
 #define TOC_H_N      0x7ffu
 #define TOC_H_VALID  (1u << 11)
 #define TOC_H_GEN_SH 12
 #define TOC_H_DIR    (1u << 16)
 #define TOC_H_MAG_SH 17
+#define TOC_H_NAV    (1u << 22)   /* toc_nav_w: valid && kind != flat (skips, span, bounds) */
 #define TOC_HI_FLAG  (1u << 16)
 /* IN 25: unused (cdda_toc's reserve, returned; tied to 0 in emu.sv) */
 #define IN_TRICK     26  /* trick: [0] held_ff [1] held_rew (pad | keyboard holds) [2] allowed

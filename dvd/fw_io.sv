@@ -8,7 +8,8 @@
 //   0x3000_0100 + 4k   OUT[k]   (W)   firmware -> core, k < NOUT  (registered, reset 0;
 //                                     write-only: a read is an IO_ERR, because a `|=` on
 //                                     an OUT word would silently read 0 and clobber it)
-//   0x3000_0200        TIME_US  (R)   free-running microseconds (CLK_HZ / 1e6 cycles)
+//   0x3000_0200        (retired: TIME_US, free-running microseconds. No firmware read it,
+//                      and CYCLES serves every timing need; now an unmapped IO_ERR)
 //   0x3000_0204        CYCLES   (R)   free-running clk_sys cycles
 //   0x3000_0300        EVENTS   (R)   sticky event bits: ev_pulse[k] sets bit k
 //                               (W)   write 1s to clear those bits (W1C)
@@ -60,8 +61,7 @@ module fw_io #(
     parameter NPULSE = 1,
     parameter NCAP   = 1,
     parameter NEVS   = 0,         // events 0..NEVS-1 carry a stamp
-    parameter NDAT   = 0,         // ev_dat words latched with event 0
-    parameter CLK_HZ = 27_000_000
+    parameter NDAT   = 0          // ev_dat words latched with event 0
 ) (
     input                       clk,
     input                       rst,          // active high, synchronous
@@ -82,20 +82,12 @@ module fw_io #(
     input  [(NDAT>0?NDAT:1)*32-1:0] ev_dat,
     output reg                  io_err
 );
-    localparam USDIV = CLK_HZ / 1_000_000;
-
-    reg [31:0] us = 0, cycles = 0;
-    reg [$clog2(USDIV+1)-1:0] usc = 0;
-    always @(posedge clk) begin
-        cycles <= cycles + 32'd1;
-        if (usc == USDIV - 1) begin usc <= 0; us <= us + 32'd1; end
-        else usc <= usc + 1'b1;
-    end
+    reg [31:0] cycles = 0;
+    always @(posedge clk) cycles <= cycles + 32'd1;
 
     reg  [NEV-1:0] ev = 0;
     wire           a_in   = io_addr[31:8] == 24'h300000 && io_addr[7:2] < NIN;
     wire           a_out  = io_addr[31:8] == 24'h300001 && io_addr[7:2] < NOUT;
-    wire           a_time = io_addr == 32'h3000_0200;
     wire           a_cyc  = io_addr == 32'h3000_0204;
     wire           a_ev   = io_addr == 32'h3000_0300;
     wire           a_err  = io_addr == 32'h3000_0304;
@@ -105,7 +97,7 @@ module fw_io #(
     wire           a_eo   = io_addr == 32'h3000_030C;
     wire           a_es   = io_addr[31:6] == 26'hC0_000E && io_addr[5:2] < NEVS;   // 0x380
     wire           a_ed   = io_addr[31:6] == 26'hC0_000F && io_addr[5:2] < NDAT;   // 0x3C0
-    wire           a_ok   = a_in & ~io_we | a_out & io_we | (a_time | a_cyc | a_err | a_cst) & ~io_we
+    wire           a_ok   = a_in & ~io_we | a_out & io_we | (a_cyc | a_err | a_cst) & ~io_we
                           | a_ev | a_pul & io_we | a_cs
                           | a_eo | (a_es | a_ed) & ~io_we;
     wire           acc    = io_stb & ~io_ack;
@@ -165,7 +157,6 @@ module fw_io #(
                             if (io_sel[b]) out_flat[io_addr[7:2]*32 + b*8 +: 8] <= io_wdata[b*8 +: 8];
                 end else begin
                     if (a_in)   io_rdata <= in_flat[io_addr[7:2]*32 +: 32];
-                    if (a_time) io_rdata <= us;
                     if (a_cyc)  io_rdata <= cycles;
                     if (a_ev)   io_rdata <= {{(32-NEV){1'b0}}, ev};
                     if (a_err)  io_rdata <= {31'd0, io_err};

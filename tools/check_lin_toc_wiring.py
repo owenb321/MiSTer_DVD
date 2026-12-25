@@ -13,7 +13,9 @@ these values and cannot see a wrong wire, and emu.sv has no bench, so:
     toc_store  .nav_on/.cur_blk10/.kind -> toc_nav_w / toc_blk10_w / toc_kind_w
     lin_rate   (player firmware since phase 2: dvd/fw/linrate.h, behind fw_io)
                IN_LIN_CTL carries toc_blk10_w            (the Main's exact rate)
-               lin_pos_blk/lin_tot_blk/lin_prev_rbn re-based on the recording under toc_nav_on
+               lin_pos_blk (EV_DAT 2) re-based on the recording under toc_nav_on; the IN
+               words the firmware re-bases itself (read_lin_in, under IN_TOC_HDR's
+               TOC_H_NAV = toc_nav_w: check_fw_io_wiring.py)
     scrub_ctrl .title_*_rbn   cdda_trk_span, itself keyed on toc_nav_on
     seek_bar   .first/last_rbn toc_nav_on; .ticks_off includes toc_nav_on
     transport_hud .trk_mode   toc_nav_on && kind != DVD-VR  ("TR": CD and VCD)
@@ -88,8 +90,8 @@ def check(path):
     need('toc_store.kind', ct.get('kind'), ['toc_kind_w'])
 
     need('lin_rate host_blk10 (fw_io in_flat)', lr.get('in_flat'), ['toc_blk10_w'])
-    for w in ('lin_pos_blk', 'lin_tot_blk', 'lin_prev_rbn'):
-        need('lin_rate ' + w, assign_expr(src, w), ['toc_nav_on'])
+    need('lin_rate lin_pos_blk', assign_expr(src, 'lin_pos_blk'), ['toc_nav_on'])
+    need('lin_rate TOC_H_NAV (fw_io in_flat)', lr.get('in_flat'), ['toc_nav_w'])
 
     need('cdda_trk_span', assign_expr(src, 'cdda_trk_span'), ['toc_nav_on'])
     for p in ('title_first_rbn', 'title_last_rbn'):     # hold-to-seek is firmware (phase 2)

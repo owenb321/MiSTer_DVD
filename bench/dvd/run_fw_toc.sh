@@ -2,7 +2,7 @@
 # run_fw_toc.sh -- the track table's walk and skip resolver as player firmware
 # (dvd/fw/toc.h, behind dvd/toc_store.sv) against the RTL they replaced (dvd/cdda_toc.sv);
 # docs/firmware_model.md 4b, "Sixth module".
-#   [store] [outputs] [skip] [seam] [settle] [err] [ioerr] [pass]
+#   [store] [outputs] [skip] [seam] [settle] [err] [lin] [ioerr] [pass]
 #               bench/dvd/fw_toc_tb.sv: dvd/fw_cpu_sys.sv running dvd/fw/player.hex behind
 #               dvd/fw_io.sv and dvd/toc_store.sv, beside cdda_toc.sv on the same downloads,
 #               mounts, playheads and chapter bursts
@@ -17,7 +17,7 @@ cd "$ROOT"
 . bench/dvd/fw_sim.sh
 OUT="${FW_TOC_OUT:-$ROOT/.sim/fw_toc}"
 mkdir -p "$OUT"
-ARMS="store outputs skip seam settle err ioerr pass"
+ARMS="store outputs skip seam settle err lin ioerr pass"
 NSEG="${NSEG:-40}"
 NSEG_RED="${NSEG_RED:-40}"
 [ -s dvd/fw/player.hex ] || { echo "run_fw_toc: build the firmware first (tools/fw_build.sh)"; exit 2; }
@@ -28,6 +28,7 @@ run_arms() {
     mkdir -p "$d"
     if fw_sim_build "$d" fw_toc_tb "FW_HEX=\"$fw/player.hex\" NSEG=$ns" \
         dvd/cpu/VexRiscv_Lite.v dvd/fw_cpu_sys.sv dvd/fw_io.sv dvd/cdda_toc.sv "$store" \
+        dvd/lin_rate.sv dvd/secs_bcd.sv \
         bench/dvd/fw_toc_tb.sv; then
         fw_sim_run "$d" 2400 ${FW_SIM_FORCE:++xrun}
         grep -q '^fw_toc_tb: PASS' "$d/sim.log" || {
@@ -101,7 +102,14 @@ fw_par mut_fw end       toc.h    's/if (fwd \&\& sum > last_i)/if (fwd \&\& sum 
 # the skip's fire in a store of its own, before the strobe that carries the jump ack
 fw_par mut_fw strobe    player.c 's/        if (tc.pulse) toc_recheck(\&tc);/        if (tc.pulse) { toc_recheck(\&tc); FW_PULSE = tc.pulse; tc.pulse = 0; }/' "seam"
 # START and END written after TRK and the echo (emu's toc_rec_chg then reads the old bounds)
-fw_par mut_fw trk_order toc.h    '/    FW_OUT(OUT_TOC_START) = t->r_lo;           \/\* before TRK/d; /    FW_OUT(OUT_TOC_END)   = t->r_hi;/d; s/^    if (t->recent) t->recent--;/    FW_OUT(OUT_TOC_START) = t->r_lo; FW_OUT(OUT_TOC_END) = t->r_hi;\n&/' "outputs seam"
+fw_par mut_fw trk_order toc.h    '/    FW_OUT(OUT_TOC_START) = t->o_start = t->r_lo;   \/\* before TRK/d; /    FW_OUT(OUT_TOC_END)   = t->o_end   = t->r_hi;/d; s/^    if (t->recent) t->recent--;/    FW_OUT(OUT_TOC_START) = t->o_start = t->r_lo; FW_OUT(OUT_TOC_END) = t->o_end = t->r_hi;\n&/' "outputs seam"
+# ---- the clock's track-relative inputs (read_lin_in, toc_bounds) ----
+# the preview not floored at the track start (a previous-track target wraps to ~2^32)
+fw_par mut_fw lin_floor player.c 's/in->prev_rbn  = prev <= s ? 0u : prev - s;/in->prev_rbn  = prev - s;/' "lin"
+# the bounds used before the firmware has published for this table (toc_store masks them)
+fw_par mut_fw lin_fresh toc.h    's/((hdr >> TOC_H_GEN_SH) \& 15u) == t->echo;/1;/' "lin"
+# re-based on any valid table, a flat file's too (toc_store's nav_on excludes it)
+fw_par mut_fw lin_nav   toc.h    's/return (hdr \& TOC_H_NAV) != 0;/return (hdr \& TOC_H_VALID) != 0;/' "lin"
 # ---- never silent ----
 # a dropped skip does not set toc_err
 fw_par mut_fw err_drop  toc.h    '/^FW_COLD static void toc_skip/,/^}/s/        if (!t->err) { t->err = 1; toc_put_addr(t); }/        ;/' "err"
@@ -114,8 +122,9 @@ fw_par mut_fw chunk     toc.h    's/#define TOC_SCAN_CHUNK 16u/#define TOC_SCAN_
 # dropped, past the bench's delay)
 fw_par mut_fw slow      toc.h    's/#define TOC_SCAN_CHUNK 16u/#define TOC_SCAN_CHUNK 2u/' "outputs skip settle"
 # ---- the store (toc_store.sv) ----
-# not masked until the firmware has published for this table
-fw_par mut_rtl mask     's/assign fresh      = toc_valid \&\& (fw_echo == gen);/assign fresh      = toc_valid;/' "outputs seam err"
+# not masked until the firmware has published for this table ([lin] too: the store's bounds
+# then disagree with the firmware's own copy of the rule, toc_bounds)
+fw_par mut_rtl mask     's/assign fresh      = toc_valid \&\& (fw_echo == gen);/assign fresh      = toc_valid;/' "outputs seam err lin"
 # the skip's target one block off
 fw_par mut_rtl tgt      's/assign skip_tgt   = fw_fire_end ? total_blk : rdata\[31:0\];/assign skip_tgt   = fw_fire_end ? total_blk : rdata[31:0] + 32'"'"'d1;/' "skip"
 # the commit checks (run_lin_toc.sh R5, R7, R8 and the length rule, on the shipped copy). A
