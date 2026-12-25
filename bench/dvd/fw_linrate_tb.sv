@@ -51,19 +51,20 @@ module fw_linrate_tb;
 
     // ---- the firmware ----
     wire [31:0] io_addr, io_wdata, io_rdata;  wire [3:0] io_sel;  wire io_we, io_stb, io_ack;
-    wire [16*32-1:0] out_flat;  wire [5:0] pulse;  wire io_err;
+    wire [22*32-1:0] out_flat;  wire [11:0] pulse;  wire io_err;
     wire [31:0] lin_ctl = {10'd0, prev_req, fs, cdda, raw, en, host};
-    wire [20*32-1:0] in_flat = {
+    wire [29*32-1:0] in_flat = {
+        {9{32'd0}} /* 28..20: trick play idle (IN_TRICK 0), the cdda_toc reservation */,
         32'd0 /* IN_SMAP */, {4{32'd0}} /* the D-pad's DSI slots */, 32'd0, 32'd0, lin_ctl, {7{32'd0}}, 32'd0 /* scrub flags: not in a title */,
         32'd0, prev_rbn, total_blk, lin_blk};
     fw_cpu_sys #(.FW_HEX(FW_HEX)) cpu (.clk(clk), .reset(rst), .io_addr(io_addr),
         .io_wdata(io_wdata), .io_sel(io_sel), .io_we(io_we), .io_stb(io_stb),
         .io_ack(io_ack), .io_rdata(io_rdata), .irq(32'd0));
-    fw_io #(.NIN(20), .NOUT(16), .NEV(11), .NPULSE(6), .NCAP(2), .NEVS(4), .NDAT(3)) io (
+    fw_io #(.NIN(29), .NOUT(22), .NEV(15), .NPULSE(12), .NCAP(2), .NEVS(4), .NDAT(3)) io (
         .clk(clk), .rst(rst),
         .io_addr(io_addr), .io_wdata(io_wdata), .io_sel(io_sel), .io_we(io_we),
         .io_stb(io_stb), .io_ack(io_ack), .io_rdata(io_rdata), .in_flat(in_flat),
-        .out_flat(out_flat), .ev_pulse({6'd0, 1'b0, tick, flush, mount, pv}), .pulse_out(pulse),
+        .out_flat(out_flat), .ev_pulse({10'd0, 1'b0, tick, flush, mount, pv}), .pulse_out(pulse),
         .cap_in(2'b00), .ev_dat({lin_blk, 31'd0, pts[32], pts[31:0]}), .io_err(io_err));
     wire [31:0] f_lin = out_flat[8*32 +: 32], f_tot = out_flat[9*32 +: 32];
 
@@ -72,7 +73,7 @@ module fw_linrate_tb;
     always @(posedge clk) if (!rst) begin
         cyc <= cyc + 1;
         if (io_err !== 1'b0 && !f_ioerr) begin f_ioerr = 1; $display("fw_linrate_tb: [ioerr] unmapped access"); end
-        if (io.ev_ovr !== 11'd0) $fatal(1, "fw_linrate_tb: bench invalid -- event overrun %b at cycle %0d", io.ev_ovr, cyc);
+        if (io.ev_ovr !== 15'd0) $fatal(1, "fw_linrate_tb: bench invalid -- event overrun %b at cycle %0d", io.ev_ovr, cyc);
     end
 
     // ---- [outputs] / [bcd]: the firmware's value is one the RTL held in the last LAG cycles

@@ -20,14 +20,16 @@ all: selftest.hex selftest.host.trace bench_pgc.hex bench_pgc.host player.hex pl
 tcm.mif: $(TCM_IMAGE).hex ../../tools/fw_mif.py
 	python3 ../../tools/fw_mif.py $< $@ --words 4096
 
-%.elf: start.S %.c mmio.h io.h xform.h scrub.h linrate.h dpad.h link.ld
+%.elf: start.S %.c mmio.h io.h xform.h scrub.h linrate.h dpad.h seek.h trick.h link.ld
 	$(CC) $(CFLAGS) -o $@ start.S $*.c $(LDFLAGS) -Wl,-Map,$*.map
 	$(OBJDUMP) -d $@ > $*.lst
 
-# the bench image: the player with every scrub time constant divided by 1000, so a
-# differential bench can run whole holds against dvd/scrub_ctrl.sv (bench/dvd/fw_scrub_tb.sv)
-player_b1000.elf: start.S player.c mmio.h io.h xform.h scrub.h linrate.h dpad.h link.ld
-	$(CC) $(CFLAGS) -DSCRUB_SCALE=1000u -o $@ start.S player.c $(LDFLAGS) -Wl,-Map,player_b1000.map
+# the bench image: the player with every scrub and D-pad time constant divided by
+# 1000, so a differential bench can run whole holds against dvd/scrub_ctrl.sv
+# (bench/dvd/fw_scrub_tb.sv), and trick play's by 100 (bench/dvd/fw_trick_tb.sv: at 1/1000
+# its 250 ms go would be 6,750 cycles, about one firmware pass, so go pulses would merge)
+player_b1000.elf: start.S player.c mmio.h io.h xform.h scrub.h linrate.h dpad.h seek.h trick.h link.ld
+	$(CC) $(CFLAGS) -DSCRUB_SCALE=1000u -DTRICK_SCALE=100u -o $@ start.S player.c $(LDFLAGS) -Wl,-Map,player_b1000.map
 	$(OBJDUMP) -d $@ > player_b1000.lst
 
 # one 32-bit word per line, little-endian, for $readmemh

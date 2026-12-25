@@ -10,8 +10,9 @@
  * ("reserved: <owner>"); the second merge fills it. Unused reserved numbers go back.
  *             IN       OUT      PULSE bits  EVENT bits  CAP bits
  *   cdda_toc  20-25    16-19    6-7         11-13       --
- *   trick     26-29    20-23    8-11        14-17       2-3
- *   next free 30       24       12          18          4
+ *   trick     26-28    20-21    8-11        14          --
+ *   next free 29       22       12          15          2
+ * (trick's port returned IN 29, OUT 22-23, EVENT 15-17 and CAP 2-3 unused, 2026-12-25)
  */
 #pragma once
 #include <stdint.h>
@@ -65,7 +66,20 @@
 #define IN_SMAP      19  /* seek:   seek_map rdata, one cycle after OUT_SMAP_ADDR:
                           *         [23:16] program map (entry cell, 1-based)
                           *         [15:0] the cell's start, seconds */
-#define FW_NIN       20
+/* IN 20-25: reserved for the cdda_toc port (tied to 0 in emu.sv until it merges) */
+#define IN_TRICK     26  /* trick: [0] held_ff [1] held_rew (pad | keyboard holds) [2] allowed
+                          *        [3] the reader's trick_edge (a level, held at the edge) */
+#define IN_TRK_NAV   27  /*        the reader's trick_nav: its latest armed VOBU (the edge
+                          *        exit's target; = trick_ctrl's ex_last, see trick.h) */
+#define IN_TRK_CUR   28  /*        dsi_nv_pck_lbn: the NAV pack the HUD clock shows (the
+                          *        entry and release exit's target; NOT IN_CUR_RBN, which
+                          *        is the linear block once cell_ready falls) */
+#define FW_NIN       29
+
+#define TRK_F_FF     0x1u
+#define TRK_F_REW    0x2u
+#define TRK_F_ALLOW  0x4u
+#define TRK_F_EDGE   0x8u
 
 #define CHAP_PREV      0x100u
 
@@ -115,7 +129,18 @@
                           *       at dpad_jump_fire (docs/firmware_model.md 4b) */
 #define SEEK_O_OK    17
 #define OUT_SMAP_ADDR 15 /* seek: seek_map raddr [7:0] */
-#define FW_NOUT      16
+/* OUT 16-19: reserved for the cdda_toc port */
+#define OUT_TRICK    20  /* trick: the levels below. Written BEFORE the strobe: rev and
+                          *        tier 0 must be up when PULSE_TRK_ENTER raises trick_active,
+                          *        and need_rel when PULSE_TRK_EXIT drops it (trick_owns =
+                          *        trick_active | need_rel must not dip: scrub_held_* would
+                          *        hand a held button to the scrub; fw_trick_tb [seam]) */
+#define TRK_O_TIER   0   /*        tier [1:0] (0..3 = 16x / 40x / 120x / 480x) */
+#define TRK_O_REV    2   /*        rev */
+#define TRK_O_REL    3   /*        need_rel: exited, FF/REW not yet both released */
+#define TRK_O_NENT   16  /*        n_entries [31:16] (telemetry; unused in the core) */
+#define OUT_TRK_RBN  21  /*        the entry / exit seek's target, written before the strobe */
+#define FW_NOUT      22
 
 /* ---- PULSE bits (fw_io NPULSE) ---- */
 #define PULSE_SEEK    0x1u   /* scrub_seek_pulse */
@@ -126,7 +151,14 @@
 #define PULSE_DPAD_FIRE 0x08u /* dpad_jump_fire: into emu's jmp mux, back as EV_JUMP */
 #define PULSE_DPAD_EVT  0x10u /* dpad_pend_evt: a counted press (pops the HUD) */
 #define PULSE_DPAD_FAIL 0x20u /* dpad_pend_fail */
-#define FW_NPULSE     6
+/* PULSE 6-7: reserved for the cdda_toc port */
+#define PULSE_TRK_ENTER 0x100u /* trick: the entry seek; emu sets trick_active in this cycle */
+#define PULSE_TRK_EXIT  0x200u /*        the exit seek; trick_active drops and trick_tail
+                                *        rises in this cycle (the tail ends at seek_ack, in
+                                *        emu, the cycle trick_ctrl ended it) */
+#define PULSE_TRK_GO    0x400u /*        trick_go: the next jump may fire (every 250 ms) */
+#define PULSE_TRK_TAILEND 0x800u /*      TAIL_MAX passed with no seek_ack: end the tail */
+#define FW_NPULSE     12
 
 /* ---- CAP bits (fw_io NCAP): the held scrub's want, edges stamped ---- */
 #define CAP_FWD       0x1u   /* in_title && Fast Fwd && !Rewind */
@@ -147,6 +179,11 @@
 #define EV_LF         0x100u /* D-pad Left edge  (gated by O[45]) | Rewind tap */
 #define EV_UP         0x200u /* D-pad Up edge    (gated by O[45]) */
 #define EV_DN         0x400u /* D-pad Down edge  (gated by O[45]) */
-#define FW_NEV        11
+/* EVENT 11-13: reserved for the cdda_toc port */
+#define EV_TRK_BRK    0x4000u /* trick: while trick_active, the held direction stopped being
+                               * a clean allowed hold for even one cycle (released, the other
+                               * button, `allowed` falling): trick_ctrl exited on any such
+                               * cycle, and a pass is longer than one */
+#define FW_NEV        15
 #define FW_NEVS       4
 #define FW_NDAT       3
