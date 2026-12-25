@@ -242,6 +242,13 @@ module fw_linrate_tb;
         wait_c(4); rst = 0;
         wait_c(LAG);
         directed_order();
+        // [outputs]: a window spanning > 20 s of PTS (LIN_PTS_MAX) is a discontinuity, not a
+        // rate, even when its block count gives a plausible one (here 9000 blocks over 22 s =
+        // 4050, against the 2400 already published). lin_rate rejects it; a firmware without
+        // the PTS-span guard publishes 4050. Random segments never make such a window: their
+        // rejections all come from the block count.
+        picture(45000, 120); wait_c(9000);
+        picture(2_000_000, 9000); wait_c(LAG + 2000);
         for (seg = 0; seg < NSEG; seg++) begin
             // a mount, in a mode
             mode = seg < 4 ? seg : rnd(0, 9);          // every mode once, then at random
