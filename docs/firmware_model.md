@@ -569,7 +569,7 @@ after every seek. On a linear `.MPG` the D-pad previews and landings match the c
 a second. The late SEEK BACK preview on `.mpg` shows on both builds (pre-existing).
 
 **Seventh module (parallel port): `dvd/trick_ctrl.sv` → `dvd/fw/trick.h`** (branch
-`fw/trick-port`, 2026-12-25, local; not yet fitted or HIL-tested). Trick play's controller: the
+`fw/trick-port`, merged 2026-12-25; fitted and HIL-tested, below). Trick play's controller: the
 state machine (idle, a session, waiting for the release), the hold timer and the
 16×/40×/120×/480× ladder, the 250 ms `go`, the entry and exit seeks and their targets, and the
 tail's TAIL_MAX bound. It uses trick's reserved ranges: IN 26–28, OUT 20–21, PULSE 8–11,
@@ -640,6 +640,17 @@ comparison (no exit within LAG of a `go` boundary, no playhead move near an entr
 `allowed` change near an entry). `run_trick_ctrl.sh` still gates the oracle itself, and
 `check_trick_wiring.py` now reads the strobe-driven flops (R30/R34–R38) instead of the old
 instance's ports.
+
+**The trick fit and HIL (2026-12-25).** The merge's first Quartus run stopped in elaboration:
+the port had raised fw_io's `NOUT` to 22 and `NPULSE` to 12 but not the vectors on them
+(`fw_out_flat [511:0]`, `fw_pulse [5:0]`). `emu.sv` has no bench, so no simulation could see it;
+`check_fw_io_wiring.py [map]` now checks both widths (mutants `outw`, `pulw`). The refit
+(SEED 13, `DVD_fwspike_20261225_1506`) is timing-clean (clk_dec 88.75/90.88, clk_mem
+99.99/103.22), 41,196 ALMs needed (−143), 548 M10K; by entity `trick_ctrl` (97) is gone and
+`fw_io` is +23 (610.7). HIL on .149 against `DVD_fwspike_20261225_1147`, the same script
+(keyboard holds through the key daemon, Black Hawk Down): FF 10 s 0:45 → 22:48 (control 0:40
+→ 22:50), REW 6 s 23:01 → 18:47 (23:07 → 18:48), FF 3 s, a tap, and a 25 s REW that reaches
+the title's start and plays on, all matching; audio dropped through each hold, 0 drops.
 
 #### Parallel ports (2026-12-25)
 

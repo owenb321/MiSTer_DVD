@@ -136,8 +136,8 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
   2,963, scrub 3,840 → 2,639, xform 3,092 → 2,258. All firmware gates green.
 - **The 4 KiB fit (SEED 13): timing-clean** (clk_dec 94.3, clk_mem 94.88), 41,339 ALMs,
   548 M10K (+2); `fw_cpu_sys` 898.8 ALMs (unchanged). ✅ Seek HIL on .149 = the 2 KiB build.
-- **`trick_ctrl` → `dvd/fw/trick.h` (parallel port, branch `fw/trick-port`, 2026-12-25,
-  local; ⏳ fit and HIL by the parent session):** the state machine, tier ladder, `go`
+- **`trick_ctrl` → `dvd/fw/trick.h` (parallel port, merged into `feature/fw-spike`
+  2026-12-25 as c96cabba; ✅ fit + HIL):** the state machine, tier ladder, `go`
   pacing, entry/exit targets and TAIL_MAX are firmware. `trick_active`/`trick_tail` stay
   flops in `emu.sv`, set and cleared by the firmware's strobes, so they change in the seek
   strobe's cycle and the tail still ends at `seek_ack` in the RTL's cycle. `need_rel` (the
@@ -146,6 +146,14 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
   returned). `run_fw_trick.sh` (new, 8 arms incl. `[seam]` and a same-cycle `[tail]`);
   worst pass linrate 4,394 → 4,497, dpad 2,963 → 3,049, scrub 2,639 → 2,974, trick 2,544
   (`firmware_model.md` §4b "Seventh module").
+- **The trick merge's first compile failed in Quartus:** the port raised `NOUT`/`NPULSE` but
+  left `fw_out_flat` `[511:0]` and `fw_pulse` `[5:0]`. No bench sees `emu.sv`, so
+  `check_fw_io_wiring.py [map]` now requires both vectors to be `NOUT×32` and `NPULSE` wide.
+  **The trick fit (SEED 13, `DVD_fwspike_20261225_1506`): timing-clean** (clk_dec 88.75,
+  clk_mem 99.99), 41,196 ALMs (−143), 548 M10K; by entity `trick_ctrl` −97, `fw_io` +23.
+  ✅ **HIL on .149** against `DVD_fwspike_20261225_1147`: FF 10 s / REW 6 s / FF 3 s holds,
+  a tap, and a 25 s REW to the title's edge travel the same distances (within the
+  screenshot's few seconds), audio dropped in the hold, 0 drops on both.
 - **Next concrete step:** `cdda_toc`, then an `fw_io` trim (`firmware_model.md` §4b).
 
 ---
