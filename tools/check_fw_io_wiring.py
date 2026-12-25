@@ -599,8 +599,8 @@ RED = [  # (name, file key, regex, replacement, arm that must fail)
     ('tc_retired', 'emu', r'// LINEAR-MODE RATE \+ CLOCK', 'cdda_toc v (.clk(clk_sys));\n// LINEAR-MODE RATE + CLOCK', '[retired]'),
     ('tc_strobe', 'pc',  r'\n                     \| tc\.pulse;', ';\n        if (tc.pulse) { FW_PULSE = tc.pulse; tc.pulse = 0; }', '[seam]'),
     ('tc_order', 'pc',   r'        toc_pass\(&tc, ev\);[^\n]*\n', '', '[seam]'),
-    ('tc_trkord', 'toch', r'    if \(t->state == TOC_READY && t->echo != t->gen\) \{ t->echo = t->gen; toc_put_addr\(t\); \}\n    t->busy',
-     '    t->busy', '[seam]'),
+    ('tc_trkord', 'toch', r'    if \(t->state == TOC_READY && t->echo != t->gen\) \{ t->echo = t->gen; toc_put_addr\(t\); \}\n    if \(t->recent\)',
+     '    if (t->recent)', '[seam]'),
     ('tc_startord', 'toch', r'    FW_OUT\(OUT_TOC_START\) = t->r_lo;           /\* before TRK: emu\'s toc_rec_chg \*/\n    FW_OUT\(OUT_TOC_END\)   = t->r_hi;\n',
      '', '[seam]'),
 ]

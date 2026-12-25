@@ -34,20 +34,21 @@ module fw_xform_tb;
     reg  [7:0]  pgm = 8'd1;
     reg         pm_we = 0, cf_we = 0;  reg [7:0] pm_a = 0, pm_d = 0, cf_i = 0;  reg [15:0] cf_s = 0;
     wire [23:0] sm_rd;  wire [7:0] sm_pm_n, sm_cell_n;  wire sm_ovr;
-    wire [20*32-1:0] in_flat = {8'd0, sm_rd, {15{32'd0}},
+    wire [25*32-1:0] in_flat = {{5{32'd0}},    // IN 20-24: the track table (toc.h), none
+        8'd0, sm_rd, {15{32'd0}},
                                 sm_cell_n, sm_pm_n, 7'd0, 1'b1, pgm,      //  3 IN_CHAP
                                 in_w[2], in_w[1], in_w[0]};
-    wire [16*32-1:0] out_flat;  wire io_err;  wire [5:0] pulse;
+    wire [20*32-1:0] out_flat;  wire io_err;  wire [7:0] pulse;
     wire [31:0] rb [0:3];
 
     fw_cpu_sys #(.FW_HEX(FW_HEX)) cpu (.clk(clk), .reset(rst), .io_addr(io_addr),
         .io_wdata(io_wdata), .io_sel(io_sel), .io_we(io_we), .io_stb(io_stb),
         .io_ack(io_ack), .io_rdata(io_rdata), .irq(32'd0));
-    fw_io #(.NIN(20), .NOUT(16), .NEV(11), .NPULSE(6), .NCAP(2), .NEVS(4), .NDAT(3)) io (
+    fw_io #(.NIN(25), .NOUT(20), .NEV(12), .NPULSE(8), .NCAP(2), .NEVS(4), .NDAT(3)) io (
         .clk(clk), .rst(rst),
         .io_addr(io_addr), .io_wdata(io_wdata), .io_sel(io_sel), .io_we(io_we),
         .io_stb(io_stb), .io_ack(io_ack), .io_rdata(io_rdata), .in_flat(in_flat),
-        .out_flat(out_flat), .ev_pulse(11'd0), .pulse_out(pulse), .cap_in(2'b00),
+        .out_flat(out_flat), .ev_pulse(12'd0), .pulse_out(pulse), .cap_in(2'b00),
         .ev_dat(96'd0), .io_err(io_err));
     seek_map smap (.clk(clk), .rst_n(~rst), .pm_we(pm_we), .pm_waddr(pm_a), .pm_wdata(pm_d),
         .cellf_we(cf_we), .cellf_idx(cf_i), .cellf_secs(cf_s), .raddr(out_flat[15*32 +: 8]),

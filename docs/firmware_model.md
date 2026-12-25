@@ -601,8 +601,10 @@ it costs one binary search (≤ 11 reads) plus ≤ 3 reads for the recording.
 - **The pass budget.** The hot path is one interval compare and a `trk` write; the scan,
   lookup and resolver are `FW_COLD` in `toc_slow`. A 64-entry scan chunk measured 7,482 cycles;
   register locals and 16 entries a pass fixed it. `main`'s hot run grew 164 bytes.
-  Worst passes before → after: linrate 4,394 → see below, dpad 2,963, scrub 2,639, xform
-  (worst update) 2,258, fw_toc 4,413.
+  Worst passes before → after (green, Verilator): linrate 4,394 → 4,432, dpad 2,963 → 3,361,
+  scrub 2,639 → 3,424, xform's worst update 2,258 → 2,472; `fw_toc` 4,413. The other benches'
+  `fw_io` gained the new slots (the table's IN words read 0: no table) and the wider vectors;
+  with the old map the firmware's `IN_TOC_*` reads were unmapped and `[ioerr]` failed.
 
 **Gates:** `run_fw_toc.sh` runs `cdda_toc.sv` as the oracle beside the CPU, `fw_io` and
 `toc_store`, on the same downloads and playhead: directed tables (rated VR, 1,024 entries,
