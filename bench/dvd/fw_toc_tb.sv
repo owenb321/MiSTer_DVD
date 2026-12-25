@@ -197,11 +197,19 @@ module fw_toc_tb;
     end
     // (b) emu's cdda_skip_hold against the firmware's take of the skip's EV_JUMP
     reg hold = 0, unread = 0, f_seam_b = 0;
-    integer n_ojump_near = 0, n_same = 0;    // strobes carrying a jump ack AND a skip's fire
+    integer n_ojump_near = 0, n_same = 0;    // passes with a jump ack AND a skip's fire
+    reg p_ack = 0, p_fire = 0;
     always @(posedge clk) if (!rst) begin
         if (s_fire) hold <= 1; else if (fw_ack) hold <= 0;
-        if (io_stb && io_ack && io_we && io_addr == 32'h3000_0308 && io_wdata[2] && (io_wdata[6] | io_wdata[7]))
-            n_same <= n_same + 1;
+        // a pass ends at the loop's CAP_STAT read (fw_pass.svh): count the passes that both
+        // acked a jump and fired a skip, in whichever order the firmware stored them
+        if (io_stb && io_ack && !io_we && io_addr == 32'h3000_0314) begin
+            if (p_ack && p_fire) n_same <= n_same + 1;
+            p_ack <= 0; p_fire <= 0;
+        end else begin
+            if (fw_ack) p_ack <= 1;
+            if (s_fire) p_fire <= 1;
+        end
         if (s_fire) unread <= 1;
         else if (io_stb && io_ack && io_we && io_addr == 32'h3000_0300 && io_wdata[4]) unread <= 0;
         if (unread && !hold && !f_seam_b) begin
@@ -419,6 +427,10 @@ module fw_toc_tb;
             burst(0, 1);
             lin = t_st[i] + 400; wait_c(LAG + 500);
             burst(0, 1); burst(1, 1); burst(1, 0); burst(0, 2);
+            // Previous's 3 s window, exactly at its edge and one block past it
+            k = (t_b10[i] >> 2) + (t_b10[i] >> 4);
+            lin = t_st[i] + k; n_edge = n_edge + 1; wait_c(LAG + 500); burst(0, 1);
+            lin = t_st[i] + k + 1; n_edge = n_edge + 1; wait_c(LAG + 500); burst(0, 1);
         end
         lin = 29999; wait_c(LAG + 500); burst(1, 1); burst(1, 31);
         for (i = 0; i < 12; i = i + 1) begin lin = t_st[i % 6] + 7; wait_c(LAG + 500); other_jump_then_burst; end
@@ -433,6 +445,10 @@ module fw_toc_tb;
         end
         // D3: v1 (audio CD); D4: flat; D5: refused downloads (each leaves no table)
         ld_table(1, 0, 12, 1, 0); walk(6, 4);
+        for (i = 1; i < 12; i = i + 3) begin                 // the no-rate window: 258 blocks
+            lin = t_st[i] + 258; n_edge = n_edge + 1; wait_c(LAG + 500); burst(0, 1);
+            lin = t_st[i] + 259; n_edge = n_edge + 1; wait_c(LAG + 500); burst(0, 2);
+        end
         ld_table(1, 0, 99, 1, 0); walk(4, 3);
         ld_table(2, 3, 5, 0, 0); walk(3, 2);
         for (i = 1; i <= 7; i = i + 1) begin ld_table(2, 1, rnd(2, 40), 0, i); walk(1, 1); end

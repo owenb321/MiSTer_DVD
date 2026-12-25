@@ -86,42 +86,43 @@ fw_par mut_fw past      toc.h    's/return lin - t->s_lo > t->w;/return lin - t-
 fw_par mut_fw restart   toc.h    's/#define TOC_RESTART    258u/#define TOC_RESTART    259u/' "outputs skip"
 # the recording's rate never published
 fw_par mut_fw rec_b10   toc.h    's/t->r_b10 = h \& 0xffffu;/t->r_b10 = 0;/' "outputs skip seam"
-# a recording counted from the entry AFTER the playhead's
-fw_par mut_fw rec_cnt   toc.h    's/if ((uint32_t)toc_rec\[m\] + 1u <= lo) a = m + 1;/if ((uint32_t)toc_rec[m] <= lo) a = m + 1;/' "outputs seam"
+# a recording counted from the entry AFTER the playhead's (its rate then sets Previous's window)
+fw_par mut_fw rec_cnt   toc.h    's/if ((uint32_t)toc_rec\[m\] + 1u <= lo) a = m + 1;/if ((uint32_t)toc_rec[m] <= lo) a = m + 1;/' "outputs skip seam"
 # the HUD numbers not saturated at 99 (seven bits wrap)
 fw_par mut_fw sat       toc.h    's/uint32_t cur = t->r_cur > 99u ? 99u : t->r_cur, ntr = t->n_rec > 99u ? 99u : t->n_rec;/uint32_t cur = t->r_cur \& 127u, ntr = t->n_rec \& 127u;/' "outputs seam"
 # the current entry not held before the table (the RTL's cur_ent is sticky)
 fw_par mut_fw hold      toc.h    's/t->ivl_lo = 0; t->ivl_len = v_n;/t->ivl_lo = 0; t->ivl_len = v_n; t->cur_ent = 0;/' "skip"
 # ---- the skip resolver ----
 # Previous ignores the 3 s rule
-fw_par mut_fw back      toc.h    's/uint32_t back = toc_past(t, lin) ? mag1 - 1u : mag1;/uint32_t back = mag1;/' "skip"
+fw_par mut_fw back      toc.h    's/uint32_t back = toc_past(t, lin) ? mag1 - 1u : mag1;/uint32_t back = toc_past(t, lin) ? mag1 : mag1;/' "skip"
 # the last entry counted as past the end
 fw_par mut_fw end       toc.h    's/if (fwd \&\& sum > last_i)/if (fwd \&\& sum >= last_i)/' "skip"
 # ---- the order the consumers depend on ----
 # the skip's fire in a store of its own, before the strobe that carries the jump ack
 fw_par mut_fw strobe    player.c 's/        if (tc.pulse) toc_recheck(\&tc);/        if (tc.pulse) { toc_recheck(\&tc); FW_PULSE = tc.pulse; tc.pulse = 0; }/' "seam"
 # START and END written after TRK (emu's toc_rec_chg then reads the old bounds)
-fw_par mut_fw trk_order toc.h    '/    FW_OUT(OUT_TOC_START) = t->r_lo;           \/\* before TRK/d; /    FW_OUT(OUT_TOC_END)   = t->r_hi;/d; s/    if (trk != t->trk) { FW_OUT(OUT_TOC_TRK) = trk; t->trk = trk; }\n    if (t->state == TOC_READY \&\& t->echo/&/; s/    t->busy = t->state == TOC_SCAN;/    FW_OUT(OUT_TOC_START) = t->r_lo; FW_OUT(OUT_TOC_END) = t->r_hi;\n&/' "seam"
+fw_par mut_fw trk_order toc.h    '/    FW_OUT(OUT_TOC_START) = t->r_lo;           \/\* before TRK/d; /    FW_OUT(OUT_TOC_END)   = t->r_hi;/d; s/^    if (t->recent) t->recent--;/    FW_OUT(OUT_TOC_START) = t->r_lo; FW_OUT(OUT_TOC_END) = t->r_hi;\n\&/' "seam"
 # ---- never silent ----
 # a dropped skip does not set toc_err
 fw_par mut_fw err_drop  toc.h    '/^FW_COLD static void toc_skip/,/^}/s/        if (!t->err) { t->err = 1; toc_put_addr(t); }/        ;/' "err"
 # a table whose starts do not ascend is served anyway
-fw_par mut_fw err_order toc.h    's/if (i \&\& lo < t->scan_lo) {/if (0) {/' "err"
+fw_par mut_fw err_order toc.h    's/if (lo < prev \&\& i) {/if (0) {/' "err"
 # ---- the budget ----
 # the scan reads the whole table in one pass
-fw_par mut_fw chunk     toc.h    's/#define TOC_SCAN_CHUNK 64u/#define TOC_SCAN_CHUNK 1024u/' "pass"
+fw_par mut_fw chunk     toc.h    's/#define TOC_SCAN_CHUNK 16u/#define TOC_SCAN_CHUNK 1024u/' "pass"
 # a scan so slow a big table is not served in time
-fw_par mut_fw slow      toc.h    's/#define TOC_SCAN_CHUNK 64u/#define TOC_SCAN_CHUNK 2u/' "settle"
+fw_par mut_fw slow      toc.h    's/#define TOC_SCAN_CHUNK 16u/#define TOC_SCAN_CHUNK 2u/' "settle"
 # ---- the store (toc_store.sv) ----
 # not masked until the firmware has published for this table
-fw_par mut_rtl mask     's/assign fresh      = toc_valid \&\& (fw_echo == gen);/assign fresh      = toc_valid;/' "outputs seam"
+fw_par mut_rtl mask     's/assign fresh      = toc_valid \&\& (fw_echo == gen);/assign fresh      = toc_valid;/' "outputs seam err"
 # the skip's target one block off
 fw_par mut_rtl tgt      's/assign skip_tgt   = fw_fire_end ? total_blk : rdata\[31:0\];/assign skip_tgt   = fw_fire_end ? total_blk : rdata[31:0] + 32'"'"'d1;/' "skip"
-# the commit checks (run_lin_toc.sh R5, R6, R7, R8, now on the shipped copy)
+# the commit checks (run_lin_toc.sh R5, R7, R8 and the length rule, on the shipped copy; a
+# refused v2 table then takes bursts the oracle never sees, so [skip] fails beside [store])
 fw_par mut_rtl maxt     's/n_raw <= MAXT\[15:0\]/n_raw <= 16'"'"'hFFFF/' "store"
-fw_par mut_rtl v2len    's/(27'"'"'d16 + ({11'"'"'d0, n_raw} << 3))/(27'"'"'d16 + ({11'"'"'d0, n_raw} << 2))/' "store"
+fw_par mut_rtl length   's/(last_addr + 27'"'"'d1) == want_len \&\& tot_raw/1'"'"'b1 \&\& tot_raw/' "store skip"
 fw_par mut_rtl v1flag   's/ram_wd <= {1'"'"'b1, 16'"'"'d0, ioctl_dout/ram_wd <= {1'"'"'b0, 16'"'"'d0, ioctl_dout/' "outputs seam"
-fw_par mut_rtl flatnav  's/assign nav_on = toc_valid \&\& (kind != 2'"'"'d3);/assign nav_on = toc_valid;/' "store"
+fw_par mut_rtl flatnav  's/assign nav_on = toc_valid \&\& (kind != 2'"'"'d3);/assign nav_on = toc_valid;/' "store skip"
 fw_par_wait
 ls "$R"/*.bad >/dev/null 2>&1 && bad=1
 [ $bad = 0 ] && { echo "RESULT: PASS (red)"; exit 0; } || { echo "RESULT: FAIL (red)"; exit 1; }
