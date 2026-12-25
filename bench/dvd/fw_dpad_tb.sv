@@ -308,6 +308,7 @@ module fw_dpad_tb;
     // ---- [retry]: packets' bases and table values, for the churn phase ----
     reg [31:0] pk_nv [0:255], pk_v [0:255];  integer pk_n = 0;
     integer k;  reg found;
+    integer d0w = 0;                    // D0t's wait (k is the [retry] always block's)
     always @(posedge clk) if (!rst && !cmp_on && f_fire) begin
         found = 0;
         for (k = 0; k < 256; k = k + 1)
@@ -496,8 +497,19 @@ module fw_dpad_tb;
         press(1); wait_c(COAL + 2 * LAG);
         // D0t: the playhead ticks after a gesture's LAST press, inside its window: the
         // preview must re-answer on the new second (mid-gesture, the next press re-answers
-        // it anyway and hides a stale one, so only this placement scores the live second)
-        press(0); wait_c(2750); live_s = live_s + 1; wait_c(COAL + 2 * LAG);
+        // it anyway and hides a stale one, so only this placement scores the live second).
+        // The tick waits for the firmware's answer to the press: a fixed delay raced the
+        // pass length, and a tick before the answer is re-answered by the press's own pass
+        // (the prev_key mutant survived once A-B lengthened the pass, 2026-12-25). It runs
+        // inside a title (1,000 s, playhead 500 s): with the directed part's title of 0 the
+        // preview is capped to 0, so a tick changed nothing and D0t scored nothing at all
+        // (its earlier catches were the random state's luck).
+        title_s = 16'd1000; live_s = 17'd500;
+        press(0);
+        d0w = 0; while (f_pw[17] !== 1'b1 && d0w < 2 * LAG) begin @(posedge clk); d0w = d0w + 1; end
+        if (d0w >= 2 * LAG) $fatal(1, "fw_dpad_tb: bench invalid -- D0t: no preview after the press");
+        wait_c(300); live_s = live_s + 1; wait_c(COAL + 2 * LAG);
+        title_s = 16'd0; live_s = 17'd0; wait_c(LAG);
         // D0c: every cancel route inside a window: a jump ack / chapter skip, a mount, a
         // held scrub, leaving the title, armed menu buttons
         for (g = 0; g < 5; g = g + 1) begin

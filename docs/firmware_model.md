@@ -2,10 +2,12 @@
 
 ## 0. Status
 
-**Phase 2 under way (2026-12-24, `feature/fw-spike`, local).** Phase 0 (the bench instrument,
+**Phase 2 complete (2026-12-25, `feature/fw-spike`, local).** Phase 0 (the bench instrument,
 the baselines in §6, the reader-split measurement in §7) and the phase 1 spike (§4a) are done.
-In phase 2, `secs_bcd`, `scrub_ctrl`, `lin_rate` and `dpad_seek` are firmware. The full core fits again,
-timing-clean on SEED 13 (41,382 ALMs), but M10K is at 549 / 553 (§4b). Written 2026-12-23 on the maintainer's request. The §10
+Phase 2's eight transport blocks (`secs_bcd`, `scrub_ctrl`, `lin_rate`, `dpad_seek`,
+`seek_time`, `cdda_toc`, `trick_ctrl`, `ab_repeat`) are firmware. The full core fits
+timing-clean on SEED 13 at 40,925 ALMs (v0.12.0: 41,337), but M10K is at 548 / 553 (§4b). §7's
+stop rule applies here: the numbers go to the maintainer before phase 3. Written 2026-12-23 on the maintainer's request. The §10
 decisions were answered the same day; none is open. Benchmark: **v0.12.0** (tag `v0.12.0`, release commit `2f9d0750`).
 
 Decided with the maintainer before writing (2026-12-23):
@@ -777,8 +779,12 @@ the D-pad's resources instead of new ones:
   table stale until the next commit; a press and a cancel in one pass resolve as the cancel,
   which the RTL did only when they shared a cycle.
 
-The pass cost is small: `ab_pass` is inline, reads IN_SCR_FLAGS once for both the D-pad and
-A-B, and IN_TRK_CUR once. The image is 9,764 bytes (9,416 before).
+The pass cost: inlined whole, `ab_pass` grew `main` by 348 bytes (1,820 → 2,168), so it is
+split by the `FW_COLD` rule: the press is `ab_press` (cold), the armed compare `ab_armed`
+(out of line, hot only while a loop is set), and `main` keeps two tests (`main` 2,032 bytes).
+IN_SCR_FLAGS is read once for the D-pad and A-B; IN_TRK_CUR only when a press or the compare
+uses it. ⚠ The hot run (`main` onward) is ~5.3 KB against the 4 KiB I-cache: not every
+function in it runs every pass, but the margin the 4 KiB cache bought is used up.
 
 **Gate** (`bench/dvd/run_fw_ab.sh`): `fw_ab_tb.sv` runs `player_b1000.hex` beside
 `ab_repeat.sv` on a scripted title: VOBU commits, presses, every cancel source (chapter/stop,
@@ -799,6 +805,39 @@ field, `ab_repeat` in `[retired]`, the reduced operand mux, and the C side of th
 direction (`[seam]`), with mutants for each. A direction bit left at the D-pad's last value
 would pass the bench (no D-pad gesture precedes a loop-back there); the checker's `ab_jdir`
 mutant covers it. `bench/dvd/ab_repeat_tb.sv` still gates the oracle.
+
+**Two `[pass]` findings on the way (2026-12-25).** The first red run after the port moved two
+results with no logic change: dpad's `prev_key` survived and four toc mutants also failed
+`[pass]`. A per-PC profile of the worst pass (a local bench include charging each cycle to the
+last retired PC, kept for the worst pass, attributed through `player.map`) found two things:
+- **The four toc overruns were a bench artefact.** `fw_pass.svh` did not restart its
+  measurement on a CPU reset, so the first pass after `fw_toc_tb`'s `[err]` resets was measured
+  from the last read before the reset and counted the boot (the register and `.bss` clears,
+  ~3.3k cycles). All four "overran" at that one bench moment; their margin was layout luck. A
+  reset now restarts the measurement.
+- **The real worst pass was a stack-up**: the scan's last chunk and the first lookup in one pass
+  (`toc_scan` 723 + `toc_slow` 582 + `toc_lookup` 871 + `toc_put_addr` 665 cycles, with `main`
+  and the clock: 5,085 of 5,400). The pass that ends a scan now does nothing else; the lookup,
+  the track word and the echo follow a pass later (~200 µs). Worst pass 5,085 → 4,675, now the
+  first pass after a reset with a cold cache.
+- **`prev_key`'s directed case raced the pass.** D0t ticked the playhead a fixed 2,750 cycles
+  after the press; once the pass grew, the press's own pass came after the tick and answered it,
+  hiding the stale key. The tick now waits for the firmware's preview to come up.
+
+**The A-B fit and HIL (2026-12-25).** SEED 13, `DVD_fwspike_20261225_2115`: timing-clean
+(clk_dec 93.53 / 92.41, clk_mem 100.07 / 99.68), 40,925 ALMs (+17 against the trim's 40,908:
+fitter noise; `ab_repeat` was small), registers 55,299 → 55,170 (−129, about `ab_repeat`'s 135
+flops), 548 M10K; `fw_io` 611 → 614. HIL on .149 against the trim build, one script (Black Hawk
+Down, keyboard L = B17): A at 0:50, B 25 s later, the clock sampled every ~13 s through three
+loops: both builds play the same 25 s loop (the samples land at different phases of it: the
+port's caught landings at 0:50–0:56, the control's the B side up to 1:15); A-B OFF plays
+straight on; armed again, Next Chapter cancels and chapter 2 runs on. Popups (`A SET`, `ON`,
+`OFF`) identical.
+The split, the toc deferral and the bench fixes changed only the image, so they went into that
+fit by update-MIF (`DVD_fwspike_20261225_2243`, no refit). On it, the A-B script again matches
+the control, and the track-table script matches the trim build bar the known 1 Hz tick race: one
+SVCD track total read 1.2 s after a skip was stale on the CONTROL this time, and the 2.5 s total
+script gives every track its own length on the new build.
 
 #### Parallel ports (2026-12-25)
 

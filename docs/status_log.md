@@ -183,8 +183,24 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
   548 M10K; `fw_io` 681 → 611. HIL on .149 = the toc build (track totals 9/9 at 2.5 s after a
   skip). ⏳ scrub preview on hardware (a gamepad hold; the key daemon sends keyboard only).
   ⚠ `fw_toc`'s worst pass is now 5,037 of 5,400 (the clock beside the scan, as on a CD).
-- **Next concrete step:** `ab_repeat` → firmware (`firmware_model.md` §4b). ⚠ 5 M10K free
-  against the ≥ 20 floor; the M10K ledger, not ALMs, is now the binding constraint.
+- **`ab_repeat` → `dvd/fw/ab.h` (9ca27e68; ✅ fit + HIL):** A-B repeat's state machine in
+  firmware on the D-pad's jump words (A-B's operands and direction 0 win a pass both fire, the
+  old mux's priority), the D-pad's DSI freshness, and `OUT_DPAD` [16:15] for the HUD state
+  (written before the strobe). EV_AB / EV_AB_CXL take the two event bits trick returned;
+  PULSE_AB_FIRE / _EVT (`NPULSE` 14). `run_fw_ab.sh` (new, 6 arms, 7 mutants; `ab_repeat.sv`
+  the oracle). Fit `DVD_fwspike_20261225_2115`: timing-clean, 40,925 ALMs (+17, noise),
+  registers −129. HIL on .149 = the trim build (the same 25 s loop, clear, Next Chapter
+  cancel). Then (update-MIF, `DVD_fwspike_20261225_2243`, HIL again = control): `ab_pass` split
+  by `FW_COLD` (`main` +348 → +212 bytes); a per-PC profile found `fw_pass.svh` counting the
+  boot after a bench CPU reset as a pass (four toc mutants "overran" by layout luck; fixed), and
+  the real worst pass a scan/lookup stack-up, now split across two passes (5,085 → 4,675);
+  dpad's D0t was vacuous (title 0 caps the preview) and now runs inside a title. ⚠ The hot run
+  is ~5.3 KB against the 4 KiB I-cache.
+- **Phase 2 is complete** (all eight transport blocks of §3 are firmware). Net against v0.12.0:
+  41,337 → 40,925 ALMs (−412) with the CPU and `fw_io` (~1,530) paid; 528 → 548 M10K.
+- **Next concrete step:** §7's stop rule: the phase-2 numbers and the projection for phases
+  3–5 go to the maintainer before phase 3 (the reader's parse states) starts. ⚠ 5 M10K free
+  against the ≥ 20 floor, and phase 3–4 code will not fit the 16 KB TCM.
 
 ---
 

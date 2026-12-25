@@ -118,8 +118,9 @@ fw_par mut_fw prev_pm   seek.h   's/if (pgm == 0 || pgm > pm_n) { k->ok = 0; ret
 # the entry cell's start read one index late
 fw_par mut_fw prev_cell seek.h   's/k->secs = sk_map(cell - 1u) \& 0xffffu;/k->secs = sk_map(cell) \& 0xffffu;/' "prev"
 # the live second not part of the D-pad question: a tick after the last press is not
-# re-answered (directed D0t; [seam] caught it only when a random tick happened to land there)
-fw_par mut_fw prev_key  seek.h   's/(dir << 27 | min << 20 | sec << 17 | lv)/(dir << 27 | min << 20 | sec << 17)/' "prev"
+# re-answered (directed D0t, inside a title so the preview can move: [prev] sees the stale
+# value, and [seam] sees it still up at the fire, the latch's contract)
+fw_par mut_fw prev_key  seek.h   's/(dir << 27 | min << 20 | sec << 17 | lv)/(dir << 27 | min << 20 | sec << 17)/' "prev seam"
 # the preview written between dpad_pass and the strobe: on the fire's pass the gesture is
 # already over, so the latch takes ok = 0 (the [seam] lesson, for the preview word)
 fw_par mut_fw prev_seam player.c 's|^        uint32_t pul = scr.pulse \| (dp.fire ? PULSE_DPAD_FIRE : 0u)|        seek_pass(FW_IN(IN_CHAP), dp.state != DP_IDLE);\n&|' "seam"

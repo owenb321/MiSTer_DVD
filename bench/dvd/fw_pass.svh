@@ -14,6 +14,11 @@
 localparam integer PASS_MAX = 5400;
 integer pass_last = 0, pass_worst = 0, pass_n = 0;
 reg     f_pass = 0;
+// A CPU reset restarts the measurement: the boot (register and .bss clears, ~3.3k cycles)
+// is not a main-loop pass. Without this, the first read after fw_toc_tb's [err] resets
+// measured from the last read BEFORE the reset, and four toc mutants "overran" at that one
+// bench moment by layout luck (2026-12-25, found with a per-PC profile).
+always @(posedge clk) if (rst) pass_last = 0;
 always @(posedge clk) if (!rst && io_stb && io_ack && !io_we && io_addr == 32'h3000_0314) begin
     if (pass_last != 0) begin
         pass_n = pass_n + 1;

@@ -32,6 +32,7 @@
  *     DVD-VR rate a block lasts ~1.6 ms; the consumers (HUD, the per-recording clock's
  *     re-base, the bar, the scrub clamp) all read a value that changes once a recording;
  *   - after a commit the numbers read 0 until the scan is done (~n/TOC_SCAN_CHUNK passes,
+ *     and one more for the first lookup,
  *     a few ms at 1,024 entries) where the RTL took one sweep. The Main sends the table at
  *     mount, before the stream;
  *   - a skip is resolved from the pass that takes the event, so its "past the 3 s point"
@@ -247,7 +248,15 @@ FW_COLD static void toc_slow(toc_t *t, uint32_t ev, uint32_t hdr, uint32_t lin)
         toc_begin(t, hdr);
         t->recent = 2;
     }
-    if (t->state == TOC_SCAN) toc_scan(t);
+    if (t->state == TOC_SCAN) {
+        toc_scan(t);
+        /* The pass that ends the scan does nothing else: the first lookup, the track word
+         * and the echo come next pass (the interval "matches nothing" and busy keep the
+         * slow path on). Stacked in one pass, the last chunk and the lookup were the suite's
+         * worst pass (5,085 of 5,400 cycles; a per-PC profile, 2026-12-25). A skip pressed
+         * now stays latched in EVENTS for that pass, and recent is not counted down. */
+        if (t->state == TOC_READY) { t->busy = 1; return; }
+    }
     if (t->state == TOC_READY && lin - t->ivl_lo >= t->ivl_len) toc_lookup(t, lin);
     if (t->state != TOC_READY) { t->ivl_lo = 0; t->ivl_len = 0xffffffffu; }
     t->w = t->r_b10 ? (t->r_b10 >> 2) + (t->r_b10 >> 4) : TOC_RESTART;

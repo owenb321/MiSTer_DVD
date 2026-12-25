@@ -276,8 +276,7 @@ int main(void)
         uint32_t aev = ev & (EV_AB | EV_AB_CXL);
         if (aev) FW_EVENTS = aev;
         uint32_t ab_in = (fl & SCR_F_IN_TITLE) && (fl & SCR_F_TM_TITLE) && !(fl & SCR_F_MENU_NAV);
-        ab_pass(&ab, (ev & (EV_AB_CXL | EV_MOUNT)) || !ab_in, (ev & EV_AB) != 0, dp.fresh,
-                FW_IN(IN_TRK_CUR));
+        ab_pass(&ab, (ev & (EV_AB_CXL | EV_MOUNT)) || !ab_in, (ev & EV_AB) != 0, dp.fresh);
         /* The HUD word: once before the strobe and, on a fire, once after it. emu reads the
          * jump's direction from it at dpad_jump_fire (bit 14), and its time-seek latch reads
          * seek_time's prev_ok there, which seek_time drops a cycle after dpad_pend falls;

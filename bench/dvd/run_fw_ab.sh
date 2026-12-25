@@ -66,12 +66,12 @@ mut_fw() { local name=$1 file=$2 expr=$3 want=$4 m="$R/$1"
     judge "$name" "$(run_arms "$m/run" "$m/fw" "$NSTEP_RED" | tail -1)" "$want"; }
 
 # the stale-table trap ignored: marks and compares on a table a flush made stale
-fw_par mut_fw no_fresh  player.c 's/(ev \& EV_AB) != 0, dp.fresh,/(ev \& EV_AB) != 0, 1u,/' "jump state evt"
+fw_par mut_fw no_fresh  player.c 's/(ev \& EV_AB) != 0, dp.fresh);/(ev \& EV_AB) != 0, 1u);/' "jump state evt"
 # no lockout: the commit past B before the seek lands fires a second loop-back
 fw_par mut_fw no_lock   ab.h     's/        a->lockout = 1;/        (void)0;/' "jump"
 # an early second press does not re-mark A: the loop goes back to the old A, and the states
 # part later ([state], [seam] at the evt where they do)
-fw_par mut_fw remark    ab.h     's/                else a->pt_a = cur;/                else (void)0;/' "jump state seam"
+fw_par mut_fw remark    ab.h     's/            else a->pt_a = cur;/            else (void)0;/' "jump state seam"
 # the mount does not cancel (once the states part, a later evt shows a different state: [seam])
 fw_par mut_fw mount     player.c 's/ab_pass(\&ab, (ev \& (EV_AB_CXL | EV_MOUNT))/ab_pass(\&ab, (ev \& EV_AB_CXL)/' "jump state seam"
 # menu_nav does not take A-B out of the title

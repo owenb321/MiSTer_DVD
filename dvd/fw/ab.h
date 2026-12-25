@@ -39,29 +39,33 @@ typedef struct {
     uint32_t jump_base, jump_off;       /* the loop-back: base - off = pt_a, direction 0 */
 } ab_t;
 
-/* one pass: cxl = a cancel event (or !in_title), press = EV_AB, fresh = the DSI table */
-static inline void ab_pass(ab_t *a, uint32_t cxl, uint32_t press, uint32_t fresh, uint32_t cur)
+#ifndef FW_COLD
+#define FW_COLD __attribute__((noinline, cold))
+#endif
+
+/* A press (event-only, so cold: docs/firmware_model.md 4b, "The I-cache") */
+FW_COLD static void ab_press(ab_t *a, uint32_t fresh, uint32_t cur)
 {
-    if (cxl) { a->state = AB_OFF; a->lockout = 0; return; }
-    if (press) {
-        switch (a->state) {
-        case AB_OFF:
-            if (fresh) { a->pt_a = cur; a->state = AB_A; a->evt = 1; }
-            break;
-        case AB_A:          /* B strictly after A, or an early second press re-marks A */
-            if (fresh) {
-                if (cur > a->pt_a) { a->pt_b = cur; a->state = AB_ARMED; a->lockout = 0; }
-                else a->pt_a = cur;
-                a->evt = 1;
-            }
-            break;
-        default:
-            a->state = AB_OFF; a->lockout = 0; a->evt = 1;
-            break;
+    switch (a->state) {
+    case AB_OFF:
+        if (fresh) { a->pt_a = cur; a->state = AB_A; a->evt = 1; }
+        break;
+    case AB_A:              /* B strictly after A, or an early second press re-marks A */
+        if (fresh) {
+            if (cur > a->pt_a) { a->pt_b = cur; a->state = AB_ARMED; a->lockout = 0; }
+            else a->pt_a = cur;
+            a->evt = 1;
         }
-        return;
+        break;
+    default:
+        a->state = AB_OFF; a->lockout = 0; a->evt = 1;
+        break;
     }
-    if (a->state != AB_ARMED || !fresh) return;
+}
+
+/* Armed with a fresh table: every pass while a loop is set, so out of line but not cold */
+__attribute__((noinline)) static void ab_armed(ab_t *a, uint32_t cur)
+{
     if (a->lockout) {
         if (cur < a->pt_b) a->lockout = 0;  /* genuinely back inside the loop */
     } else if (cur >= a->pt_b) {
@@ -70,6 +74,16 @@ static inline void ab_pass(ab_t *a, uint32_t cxl, uint32_t press, uint32_t fresh
         a->jump_off = cur - a->pt_a;        /* BACKWARD: the scrub's jump_dir 1 = forward */
         a->lockout = 1;
     }
+}
+
+/* One pass: cxl = a cancel event (or !in_title), press = EV_AB, fresh = the DSI table. The
+ * playhead (IN_TRK_CUR) is read only when it is used. What stays in the caller's pass is
+ * two tests: the common case (no loop set, no press) costs nothing more. */
+static inline void ab_pass(ab_t *a, uint32_t cxl, uint32_t press, uint32_t fresh)
+{
+    if (cxl) { a->state = AB_OFF; a->lockout = 0; return; }
+    if (press) { ab_press(a, fresh, FW_IN(IN_TRK_CUR)); return; }
+    if (a->state == AB_ARMED && fresh) ab_armed(a, FW_IN(IN_TRK_CUR));
 }
 
 #endif
