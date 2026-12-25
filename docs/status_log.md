@@ -175,8 +175,16 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
   ✅ **HIL on .149** against `DVD_fwspike_20261225_1147`: FF 10 s / REW 6 s / FF 3 s holds,
   a tap, and a 25 s REW to the title's edge travel the same distances (within the
   screenshot's few seconds), audio dropped in the hold, 0 drops on both.
-- **Next concrete step:** the `fw_io` trim (681 ALMs; IN 28 `dsi_nv_pck_lbn` may duplicate
-  IN 5), then `ab_repeat` (`firmware_model.md` §4b). ⚠ 5 M10K free against the ≥ 20 floor.
+- **The fw_io trim (efca77fe; ✅ fit + HIL):** TIME_US retired (no reader), and the clock's
+  track-relative inputs (`lin_pos_blk`/`lin_tot_blk`/`cdda_prev_rel`, three subtractors)
+  formed in firmware (`read_lin_in`, `toc_bounds`) with `TOC_H_NAV` added to IN_TOC_HDR;
+  IN 0/1 returned, EV_DAT 2 still formed in hardware (latched with the PTS). New
+  `fw_toc_tb [lin]` arm. Fit `DVD_fwspike_20261225_1947`: timing-clean, **40,908 ALMs (−242)**,
+  548 M10K; `fw_io` 681 → 611. HIL on .149 = the toc build (track totals 9/9 at 2.5 s after a
+  skip). ⏳ scrub preview on hardware (a gamepad hold; the key daemon sends keyboard only).
+  ⚠ `fw_toc`'s worst pass is now 5,037 of 5,400 (the clock beside the scan, as on a CD).
+- **Next concrete step:** `ab_repeat` → firmware (`firmware_model.md` §4b). ⚠ 5 M10K free
+  against the ≥ 20 floor; the M10K ledger, not ALMs, is now the binding constraint.
 
 ---
 

@@ -631,6 +631,42 @@ The merged pass moved two bench results that were timing luck, not faults (a pre
 cycle after a PTS in `fw_linrate`, a lucky random tick in `fw_dpad`'s `prev_key`); both
 benches now place those cases on purpose.
 
+**The fw_io trim (2026-12-25, efca77fe).** What costs LUTs in `fw_io` is not its slot count
+(synthesis prunes constant bits, so packing zero-padded slots saves nothing) but the live
+bits into the read mux, about 776 from the IN words plus about 320 from the timers, stamps
+and event data. The trim removed live bits and the `emu.sv` logic that formed them:
+- **TIME_US** (a 32-bit microsecond counter, its divider and its mux input): no firmware read
+  it; CYCLES serves every timing need. `0x3000_0200` is now an unmapped IO_ERR.
+- **IN 0 / IN 1** (`lin_pos_blk`, `lin_tot_blk`) and the subtract-and-floor of IN 2
+  (`cdda_prev_rel`): three 32-bit subtractors, a compare and their muxes, formed in fabric
+  from values the firmware already had. `read_lin_in` now forms them from IN_TOC_LIN,
+  IN_T_LAST + 1 and the raw IN_PREV_RBN, re-based under `toc_bounds()`: `toc_store`'s
+  `fresh ? fw_start/fw_end : 0` rule, read from shadows of what was actually written
+  (`r_lo`/`r_hi` are reset without a write, so they are not the hardware's bounds). The
+  header gains `TOC_H_NAV` (bit 22, `toc_nav_w`) for the one fact the firmware lacked, the
+  table's kind. IN 0 and IN 1 are tied 0, returned.
+- **Kept in hardware:** `lin_pos_blk` for EV_DAT 2. It is latched in the PTS's own cycle, with
+  the bounds live in that cycle; re-forming it in firmware means knowing which bounds were up
+  at the stamp, the decision-vs-real-time race §3 warns about, for ~32 ALUTs.
+- **Not done:** IN 28 (`dsi_nv_pck_lbn`) duplicates IN 5 only while `cell_ready`; trick's exit
+  target must not become the linear block when it falls, so it stays.
+
+`fw_toc_tb` gained `[lin]`: `lin_rate.sv` on `emu.sv`'s old expressions over the store's
+outputs, scored against the firmware's preview clock. The preview job is level-tracked on
+both sides (re-run on any change of its input, the track start included), so with the request
+held on and the fixed CD rate no tick placement is needed. Mutants on the floor, the fresh
+gate and the nav gate each fail exactly `[lin]`; the store's `mask` mutant now fails it too.
+The bench's clock running beside the table scan raised its worst pass to 5,037 cycles (of
+5,400): that is an audio CD's real load, and the thinnest margin in the suite.
+
+Fit (SEED 13, `DVD_fwspike_20261225_1947`): timing-clean (clk_dec 92.37 / 89.47, clk_mem
+97.51 / 99.63), **40,908 ALMs (−242)**, 548 M10K; `fw_io` 681 → 611 (823 → 781 registers),
+the rest out of `emu.sv`'s own logic. HIL on .149 against the toc build: D2/D3, the SVCD
+`.cue`, `.mpg` and DVD chapters as before; two `.cue` totals read the old track's length 1.2 s
+after a skip (the 1 Hz tick not yet come), and a repeat at 2.5 s gave every track its own
+length 9/9. ⏳ The scrub preview on hardware: a scrub is a gamepad hold and the rig's key
+daemon sends keyboard keys only, so only `[lin]` covers it.
+
 **Seventh module (parallel port): `dvd/trick_ctrl.sv` → `dvd/fw/trick.h`** (branch
 `fw/trick-port`, merged 2026-12-25; fitted and HIL-tested, below). Trick play's controller: the
 state machine (idle, a session, waiting for the release), the hold timer and the
