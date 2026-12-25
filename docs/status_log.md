@@ -136,6 +136,14 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
   2,963, scrub 3,840 → 2,639, xform 3,092 → 2,258. All firmware gates green.
 - **The 4 KiB fit (SEED 13): timing-clean** (clk_dec 94.3, clk_mem 94.88), 41,339 ALMs,
   548 M10K (+2); `fw_cpu_sys` 898.8 ALMs (unchanged). ✅ Seek HIL on .149 = the 2 KiB build.
+- **The cdda_toc port (2026-12-25, `fw/toc-port`, parallel with `trick_ctrl`; merged after it):** the
+  track table's walk and skip resolver are `dvd/fw/toc.h`; the capture, the 1024 × 49 RAM,
+  the commit checks and a read window stay in logic as `dvd/toc_store.sv`. The firmware
+  scans each table once, then tracks the playhead's entry interval; a skip's target is read
+  by the store from its own port, its fire riding the jump ack's `FW_PULSE` store. A dropped
+  skip or a non-ascending table sets `toc_err` (telemetry word 26 [7]). Gate
+  `run_fw_toc.sh --red` (`cdda_toc.sv` is the oracle). Expected ≈ −150 to −250 ALM by
+  entity, M10K unchanged. ⏳ fit and HIL (`firmware_model.md` §4b "Sixth module").
 - **`trick_ctrl` → `dvd/fw/trick.h` (parallel port, merged into `feature/fw-spike`
   2026-12-25 as c96cabba; ✅ fit + HIL):** the state machine, tier ladder, `go`
   pacing, entry/exit targets and TAIL_MAX are firmware. `trick_active`/`trick_tail` stay
@@ -154,7 +162,8 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
   ✅ **HIL on .149** against `DVD_fwspike_20261225_1147`: FF 10 s / REW 6 s / FF 3 s holds,
   a tap, and a 25 s REW to the title's edge travel the same distances (within the
   screenshot's few seconds), audio dropped in the hold, 0 drops on both.
-- **Next concrete step:** `cdda_toc`, then an `fw_io` trim (`firmware_model.md` §4b).
+- **Next concrete step:** the merged toc build's gates, fit and HIL (audio CD / VCD track
+  skips, DVD-VR titles); then an `fw_io` trim (`firmware_model.md` §4b).
 
 ---
 

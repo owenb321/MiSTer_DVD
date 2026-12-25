@@ -97,7 +97,7 @@ module fw_scrub_tb;
     wire [31:0] f_tgt;  wire [31:0] f_scr;
     wire [31:0] lin_ctl = {10'd0, f_scr[18] /* bar_active */, 2'd0, 1'b0, 1'b0, en_l, host_l};
     wire [29*32-1:0] in_flat = {
-        {9{32'd0}} /* 28..20: trick play idle (IN_TRICK 0), the cdda_toc reservation */,
+        {9{32'd0}} /* 28..20: trick play idle (IN_TRICK 0), the track table (IN_TOC_HDR 0: no table) */,
         32'd0 /* IN_SMAP */, {4{32'd0}} /* the D-pad's DSI slots */, jump_off, jump_base, lin_ctl,
         {16'd0, title_secs}, to_bcd(seek_live) /* IN_LIVE_BCD */,
         t_end, t_start, t_last, t_first, cur_rbn,

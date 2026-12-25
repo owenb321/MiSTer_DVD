@@ -34,7 +34,7 @@ module fw_xform_tb;
     reg  [7:0]  pgm = 8'd1;
     reg         pm_we = 0, cf_we = 0;  reg [7:0] pm_a = 0, pm_d = 0, cf_i = 0;  reg [15:0] cf_s = 0;
     wire [23:0] sm_rd;  wire [7:0] sm_pm_n, sm_cell_n;  wire sm_ovr;
-    wire [29*32-1:0] in_flat = {{9{32'd0}} /* 28..20: trick play idle (IN_TRICK 0), the cdda_toc reservation */,
+    wire [29*32-1:0] in_flat = {{9{32'd0}} /* 28..20: trick play idle (IN_TRICK 0), the track table (IN_TOC_HDR 0: no table) */,
                                 8'd0, sm_rd, {15{32'd0}},
                                 sm_cell_n, sm_pm_n, 7'd0, 1'b1, pgm,      //  3 IN_CHAP
                                 in_w[2], in_w[1], in_w[0]};

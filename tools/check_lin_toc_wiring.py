@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
 """check_lin_toc_wiring.py -- the track-table seams in dvd/emu.sv (format v2).
 
-The table (dvd/cdda_toc.sv) used to be audio-CD-only: every consumer in emu.sv
+The table (dvd/cdda_toc.sv; since the firmware port, its store dvd/toc_store.sv and its
+walk dvd/fw/toc.h, whose ports keep cdda_toc's names) used to be audio-CD-only: every consumer in emu.sv
 was gated on cdda_tracks_on = cdda_mode && valid. Format v2 (docs/dvd_vr.md §8)
 serves DVD-VR discs, VCD spans and flat files too, so the generic consumers now
 take toc_nav_on (valid && kind != flat). The modules' own benches are HANDED
 these values and cannot see a wrong wire, and emu.sv has no bench, so:
 
-    cdda_toc   .skip_req      chap_pulse & toc_nav_on   (was & cdda_mode_w: no VR skips)
-               .nav_on/.cur_blk10/.kind -> toc_nav_w / toc_blk10_w / toc_kind_w
+    toc_skip_ev chap_pulse & toc_nav_on   (cdda_toc's .skip_req, now the firmware's
+               EV_TOC_SKIP; was & cdda_mode_w: no VR skips)
+    toc_store  .nav_on/.cur_blk10/.kind -> toc_nav_w / toc_blk10_w / toc_kind_w
     lin_rate   (player firmware since phase 2: dvd/fw/linrate.h, behind fw_io)
                IN_LIN_CTL carries toc_blk10_w            (the Main's exact rate)
                lin_pos_blk/lin_tot_blk/lin_prev_rbn re-based on the recording under toc_nav_on
@@ -69,19 +71,21 @@ def check(path):
                 bad(what, 'carries %r, must not use %s' % (expr, f))
 
     insts = {k: connections(src, k) for k in
-             ('cdda_toc', 'fw_io', 'seek_bar', 'transport_hud')}
+             ('toc_store', 'fw_io', 'seek_bar', 'transport_hud')}
     for k, v in insts.items():
         if v is None:
             bad(k, 'no instantiation found')
     if fails:
         return fails
-    ct, lr, sb, th = (insts[k] for k in ('cdda_toc', 'fw_io', 'seek_bar', 'transport_hud'))
+    ct, lr, sb, th = (insts[k] for k in ('toc_store', 'fw_io', 'seek_bar', 'transport_hud'))
 
     need('toc_nav_on', assign_expr(src, 'toc_nav_on'), ['toc_nav_w'])
-    need('cdda_toc.skip_req', ct.get('skip_req'), ['chap_pulse', 'toc_nav_on'], ['cdda_mode_w'])
-    need('cdda_toc.nav_on', ct.get('nav_on'), ['toc_nav_w'])
-    need('cdda_toc.cur_blk10', ct.get('cur_blk10'), ['toc_blk10_w'])
-    need('cdda_toc.kind', ct.get('kind'), ['toc_kind_w'])
+    need('toc_skip_ev', assign_expr(src, 'toc_skip_ev'), ['chap_pulse', 'toc_nav_on'], ['cdda_mode_w'])
+    if 'toc_skip_ev' not in tokens(lr.get('ev_pulse') or ''):
+        bad('toc_skip_ev', 'is not a fw_io event (EV_TOC_SKIP): %r' % lr.get('ev_pulse'))
+    need('toc_store.nav_on', ct.get('nav_on'), ['toc_nav_w'])
+    need('toc_store.cur_blk10', ct.get('cur_blk10'), ['toc_blk10_w'])
+    need('toc_store.kind', ct.get('kind'), ['toc_kind_w'])
 
     need('lin_rate host_blk10 (fw_io in_flat)', lr.get('in_flat'), ['toc_blk10_w'])
     for w in ('lin_pos_blk', 'lin_tot_blk', 'lin_prev_rbn'):
@@ -128,8 +132,10 @@ def check(path):
 # (name, the seam its failure must name, pattern, replacement) -- each pattern is
 # unique in the file, so the substitution lands on the seam it names.
 MUTANTS = [
-    ('skips back on cdda_mode', 'cdda_toc.skip_req',
-     r'\.skip_req\s*\(chap_pulse & toc_nav_on\)', '.skip_req       (chap_pulse & cdda_mode_w)'),
+    ('skips back on cdda_mode', 'toc_skip_ev',
+     r'wire        toc_skip_ev = chap_pulse & toc_nav_on;', 'wire        toc_skip_ev = chap_pulse & cdda_mode_w;'),
+    ('skip request not an event', 'toc_skip_ev',
+     r'\.ev_pulse \(\{toc_skip_ev, ', '.ev_pulse ({'),
     ('host rate not wired', 'lin_rate host_blk10 (fw_io in_flat)',
      r'raw_mode_w, lin_mode_w, toc_blk10_w,', "raw_mode_w, lin_mode_w, 16'd0,"),
     ('clock not re-based on a VR recording', 'lin_rate lin_pos_blk',

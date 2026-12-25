@@ -75,7 +75,7 @@ module fw_trick_tb;
         cur_rbn,                                                 // 28 IN_TRK_CUR
         nav,                                                     // 27 IN_TRK_NAV
         {28'd0, edge_l, allowed, held_rew, held_ff},             // 26 IN_TRICK
-        {6{32'd0}},                                              // 25..20 reserved: cdda_toc
+        {6{32'd0}},                                              // 25..20: no track table (IN_TOC_HDR 0), 25 unused
         {20{32'd0}}};                                            // 19..0: the rest idle
     fw_cpu_sys #(.FW_HEX(FW_HEX)) cpu (.clk(clk), .reset(rst), .io_addr(io_addr),
         .io_wdata(io_wdata), .io_sel(io_sel), .io_we(io_we), .io_stb(io_stb),

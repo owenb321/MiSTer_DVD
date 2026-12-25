@@ -139,7 +139,7 @@ module fw_dpad_tb;
     wire [31:0] cur_rbn = dvd ? f_nv : lin_blk;
     wire [31:0] lin_ctl = {15'd0, en_l, host_l};
     wire [29*32-1:0] in_flat = {
-        {9{32'd0}} /* 28..20: trick play idle (IN_TRICK 0), the cdda_toc reservation */,
+        {9{32'd0}} /* 28..20: trick play idle (IN_TRICK 0), the track table (IN_TOC_HDR 0: no table) */,
         8'd0, sm_rd,                                             // 19 IN_SMAP
         f_rd, f_pv, f_nx, f_ea,                                  // 18..15
         32'd0, 32'd0, lin_ctl, {16'd0, title_s}, live_bcd,       // 14..10

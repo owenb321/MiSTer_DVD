@@ -12,7 +12,8 @@
  *   cdda_toc  20-25    16-19    6-7         11-13       --
  *   trick     26-28    20-21    8-11        14          --
  *   next free 29       22       12          15          2
- * (trick's port returned IN 29, OUT 22-23, EVENT 15-17 and CAP 2-3 unused, 2026-12-25)
+ * Both ports merged (2026-12-25). Returned unused: IN 25 (cdda_toc's), IN 29, OUT 22-23,
+ * EVENT 12-13 (cdda_toc's), EVENT 15-17, CAP 2-3 (trick's). IN 25 is tied to 0 in emu.sv.
  */
 #pragma once
 #include <stdint.h>
@@ -66,7 +67,23 @@
 #define IN_SMAP      19  /* seek:   seek_map rdata, one cycle after OUT_SMAP_ADDR:
                           *         [23:16] program map (entry cell, 1-based)
                           *         [15:0] the cell's start, seconds */
-/* IN 20-25: reserved for the cdda_toc port (tied to 0 in emu.sv until it merges) */
+/* the track table (dvd/fw/toc.h; the store is dvd/toc_store.sv) */
+#define IN_TOC_HDR   20  /* toc: [10:0] n_ent [11] toc_valid [15:12] gen (+1 per commit)
+                          *      [16] chap_dir (1 = next) [21:17] chap_mag: the burst's
+                          *      operands, held from chap_pulse to the next one */
+#define IN_TOC_TOT   21  /*      total_blk */
+#define IN_TOC_LO    22  /*      the entry at OUT_TOC_ADDR, one cycle later: start_blk */
+#define IN_TOC_HI    23  /*      ... [15:0] blk10 [16] recording-start flag */
+#define IN_TOC_LIN   24  /*      lin_blk_w, the reader's absolute linear block (IN_LIN_BLK
+                          *      is that re-based on the recording this module finds) */
+
+#define TOC_H_N      0x7ffu
+#define TOC_H_VALID  (1u << 11)
+#define TOC_H_GEN_SH 12
+#define TOC_H_DIR    (1u << 16)
+#define TOC_H_MAG_SH 17
+#define TOC_HI_FLAG  (1u << 16)
+/* IN 25: unused (cdda_toc's reserve, returned; tied to 0 in emu.sv) */
 #define IN_TRICK     26  /* trick: [0] held_ff [1] held_rew (pad | keyboard holds) [2] allowed
                           *        [3] the reader's trick_edge (a level, held at the edge) */
 #define IN_TRK_NAV   27  /*        the reader's trick_nav: its latest armed VOBU (the edge
@@ -129,7 +146,19 @@
                           *       at dpad_jump_fire (docs/firmware_model.md 4b) */
 #define SEEK_O_OK    17
 #define OUT_SMAP_ADDR 15 /* seek: seek_map raddr [7:0] */
-/* OUT 16-19: reserved for the cdda_toc port */
+/* the track table: toc_store's output stage masks START/END/TRK's numbers to 0 until the
+ * echoed generation matches (written in this order, the echo last: docs 4b) */
+#define OUT_TOC_START 16 /* toc: the current recording's first block (cdda_toc cur_start) */
+#define OUT_TOC_END   17 /*      the block after it (cur_end) */
+#define OUT_TOC_TRK   18 /*      the HUD word, bits below; written AFTER START/END */
+#define TOC_O_TRK    16  /*      cur_track [22:16] (saturated at 99), blk10 is [15:0] */
+#define TOC_O_NTR    23  /*      n_tracks  [29:23] (saturated at 99) */
+#define TOC_O_PAST   30  /*      past_start (not masked) */
+#define OUT_TOC_ADDR  19 /*      [9:0] the window's address (a skip's target entry at
+                          *      PULSE_TOC_FIRE), [15:12] the generation published for,
+                          *      [16] toc_err: sticky, a skip was dropped or a table refused */
+#define TOC_O_ECHO   12
+#define TOC_O_ERR    16
 #define OUT_TRICK    20  /* trick: the levels below. Written BEFORE the strobe: rev and
                           *        tier 0 must be up when PULSE_TRK_ENTER raises trick_active,
                           *        and need_rel when PULSE_TRK_EXIT drops it (trick_owns =
@@ -151,7 +180,11 @@
 #define PULSE_DPAD_FIRE 0x08u /* dpad_jump_fire: into emu's jmp mux, back as EV_JUMP */
 #define PULSE_DPAD_EVT  0x10u /* dpad_pend_evt: a counted press (pops the HUD) */
 #define PULSE_DPAD_FAIL 0x20u /* dpad_pend_fail */
-/* PULSE 6-7: reserved for the cdda_toc port */
+#define PULSE_TOC_FIRE  0x40u /* toc: skip to the start of the entry at OUT_TOC_ADDR (the
+                               * target is read from the RAM: toc_store), into emu's jmp
+                               * mux; in the SAME store as any PULSE_JUMP_ACK (emu's
+                               * cdda_skip_hold: the fire must win over an earlier ack) */
+#define PULSE_TOC_FIRE_END 0x80u /* ... to the image end (total_blk) */
 #define PULSE_TRK_ENTER 0x100u /* trick: the entry seek; emu sets trick_active in this cycle */
 #define PULSE_TRK_EXIT  0x200u /*        the exit seek; trick_active drops and trick_tail
                                 *        rises in this cycle (the tail ends at seek_ack, in
@@ -179,7 +212,9 @@
 #define EV_LF         0x100u /* D-pad Left edge  (gated by O[45]) | Rewind tap */
 #define EV_UP         0x200u /* D-pad Up edge    (gated by O[45]) */
 #define EV_DN         0x400u /* D-pad Down edge  (gated by O[45]) */
-/* EVENT 11-13: reserved for the cdda_toc port */
+#define EV_TOC_SKIP   0x800u /* chap_pulse & toc_nav_on: a chapter burst on a track table
+                              * (operands in IN_TOC_HDR) */
+/* EVENT 12-13: unused (cdda_toc's reserve, returned) */
 #define EV_TRK_BRK    0x4000u /* trick: while trick_active, the held direction stopped being
                                * a clean allowed hold for even one cycle (released, the other
                                * button, `allowed` falling): trick_ctrl exited on any such

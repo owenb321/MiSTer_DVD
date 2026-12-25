@@ -54,7 +54,7 @@ module fw_linrate_tb;
     wire [22*32-1:0] out_flat;  wire [11:0] pulse;  wire io_err;
     wire [31:0] lin_ctl = {10'd0, prev_req, fs, cdda, raw, en, host};
     wire [29*32-1:0] in_flat = {
-        {9{32'd0}} /* 28..20: trick play idle (IN_TRICK 0), the cdda_toc reservation */,
+        {9{32'd0}} /* 28..20: trick play idle (IN_TRICK 0), the track table (IN_TOC_HDR 0: no table) */,
         32'd0 /* IN_SMAP */, {4{32'd0}} /* the D-pad's DSI slots */, 32'd0, 32'd0, lin_ctl, {7{32'd0}}, 32'd0 /* scrub flags: not in a title */,
         32'd0, prev_rbn, total_blk, lin_blk};
     fw_cpu_sys #(.FW_HEX(FW_HEX)) cpu (.clk(clk), .reset(rst), .io_addr(io_addr),

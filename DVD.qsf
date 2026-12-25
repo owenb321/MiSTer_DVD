@@ -190,8 +190,11 @@ set_global_assignment -name SYSTEMVERILOG_FILE dvd/transport_hud.sv
 set_global_assignment -name SYSTEMVERILOG_FILE dvd/seek_bar.sv
 set_global_assignment -name SYSTEMVERILOG_FILE dvd/idle_logo.sv
 set_global_assignment -name SYSTEMVERILOG_FILE dvd/bcd_time_add.sv
-# Audio-CD track table (feature/cdda-physical)
-set_global_assignment -name SYSTEMVERILOG_FILE dvd/cdda_toc.sv
+# Audio-CD / DVD-VR / VCD track table. dvd/cdda_toc.sv: its walk and skip resolver are
+# player firmware since phase 2 (dvd/fw/toc.h); kept as the bench oracle (run_fw_toc.sh).
+# What stays in logic is its store: the ioctl capture, the 1024-entry RAM and its commit
+# checks, read through a firmware window, plus the output stage (dvd/toc_store.sv).
+set_global_assignment -name SYSTEMVERILOG_FILE dvd/toc_store.sv
 set_global_assignment -name SYSTEMVERILOG_FILE dvd/dvd_vm.sv
 # DVD-FORK (frame-drop governor O[19]): catch-up credit controller. See
 # dvd/frame_drop_ctl.sv / docs/motcomp_throughput.md.
