@@ -568,6 +568,16 @@ authored start) and their landings all match the control to the second, with `fl
 after every seek. On a linear `.MPG` the D-pad previews and landings match the control within
 a second. The late SEEK BACK preview on `.mpg` shows on both builds (pre-existing).
 
+#### Parallel ports (2026-12-25)
+
+`cdda_toc` and `trick_ctrl` are ported in two worktrees at once (maintainer's request): the
+C, its bench and its checker are most of a port's time, and they do not touch each other.
+What stays serial is the fit, the HIL and the merge, done one branch at a time on
+`feature/fw-spike`. Each port owns a range of `fw_io` IN/OUT slots and PULSE/EVENT/CAP bits,
+listed at the top of `dvd/fw/io.h`, so the second merge has no numbering to resolve, only
+the textual joins in `player.c`'s loop, `emu.sv`'s `in_flat` and the checker. The pass budget
+is shared, so it is re-measured after each merge, not trusted from either branch alone.
+
 #### The I-cache
 
 The CPU's I-cache was 2 KiB (4 KiB since 2026-12-25, below), direct-mapped, 32-byte lines, refilled from the single-port TCM

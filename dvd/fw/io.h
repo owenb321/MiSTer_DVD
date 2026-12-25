@@ -3,6 +3,15 @@
  *
  * IN slots are core -> firmware (read), OUT slots firmware -> core (write only; reset 0).
  * Add a slot here, wire it in emu.sv's fw_io instance, and extend the check.
+ *
+ * RESERVED RANGES (2026-12-25): two ports are written in parallel worktrees and merged
+ * one at a time, so each owns a range and the merge has no numbering to resolve. A
+ * branch that leaves a gap below its range ties the gap's IN slots to 0 in emu.sv
+ * ("reserved: <owner>"); the second merge fills it. Unused reserved numbers go back.
+ *             IN       OUT      PULSE bits  EVENT bits  CAP bits
+ *   cdda_toc  20-25    16-19    6-7         11-13       --
+ *   trick     26-29    20-23    8-11        14-17       2-3
+ *   next free 30       24       12          18          4
  */
 #pragma once
 #include <stdint.h>
