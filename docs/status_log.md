@@ -134,8 +134,9 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
   `--iCacheSize 4096` in a pinned sbt/JDK 8 container (reproduction check: 2048 rebuilds the old
   file byte for byte; `dvd/cpu/README.md`). Worst pass: linrate 5,418 → 4,394, dpad 3,792 →
   2,963, scrub 3,840 → 2,639, xform 3,092 → 2,258. All firmware gates green.
-- **Next concrete step:** the 4 KiB fit and a board check; then
-  `cdda_toc`, then an `fw_io` trim (`firmware_model.md` §4b).
+- **The 4 KiB fit (SEED 13): timing-clean** (clk_dec 94.3, clk_mem 94.88), 41,339 ALMs,
+  548 M10K (+2); `fw_cpu_sys` 898.8 ALMs (unchanged). ✅ Seek HIL on .149 = the 2 KiB build.
+- **Next concrete step:** `cdda_toc`, then an `fw_io` trim (`firmware_model.md` §4b).
 
 ---
 

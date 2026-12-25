@@ -618,6 +618,11 @@ unchanged, the worst pass per bench:
 | `fw_scrub` | 3,840 | 2,639 |
 | `fw_xform` (update) | 3,092 | 2,258 |
 
+**The 4 KiB fit (SEED 13, `DVD_fwspike_20261225_1147`): timing-clean** (clk_dec 94.3/91.48,
+clk_mem 94.88/97.13), 41,339 ALMs needed, **548 M10K (+2)**, 86 DSP; `fw_cpu_sys` 898.8 ALMs
+(902.5 before: the cache costs memory, not logic). The seek HIL script on .149 reads the same
+previews, landings and `tmap 1` as the 2 KiB build, within the screenshot's ~1 s.
+
 The hot span (~3.6 KB) now fits, so the layout lottery is gone for now. The `FW_COLD` rule
 above still holds: each port adds to the hot span, and 4 KiB is the new ceiling.
 
