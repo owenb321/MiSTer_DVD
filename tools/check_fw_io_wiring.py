@@ -356,6 +356,14 @@ def check(emu_p, ioh_p, qsf_p, sys_p, make_p):
         if key not in d or got is None or int(got) != d[key]:
             fails.append(f'[map] fw_io #(.{prm}({got})) vs io.h {key} = {d.get(key)}')
     pn = conn(ib, 'pulse_out')
+    # the vectors on out_flat / pulse_out are declared exactly NOUT*32 / NPULSE wide:
+    # emu.sv has no bench, so a port raised without its vector (fw/trick-port, 2026-12-25:
+    # NOUT 22 on a [511:0] fw_out_flat, NPULSE 12 on a [5:0] fw_pulse) fails only in Quartus
+    for port, key, mul in (('out_flat', 'FW_NOUT', 32), ('pulse_out', 'FW_NPULSE', 1)):
+        net = conn(ib, port)
+        m = re.search(r'\bwire\s*\[\s*(\d+)\s*:\s*0\s*\]\s*' + re.escape(net or '?') + r'\s*;', emu)
+        if not m or key not in d or int(m.group(1)) + 1 != d[key] * mul:
+            fails.append(f'[map] {net} declared {m.group(0) if m else "?"}, want [{d.get(key, 0) * mul - 1}:0] ({key} * {mul})')
     for name, net in PULSES.items():
         bit = d.get(name, 0).bit_length() - 1
         rhs = assigned(net) or re.sub(r'\s+', '', (re.findall(r'\bwire\s+' + re.escape(net) + r'\s*=\s*([^;]+);', emu) or [''])[0])
@@ -550,6 +558,8 @@ RED = [  # (name, file key, regex, replacement, arm that must fail)
     ('tk_pulse', 'emu',  r'wire   trick_exit_p     = fw_pulse\[9\]', 'wire   trick_exit_p = fw_pulse[8]', '[map]'),
     ('tk_go',    'emu',  r'assign trick_go         = fw_pulse\[10\]', 'assign trick_go = fw_pulse[11]', '[map]'),
     ('tk_npul',  'emu',  r'\.NPULSE\(12\)', '.NPULSE(10)', '[map]'),
+    ('outw',     'emu',  r'wire \[703:0\] fw_out_flat;', 'wire [511:0] fw_out_flat;', '[map]'),
+    ('pulw',     'emu',  r'wire \[11:0\] fw_pulse;', 'wire  [5:0] fw_pulse;', '[map]'),
     ('tk_ev',    'emu',  r'\{trick_brk_ev, 3\'d0, dpad_dn_ev,', "{3'd0, trick_brk_ev, dpad_dn_ev,", '[map]'),
     ('tk_evres', 'emu',  r'\{trick_brk_ev, 3\'d0, dpad_dn_ev,', "{trick_brk_ev, 2'd0, dpad_dn_ev,", '[map]'),
     ('tk_nev',   'emu',  r'\.NEV\(15\)', '.NEV(14)', '[map]'),

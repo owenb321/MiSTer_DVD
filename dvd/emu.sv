@@ -2690,7 +2690,7 @@ wire        ifo_bup_vmg_w, ifo_bup_vts_w, ifo_nogood_w;
 // ...and a HELD scrub's time (dvd/scrub_ctrl.sv): the preview, and on release in
 // a DVD title the time the reader seeks to (seek_rbn stays its fallback).
 wire        scrub_tm_req;           // pulses WITH scrub_seek_pulse
-wire  [5:0] fw_pulse;               // fw_io_inst PULSE: {dpad fail, evt, fire, jump ack, tm_req, seek}
+wire [11:0] fw_pulse;               // fw_io_inst PULSE (NPULSE wide): {trick tailend, go, exit, enter, [7:6] reserved: cdda_toc, dpad fail, evt, fire, jump ack, tm_req, seek}
 wire        fw_jump_ack = fw_pulse[2];
 wire [16:0] scrub_tgt_secs;
 wire        scrub_tgt_ok;           // a held scrub's time target exists (hold + linger)
@@ -7441,7 +7441,7 @@ wire       fw_rst = fw_rst_q[1];
 wire [31:0] fw_io_addr, fw_io_wdata, fw_io_rdata;
 wire  [3:0] fw_io_sel;
 wire        fw_io_we, fw_io_stb, fw_io_ack;   // fw_io_err: declared by ovs_bad (telemetry)
-wire [511:0] fw_out_flat;
+wire [703:0] fw_out_flat;                 // NOUT * 32 (tools/check_fw_io_wiring.py [map])
 // lin_rate's position inputs. ★ On an audio CD the CLOCK is TRACK-relative -- a CD
 // player counts within the track -- and so is the seek bar (per-track since
 // 2026-09-10): lin_rate's MEASUREMENT is bypassed in cdda mode (the fixed-rate arm),
