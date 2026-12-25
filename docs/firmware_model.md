@@ -617,7 +617,19 @@ must fail exactly its arms. Two windows are not exercisable and have no mutant: 
 changing between a skip's resolution and its strobe (`toc_recheck`), and a fire landing on an
 invalid store. `check_fw_io_wiring.py` gains the slot map, the store's port map, the order
 checks in `toc.h` and `player.c`, and `cdda_toc` in `[retired]`; `check_lin_toc_wiring.py`
-now reads `toc_store` and requires the skip request to be an event. ⏳ The fit and the HIL.
+now reads `toc_store` and requires the skip request to be an event.
+
+**The toc fit and HIL.** Merged after trick (conflicts only at the reserved join points: the
+`io.h` definitions, one `FW_PULSE` store carrying both ports' strobes, `emu.sv`'s CPU wiring,
+the bench maps, the checker tables). SEED 13, `DVD_fwspike_20261225_1755`: timing-clean
+(clk_dec 92.07 / 90.63, clk_mem 95.21 / 95.4), 41,150 ALMs, 548 M10K; by entity `cdda_toc`
+(403) gone, `toc_store` 155, `fw_io` 611 → 681, net ≈ −178 (−46 in the total, fitter
+noise). HIL on .149 against the trick build: DVD-VR D2/D3 recordings, an SVCD `.cue`'s
+tracks, a `.mpg` total and DVD chapters give the same HUD line for line; the one difference,
+a two-press Prev landing on the 3 s restart point, the control reproduces on a timed repeat.
+The merged pass moved two bench results that were timing luck, not faults (a preview move a
+cycle after a PTS in `fw_linrate`, a lucky random tick in `fw_dpad`'s `prev_key`); both
+benches now place those cases on purpose.
 
 **Seventh module (parallel port): `dvd/trick_ctrl.sv` → `dvd/fw/trick.h`** (branch
 `fw/trick-port`, merged 2026-12-25; fitted and HIL-tested, below). Trick play's controller: the

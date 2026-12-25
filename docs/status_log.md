@@ -143,7 +143,20 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
   by the store from its own port, its fire riding the jump ack's `FW_PULSE` store. A dropped
   skip or a non-ascending table sets `toc_err` (telemetry word 26 [7]). Gate
   `run_fw_toc.sh --red` (`cdda_toc.sv` is the oracle). Expected ≈ −150 to −250 ALM by
-  entity, M10K unchanged. ⏳ fit and HIL (`firmware_model.md` §4b "Sixth module").
+  entity, M10K unchanged. Merged into `feature/fw-spike` after trick (cef83306; conflicts only
+  at the reserved join points). **The toc fit (SEED 13, `DVD_fwspike_20261225_1755`):
+  timing-clean** (clk_dec 92.07, clk_mem 95.21), 41,150 ALMs (−46 vs the trick fit), 548
+  M10K; by entity `cdda_toc` −403, `toc_store` +155, `fw_io` +70 (681) ≈ −178. Worst pass:
+  linrate 4,592, scrub 4,443, dpad 3,783. ✅ **HIL on .149** against the trick build: D2
+  (6 recordings) and D3 (5) step Next/Prev with `TITLE n/N`, the SVCD `.cue` steps `TR n/8`
+  with the CUE's totals, a `.mpg`'s 4:07 total, DVD chapters: the same HUD line for line, bar
+  one two-press Prev whose landing sat on the 3 s restart point (the control gives the same
+  `TT 4/6` on a timed repeat, 3/3 each). `toc_err` not read (the installed Main predates the
+  JSON field).
+- **Two bench results the merged firmware's longer pass moved, neither a firmware fault:**
+  `fw_linrate [bcd]` (a preview move one cycle after a PTS resolves on either rate; moves now
+  sit ≥ LAG from any PTS, as ticks do) and `fw_dpad` `prev_key` (caught only by a lucky random
+  tick; directed case D0t makes it deterministic). a4dcc3bb.
 - **`trick_ctrl` → `dvd/fw/trick.h` (parallel port, merged into `feature/fw-spike`
   2026-12-25 as c96cabba; ✅ fit + HIL):** the state machine, tier ladder, `go`
   pacing, entry/exit targets and TAIL_MAX are firmware. `trick_active`/`trick_tail` stay
@@ -162,8 +175,8 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
   ✅ **HIL on .149** against `DVD_fwspike_20261225_1147`: FF 10 s / REW 6 s / FF 3 s holds,
   a tap, and a 25 s REW to the title's edge travel the same distances (within the
   screenshot's few seconds), audio dropped in the hold, 0 drops on both.
-- **Next concrete step:** the merged toc build's gates, fit and HIL (audio CD / VCD track
-  skips, DVD-VR titles); then an `fw_io` trim (`firmware_model.md` §4b).
+- **Next concrete step:** the `fw_io` trim (681 ALMs; IN 28 `dsi_nv_pck_lbn` may duplicate
+  IN 5), then `ab_repeat` (`firmware_model.md` §4b). ⚠ 5 M10K free against the ≥ 20 floor.
 
 ---
 
