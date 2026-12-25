@@ -240,6 +240,14 @@ the simplest option, its timing is deterministic, and it puts nothing at risk on
 DTS depends on. The full firmware's size isn't known until phases 3–4 port the reader and the
 VM. So §4's "Firmware image" and "`ram2` gains a second user" bullets are on hold, not dropped.
 
+**The condition is met (2026-12-25, at the end of phase 2).** `player` is ~9.8 KB in the
+16 KiB TCM. Phase 3 (the reader's parse states: ISO9660, the VMG/VTS tables, every PGC field
+`bench_pgc` extracts and the rest) and phase 4 (the VM) together are estimated at ~30 KB, i.e. a
+32 KiB TCM: **+16 M10K**. The fit has **5 free** (548 / 553), and phase 3 returns about 3 (the
+reader keeps its sector buffers; the parse states hold little RAM). 561 of 553 does not fit,
+and no later phase returns 16 before the code arrives. So phase 3 starts by building the DDR3
+path (§4c), as the decision provides: hot code stays in the TCM, cold parse code runs from DDR3.
+
 ⏳ **Still open in phase 1:** a VM-handler budget (phase 4 ports the VM; its commands are tens
 of instructions each against the PGC parse's 82k, so it is not expected to move the clock).
 
@@ -906,6 +914,46 @@ previews, landings and `tmap 1` as the 2 KiB build, within the screenshot's ~1 s
 
 The hot span (~3.6 KB) now fits, so the layout lottery is gone for now. The `FW_COLD` rule
 above still holds: each port adds to the hot span, and 4 KiB is the new ceiling.
+
+### 4c. Phase 3, step 1: cold code in DDR3 (XMEM)
+
+Built because §4a's condition was met (above). The pieces, each with its own bench:
+
+- **`dvd/ram2_arb.sv`** (`bench/dvd/run_ram2_arb.sh --red`): `ram2` gets a second master. A =
+  `dts_cb_mem` (single-beat reads and writes, one read in flight), B = the firmware. Round robin
+  when both ask; the grant is held while the slave stalls a command (Avalon: the command must
+  not change under `busy`). Responses are routed by a 4-deep owner FIFO of {owner, beats},
+  because f2sdram returns reads in order; `own_ovr` is a sticky overflow flag, never silent.
+  Writes are single-beat only. Bench: a dts-like A (single beats, write runs of 2–8 back to back,
+  which is what made fixed priority visible) against a firmware-like B (4-beat reads); 6
+  mutations.
+- **`dvd/fw_xmem.sv`** (`bench/dvd/run_fw_xmem.sh --red`): the image follows
+  `dts_decoder.md` D4. It is the power-up contents of `spu_decode`'s `spubuf` (53,248 bytes,
+  written before it is read in normal use). At configuration, pass 1 reads it through the
+  host's own read port (one byte per three cycles, ~6 ms: the host read has two edges of
+  latency, the first build assumed one and shifted every byte), writes it to DDR3 at byte
+  `0x3081_0000` (the retired HPS audio ring's region, after the DTS codebooks' 64 KB) and sums
+  it as little-endian words. Pass 2 writes zeros back over the host, so `spubuf` ends exactly
+  as before this feature: `spu_decode` bounds its reads by `SPU_CAP`, not by a unit's size, so
+  a malformed unit can read bytes it never wrote and must not find code there.
+  `copied`/`scrubbed` have no reset term (D4 rule 1): a reset mid-copy restarts the copy (it is
+  non-destructive); a reset mid-scrub resumes the scrub; nothing ever copies twice. The CPU is
+  held in reset until `copied`, `spu_decode` until `scrubbed`. **Never silent:** the image's
+  last word balances the sum to `0xF1A5C0DE` (non-zero, so a dropped init file that reads all
+  zeros fails it); `xok` and `sum` go to telemetry, and the firmware checks `xok` before it calls
+  anything in the window.
+  The CPU side is a one-line buffer (32 bytes = a 4-beat burst) that acks each word as soon as
+  its beat arrives, so an I-cache refill streams. The image is read-only; the line is never
+  invalidated.
+  Bench modes: normal, host all zeros, reset mid-copy, reset mid-scrub, one corrupt byte; arms
+  `copy` (DDR3 = image, byte for byte), `sum`, `scrub` (host zero; CPU held; no ack before the
+  copy, including a read posted from reset), `read` (I-cache-like refills and scattered reads),
+  `dts` (A's traffic stays correct throughout); 10 mutations.
+
+⏳ Next: `spu_decode`'s host ports and its `ram_init_file`, the XMEM window in `fw_cpu_sys`
+(CPU byte `0x1000_0000`), the linker's `.xtext` section and `xmem.mif` with its balancing
+word, the `emu.sv` wiring and its checker, a `run_fw_cpu.sh` arm executing from the window,
+and a pilot (one cold function moved), then the DTS regression, a fit and HIL.
 
 ## 5. Firmware structure and responsiveness
 

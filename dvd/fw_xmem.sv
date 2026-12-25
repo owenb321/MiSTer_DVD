@@ -1,0 +1,172 @@
+// fw_xmem.sv -- the player CPU's code in DDR3 (docs/firmware_model.md 4c).
+//
+// The firmware's cold code (and any read-only data placed with it) is linked at the XMEM
+// window (CPU byte 0x1000_0000) and shipped as the power-up contents of a RAM that is
+// otherwise written before it is read: spu_decode's spubuf (dts_decoder.md D4, applied
+// to code). At configuration this module
+//   pass 1  reads the host byte by byte through the host's own read port, writes the
+//           image to DDR3 over ram2 (64-bit single beats at DDR_BASE) and sums it as
+//           little-endian 32-bit words. Non-destructive, so a reset during it restarts it.
+//           At its end `copied` is set and `xok` says whether the sum was SUM_MAGIC;
+//   pass 2  writes 0 to every host byte, so spubuf ends exactly as it powered up before
+//           this feature (all zeros): spu_decode bounds its reads by SPU_CAP, not by a
+//           unit's own size, so a malformed unit can read bytes it never wrote, and must
+//           never find firmware bytes there.
+// Both flags have NO reset term (D4 rule 1): only a configuration clears them. A second
+// copy would copy the zeros of pass 2. ⚠ Confirm their power-up value in the netlist.
+// The CPU is held in reset until `copied`, the SPU decoder until `scrubbed`.
+//
+// Then it serves the CPU's reads in the window (instruction refills and data reads) from a
+// one-line buffer (32 bytes = 8 words = one 4-beat DDR burst), acking each word as soon as
+// its beat has arrived, so an I-cache refill streams. The image is read-only: the buffer is
+// never invalidated after the copy.
+//
+// Never silent: `xok` low (the sum missed, e.g. the host's init file was dropped and it
+// read all zeros, which a plain sum of 0 would pass: hence the non-zero magic) is in
+// telemetry, and the firmware reads it before it calls anything in the window.
+//
+// Bench: bench/dvd/run_fw_xmem.sh.
+`default_nettype none
+
+module fw_xmem #(
+    parameter [28:0] DDR_BASE  = 29'h0610_2000,   // ram2 word (64-bit) address: byte 0x3081_0000
+    parameter integer XBYTES   = 53248,           // the host's size (spubuf, SPU_CAP)
+    parameter [31:0] SUM_MAGIC = 32'hF1A5_C0DE
+) (
+    input  wire        clk,
+    input  wire        rst_n,
+
+    // the host RAM (byte wide, registered read: data the cycle after the address)
+    output wire        h_own,             // the copier owns the host (spu_decode held)
+    output reg  [15:0] h_raddr,
+    input  wire  [7:0] h_q,
+    output reg         h_we,
+    output reg  [15:0] h_waddr,
+
+    output wire        cpu_hold,          // hold the CPU in reset
+    output reg         xok,               // sticky: the image's sum was SUM_MAGIC
+    output reg  [31:0] sum,               // what pass 1 summed (telemetry)
+
+    // the CPU's reads in the window (one at a time; c_stb held until c_ack)
+    input  wire        c_stb,
+    input  wire [15:2] c_addr,            // byte offset in the window, word aligned
+    output reg         c_ack,
+    output reg  [31:0] c_data,
+
+    // ram2, through ram2_arb (master B)
+    output reg  [28:0] ddr_addr,
+    output reg   [7:0] ddr_burstcnt,
+    output reg         ddr_read,
+    output reg         ddr_write,
+    output reg  [63:0] ddr_wdata,
+    output wire  [7:0] ddr_be,
+    input  wire        ddr_busy,
+    input  wire [63:0] ddr_rdata,
+    input  wire        ddr_rvalid
+);
+    assign ddr_be = 8'hFF;
+
+    // ---- configuration-only flags (no reset term) ----
+    reg copied   = 1'b0;
+    reg scrubbed = 1'b0;
+    assign cpu_hold = ~copied;
+    assign h_own    = ~scrubbed;
+
+    // ---- pass 1 and pass 2 ----
+    reg  [16:0] i;                        // the byte being addressed
+    reg   [1:0] ph;                       // pass 1's phase within a byte
+    reg  [63:0] acc;                      // the beat being assembled
+    reg   [2:0] nb;                       // bytes in acc
+    reg         wpend;                    // a full beat waiting for the port
+    reg  [31:0] s;                        // running sum
+    reg  [31:0] w32;                      // the word being assembled for the sum
+    reg  [12:0] beat;                     // beats written
+    localparam integer NBEAT = XBYTES / 8;
+
+    // ---- the line buffer ----
+    reg  [10:0] tag;                      // c_addr[15:5]
+    reg         tvalid;
+    reg  [31:0] line [0:7];
+    reg   [7:0] have;                     // words arrived
+    reg         fill;                     // a burst is in flight
+    reg   [1:0] fbeat;                    // its next beat
+    wire [10:0] c_tag = c_addr[15:5];
+    wire  [2:0] c_w   = c_addr[4:2];
+    wire        hit   = tvalid && tag == c_tag && have[c_w];
+
+    always @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            i <= 17'd0; ph <= 2'd0; acc <= 64'd0; nb <= 3'd0; wpend <= 1'b0;
+            s <= 32'd0; w32 <= 32'd0; beat <= 13'd0;
+            h_raddr <= 16'd0; h_we <= 1'b0; h_waddr <= 16'd0;
+            ddr_read <= 1'b0; ddr_write <= 1'b0; ddr_addr <= 29'd0; ddr_burstcnt <= 8'd1;
+            ddr_wdata <= 64'd0;
+            tvalid <= 1'b0; have <= 8'd0; fill <= 1'b0; fbeat <= 2'd0; tag <= 11'd0;
+            c_ack <= 1'b0; c_data <= 32'd0;
+        end else begin
+            c_ack <= 1'b0;
+            h_we  <= 1'b0;
+            if (ddr_write && !ddr_busy) ddr_write <= 1'b0;
+            if (ddr_read  && !ddr_busy) ddr_read  <= 1'b0;
+
+            if (!copied) begin
+                // pass 1, one byte per three cycles (boot only: ~6 ms for 53 KB): ph 0 sets
+                // h_raddr, ph 1 lets the host's registered read take it, ph 2 captures h_q.
+                // Two edges of latency, the host's own read path; nothing is in flight while
+                // a full beat waits for the port.
+                if (wpend) begin
+                    if (!ddr_write || !ddr_busy) begin
+                        ddr_write <= 1'b1; ddr_burstcnt <= 8'd1;
+                        ddr_addr  <= DDR_BASE + {16'd0, beat};
+                        ddr_wdata <= acc; wpend <= 1'b0; beat <= beat + 13'd1;
+                    end
+                end else if (i < XBYTES) begin
+                    case (ph)
+                        2'd0: begin h_raddr <= i[15:0]; ph <= 2'd1; end
+                        2'd1: ph <= 2'd2;
+                        default: begin
+                            acc <= {h_q, acc[63:8]};
+                            w32 <= {h_q, w32[31:8]};
+                            if (nb[1:0] == 2'd3) s <= s + {h_q, w32[31:8]};
+                            nb  <= nb + 3'd1;
+                            if (nb == 3'd7) wpend <= 1'b1;
+                            i <= i + 17'd1; ph <= 2'd0;
+                        end
+                    endcase
+                end else if ((!ddr_write || !ddr_busy) && beat == NBEAT[12:0]) begin
+                    copied <= 1'b1; sum <= s; xok <= (s == SUM_MAGIC);
+                    i <= 17'd0;
+                end
+            end else if (!scrubbed) begin
+                // pass 2: zero the host
+                if (i < XBYTES) begin
+                    h_we <= 1'b1; h_waddr <= i[15:0]; i <= i + 17'd1;
+                end else scrubbed <= 1'b1;
+            end
+
+            // ---- CPU reads (only once the image is in DDR3) ----
+            if (copied) begin
+                if (c_stb && !c_ack && hit) begin
+                    c_ack <= 1'b1; c_data <= line[c_w];
+                end else if (c_stb && !c_ack && !fill && !(tvalid && tag == c_tag)) begin
+                    // a miss: fetch the whole line, critical word not first (in order)
+                    tag <= c_tag; tvalid <= 1'b1; have <= 8'd0; fill <= 1'b1; fbeat <= 2'd0;
+                    ddr_read <= 1'b1; ddr_burstcnt <= 8'd4;
+                    ddr_addr <= DDR_BASE + {16'd0, c_tag, 2'd0};
+                end
+                if (fill && ddr_rvalid) begin
+                    line[{fbeat, 1'b0}] <= ddr_rdata[31:0];
+                    line[{fbeat, 1'b1}] <= ddr_rdata[63:32];
+                    have[{fbeat, 1'b0}] <= 1'b1; have[{fbeat, 1'b1}] <= 1'b1;
+                    fbeat <= fbeat + 2'd1;
+                    if (fbeat == 2'd3) fill <= 1'b0;
+                end
+            end
+        end
+    end
+
+    // xok/sum: written once at the copy's end; reset clears nothing (they describe the copy)
+    initial begin xok = 1'b0; sum = 32'd0; end
+endmodule
+
+`default_nettype wire
