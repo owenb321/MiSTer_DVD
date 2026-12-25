@@ -20,8 +20,8 @@ cd "$ROOT"
 SRCS="dvd/cpu/VexRiscv_Lite.v dvd/fw_cpu_sys.sv dvd/fw_io.sv dvd/dpad_seek.sv dvd/lin_rate.sv dvd/nav_dsi.sv bench/dvd/fw_dpad_tb.sv"
 OUT="${FW_DPAD_OUT:-$ROOT/.sim/fw_dpad}"
 mkdir -p "$OUT"
-ARMS="constants outcome evt hud retry ioerr pass"
-SIM_ARMS="outcome evt hud retry ioerr pass"
+ARMS="constants outcome evt hud retry ioerr pass seam"
+SIM_ARMS="outcome evt hud retry ioerr pass seam"
 NGEST="${NGEST:-60}"
 NGEST_RED="${NGEST_RED:-60}"   # Verilator: full size
 NGEST_X="${NGEST_X:-8}"
@@ -98,6 +98,9 @@ fw_par mut_fw strobe    player.c 's/if (dp.fire) { FW_OUT(OUT_DPAD_BASE) = dp.ju
 fw_par mut_fw lin_base  player.c 's/        if (lin) dp.base = FW_IN(IN_CUR_RBN);//' "outcome"
 # no HUD pop per press
 fw_par mut_fw evt       dpad.h   's/    d->evt = 1;//' "evt"
+# the HUD word written once, after the strobe would clear pend (the pre-fix player.c):
+# emu's time-seek latch sees dpad_pend low at the fire (HIL 2026-12-25)
+fw_par mut_fw seam      player.c 's/hud_pre = (dp.fire || dp.fail) ? hud | 1u << DPAD_O_PEND : hud;/hud_pre = hud;/' "seam"
 # the MM:SS readout's minutes wrong (units / 5): past 127 it also spills into the HUD word's
 # jump-direction bit, which the outcome record reads
 fw_par mut_fw minutes   dpad.h   's|d->pend_min = (a \* 10923u) >> 16;|d->pend_min = a / 5u;|' "outcome hud"

@@ -213,10 +213,17 @@ int main(void)
         put_bcd(3, FW_IN(IN_SECS3));
 
         dpad_pass(ev, now, FW_IN(IN_SCR_FLAGS), scr.want, b10, b10ok);
+        /* The HUD word: once before the strobe and, on a fire, once after it. emu reads the
+         * jump's direction from it at dpad_jump_fire (bit 14), and its time-seek latch reads
+         * seek_time's prev_ok there, which seek_time drops a cycle after dpad_pend falls;
+         * dpad_seek dropped pend in the fire's own cycle. So the pend bit must still be set
+         * at the strobe. With it cleared first, every D-pad seek in a DVD title took the
+         * sector fallback (flags.tmap 0, HIL 2026-12-25; v0.12.0 reads 1). fw_dpad_tb [seam]. */
         uint32_t hud = (dp.state != DP_IDLE) << DPAD_O_PEND | dp.pend_dir << DPAD_O_DIR
                      | dp.pend_n << DPAD_O_N | dp.pend_min << DPAD_O_MIN
                      | dp.pend_sec << DPAD_O_SEC | dp.jump_dir << DPAD_O_JDIR;
-        if (hud != dp_hud) { FW_OUT(OUT_DPAD) = hud; dp_hud = hud; }
+        uint32_t hud_pre = (dp.fire || dp.fail) ? hud | 1u << DPAD_O_PEND : hud;
+        if (hud_pre != dp_hud) { FW_OUT(OUT_DPAD) = hud_pre; dp_hud = hud_pre; }
 
         uint32_t pul = scr.pulse | (dp.fire ? PULSE_DPAD_FIRE : 0u)
                      | (dp.evt ? PULSE_DPAD_EVT : 0u) | (dp.fail ? PULSE_DPAD_FAIL : 0u);
@@ -226,5 +233,7 @@ int main(void)
             FW_PULSE = pul;
             scr.pulse = 0; dp.fire = 0; dp.evt = 0; dp.fail = 0;
         }
+
+        if (hud != dp_hud) { FW_OUT(OUT_DPAD) = hud; dp_hud = hud; }   /* pend falls, after */
     }
 }

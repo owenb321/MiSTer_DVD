@@ -111,6 +111,20 @@ module fw_dpad_tb;
     assign f_ra = out_flat[13*32 +: 6];
     wire [31:0] f_hud = out_flat[10*32 +: 32], f_base = out_flat[11*32 +: 32], f_off = out_flat[12*32 +: 32];
     wire f_fire = pulse[3], f_evt = pulse[4], f_fail = pulse[5];
+    // [seam]: the pend bit is still set in the cycle before each fire. emu's time-seek
+    // latch reads seek_time's registered prev_ok at dpad_jump_fire, and prev_ok follows
+    // dpad_pend a cycle late; dpad_seek dropped pend in the fire's own cycle. The HIL found
+    // a firmware that cleared pend first: every DVD D-pad seek took the sector fallback.
+    reg f_pend_d = 1'b0, f_seam = 1'b0;  integer n_seam = 0;
+    always @(posedge clk) if (!rst) begin
+        f_pend_d <= f_hud[0];
+        if (f_fire) begin
+            n_seam = n_seam + 1;
+            if (f_pend_d !== 1'b1 && !f_seam) begin
+                $display("fw_dpad_tb: [seam] fire #%0d with dpad_pend already low", n_seam); f_seam = 1;
+            end
+        end
+    end
 
     // ---- [outcome] / [evt] ----
     reg [64:0] rq [0:1023];  reg [31:0] rq_t [0:1023];  integer rq_n = 0, fq_n = 0;
@@ -442,8 +456,9 @@ module fw_dpad_tb;
         $display("[hud] %s",     f_hud_fail ? "FAIL" : "PASS");
         $display("[retry] %s",   f_retry    ? "FAIL" : "PASS");
         $display("[ioerr] %s",   f_ioerr    ? "FAIL" : "PASS");
+        $display("[seam] %s (%0d fires)", f_seam ? "FAIL" : "PASS", n_seam);
         $display("[pass] %s (worst %0d cycles over %0d passes, budget %0d)", f_pass ? "FAIL" : "PASS", pass_worst, pass_n, PASS_MAX);
-        if (f_out_fail | f_evt_fail | f_hud_fail | f_retry | f_ioerr | f_pass) $fatal(1, "fw_dpad_tb: FAIL");
+        if (f_out_fail | f_evt_fail | f_hud_fail | f_retry | f_ioerr | f_pass | f_seam) $fatal(1, "fw_dpad_tb: FAIL");
         $display("fw_dpad_tb: PASS");
         $finish;
     end
