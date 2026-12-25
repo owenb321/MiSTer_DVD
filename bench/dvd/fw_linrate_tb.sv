@@ -22,7 +22,9 @@
 // ⚠ The sampling skew linrate.h accepts (CUR/TOT/PREV read their position up to a pass
 // after the tick) is kept out of the comparison: lin_blk changes only in a PTS cycle, and
 // a tick lands in the same cycle as a PTS, one cycle before one, or >= LAG from any
-// lin_blk change. Its size is bounded by the stream rate (see linrate.h).
+// lin_blk change. Its size is bounded by the stream rate (see linrate.h). A preview move
+// is likewise kept >= LAG from any PTS: neither side re-runs PREV on a new rate, so a move
+// within a pass of a PTS resolves on either rate depending on where each samples it.
 `timescale 1ns/1ps
 module fw_linrate_tb;
     parameter FW_HEX = "dvd/fw/player.hex";
@@ -194,10 +196,15 @@ module fw_linrate_tb;
                 // the seek preview: on, moving, off
                 if (rnd(0, 9) == 0) prev_req = ~prev_req;
                 if (prev_req && rnd(0, 2) == 0) begin
+                    // >= LAG from any PTS on both sides, as for a tick: a rate published
+                    // between the move and the PREV job changes the answer, and which side
+                    // of the PTS each reader samples the target on is pass skew, not a fault
+                    wait_c(LAG);
                     prev_rbn = rnd(0, 7) == 0 ? 32'h0100_0000 + rnd(0, 1000) : rnd(0, 3_000_000);
                     // a second move the next cycle, as a jump does (bar_active, then the
                     // target): the RTL lost this re-request until its DVD-FORK FIX
                     if (rnd(0, 2) == 0) begin @(negedge clk); prev_rbn = prev_rbn + rnd(1, 5000); end
+                    wait_c(LAG);
                 end
                 wait_c(rnd(7000, 12000));                         // > two passes: no overrun
             end

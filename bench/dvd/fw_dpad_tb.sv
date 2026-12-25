@@ -492,6 +492,10 @@ module fw_dpad_tb;
         // D0b: exactly 120 s (two Ups: the 120 s rung, once) and one Left (the mirror)
         press(2); wait_c(5500); press(2); wait_c(COAL + 2 * LAG);
         press(1); wait_c(COAL + 2 * LAG);
+        // D0t: the playhead ticks after a gesture's LAST press, inside its window: the
+        // preview must re-answer on the new second (mid-gesture, the next press re-answers
+        // it anyway and hides a stale one, so only this placement scores the live second)
+        press(0); wait_c(2750); live_s = live_s + 1; wait_c(COAL + 2 * LAG);
         // D0c: every cancel route inside a window: a jump ack / chapter skip, a mount, a
         // held scrub, leaving the title, armed menu buttons
         for (g = 0; g < 5; g = g + 1) begin
