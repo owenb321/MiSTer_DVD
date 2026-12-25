@@ -37,6 +37,10 @@
  *   - a skip is resolved from the pass that takes the event, so its "past the 3 s point"
  *     and current entry are the playhead's then, not at chap_pulse (< 1 pass apart, the
  *     500 ms debounce before it);
+ *   - a skip taken in the pass that first sees a new table, or the pass after, is dropped
+ *     (toc_err), even one pressed after that table's commit: the firmware cannot tell
+ *     which table it was pressed on. The RTL resolved the second kind (against entry 1, during its first sweep);
+ *     either needs a burst to end within ~0.2 ms of a commit;
  *   - START, END and TRK are three stores, so for a few cycles a consumer can see a new
  *     start with the old end. TRK (the recording number) goes last, so emu's toc_rec_chg
  *     (registered off cur_track) always sees the new bounds.
@@ -56,7 +60,8 @@
 
 #define TOC_MAXT       1024u          /* toc_store's bound (the user's, 2026-12-22) */
 #define TOC_RESTART    258u           /* ~3 s at 86.13 blocks/s, cdda_toc RESTART_BLK */
-#define TOC_SCAN_CHUNK 64u            /* entries a pass reads while scanning */
+#define TOC_SCAN_CHUNK 16u            /* entries a pass reads while scanning (~50
+                                       * cycles each; fw_toc_tb [pass] and [settle]) */
 
 enum { TOC_IDLE = 0, TOC_SCAN = 1, TOC_READY = 2, TOC_BAD = 3 };
 
@@ -71,7 +76,10 @@ typedef struct {
     uint32_t echo, err, addr;         /* OUT_TOC_ADDR's fields as last written */
     uint32_t trk;                     /* OUT_TOC_TRK as last written */
     uint32_t trk_base, w;             /* ... less past_start; the restart window, blocks */
-    uint32_t hdr, busy;               /* IN_TOC_HDR as last handled; a scan is under way */
+    uint32_t hdr, busy;               /* IN_TOC_HDR as last handled; the slow path is needed
+                                       * every pass (a scan, or `recent`) */
+    uint32_t recent;                  /* a new table was seen this pass or the last: a burst
+                                       * taken now may have been pressed on the old one */
     uint32_t pulse;                   /* PULSE_TOC_* for this pass's strobe */
 } toc_t;
 
@@ -109,22 +117,26 @@ FW_COLD static void toc_begin(toc_t *t, uint32_t hdr)
     t->scan_i = 0; t->scan_lo = 0;
 }
 
-/* TOC_SCAN_CHUNK entries of the once-per-table scan */
+/* TOC_SCAN_CHUNK entries of the once-per-table scan (locals in registers: at ~75 cycles an
+ * entry through toc_rd, a 64-entry chunk overran the pass budget) */
 FW_COLD static void toc_scan(toc_t *t)
 {
-    uint32_t end = t->scan_i + TOC_SCAN_CHUNK;
+    uint32_t i = t->scan_i, end = i + TOC_SCAN_CHUNK, prev = t->scan_lo, nr = t->n_rec;
+    uint32_t tag = t->echo << TOC_O_ECHO | t->err << TOC_O_ERR;
     if (end > t->n) end = t->n;
-    for (uint32_t i = t->scan_i; i < end; i++) {
-        uint32_t hi, lo = toc_rd(t, i, &hi);
-        if (i && lo < t->scan_lo) {            /* the starts do not ascend: refuse */
-            t->state = TOC_BAD; t->n_rec = 0;
+    for (; i < end; i++) {
+        FW_OUT(OUT_TOC_ADDR) = i | tag;
+        (void)FW_IN(IN_TOC_LO);                /* the RAM answers a cycle after the address */
+        uint32_t hi = FW_IN(IN_TOC_HI), lo = FW_IN(IN_TOC_LO);
+        if (lo < prev && i) {                  /* the starts do not ascend: refuse */
+            t->addr = i; t->state = TOC_BAD; t->n_rec = 0;
             if (!t->err) { t->err = 1; toc_put_addr(t); }
             return;
         }
-        t->scan_lo = lo;
-        if (hi & TOC_HI_FLAG) toc_rec[t->n_rec++] = (uint16_t)i;
+        prev = lo;
+        if (hi & TOC_HI_FLAG) toc_rec[nr++] = (uint16_t)i;
     }
-    t->scan_i = end;
+    t->addr = end - 1u; t->scan_i = end; t->scan_lo = prev; t->n_rec = nr;
     if (end == t->n) {                         /* done: force the first lookup */
         t->state = TOC_READY;
         t->ivl_lo = 1; t->ivl_len = 0;         /* matches nothing */
@@ -176,7 +188,11 @@ static inline uint32_t toc_past(const toc_t *t, uint32_t lin)
     return lin - t->s_lo > t->w;
 }
 
-/* a chapter burst: cdda_toc's resolver, the target left to toc_store (header comment) */
+/* a chapter burst: cdda_toc's resolver, the target left to toc_store (header comment).
+ * hdr = 0: a new table was seen this pass or the last, i.e. after the previous pass's
+ * EVENTS read, so the burst may have been pressed on the old table (a download can start
+ * and commit inside one pass): dropped, as cdda_toc dropped a pending skip when toc_valid
+ * fell. */
 FW_COLD static void toc_skip(toc_t *t, uint32_t hdr, uint32_t lin)
 {
     if (!(hdr & TOC_H_VALID) || t->state == TOC_IDLE || t->state == TOC_BAD) {
@@ -216,19 +232,21 @@ FW_COLD static void toc_slow(toc_t *t, uint32_t ev, uint32_t hdr, uint32_t lin)
         if (t->state != TOC_IDLE) toc_clear(t);
     } else if (t->state == TOC_IDLE || ((hdr >> TOC_H_GEN_SH) & 15u) != t->gen) {
         toc_begin(t, hdr);
+        t->recent = 2;
     }
     if (t->state == TOC_SCAN) toc_scan(t);
     if (t->state == TOC_READY && lin - t->ivl_lo >= t->ivl_len) toc_lookup(t, lin);
     if (t->state != TOC_READY) { t->ivl_lo = 0; t->ivl_len = 0xffffffffu; }
     t->w = t->r_b10 ? (t->r_b10 >> 2) + (t->r_b10 >> 4) : TOC_RESTART;
-    if (ev & EV_TOC_SKIP) { FW_EVENTS = EV_TOC_SKIP; toc_skip(t, hdr, lin); }
+    if (ev & EV_TOC_SKIP) { FW_EVENTS = EV_TOC_SKIP; toc_skip(t, t->recent ? 0u : hdr, lin); }
     uint32_t cur = t->r_cur > 99u ? 99u : t->r_cur, ntr = t->n_rec > 99u ? 99u : t->n_rec;
     if (t->state != TOC_READY) ntr = 0;        /* cdda_toc: r_cnt publishes at a sweep's end */
     t->trk_base = t->r_b10 | cur << TOC_O_TRK | ntr << TOC_O_NTR;
     uint32_t trk = t->trk_base | toc_past(t, lin) << TOC_O_PAST;
     if (trk != t->trk) { FW_OUT(OUT_TOC_TRK) = trk; t->trk = trk; }
     if (t->state == TOC_READY && t->echo != t->gen) { t->echo = t->gen; toc_put_addr(t); }
-    t->busy = t->state == TOC_SCAN;
+    if (t->recent) t->recent--;
+    t->busy = t->state == TOC_SCAN || t->recent;
 }
 
 /* one pass. The hot part is two reads and three compares: the slow path runs only when
