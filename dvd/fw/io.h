@@ -14,6 +14,8 @@
  *   next free 29       22       12          15          2
  * Both ports merged (2026-12-25). Returned unused: IN 25 (cdda_toc's), IN 29, OUT 22-23,
  * EVENT 12-13 (cdda_toc's), EVENT 15-17, CAP 2-3 (trick's). IN 25 is tied to 0 in emu.sv.
+ * Since then: IN 0-1 returned by the fw_io trim; EVENT 12-13 and PULSE 12-13 taken by A-B
+ * repeat (ab.h), whose state rides OUT_DPAD [16:15].
  */
 #pragma once
 #include <stdint.h>
@@ -139,8 +141,10 @@
 #define DPAD_O_N     2   /*        pend_n [3:2] */
 #define DPAD_O_MIN   4   /*        pend_min [10:4] */
 #define DPAD_O_SEC   11  /*        pend_sec [13:11] */
-#define DPAD_O_JDIR  14  /*        jump_dir */
-#define OUT_DPAD_BASE 11 /*        jump_base, written before PULSE_DPAD_FIRE */
+#define DPAD_O_JDIR  14  /*        jump_dir (A-B's 0 in a pass where A-B fires: it owns the
+                          *        jump words then, as it won emu's old jmp mux) */
+#define DPAD_O_AB    15  /*        A-B repeat's state [16:15]: 0 off, 1 A set, 2 armed (HUD) */
+#define OUT_DPAD_BASE 11 /*        jump_base, written before PULSE_DPAD_FIRE or PULSE_AB_FIRE */
 #define OUT_DPAD_OFF 12  /*        jump_off */
 #define OUT_DSI_ADDR 13  /*        nav_dsi tbl_raddr [5:0] (the one read port) */
 #define OUT_SEEK_PREV 14 /* seek: [16:0] prev_secs [17] prev_ok (seek_time's outputs);
@@ -193,7 +197,9 @@
                                 *        emu, the cycle trick_ctrl ended it) */
 #define PULSE_TRK_GO    0x400u /*        trick_go: the next jump may fire (every 250 ms) */
 #define PULSE_TRK_TAILEND 0x800u /*      TAIL_MAX passed with no seek_ack: end the tail */
-#define FW_NPULSE     12
+#define PULSE_AB_FIRE   0x1000u /* ab_jump_fire: A-B's loop-back, on the D-pad's jump words */
+#define PULSE_AB_EVT    0x2000u /* ab_evt_w: A-B's state changed (the HUD popup) */
+#define FW_NPULSE     14
 
 /* ---- CAP bits (fw_io NCAP): the held scrub's want, edges stamped ---- */
 #define CAP_FWD       0x1u   /* in_title && Fast Fwd && !Rewind */
@@ -216,7 +222,8 @@
 #define EV_DN         0x400u /* D-pad Down edge  (gated by O[45]) */
 #define EV_TOC_SKIP   0x800u /* chap_pulse & toc_nav_on: a chapter burst on a track table
                               * (operands in IN_TOC_HDR) */
-/* EVENT 12-13: unused (cdda_toc's reserve, returned) */
+#define EV_AB         0x1000u /* ab_edge: the A-B Repeat press (B17) */
+#define EV_AB_CXL     0x2000u /* chap_pulse | stop_restart: A-B's cancel (with EV_MOUNT) */
 #define EV_TRK_BRK    0x4000u /* trick: while trick_active, the held direction stopped being
                                * a clean allowed hold for even one cycle (released, the other
                                * button, `allowed` falling): trick_ctrl exited on any such

@@ -2702,24 +2702,24 @@ wire        ifo_bup_vmg_w, ifo_bup_vts_w, ifo_nogood_w;
 // ...and a HELD scrub's time (dvd/scrub_ctrl.sv): the preview, and on release in
 // a DVD title the time the reader seeks to (seek_rbn stays its fallback).
 wire        scrub_tm_req;           // pulses WITH scrub_seek_pulse
-wire [11:0] fw_pulse;               // fw_io_inst PULSE (NPULSE wide): {trick tailend, go, exit, enter, toc fire_end,
-                                    //  toc fire, dpad fail, evt, fire, jump ack, tm_req, seek}
+wire [13:0] fw_pulse;               // fw_io_inst PULSE (NPULSE wide): {ab evt, ab fire, trick tailend, go, exit, enter,
+                                    //  toc fire_end, toc fire, dpad fail, evt, fire, jump ack, tm_req, seek}
 wire        fw_jump_ack = fw_pulse[2];
 wire [16:0] scrub_tgt_secs;
 wire        scrub_tgt_ok;           // a held scrub's time target exists (hold + linger)
 // A-B repeat shares scrub_ctrl's ONE jump port with the D-pad fixed-time seek.
-// They are both user gestures on different buttons and cannot sensibly overlap,
-// so a flat priority mux is enough; A-B wins because its jump is AUTOMATIC (the
-// loop reaching B) while the D-pad's is a press the user can simply repeat.
-wire        ab_jump_fire, ab_jump_dir;
-wire [31:0] ab_jump_base, ab_jump_off;
-wire [1:0]  ab_state_w;
-wire        ab_evt_w;
+// Both are the player firmware now (dvd/fw/ab.h, dvd/fw/dpad.h) and share ONE set
+// of jump words (OUT_DPAD_BASE/OFF, OUT_DPAD [14] = direction): the firmware writes
+// A-B's loop-back when both fire in a pass, as this mux's A-B priority did (its jump
+// is AUTOMATIC, the D-pad's a press the user can repeat), and its direction 0.
+wire        ab_jump_fire;                // fw_pulse[12], PULSE_AB_FIRE
+wire [1:0]  ab_state_w;                  // OUT_DPAD [16:15]
+wire        ab_evt_w;                    // fw_pulse[13], PULSE_AB_EVT
 // Audio-CD track skip is the THIRD producer on this port (declared here so the
 // mux can see it; DRIVEN by toc_store's output stage, instantiated further down,
 // from the firmware's resolver, dvd/fw/toc.h -- emu has no bench and "where does a
 // track skip land" is exactly what a testbench answers best). It takes priority,
-// but only defensively: on a CD the other two cannot fire at all -- ab_repeat is
+// but only defensively: on a CD the other two cannot fire at all -- A-B is
 // gated on cell_ready, which a CD never asserts, and dpad_seek needs either a
 // DSI or a measured linear rate.
 // ⚠ jump_dir is 1 = FORWARD (dvd/scrub_ctrl.sv:174, applied as base +/- off).
@@ -2729,12 +2729,9 @@ wire        ab_evt_w;
 wire        cdda_jump_fire;
 wire [31:0] cdda_jump_base;
 wire        jmp_fire = cdda_jump_fire | ab_jump_fire | dpad_jump_fire;
-wire        jmp_dir  = cdda_jump_fire ? 1'b1           :
-                       ab_jump_fire   ? ab_jump_dir    : dpad_jump_dir;
-wire [31:0] jmp_base = cdda_jump_fire ? cdda_jump_base :
-                       ab_jump_fire   ? ab_jump_base   : dpad_jump_base;
-wire [31:0] jmp_off  = cdda_jump_fire ? 32'd0          :
-                       ab_jump_fire   ? ab_jump_off    : dpad_jump_off;
+wire        jmp_dir  = cdda_jump_fire ? 1'b1           : dpad_jump_dir;
+wire [31:0] jmp_base = cdda_jump_fire ? cdda_jump_base : dpad_jump_base;
+wire [31:0] jmp_off  = cdda_jump_fire ? 32'd0          : dpad_jump_off;
 wire        bar_active_w;                          // Phase 11: seek-bar visible
 wire [31:0] bar_base_rbn_w, bar_tgt_rbn_w;         // Phase 11: bar fill + cursor
 wire [31:0] title_first_rbn_w, title_last_rbn_w;
@@ -2940,31 +2937,15 @@ always @(posedge clk_sys) trick_ok_q <= {trick_ok_rew, trick_ok_ff};
 wire        trick_brk_ev = trick_active & ((trick_ok_q[0] & ~trick_ok_ff) | (trick_ok_q[1] & ~trick_ok_rew));
 
 // =========================================================================
-// A-B REPEAT (B17) - dvd/ab_repeat.sv
+// A-B REPEAT (B17) - the player firmware, dvd/fw/ab.h (dvd/ab_repeat.sv retired,
+// kept as bench/dvd/run_fw_ab.sh's oracle)
 // =========================================================================
 // Press to mark A, again for B, again to clear; the playhead reaching B loops
-// back to A through scrub_ctrl's jump port above, so the title-span clamp and
-// the single proven raw-RBN seek are inherited rather than rebuilt.
-// ⚠ dsi_commit/load_flush are NOT optional here: A-B repeat seeks by
-// construction, so it spends much of its life in the stale-DSI window that
-// nav_dsi.sv's header warns every consumer about. See the module header.
-ab_repeat ab_repeat_inst (
-    .clk        (clk_sys),
-    .rst_n      (reset_n),                   // NOT pipe_rst_n: the loop must
-                                             // survive its own seek
-    .ab_edge    (ab_edge),
-    .in_title   (cell_ready && !menu_active && !in_title_menu && !menu_nav),
-    .cur_rbn    (dsi_nv_pck_lbn),
-    .dsi_commit (dsi_commit),
-    .nav_flush  (load_flush),
-    .cancel     (start_streaming | chap_pulse | stop_restart),
-    .jump_fire  (ab_jump_fire),
-    .jump_base  (ab_jump_base),
-    .jump_off   (ab_jump_off),
-    .jump_dir   (ab_jump_dir),
-    .state_o    (ab_state_w),
-    .evt        (ab_evt_w)
-);
+// back to A through scrub_ctrl's jump port above. Its inputs are fw_io events:
+// the press (EV_AB), the cancel (EV_AB_CXL = chap_pulse | stop_restart, and
+// EV_MOUNT = start_streaming), and the DSI commit/flush pair the D-pad already
+// takes (the stale-DSI window, ab.h's header). in_title is IN_SCR_FLAGS.
+wire        ab_cxl_ev = chap_pulse | stop_restart;
 
 // =========================================================================
 // D-PAD FIXED-TIME SEEK (O[45], default Off) - the player firmware, dvd/fw/dpad.h
@@ -7531,7 +7512,7 @@ fw_cpu_sys #(.FW_HEX("dvd/fw/player.hex")) fw_cpu_inst (
     .irq      (32'd0)
 );
 
-fw_io #(.NIN(29), .NOUT(22), .NEV(15), .NPULSE(12), .NCAP(2), .NEVS(4), .NDAT(3)) fw_io_inst (
+fw_io #(.NIN(29), .NOUT(22), .NEV(15), .NPULSE(14), .NCAP(2), .NEVS(4), .NDAT(3)) fw_io_inst (
     .clk      (clk_sys),
     .rst      (fw_rst),
     .io_addr  (fw_io_addr),
@@ -7577,11 +7558,11 @@ fw_io #(.NIN(29), .NOUT(22), .NEV(15), .NPULSE(12), .NCAP(2), .NEVS(4), .NDAT(3)
                 32'd0,                                           //  1 unused (IN_TOT_BLK, formed in firmware)
                 32'd0}),                                         //  0 unused (IN_LIN_BLK, formed in firmware)
     .out_flat (fw_out_flat),
-    // EV_TRK_BRK, [13:12] unused, EV_TOC_SKIP, EV_DN, EV_UP, EV_LF, EV_RT, EV_CANCEL, EV_DSI,
+    // EV_TRK_BRK, EV_AB_CXL, EV_AB, EV_TOC_SKIP, EV_DN, EV_UP, EV_LF, EV_RT, EV_CANCEL, EV_DSI,
     // EV_JUMP, EV_SEC, EV_FLUSH, EV_MOUNT, EV_PTS (the last four stamped). ⚠ rst is
     // reset_n's, and a flush restarts only lin_rate's measurement WINDOW: on pipe_rst_n the
     // estimate would be wiped by the very seek it enabled.
-    .ev_pulse ({trick_brk_ev, 2'd0, toc_skip_ev, dpad_dn_ev, dpad_up_ev, dpad_lf_ev, dpad_rt_ev, dpad_cancel_ev, dsi_commit,
+    .ev_pulse ({trick_brk_ev, ab_cxl_ev, ab_edge, toc_skip_ev, dpad_dn_ev, dpad_up_ev, dpad_lf_ev, dpad_rt_ev, dpad_cancel_ev, dsi_commit,
                 jmp_fire, sec_tick, load_flush, start_streaming, ps_vid_pts_valid}),
     .ev_dat   ({lin_pos_blk, 31'd0, ps_vid_pts}),                // EV_DAT 2, 1, 0
     .pulse_out(fw_pulse),                                        // PULSE_*
@@ -7650,6 +7631,9 @@ wire   trick_enter_p    = fw_pulse[8];                           // PULSE_TRK_EN
 wire   trick_exit_p     = fw_pulse[9];                           // PULSE_TRK_EXIT
 assign trick_go         = fw_pulse[10];                          // PULSE_TRK_GO
 wire   trick_tail_end   = fw_pulse[11];                          // PULSE_TRK_TAILEND
+assign ab_jump_fire     = fw_pulse[12];                          // PULSE_AB_FIRE
+assign ab_evt_w         = fw_pulse[13];                          // PULSE_AB_EVT
+assign ab_state_w       = fw_out_flat[336:335];                  // OUT_DPAD [16:15]
 // ★ trick_active and trick_tail are flops the firmware's strobes set and clear, so they
 // change in the cycle of the seek strobe, as trick_ctrl's registers did (an OUT bit would
 // change a few cycles before it): the reader sees trick_en and the seek together, and

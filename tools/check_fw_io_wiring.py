@@ -19,8 +19,8 @@ What is checked (docs/firmware_model.md phase 2):
           the image emu.sv hands the simulation (FW_HEX), and DVD.qsf compiles the CPU,
           fw_cpu_sys and fw_io
   [err]   fw_io's io_err reaches telemetry word 26 bit 5 (never silent)
-  [retired] secs_bcd, scrub_ctrl, lin_rate, dpad_seek, seek_time, trick_ctrl and cdda_toc
-          are no longer instantiated in emu.sv
+  [retired] secs_bcd, scrub_ctrl, lin_rate, dpad_seek, seek_time, trick_ctrl, cdda_toc and
+          ab_repeat are no longer instantiated in emu.sv
   The seek preview (dvd/fw/seek.h): IN_CHAP's chapter fields and seek_map's counts,
   IN_LIVE_BCD = the DVD playhead, OUT_SEEK_PREV on seek_prev_secs_w/ok_w, seek_map fed by
   the reader's streams with the firmware its table's only reader, its ovr in telemetry
@@ -51,7 +51,12 @@ What is checked (docs/firmware_model.md phase 2):
           simulation): a track skip's PULSE_TOC_* rides the same FW_PULSE store as the jump
           ack (emu's cdda_skip_hold: fire wins a tie, so an ack in a LATER store would end
           the skip's disc-span window early), after a re-check of the table; and
-          OUT_TOC_START/END are written before OUT_TOC_TRK, the echo after it.
+          OUT_TOC_START/END are written before OUT_TOC_TRK, the echo after it; A-B repeat's
+          loop-back takes the shared jump words when it and the D-pad fire in one pass
+          (the old mux's priority), with direction 0, all before the strobe.
+  A-B repeat (dvd/fw/ab.h): EV_AB = ab_edge, EV_AB_CXL = chap_pulse | stop_restart, the
+  state on OUT_DPAD [16:15], PULSE_AB_* on ab_jump_fire / ab_evt_w, ab_jump_fire into
+  jmp_fire, and the operand mux reduced to the CD skip or the D-pad words.
 
 Traps written against: strip_comments() first (the comments quote the old secs_bcd
 hookup); nested parentheses in port nets (balanced extraction, not a regex); a lookup
@@ -160,9 +165,12 @@ EVENTS = {'EV_PTS': 'ps_vid_pts_valid', 'EV_MOUNT': 'start_streaming', 'EV_FLUSH
           'EV_SEC': 'sec_tick', 'EV_JUMP': 'jmp_fire', 'EV_DSI': 'dsi_commit',
           'EV_CANCEL': 'dpad_cancel_ev', 'EV_RT': 'dpad_rt_ev', 'EV_LF': 'dpad_lf_ev',
           'EV_UP': 'dpad_up_ev', 'EV_DN': 'dpad_dn_ev', 'EV_TOC_SKIP': 'toc_skip_ev',
-          'EV_TRK_BRK': 'trick_brk_ev'}
+          'EV_TRK_BRK': 'trick_brk_ev', 'EV_AB': 'ab_edge', 'EV_AB_CXL': 'ab_cxl_ev'}
 # EVENT bits no port uses (returned): a zero literal in ev_pulse
-RESERVED_EV = {12: 'unused', 13: 'unused'}
+RESERVED_EV = {}
+# A-B repeat's event wires, as ab_repeat_inst's ports were (whitespace-free); its
+# start_streaming term is EV_MOUNT, already an event
+AB_EV = {'ab_edge': 'joy_ab&~joy_prev[20]', 'ab_cxl_ev': 'chap_pulse|stop_restart'}
 # the D-pad's event wires, as dpad_seek_inst's ports were (whitespace-free)
 DPAD_EV = {'dpad_rt_ev': '(dpad_seek_en&rt_edge)|kbd_ff_jump|pad_ff_jump',
            'dpad_lf_ev': '(dpad_seek_en&lf_edge)|kbd_rew_jump|pad_rew_jump',
@@ -171,7 +179,8 @@ DPAD_EV = {'dpad_rt_ev': '(dpad_seek_en&rt_edge)|kbd_ff_jump|pad_ff_jump',
 # fields of OUT_DPAD: wire -> (io.h bit name, width)
 DPAD_FIELDS = {'dpad_pend': ('DPAD_O_PEND', 1), 'dpad_pend_dir': ('DPAD_O_DIR', 1),
                'dpad_pend_n': ('DPAD_O_N', 2), 'dpad_pend_min': ('DPAD_O_MIN', 7),
-               'dpad_pend_sec': ('DPAD_O_SEC', 3), 'dpad_jump_dir': ('DPAD_O_JDIR', 1)}
+               'dpad_pend_sec': ('DPAD_O_SEC', 3), 'dpad_jump_dir': ('DPAD_O_JDIR', 1),
+               'ab_state_w': ('DPAD_O_AB', 2)}
 # OUT slot -> the wire an `assign <wire> = fw_out_flat[..]` drives from the whole word
 SLOTS_OUT = {
     'OUT_BCD0': 'lin_cur_bcd_w',
@@ -197,7 +206,8 @@ PULSES = {'PULSE_SEEK': 'scrub_seek_pulse', 'PULSE_SEEK_TM': 'scrub_tm_req',
           'PULSE_DPAD_EVT': 'dpad_pend_evt', 'PULSE_DPAD_FAIL': 'dpad_pend_fail',
           'PULSE_TOC_FIRE': 'toc_fw_fire', 'PULSE_TOC_FIRE_END': 'toc_fw_fire_end',
           'PULSE_TRK_ENTER': 'trick_enter_p', 'PULSE_TRK_EXIT': 'trick_exit_p',
-          'PULSE_TRK_GO': 'trick_go', 'PULSE_TRK_TAILEND': 'trick_tail_end'}
+          'PULSE_TRK_GO': 'trick_go', 'PULSE_TRK_TAILEND': 'trick_tail_end',
+          'PULSE_AB_FIRE': 'ab_jump_fire', 'PULSE_AB_EVT': 'ab_evt_w'}
 CAPS = {'CAP_FWD': 'scrub_want_fwd', 'CAP_BWD': 'scrub_want_bwd'}
 IO_PORTS = ('io_addr', 'io_wdata', 'io_sel', 'io_we', 'io_stb', 'io_ack', 'io_rdata')
 
@@ -443,6 +453,16 @@ def check(emu_p, ioh_p, qsf_p, sys_p, make_p, toc_p, pc_p, th_p):
         fails.append('[seam] player.c: tc.pulse is not ORed into the strobe with scr.pulse (the jump ack), right after toc_recheck')
     if not re.search(r'toc_pass\(&tc,ev\);(?:(?!FW_PULSE=).)*uint32_tpul=', pc):
         fails.append('[seam] player.c: toc_pass does not run before the strobe it feeds')
+    # A-B's loop-back owns the shared jump words in a pass both fire in, and the direction
+    # bit reads 0 then (the old jmp mux: A-B first, its jump_dir 0); words before the strobe
+    if not re.search(r'if\(ab\.fire\)\{FW_OUT\(OUT_DPAD_BASE\)=ab\.jump_base;FW_OUT\(OUT_DPAD_OFF\)=ab\.jump_off;\}'
+                     r'elseif\(dp\.fire\)\{FW_OUT\(OUT_DPAD_BASE\)=dp\.jump_base;FW_OUT\(OUT_DPAD_OFF\)=dp\.jump_off;\}'
+                     r'(?:(?!FW_PULSE=).)*FW_PULSE=pul;', pc):
+        fails.append('[seam] player.c: A-B\'s jump words do not win the shared OUT_DPAD_BASE/OFF before the strobe')
+    if '(ab.fire?0u:dp.jump_dir)<<DPAD_O_JDIR' not in pc or '|(ab.fire?PULSE_AB_FIRE:0u)' not in pc:
+        fails.append('[seam] player.c: the direction bit is not 0 on an A-B fire, or PULSE_AB_FIRE is not in the strobe')
+    if not re.search(r'toc_pass\(&tc,ev\);(?:(?!uint32_thud=).)*ab_pass\(&ab,(?:(?!uint32_thud=).)*uint32_thud=', pc):
+        fails.append('[seam] player.c: ab_pass does not run before the HUD word that carries its state')
     def fn_body(name):
         m = re.search(r'staticvoid' + name + r'\(', th)
         if not m:
@@ -551,8 +571,25 @@ def check(emu_p, ioh_p, qsf_p, sys_p, make_p, toc_p, pc_p, th_p):
         got = re.sub(r'\s+', '', got[0]) if len(got) == 1 else None
         if got != want:
             fails.append(f'[map] {net} = {got}, want {want}')
-    if 'dpad_jump_fire' not in re.split(r'\|', re.sub(r'\s+', '', (re.findall(r'\bwire\s+jmp_fire\s*=\s*([^;]+);', emu) or [''])[0])):
+    jf = re.split(r'\|', re.sub(r'\s+', '', (re.findall(r'\bwire\s+jmp_fire\s*=\s*([^;]+);', emu) or [''])[0]))
+    if 'dpad_jump_fire' not in jf:
         fails.append('[map] dpad_jump_fire does not reach jmp_fire')
+    # A-B repeat (dvd/fw/ab.h): its events as ab_repeat_inst's ports were; its fire into
+    # jmp_fire, its operands the D-pad's words (the firmware writes A-B's into them), so
+    # the operand mux is the CD's skip or those words and nothing else
+    for net, want in AB_EV.items():
+        got = re.findall(r'\bwire\s+' + re.escape(net) + r'\s*=\s*([^;]+);', emu)
+        got = re.sub(r'\s+', '', got[0]) if len(got) == 1 else None
+        if got != want:
+            fails.append(f'[map] {net} = {got}, want {want}')
+    if 'ab_jump_fire' not in jf:
+        fails.append('[map] ab_jump_fire does not reach jmp_fire')
+    for q, want in (('jmp_dir', "cdda_jump_fire?1'b1:dpad_jump_dir"), ('jmp_base', 'cdda_jump_fire?cdda_jump_base:dpad_jump_base'),
+                    ('jmp_off', "cdda_jump_fire?32'd0:dpad_jump_off")):
+        got = re.findall(r'\bwire\s+(?:\[[^\]]*\]\s*)?' + q + r'\s*=\s*([^;]+);', emu)
+        got = re.sub(r'\s+', '', got[0]) if len(got) == 1 else None
+        if got != want:
+            fails.append(f'[map] {q} = {got}, want {want} (A-B rides the D-pad words)')
     # dsi_busy: set by a packet's first byte, cleared by its commit or a flush (nav_dsi's reset)
     busy = re.sub(r'\s+', '', ' '.join(re.findall(r'(?s)always\s*@\([^)]*\)\s*if\s*\(\s*!reset_n\s*\)\s*dsi_busy[^;]*;.*?dsi_busy\s*<=\s*1\'b1\s*;', emu)))
     if "elseif(load_flush||dsi_commit)dsi_busy<=1'b0;elseif(ps_dsi_valid&&ps_dsi_frame_start)dsi_busy<=1'b1;" not in busy:
@@ -619,7 +656,7 @@ def check(emu_p, ioh_p, qsf_p, sys_p, make_p, toc_p, pc_p, th_p):
         if not ok or (7, 'toc_err') not in bits:
             fails.append(f'[err] toc_err is not dts_flags bit 7 ({flags})')
     # [retired]
-    for m in ('secs_bcd', 'scrub_ctrl', 'lin_rate', 'dpad_seek', 'seek_time', 'trick_ctrl', 'cdda_toc'):
+    for m in ('secs_bcd', 'scrub_ctrl', 'lin_rate', 'dpad_seek', 'seek_time', 'trick_ctrl', 'cdda_toc', 'ab_repeat'):
         if instances(emu, m):
             fails.append(f'[retired] {m} is still instantiated: two drivers on what the firmware drives')
     return fails
@@ -693,11 +730,11 @@ RED = [  # (name, file key, regex, replacement, arm that must fail)
     ('tk_rbn',   'emu',  r'assign trick_seek_rbn   = fw_out_flat\[703:672\]', 'assign trick_seek_rbn = fw_out_flat[671:640]', '[map]'),
     ('tk_pulse', 'emu',  r'wire   trick_exit_p     = fw_pulse\[9\]', 'wire   trick_exit_p = fw_pulse[8]', '[map]'),
     ('tk_go',    'emu',  r'assign trick_go         = fw_pulse\[10\]', 'assign trick_go = fw_pulse[11]', '[map]'),
-    ('tk_npul',  'emu',  r'\.NPULSE\(12\)', '.NPULSE(10)', '[map]'),
+    ('tk_npul',  'emu',  r'\.NPULSE\(14\)', '.NPULSE(12)', '[map]'),
     ('outw',     'emu',  r'wire \[703:0\] fw_out_flat;', 'wire [511:0] fw_out_flat;', '[map]'),
-    ('pulw',     'emu',  r'wire \[11:0\] fw_pulse;', 'wire  [5:0] fw_pulse;', '[map]'),
-    ('tk_ev',    'emu',  r'\{trick_brk_ev, 2\'d0, toc_skip_ev,', "{2'd0, trick_brk_ev, toc_skip_ev,", '[map]'),
-    ('tk_evres', 'emu',  r'\{trick_brk_ev, 2\'d0, toc_skip_ev,', "{trick_brk_ev, 3'd0, toc_skip_ev,", '[map]'),
+    ('pulw',     'emu',  r'wire \[13:0\] fw_pulse;', 'wire [11:0] fw_pulse;', '[map]'),
+    ('tk_ev',    'emu',  r'\{trick_brk_ev, ab_cxl_ev, ab_edge, toc_skip_ev,', "{ab_cxl_ev, ab_edge, trick_brk_ev, toc_skip_ev,", '[map]'),
+    ('tk_evres', 'emu',  r'\{trick_brk_ev, ab_cxl_ev, ab_edge, toc_skip_ev,', "{trick_brk_ev, 1'd0, ab_edge, toc_skip_ev,", '[map]'),
     ('tk_nev',   'emu',  r'\.NEV\(15\)', '.NEV(14)', '[map]'),
     ('tk_held',  'emu',  r'wire        trick_held_ff  = pad_ff_held  \| kbd_ff_held;', 'wire        trick_held_ff  = pad_ff_held;', '[map]'),
     ('tk_raw',   'emu',  r'wire        trick_held_rew = pad_rew_held \| kbd_rew_held;', 'wire        trick_held_rew = joy_rew | kbd_rew_held;', '[map]'),
@@ -711,7 +748,7 @@ RED = [  # (name, file key, regex, replacement, arm that must fail)
     ('tc_lin',   'emu',  r'lin_blk_w,( +)// 24 IN_TOC_LIN', r'lin_pos_blk,\1// 24 IN_TOC_LIN', '[map]'),
     ('tc_hi',    'emu',  r"15'd0, toc_rdata_w\[48:32\],", "15'd0, toc_rdata_w[47:31],", '[map]'),
     ('tc_ev',    'emu',  r'wire        toc_skip_ev = chap_pulse & toc_nav_on;', 'wire        toc_skip_ev = chap_pulse;', '[map]'),
-    ('tc_evpos', 'emu',  r"2'd0, toc_skip_ev, dpad_dn_ev,", "2'd0, dpad_dn_ev, toc_skip_ev,", '[map]'),
+    ('tc_evpos', 'emu',  r"ab_edge, toc_skip_ev, dpad_dn_ev,", "ab_edge, dpad_dn_ev, toc_skip_ev,", '[map]'),
     ('tc_out',   'emu',  r'assign toc_fw_end       = fw_out_flat\[575:544\]', 'assign toc_fw_end = fw_out_flat[543:512]', '[map]'),
     ('tc_addr',  'emu',  r'assign toc_raddr        = fw_out_flat\[617:608\]', 'assign toc_raddr = fw_out_flat[618:609]', '[map]'),
     ('tc_echo',  'ioh',  r'#define TOC_O_ECHO   12', '#define TOC_O_ECHO   11', '[map]'),
@@ -730,6 +767,16 @@ RED = [  # (name, file key, regex, replacement, arm that must fail)
      '    if (t->recent)', '[seam]'),
     ('tc_startord', 'toch', r'    FW_OUT\(OUT_TOC_START\) = t->o_start = t->r_lo;   /\* before TRK: emu\'s toc_rec_chg \*/\n    FW_OUT\(OUT_TOC_END\)   = t->o_end   = t->r_hi;\n',
      '', '[seam]'),
+    # A-B repeat (dvd/fw/ab.h)
+    ('ab_evswap', 'emu', r'trick_brk_ev, ab_cxl_ev, ab_edge,', 'trick_brk_ev, ab_edge, ab_cxl_ev,', '[map]'),
+    ('ab_cxl',   'emu',  r'wire        ab_cxl_ev = chap_pulse \| stop_restart;', 'wire        ab_cxl_ev = chap_pulse;', '[map]'),
+    ('ab_pulse', 'emu',  r'assign ab_jump_fire     = fw_pulse\[12\]', 'assign ab_jump_fire     = fw_pulse[13]', '[map]'),
+    ('ab_state', 'emu',  r'assign ab_state_w       = fw_out_flat\[336:335\]', 'assign ab_state_w       = fw_out_flat[337:336]', '[map]'),
+    ('ab_jmp',   'emu',  r'wire        jmp_fire = cdda_jump_fire \| ab_jump_fire \| dpad_jump_fire;', 'wire        jmp_fire = cdda_jump_fire | dpad_jump_fire;', '[map]'),
+    ('ab_retired', 'emu', r'// LINEAR-MODE RATE \+ CLOCK', 'ab_repeat v (.clk(clk_sys));\n// LINEAR-MODE RATE + CLOCK', '[retired]'),
+    ('ab_prio',  'pc',   r'if \(ab\.fire\) \{ FW_OUT\(OUT_DPAD_BASE\) = ab\.jump_base; FW_OUT\(OUT_DPAD_OFF\) = ab\.jump_off; \}\n            else if \(dp\.fire\) \{ FW_OUT\(OUT_DPAD_BASE\) = dp\.jump_base; FW_OUT\(OUT_DPAD_OFF\) = dp\.jump_off; \}',
+     'if (dp.fire) { FW_OUT(OUT_DPAD_BASE) = dp.jump_base; FW_OUT(OUT_DPAD_OFF) = dp.jump_off; }\n            else if (ab.fire) { FW_OUT(OUT_DPAD_BASE) = ab.jump_base; FW_OUT(OUT_DPAD_OFF) = ab.jump_off; }', '[seam]'),
+    ('ab_jdir',  'pc',   r'\(ab\.fire \? 0u : dp\.jump_dir\)', 'dp.jump_dir', '[seam]'),
 ]
 
 

@@ -751,6 +751,55 @@ the port had raised fw_io's `NOUT` to 22 and `NPULSE` to 12 but not the vectors 
 → 22:50), REW 6 s 23:01 → 18:47 (23:07 → 18:48), FF 3 s, a tap, and a 25 s REW that reaches
 the title's start and plays on, all matching; audio dropped through each hold, 0 drops.
 
+**Eighth module: `dvd/ab_repeat.sv` → `dvd/fw/ab.h`** (2026-12-25, on `feature/fw-spike`).
+A-B repeat (B17): press for A, again for B, again to clear; the playhead reaching B loops back
+to A through the scrub's jump port. It is the D-pad's neighbour in every respect, so it takes
+the D-pad's resources instead of new ones:
+- **The jump words are the D-pad's** (`OUT_DPAD_BASE/OFF`, the direction in `OUT_DPAD` [14]).
+  The old `jmp` mux gave A-B priority over the D-pad in a cycle both fired (A-B's jump is
+  automatic, the D-pad's a press the user repeats); the firmware keeps it by writing A-B's
+  operands, and direction 0, in a pass where both fire. `emu.sv`'s mux shrinks to "the CD's
+  skip or the D-pad words", and `jmp_fire` still ORs A-B's own pulse.
+- **The freshness is the D-pad's `dp.fresh`** (set by EV_DSI, cleared by EV_FLUSH, the flush
+  winning a pass with both). `ab_repeat.sv` kept its own copy of that flop; the stale-table
+  trap its header records (every seek zeroes `dsi_nv_pck_lbn` while the tables keep the old
+  VOBU, and A-B seeks by construction) is the same rule.
+- **The state is two bits of `OUT_DPAD`** ([16:15]), written in the HUD word before the
+  strobe, so at `PULSE_AB_EVT` the HUD already reads the new state, as it read
+  `state_o` beside `evt` in one cycle.
+- **New:** EV_AB (`ab_edge`) and EV_AB_CXL (`chap_pulse | stop_restart`; the third cancel,
+  `start_streaming`, is EV_MOUNT), the two event bits trick's port returned, and
+  PULSE_AB_FIRE / PULSE_AB_EVT (`NPULSE` 12 → 14). `in_title` needs no slot: `ab_repeat`'s
+  `cell_ready && !menu_active && !in_title_menu && !menu_nav` is IN_SCR_FLAGS' `in_title &&
+  tm_title && !menu_nav`, term for term. The playhead is IN_TRK_CUR (`dsi_nv_pck_lbn`).
+- **Accepted differences** (in `ab.h`; none moves a mark or a landing): everything is a pass
+  late, against a playhead that moves once a VOBU; a flush and a commit in one pass leave the
+  table stale until the next commit; a press and a cancel in one pass resolve as the cancel,
+  which the RTL did only when they shared a cycle.
+
+The pass cost is small: `ab_pass` is inline, reads IN_SCR_FLAGS once for both the D-pad and
+A-B, and IN_TRK_CUR once. The image is 9,764 bytes (9,416 before).
+
+**Gate** (`bench/dvd/run_fw_ab.sh`): `fw_ab_tb.sv` runs `player_b1000.hex` beside
+`ab_repeat.sv` on a scripted title: VOBU commits, presses, every cancel source (chapter/stop,
+mount, and `in_title` dropping on each of its three terms), user seeks (a flush, a press on the
+stale table, a landing), commits behind A (re-marks). The reader answers the ORACLE's loop-back
+(sometimes one more commit past B before the seek lands, the lockout case; then the flush and a
+landing near A), so a broken firmware cannot steer the script. Stimulus events sit ≥ LAG apart.
+Arms: `[jump]` (each loop-back matched in order within LAG, base and offset at the strobe),
+`[state]` (the ring check), `[evt]` (matched in order), `[seam]` (the new state already up at
+PULSE_AB_EVT; direction 0 at PULSE_AB_FIRE), `[ioerr]`, `[pass]`. Green: 30 loop-backs, 79
+state changes, 12 re-marks, 5 clears while armed, 12 stale-table presses, 9 lockout commits;
+worst jump lag 5,894 cycles, worst pass 3,621. Red: 7 firmware mutants, each failing exactly
+its own arms (no freshness → `[jump] [state] [evt]`; no lockout → `[jump]`; no re-mark →
+`[jump] [state] [seam]`; the mount not cancelling → `[jump] [state] [seam]`; `menu_nav`
+ignored → `[jump] [state] [evt]`; the operands after the strobe → `[jump]`; the state after
+the strobe → `[state] [seam]`). `check_fw_io_wiring.py` gains the A-B events, pulses and state
+field, `ab_repeat` in `[retired]`, the reduced operand mux, and the C side of the priority and
+direction (`[seam]`), with mutants for each. A direction bit left at the D-pad's last value
+would pass the bench (no D-pad gesture precedes a loop-back there); the checker's `ab_jdir`
+mutant covers it. `bench/dvd/ab_repeat_tb.sv` still gates the oracle.
+
 #### Parallel ports (2026-12-25)
 
 `cdda_toc` and `trick_ctrl` are ported in two worktrees at once (maintainer's request): the

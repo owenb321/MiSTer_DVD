@@ -16,12 +16,14 @@
 #include "seek.h"
 #include "trick.h"
 #include "toc.h"
+#include "ab.h"
 
 static scrub_t scr;                    /* .bss: all zero = scrub_ctrl's reset state */
 static lin_t lin;                      /* ... and lin_rate's */
 static dpad_t dp;                      /* ... and dpad_seek's */
 static seek_t sk;                      /* ... and seek_time's */
 static trick_t tk;                     /* ... and trick_ctrl's */
+static ab_t ab;                        /* ... and ab_repeat's */
 static uint32_t tk_outw;               /* OUT_TRICK as last written (OUT resets to 0) */
 static toc_t tc;                       /* ... and cdda_toc's walk (toc.h) */
 static uint32_t sk_out;                /* OUT_SEEK_PREV as last written */
@@ -265,8 +267,17 @@ int main(void)
         put_bcd(1, lin.total_secs);
         put_bcd(2, tok ? ts : lin.prev_secs);       /* the held scrub's target */
 
-        dpad_pass(ev, now, FW_IN(IN_SCR_FLAGS), scr.want, b10, b10ok);
+        uint32_t fl = FW_IN(IN_SCR_FLAGS);
+        dpad_pass(ev, now, fl, scr.want, b10, b10ok);
         toc_pass(&tc, ev);                /* may leave a skip's PULSE_TOC_* in tc.pulse */
+        /* A-B repeat (ab.h): after the D-pad, whose dp.fresh (this pass's commit/flush) it
+         * shares; ab_repeat's in_title is cell_ready && !menu_active && !in_title_menu &&
+         * !menu_nav, i.e. scrub_in_title && cell_ready && !menu_nav */
+        uint32_t aev = ev & (EV_AB | EV_AB_CXL);
+        if (aev) FW_EVENTS = aev;
+        uint32_t ab_in = (fl & SCR_F_IN_TITLE) && (fl & SCR_F_TM_TITLE) && !(fl & SCR_F_MENU_NAV);
+        ab_pass(&ab, (ev & (EV_AB_CXL | EV_MOUNT)) || !ab_in, (ev & EV_AB) != 0, dp.fresh,
+                FW_IN(IN_TRK_CUR));
         /* The HUD word: once before the strobe and, on a fire, once after it. emu reads the
          * jump's direction from it at dpad_jump_fire (bit 14), and its time-seek latch reads
          * seek_time's prev_ok there, which seek_time drops a cycle after dpad_pend falls;
@@ -275,7 +286,8 @@ int main(void)
          * sector fallback (flags.tmap 0, HIL 2026-12-25; v0.12.0 reads 1). fw_dpad_tb [seam]. */
         uint32_t hud = (dp.state != DP_IDLE) << DPAD_O_PEND | dp.pend_dir << DPAD_O_DIR
                      | dp.pend_n << DPAD_O_N | dp.pend_min << DPAD_O_MIN
-                     | dp.pend_sec << DPAD_O_SEC | dp.jump_dir << DPAD_O_JDIR;
+                     | dp.pend_sec << DPAD_O_SEC | (ab.fire ? 0u : dp.jump_dir) << DPAD_O_JDIR
+                     | ab.state << DPAD_O_AB;
         uint32_t hud_pre = (dp.fire || dp.fail) ? hud | 1u << DPAD_O_PEND : hud;
         if (hud_pre != dp_hud) { FW_OUT(OUT_DPAD) = hud_pre; dp_hud = hud_pre; }
 
@@ -300,14 +312,18 @@ int main(void)
         if (tc.pulse) toc_recheck(&tc);
         uint32_t pul = scr.pulse | (dp.fire ? PULSE_DPAD_FIRE : 0u)
                      | (dp.evt ? PULSE_DPAD_EVT : 0u) | (dp.fail ? PULSE_DPAD_FAIL : 0u)
+                     | (ab.fire ? PULSE_AB_FIRE : 0u) | (ab.evt ? PULSE_AB_EVT : 0u)
                      | tk.pulse | tc.pulse;
         if (pul) {                        /* the strobe goes last */
             if (scr.pulse) FW_OUT(OUT_SEEK_RBN) = scr.seek_rbn;
-            if (dp.fire) { FW_OUT(OUT_DPAD_BASE) = dp.jump_base; FW_OUT(OUT_DPAD_OFF) = dp.jump_off; }
+            /* one set of jump words: A-B's loop-back wins a pass both fire in, as it won
+             * emu's old jmp mux (the D-pad's press is one the user can repeat) */
+            if (ab.fire) { FW_OUT(OUT_DPAD_BASE) = ab.jump_base; FW_OUT(OUT_DPAD_OFF) = ab.jump_off; }
+            else if (dp.fire) { FW_OUT(OUT_DPAD_BASE) = dp.jump_base; FW_OUT(OUT_DPAD_OFF) = dp.jump_off; }
             if (tk.pulse & (PULSE_TRK_ENTER | PULSE_TRK_EXIT)) FW_OUT(OUT_TRK_RBN) = tk.seek_rbn;
             FW_PULSE = pul;
             scr.pulse = 0; dp.fire = 0; dp.evt = 0; dp.fail = 0; tc.pulse = 0;
-            tk.pulse = 0;
+            tk.pulse = 0; ab.fire = 0; ab.evt = 0;
         }
 
         if (hud != dp_hud) { FW_OUT(OUT_DPAD) = hud; dp_hud = hud; }   /* pend falls, after */

@@ -41,13 +41,13 @@ module fw_xform_tb;
                                 in_w[1] /* 7 IN_T_LAST */, {3{32'd0}},
                                 sm_cell_n, sm_pm_n, 7'd0, 1'b1, pgm,      //  3 IN_CHAP
                                 in_w[2] /* 2 IN_PREV_RBN */, 32'd0, 32'd0};
-    wire [22*32-1:0] out_flat;  wire io_err;  wire [11:0] pulse;
+    wire [22*32-1:0] out_flat;  wire io_err;  wire [13:0] pulse;
     wire [31:0] rb [0:3];
 
     fw_cpu_sys #(.FW_HEX(FW_HEX)) cpu (.clk(clk), .reset(rst), .io_addr(io_addr),
         .io_wdata(io_wdata), .io_sel(io_sel), .io_we(io_we), .io_stb(io_stb),
         .io_ack(io_ack), .io_rdata(io_rdata), .irq(32'd0));
-    fw_io #(.NIN(29), .NOUT(22), .NEV(15), .NPULSE(12), .NCAP(2), .NEVS(4), .NDAT(3)) io (
+    fw_io #(.NIN(29), .NOUT(22), .NEV(15), .NPULSE(14), .NCAP(2), .NEVS(4), .NDAT(3)) io (
         .clk(clk), .rst(rst),
         .io_addr(io_addr), .io_wdata(io_wdata), .io_sel(io_sel), .io_we(io_we),
         .io_stb(io_stb), .io_ack(io_ack), .io_rdata(io_rdata), .in_flat(in_flat),

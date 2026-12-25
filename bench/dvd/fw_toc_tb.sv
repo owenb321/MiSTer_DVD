@@ -72,7 +72,7 @@ module fw_toc_tb;
         .skip_tgt(o_tgt));
 
     // ---- the store and the firmware (emu.sv's wiring, io.h's slots) ----
-    wire [22*32-1:0] out_flat;  wire [11:0] pulse;
+    wire [22*32-1:0] out_flat;  wire [13:0] pulse;
     wire        s_valid, s_nav, s_fresh, s_past, s_fire;  wire [1:0] s_kind;
     wire [10:0] s_n;  wire [31:0] s_tot, s_start, s_end, s_tgt;  wire [3:0] s_gen;
     wire [48:0] s_rd;  wire [7:0] s_ntr, s_cur;  wire [15:0] s_b10;
@@ -125,7 +125,7 @@ module fw_toc_tb;
     fw_cpu_sys #(.FW_HEX(FW_HEX)) cpu (.clk(clk), .reset(rst), .io_addr(io_addr),
         .io_wdata(io_wdata), .io_sel(io_sel), .io_we(io_we), .io_stb(io_stb),
         .io_ack(io_ack), .io_rdata(io_rdata), .irq(32'd0));
-    fw_io #(.NIN(29), .NOUT(22), .NEV(15), .NPULSE(12), .NCAP(2), .NEVS(4), .NDAT(3)) io (
+    fw_io #(.NIN(29), .NOUT(22), .NEV(15), .NPULSE(14), .NCAP(2), .NEVS(4), .NDAT(3)) io (
         .clk(clk), .rst(rst),
         .io_addr(io_addr), .io_wdata(io_wdata), .io_sel(io_sel), .io_we(io_we),
         .io_stb(io_stb), .io_ack(io_ack), .io_rdata(io_rdata), .in_flat(in_flat),
