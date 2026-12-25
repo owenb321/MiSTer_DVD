@@ -12,7 +12,7 @@
  * No I/O here: player.c reads the inputs into scrub_in_t and writes the outputs. */
 #pragma once
 #include <stdint.h>
-/* rare paths out of line, so the main loop's hot path fits the 2 KiB I-cache
+/* rare paths out of line, so the main loop's hot path fits the 4 KiB I-cache
  * (docs/firmware_model.md 4b, "The I-cache") */
 #ifndef FW_COLD
 #define FW_COLD __attribute__((noinline, cold))

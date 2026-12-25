@@ -570,7 +570,7 @@ a second. The late SEEK BACK preview on `.mpg` shows on both builds (pre-existin
 
 #### The I-cache
 
-The CPU's I-cache is 2 KiB, direct-mapped, 32-byte lines, refilled from the single-port TCM
+The CPU's I-cache was 2 KiB (4 KiB since 2026-12-25, below), direct-mapped, 32-byte lines, refilled from the single-port TCM
 it shares with data. Once `dpad.h` landed, `-Os` inlined every helper into `main`
 (3,332 bytes), and the main loop's own lines evicted each other on every pass. The first sign
 was `fw_scrub_tb` failing `[bcd]` (a seconds digit written one pass late), with the worst seek
@@ -603,6 +603,23 @@ for the maintainer:
 - **(b)** a budget that reflects the requirement: 5,400 is a sixth of the HUD's ~1.2 ms
   reload, so it has a 6× margin;
 - **(c)** keep shaving per port, accepting that layout makes it a lottery.
+
+**Decided (maintainer, 2026-12-25): (a), a 4 KiB I-cache.** VexRiscv was regenerated with
+`--iCacheSize 4096` and nothing else changed (`dvd/cpu/README.md` has the provenance and the
+reproduction check: the same command at 2048 rebuilds the committed 2 KiB core byte for
+byte). The diff is the cache alone: data bank 512 → 1,024 words, tags 64 → 128 lines, one
+more flush-counter bit (the boot-time flush takes 128 cycles, was 64). With the firmware
+unchanged, the worst pass per bench:
+
+| Bench | 2 KiB | 4 KiB |
+|---|---|---|
+| `fw_linrate` | 5,418 | 4,394 |
+| `fw_dpad` | 3,792 | 2,963 |
+| `fw_scrub` | 3,840 | 2,639 |
+| `fw_xform` (update) | 3,092 | 2,258 |
+
+The hot span (~3.6 KB) now fits, so the layout lottery is gone for now. The `FW_COLD` rule
+above still holds: each port adds to the hot span, and 4 KiB is the new ceiling.
 
 ## 5. Firmware structure and responsiveness
 

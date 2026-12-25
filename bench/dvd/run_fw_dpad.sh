@@ -92,8 +92,10 @@ fw_par mut_fw sat       dpad.h   's/return s > 0xffffffu ? 0xffffffu : (uint32_t
 fw_par mut_fw fresh     player.c 's/    if (!dp.fresh) return;//' "outcome hud prev"
 # no check after the reads: a resolve inside a packet pairs its new base with the old table
 fw_par mut_fw busy      player.c 's/if ((FW_IN(IN_SCR_FLAGS) \& SCR_F_DSI_BUSY) || (FW_EVENTS \& (EV_DSI | EV_FLUSH))) {/if (0) {/' "retry"
-# a jump ack or chapter skip no longer cancels: the gesture fires anyway
-fw_par mut_fw cancel    player.c 's/if ((ev \& (EV_CANCEL | EV_MOUNT)) || want || !seek_ok)/if ((ev \& EV_MOUNT) || want || !seek_ok)/' "outcome hud prev"
+# a jump ack or chapter skip no longer cancels: the gesture fires anyway. ([prev] caught this
+# too on the 2 KiB I-cache; the stale preview lasts only until the fire, and with the 4 KiB
+# cache's shorter passes that now falls inside [prev]'s LAG window. The claim is [outcome hud].)
+fw_par mut_fw cancel    player.c 's/if ((ev \& (EV_CANCEL | EV_MOUNT)) || want || !seek_ok)/if ((ev \& EV_MOUNT) || want || !seek_ok)/' "outcome hud"
 # the strobe before the jump's words: emu's mux latches the previous jump ([retry] knows the
 # values the jump should carry)
 fw_par mut_fw strobe    player.c 's/if (dp.fire) { FW_OUT(OUT_DPAD_BASE) = dp.jump_base; FW_OUT(OUT_DPAD_OFF) = dp.jump_off; }/if (0) {}/; s/            scr.pulse = 0; dp.fire = 0; dp.evt = 0; dp.fail = 0;/            if (dp.fire) { FW_OUT(OUT_DPAD_BASE) = dp.jump_base; FW_OUT(OUT_DPAD_OFF) = dp.jump_off; }\n&/' "outcome retry"

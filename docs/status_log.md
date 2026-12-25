@@ -130,7 +130,11 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
 - **✅ Seek HIL on .149** against `DVD_fwspike_20261225_0503`: DVD D-pad and chapter-burst
   previews and landings identical to the second, `tmap 1` throughout; `.MPG` D-pad matches
   within a second (`firmware_model.md` §4b "The seek HIL"). `fw_dpad` `--red` PASS.
-- **Next concrete step:** that decision; then
+- **4 KiB I-cache (maintainer's decision, 2026-12-25):** VexRiscv regenerated with
+  `--iCacheSize 4096` in a pinned sbt/JDK 8 container (reproduction check: 2048 rebuilds the old
+  file byte for byte; `dvd/cpu/README.md`). Worst pass: linrate 5,418 → 4,394, dpad 3,792 →
+  2,963, scrub 3,840 → 2,639, xform 3,092 → 2,258. All firmware gates green.
+- **Next concrete step:** the 4 KiB fit and a board check; then
   `cdda_toc`, then an `fw_io` trim (`firmware_model.md` §4b).
 
 ---
