@@ -127,8 +127,10 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
 - **The seek fit (SEED 13): timing-clean** (clk_dec 90.63, clk_mem 97.07), 41,274 ALMs
   (−136), **546 M10K (−3)**; by entity `seek_time` −321/−4 M10K, `seek_map` +19/+1, `fw_io`
   +42.
-- **Next concrete step:** that decision; the HIL (chapter-burst preview, D-pad `tmap`,
-  against the control); then
+- **✅ Seek HIL on .149** against `DVD_fwspike_20261225_0503`: DVD D-pad and chapter-burst
+  previews and landings identical to the second, `tmap 1` throughout; `.MPG` D-pad matches
+  within a second (`firmware_model.md` §4b "The seek HIL"). `fw_dpad` `--red` PASS.
+- **Next concrete step:** that decision; then
   `cdda_toc`, then an `fw_io` trim (`firmware_model.md` §4b).
 
 ---

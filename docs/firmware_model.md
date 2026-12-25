@@ -561,6 +561,13 @@ it, and two mutants exposed it. `fw_scrub_tb` drives `IN_LIVE_BCD` as BCD.
 256 × 24 simple-dual-port RAM), and `fw_io` is +42 (584: two IN and two OUT words). Net
 ≈ −260 ALM by entity.
 
+**The seek HIL (.149, 2026-12-25)**, against the control build `DVD_fwspike_20261225_0503`
+(the same script on both, Black Hawk Down, Disc Menus Off): D-pad Right ×1/×3 and Left previews
+and landings, Next ×2/×3 and Prev ×2 chapter-burst previews (`CH n/28` at the entry cell's
+authored start) and their landings all match the control to the second, with `flags.tmap 1`
+after every seek. On a linear `.MPG` the D-pad previews and landings match the control within
+a second. The late SEEK BACK preview on `.mpg` shows on both builds (pre-existing).
+
 #### The I-cache
 
 The CPU's I-cache is 2 KiB, direct-mapped, 32-byte lines, refilled from the single-port TCM
