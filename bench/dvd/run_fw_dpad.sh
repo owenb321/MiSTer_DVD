@@ -4,10 +4,11 @@
 #   [constants] tools/fw_dpad_consts.py: dpad.h's window, freshness timeout, unit cap,
 #               term bound and END_OF_CELL equal dpad_seek.sv's (the bench runs both at
 #               1/1000 time scale, so it cannot see a constant changed on one side)
-#   [outcome] [evt] [hud] [retry] [ioerr]
+#   [outcome] [evt] [hud] [retry] [ioerr] [pass] [prev] [seam]
 #               bench/dvd/fw_dpad_tb.sv: dvd/fw_cpu_sys.sv running dvd/fw/player_b1000.hex
 #               behind dvd/fw_io.sv, beside dpad_seek.sv, both reading real nav_dsi.sv
-#               instances fed the same DSI packets
+#               instances fed the same DSI packets; the seek preview (dvd/fw/seek.h,
+#               dvd/seek_map.sv) beside dvd/seek_time.sv on the same map streams
 # Prints RESULT: PASS / FAIL. --red runs mutations (firmware ones rebuilt in the pinned
 # image via tools/fw_build.sh FW_DIR=...) that must each fail EXACTLY their own arms;
 # they use NGEST_RED random gestures (default 20) to keep the run short.
@@ -17,11 +18,11 @@ set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$ROOT"
 . bench/dvd/fw_sim.sh
-SRCS="dvd/cpu/VexRiscv_Lite.v dvd/fw_cpu_sys.sv dvd/fw_io.sv dvd/dpad_seek.sv dvd/lin_rate.sv dvd/nav_dsi.sv bench/dvd/fw_dpad_tb.sv"
+SRCS="dvd/cpu/VexRiscv_Lite.v dvd/fw_cpu_sys.sv dvd/fw_io.sv dvd/dpad_seek.sv dvd/lin_rate.sv dvd/nav_dsi.sv dvd/seek_time.sv dvd/seek_map.sv bench/dvd/fw_dpad_tb.sv"
 OUT="${FW_DPAD_OUT:-$ROOT/.sim/fw_dpad}"
 mkdir -p "$OUT"
-ARMS="constants outcome evt hud retry ioerr pass seam"
-SIM_ARMS="outcome evt hud retry ioerr pass seam"
+ARMS="constants outcome evt hud retry ioerr pass prev seam"
+SIM_ARMS="outcome evt hud retry ioerr pass prev seam"
 NGEST="${NGEST:-60}"
 NGEST_RED="${NGEST_RED:-60}"   # Verilator: full size
 NGEST_X="${NGEST_X:-8}"
@@ -51,7 +52,7 @@ if [ "${1:-}" != "--red" ]; then
     [ "$FW_SIM" = iverilog ] || echo "  simulator: $FW_SIM (+ iverilog X run: ${fx:-clean})"
     for a in $fx; do case " $f " in *" $a "*) ;; *) f="$f $a";; esac; done
     f="${f# }"
-    grep -h "outcomes\|paths:" "$OUT/green/sim.log" | sed 's/^fw_dpad_tb: /  /'
+    grep -h "outcomes\|paths:\|preview:" "$OUT/green/sim.log" | sed 's/^fw_dpad_tb: /  /'
     grep -h "bench invalid" "$OUT/green/sim.log" | sed 's/^/  /'
     echo "  image player: $(( $(grep -c . dvd/fw/player.hex) * 4 )) bytes of 16384"
     for a in $ARMS; do
@@ -76,8 +77,9 @@ mut_fw() { local name=$1 file=$2 expr=$3 want=$4 m="$R/$1"
 
 # the freshness timeout changed in the firmware only: the bench scales what it is given
 fw_par mut_fw fresh_to  dpad.h   's/#define DP_FRESH_TO (54000000u/#define DP_FRESH_TO (54000100u/' "constants"
-# the greedy ladder's 120 s threshold off by one: 120 s requests take two 60 s rungs
-fw_par mut_fw ladder    dpad.h   's/return u >= 12 ? 0u :/return u >= 13 ? 0u :/' "outcome"
+# the greedy ladder's 120 s threshold off by one: 120 s requests take two 60 s rungs (some
+# gestures then fail where the RTL fires, which shifts [seam]'s queue of fires too)
+fw_par mut_fw ladder    dpad.h   's/return u >= 12 ? 0u :/return u >= 13 ? 0u :/' "outcome seam"
 # the backward mirror off by one address: -10 s reads the -15 s entry
 fw_par mut_fw mirror    dpad.h   's/return dir ? r : 37u - r;/return dir ? r : 36u - r;/' "outcome"
 # the term bound one later: a 70-press gesture takes a 65th rung
@@ -85,12 +87,13 @@ fw_par mut_fw maxterms  dpad.h   's/cap = DP_MAXTERMS - terms;/cap = DP_MAXTERMS
 # the accumulate not saturated: 2^24 offsets wrap past the 24-bit field
 fw_par mut_fw sat       dpad.h   's/return s > 0xffffffu ? 0xffffffu : (uint32_t)s;/return (uint32_t)s;/' "outcome"
 # the stale-table trap: a resolve after a flush, against base 0 and the old table (the HUD's
-# pending flag clears at the wrong time with it)
-fw_par mut_fw fresh     player.c 's/    if (!dp.fresh) return;//' "outcome hud"
+# pending flag clears at the wrong time with it, and the seek preview, which reads the
+# pending request, with it: so for cancel and minutes below)
+fw_par mut_fw fresh     player.c 's/    if (!dp.fresh) return;//' "outcome hud prev"
 # no check after the reads: a resolve inside a packet pairs its new base with the old table
 fw_par mut_fw busy      player.c 's/if ((FW_IN(IN_SCR_FLAGS) \& SCR_F_DSI_BUSY) || (FW_EVENTS \& (EV_DSI | EV_FLUSH))) {/if (0) {/' "retry"
 # a jump ack or chapter skip no longer cancels: the gesture fires anyway
-fw_par mut_fw cancel    player.c 's/if ((ev \& (EV_CANCEL | EV_MOUNT)) || want || !seek_ok)/if ((ev \& EV_MOUNT) || want || !seek_ok)/' "outcome hud"
+fw_par mut_fw cancel    player.c 's/if ((ev \& (EV_CANCEL | EV_MOUNT)) || want || !seek_ok)/if ((ev \& EV_MOUNT) || want || !seek_ok)/' "outcome hud prev"
 # the strobe before the jump's words: emu's mux latches the previous jump ([retry] knows the
 # values the jump should carry)
 fw_par mut_fw strobe    player.c 's/if (dp.fire) { FW_OUT(OUT_DPAD_BASE) = dp.jump_base; FW_OUT(OUT_DPAD_OFF) = dp.jump_off; }/if (0) {}/; s/            scr.pulse = 0; dp.fire = 0; dp.evt = 0; dp.fail = 0;/            if (dp.fire) { FW_OUT(OUT_DPAD_BASE) = dp.jump_base; FW_OUT(OUT_DPAD_OFF) = dp.jump_off; }\n&/' "outcome retry"
@@ -103,7 +106,19 @@ fw_par mut_fw evt       dpad.h   's/    d->evt = 1;//' "evt"
 fw_par mut_fw seam      player.c 's/hud_pre = (dp.fire || dp.fail) ? hud | 1u << DPAD_O_PEND : hud;/hud_pre = hud;/' "seam"
 # the MM:SS readout's minutes wrong (units / 5): past 127 it also spills into the HUD word's
 # jump-direction bit, which the outcome record reads
-fw_par mut_fw minutes   dpad.h   's|d->pend_min = (a \* 10923u) >> 16;|d->pend_min = a / 5u;|' "outcome hud"
+fw_par mut_fw minutes   dpad.h   's|d->pend_min = (a \* 10923u) >> 16;|d->pend_min = a / 5u;|' "outcome hud prev seam"
+# the seek preview (dvd/fw/seek.h):
+# the forward answer not capped at the title
+fw_par mut_fw prev_cap  seek.h   's/uint32_t s = dir ? (lv + d > title ? title : lv + d)/(void)title; uint32_t s = dir ? (lv + d)/' "prev seam"
+# a chapter past the program map read anyway (its entry is a stale or unwritten word)
+fw_par mut_fw prev_pm   seek.h   's/if (pgm == 0 || pgm > pm_n) { k->ok = 0; return; }/(void)pm_n; if (pgm == 0) { k->ok = 0; return; }/' "prev"
+# the entry cell's start read one index late
+fw_par mut_fw prev_cell seek.h   's/k->secs = sk_map(cell - 1u) \& 0xffffu;/k->secs = sk_map(cell) \& 0xffffu;/' "prev"
+# the live second not part of the D-pad question: a tick mid-gesture is not re-answered
+fw_par mut_fw prev_key  seek.h   's/(dir << 27 | min << 20 | sec << 17 | lv)/(dir << 27 | min << 20 | sec << 17)/' "prev seam"
+# the preview written between dpad_pass and the strobe: on the fire's pass the gesture is
+# already over, so the latch takes ok = 0 (the [seam] lesson, for the preview word)
+fw_par mut_fw prev_seam player.c 's|^        uint32_t pul = scr.pulse \| (dp.fire ? PULSE_DPAD_FIRE : 0u)|        seek_pass(FW_IN(IN_CHAP), dp.state != DP_IDLE);\n&|' "seam"
 fw_par_wait
 ls "$R"/*.bad >/dev/null 2>&1 && bad=1
 [ $bad = 0 ] && { echo "RESULT: PASS (red)"; exit 0; } || { echo "RESULT: FAIL (red)"; exit 1; }

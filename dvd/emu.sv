@@ -341,6 +341,7 @@ wire  [1:0] disp_vscale_ratio;   // disp_vscale: 0 = 3/4, 1 = 5/6, 2 = 5/8; assi
 // Analog Aspect resolve), declared here because the decoder instance reads them first.
 wire        ovs_gen, ovs_ok, ovs_ok_h, ovs_ok_v, ovs_bad;
 wire        fw_io_err;        // the player firmware's sticky IO_ERR (fw_io_inst), word 26 [5]
+wire        smap_ovr;         // seek_map: a program-map write lost (sticky), word 26 [6]
 wire [11:0] ovs_hcon, ovs_hpad_tot, ovs_padl, ovs_top, ovs_hpic, ovs_dlines, ovs_voff, ovs_nlines;
 wire signed [11:0] ovs_raw_dx;
 wire [15:0] ovs_rcp_pic, ovs_rcp_con;
@@ -1423,7 +1424,7 @@ dvd_telem dvd_telem_inst (
     // [15:13] overscan (docs/overscan.md): ovs_geom refused the geometry, disp_vscale's
     // sticky f_late (a line start found its weight divider busy) and q_ovf (a third scan
     // pair pending). All three "cannot happen"; visible rather than silent.
-    .dts_flags    ({ovs_bad, vs_flags_sys, eng_last_err_w, 2'd0, fw_io_err, drc_capped_w, dts_dynf_w, dts_active_w,
+    .dts_flags    ({ovs_bad, vs_flags_sys, eng_last_err_w, 1'b0, smap_ovr, fw_io_err, drc_capped_w, dts_dynf_w, dts_active_w,
                     cb_tables_ok, ~cb_busy}),
     .cb_sum       (cb_sum_seen),
     .eng_frames   (eng_frames_w),
@@ -2691,7 +2692,6 @@ wire  [5:0] fw_pulse;               // fw_io_inst PULSE: {dpad fail, evt, fire, 
 wire        fw_jump_ack = fw_pulse[2];
 wire [16:0] scrub_tgt_secs;
 wire        scrub_tgt_ok;           // a held scrub's time target exists (hold + linger)
-wire [16:0] seek_live_secs_w;       // seek_time's live clock, seconds (the scrub's base)
 // A-B repeat shares scrub_ctrl's ONE jump port with the D-pad fixed-time seek.
 // They are both user gestures on different buttons and cannot sensibly overlap,
 // so a flat priority mux is enough; A-B wins because its jump is AUTOMATIC (the
@@ -2865,9 +2865,9 @@ wire [15:0] scrub_title_secs  = title_secs_w;
 // TIME (issue #127): the scrub counts seconds from the clock on screen. A
 // linear file previews them but keeps its sector seek; a DVD title seeks to
 // them through the disc's time map (the sector is the fallback). The firmware
-// uses lin_rate's own clock while time_ok, else seek_time's, and live_ok is
-// time_ok || cell_ready (= scrub_tm_title).
-wire [16:0] scrub_live_secs   = seek_live_secs_w;
+// uses lin_rate's own clock while time_ok, else the DVD playhead (whole_eltm_w,
+// IN_LIVE_BCD, decoded in the firmware), and live_ok is time_ok || cell_ready
+// (= scrub_tm_title).
 wire        scrub_tm_title    = cell_ready;
 // ---- JUMP MODE: D-pad, A-B and audio-CD jumps, pre-resolved ----
 // ★ Latched at the fire: jmp_dir/base/off are a mux keyed on the one-cycle fire flags,
@@ -7389,50 +7389,31 @@ bcd_time_add hud_time_add (
 // and a chapter burst does not seek at all until its debounce closes. seek_bar
 // already gives the CURSOR a preview; this gives the number one, from the same
 // maps, so the two can never disagree.
+// Ported to the player firmware (dvd/fw/seek.h, docs/firmware_model.md 4b "Fifth
+// module"); dvd/seek_time.sv stays as the bench oracle. What is left in logic is
+// the chapter arm's tables: the reader's program-map and cell-start streams arrive
+// at parse speed, so they land in dvd/seek_map.sv and the firmware reads them
+// through a window (OUT_SMAP_ADDR -> IN_SMAP), as it reads nav_dsi's table. The
+// answers come back on OUT_SEEK_PREV, written after the D-pad strobe so the
+// time-seek latch below still takes a fired gesture's preview.
 wire [16:0] seek_prev_secs_w;
 wire        seek_prev_ok_w;
-seek_time seek_time_inst (
-    .clk             (clk_sys),
-    .rst_n           (reset_n),
-    .pm_we           (vm_pm_we),
-    .pm_waddr        (vm_pm_waddr),
-    .pm_wdata        (vm_pm_wdata),
-    .cellf_we        (cellf_we_w),
-    .cellf_idx       (cellf_idx_w),
-    .cellf_rbn       (cellf_rbn_w),
-    .cellf_secs      (cellf_secs_w),
-    .cellf_lwe       (cellf_lwe_w),
-    .cellf_last      (cellf_last_w),
-    .title_first_rbn (title_first_rbn_w),
-    .title_last_rbn  (title_last_rbn_w),
-    // The D-pad's own request is an exact signed MM:S0, so its preview needs no
-    // map at all -- and it is the only one available during the coalesce
-    // window, before a target RBN exists.
-    .dpad_pend       (dpad_pend),
-    .dpad_dir        (dpad_pend_dir),
-    .dpad_min        (dpad_pend_min),
-    .dpad_sec        (dpad_pend_sec),
-    .chap_prev       (chap_disp_act & ~toc_nav_on),       // DVD maps only
-    .chap_pgm        (hud_cur_ch),
-    // ⚠ gated by dpad_hold: once a D-pad gesture fires, scrub_ctrl's bar lingers
-    // on the RESOLVED sector, and re-interpolating it would replace the time the
-    // reader is seeking to (live +/- request) with an estimate of it. With the bar
-    // gated out, the request falls to SEL_NONE and prev_secs keeps the answer.
-    // ⚠ TIED OFF (issue #127): the bar arm interpolated a sector into a time, and
-    // nothing previews that way any more -- a held scrub previews the time it
-    // counts (scrub_ctrl), a fired D-pad gesture its own exact answer. Tying it
-    // off lets synthesis drop the interpolation (its shadows, divide and multiply).
-    .bar_active      (1'b0),
-    .bar_tgt_rbn     (bar_tgt_rbn_w),
-    // Mode-correct live position and title length, so the D-pad arm answers on
-    // a flat .mpg too -- it is the ONLY preview available during the coalesce
-    // window (bar_active is still low, so lin_rate has no target to resolve),
-    // and a flat file is exactly where D-Pad Seek was just fixed.
-    .live_time       (lin_time_ok_w ? lin_cur_bcd_w  : whole_eltm_w),
-    .title_secs      (lin_time_ok_w ? lin_total_secs_w[15:0] : title_secs_w),
-    .prev_secs       (seek_prev_secs_w),
-    .prev_ok         (seek_prev_ok_w),
-    .live_secs_o     (seek_live_secs_w)
+wire [23:0] smap_rdata;
+wire  [7:0] smap_pm_n, smap_cell_n, smap_raddr;
+seek_map seek_map_inst (
+    .clk        (clk_sys),
+    .rst_n      (reset_n),
+    .pm_we      (vm_pm_we),
+    .pm_waddr   (vm_pm_waddr),
+    .pm_wdata   (vm_pm_wdata),
+    .cellf_we   (cellf_we_w),
+    .cellf_idx  (cellf_idx_w),
+    .cellf_secs (cellf_secs_w),
+    .raddr      (smap_raddr),
+    .rdata      (smap_rdata),
+    .pm_n       (smap_pm_n),
+    .cell_n     (smap_cell_n),
+    .ovr        (smap_ovr)
 );
 
 // THE PLAYER FIRMWARE (docs/firmware_model.md): a soft CPU (dvd/fw_cpu_sys.sv,
@@ -7463,7 +7444,7 @@ wire       fw_rst = fw_rst_q[1];
 wire [31:0] fw_io_addr, fw_io_wdata, fw_io_rdata;
 wire  [3:0] fw_io_sel;
 wire        fw_io_we, fw_io_stb, fw_io_ack;   // fw_io_err: declared by ovs_bad (telemetry)
-wire [447:0] fw_out_flat;
+wire [511:0] fw_out_flat;
 // lin_rate's position inputs. ★ On an audio CD the CLOCK is TRACK-relative -- a CD
 // player counts within the track -- and so is the seek bar (per-track since
 // 2026-09-10): lin_rate's MEASUREMENT is bypassed in cdda mode (the fixed-rate arm),
@@ -7522,7 +7503,7 @@ fw_cpu_sys #(.FW_HEX("dvd/fw/player.hex")) fw_cpu_inst (
     .irq      (32'd0)
 );
 
-fw_io #(.NIN(19), .NOUT(14), .NEV(11), .NPULSE(6), .NCAP(2), .NEVS(4), .NDAT(3),
+fw_io #(.NIN(20), .NOUT(16), .NEV(11), .NPULSE(6), .NCAP(2), .NEVS(4), .NDAT(3),
         .CLK_HZ(27_000_000)) fw_io_inst (
     .clk      (clk_sys),
     .rst      (fw_rst),
@@ -7533,8 +7514,9 @@ fw_io #(.NIN(19), .NOUT(14), .NEV(11), .NPULSE(6), .NCAP(2), .NEVS(4), .NDAT(3),
     .io_stb   (fw_io_stb),
     .io_ack   (fw_io_ack),
     .io_rdata (fw_io_rdata),
-    // IN[18..0] (io.h, highest slot first)
-    .in_flat  ({dsi_tbl_rdata,                                   // 18 IN_DSI_TBL
+    // IN[19..0] (io.h, highest slot first)
+    .in_flat  ({8'd0, smap_rdata,                                // 19 IN_SMAP
+                dsi_tbl_rdata,                                   // 18 IN_DSI_TBL
                 dsi_prev_vobu,                                   // 17 IN_DSI_PREV
                 dsi_next_vobu,                                   // 16 IN_DSI_NEXT
                 dsi_vobu_ea,                                     // 15 IN_DSI_EA
@@ -7543,7 +7525,7 @@ fw_io #(.NIN(19), .NOUT(14), .NEV(11), .NPULSE(6), .NCAP(2), .NEVS(4), .NDAT(3),
                 10'd0, bar_active_w, cdda_fs_w, cdda_mode_w,     // 12 IN_LIN_CTL
                 raw_mode_w, lin_mode_w, toc_blk10_w,
                 16'd0, scrub_title_secs,                         // 11 IN_T_SECS
-                15'd0, scrub_live_secs,                          // 10 IN_LIVE_SECS
+                whole_eltm_w,                                    // 10 IN_LIVE_BCD
                 scrub_title_end_rbn,                             //  9 IN_T_END
                 scrub_title_start_rbn,                           //  8 IN_T_START
                 scrub_title_last_rbn,                            //  7 IN_T_LAST
@@ -7551,7 +7533,8 @@ fw_io #(.NIN(19), .NOUT(14), .NEV(11), .NPULSE(6), .NCAP(2), .NEVS(4), .NDAT(3),
                 scrub_cur_rbn,                                   //  5 IN_CUR_RBN
                 26'd0, dsi_busy, scrub_jump_dir, lin_seek_ok_w,  //  4 IN_SCR_FLAGS
                 scrub_tm_title, menu_nav, scrub_in_title,
-                15'd0, seek_prev_secs_w,                         //  3 IN_SECS3
+                smap_cell_n, smap_pm_n, 7'd0,                    //  3 IN_CHAP
+                chap_disp_act & ~toc_nav_on, hud_cur_ch,
                 lin_prev_rbn,                                    //  2 IN_PREV_RBN
                 lin_tot_blk,                                     //  1 IN_TOT_BLK
                 lin_pos_blk}),                                   //  0 IN_LIN_BLK
@@ -7602,6 +7585,10 @@ assign dpad_jump_dir    = fw_out_flat[334];                      //          [14
 assign dpad_jump_base   = fw_out_flat[383:352];                  // OUT_DPAD_BASE
 assign dpad_jump_off    = fw_out_flat[415:384];                  // OUT_DPAD_OFF
 assign dsi_tbl_raddr    = fw_out_flat[421:416];                  // OUT_DSI_ADDR [5:0]
+// OUT[15..14]: the seek preview (seek_time's prev_secs/prev_ok) and seek_map's window
+assign seek_prev_secs_w = fw_out_flat[464:448];                  // OUT_SEEK_PREV [16:0]
+assign seek_prev_ok_w   = fw_out_flat[465];                      //               [17]
+assign smap_raddr       = fw_out_flat[487:480];                  // OUT_SMAP_ADDR [7:0]
 assign dpad_jump_fire   = fw_pulse[3];                           // PULSE_DPAD_FIRE
 assign dpad_pend_evt    = fw_pulse[4];                           // PULSE_DPAD_EVT
 assign dpad_pend_fail   = fw_pulse[5];                           // PULSE_DPAD_FAIL

@@ -1,4 +1,5 @@
-// fw_dpad_tb.sv -- the player firmware's D-pad fixed-time seek against dvd/dpad_seek.sv.
+// fw_dpad_tb.sv -- the player firmware's D-pad fixed-time seek against dvd/dpad_seek.sv,
+// and its seek preview (dvd/fw/seek.h) against dvd/seek_time.sv.
 //
 // dvd/fw_cpu_sys.sv runs dvd/fw/player_b1000.hex (every time constant / 1000) behind
 // dvd/fw_io.sv, wired as emu.sv wires it; dvd/dpad_seek.sv runs beside it with the same
@@ -13,6 +14,12 @@
 // ack, a mount, a scrub hold, leaving the title, armed menu buttons), END_OF_CELL rungs
 // (descent, the +/-1-VOBU fallback, a partial jump), saturating offsets, a 70-press
 // gesture past MAXTERMS, linear files with and without a rate.
+// The seek preview: dvd/seek_time.sv runs beside the firmware on the RTL D-pad's pend
+// fields (as emu.sv wired it), and the firmware reads its tables from a real
+// dvd/seek_map.sv; both get the same program-map and cell-start streams (random PGC
+// loads, some writes of the two streams in one cycle), random chapter previews (chapters
+// past the map, entry cells past the cell count) and a live clock and title length that
+// move between and during gestures (near 0 and near the title, for both clamps).
 // Scored with !== throughout; each arm printed as "[arm] PASS/FAIL", $fatal on any FAIL.
 //   [outcome] every outcome the RTL produces (a jump: dir, base, offset; or a failure),
 //             the firmware produces, in the same order, within LAG cycles; none extra.
@@ -25,7 +32,14 @@
 //             packet's table entry (each packet's 38 entries are one value; a press that
 //             lands while the resolve waits joins it, so 1..4 times the entry)
 //   [ioerr]   the firmware never touches an address outside fw_io's map
-// Bench validity ($fatal): no event overrun; every outcome kind and path reached.
+//   [prev]    OUT_SEEK_PREV {prev_ok, prev_secs} and OUT_BCD3: each firmware value is one
+//             the RTL held within the last LAG cycles (seek_time's, and its BCD)
+//   [seam]    at each D-pad fire: dpad_pend is still set the cycle before, and
+//             OUT_SEEK_PREV is the RTL's {prev_ok, prev_secs} at ITS fire (emu's time-seek
+//             latch takes both at dpad_jump_fire, so the firmware writes the preview after
+//             the strobe)
+// Bench validity ($fatal): no event overrun; every outcome kind and path reached;
+// seek_map never drops a write (ovr).
 `timescale 1ns/1ps
 module fw_dpad_tb;
     parameter FW_HEX = "dvd/fw/player_b1000.hex";
@@ -42,6 +56,19 @@ module fw_dpad_tb;
     reg        en_l = 0;  reg [15:0] host_l = 0;  reg [31:0] lin_blk = 5000;
     reg  [7:0] dsi_byte = 0;  reg dsi_valid = 0, dsi_fs = 0;
     reg        cmp_on = 1;
+    // the seek preview's inputs: the map streams, the chapter question, the playhead
+    reg        pm_we = 0, cf_we = 0;  reg [7:0] pm_a = 0, pm_d = 0, cf_i = 0;  reg [15:0] cf_s = 0;
+    reg        chap_prev = 0;  reg [7:0] chap_pgm = 0;
+    reg [16:0] live_s = 0;     reg [15:0] title_s = 0;
+    function automatic [31:0] to_bcd(input [16:0] s_in);
+        integer t, h, a, b, c;
+        begin
+            t = s_in; if (t > 35999) t = 35999;
+            h = t / 3600; t = t % 3600; a = t / 600; t = t % 600; b = t / 60; t = t % 60;
+            c = t / 10; t = t % 10;
+            to_bcd = {4'd0, h[3:0], a[3:0], b[3:0], c[3:0], t[3:0], 8'h00};
+        end
+    endfunction
 
     // two nav_dsi on the same bytes: one read port for the oracle, one for the firmware
     wire [31:0] o_nv, o_ea, o_nx, o_pv, f_nv, f_ea, f_nx, f_pv, o_rd, f_rd;
@@ -66,12 +93,12 @@ module fw_dpad_tb;
         else if (dsi_valid && dsi_fs) dsi_busy <= 1'b1;
 
     // ---- the oracle ----
-    wire [23:0] lr_b10;  wire lr_ok;
+    wire [23:0] lr_b10;  wire lr_ok, lr_tok;  wire [16:0] lr_cur, lr_tot;
     lin_rate oracle_lin (.clk(clk), .rst_n(~rst), .en(en_l), .raw_mode(1'b0), .cdda_mode(1'b0),
         .cdda_fs(2'd0), .host_blk10(host_l), .mount(1'b0), .flush(1'b0), .sec_tick(1'b0),
         .vid_pts(33'd0), .vid_pts_valid(1'b0), .lin_blk(lin_blk), .total_blk(32'd4000000),
         .prev_rbn(32'd0), .prev_req(1'b0), .blk10(lr_b10), .blk10_ok(lr_ok),
-        .cur_secs(), .total_secs(), .prev_secs(), .prev_ok(), .time_ok());
+        .cur_secs(lr_cur), .total_secs(lr_tot), .prev_secs(), .prev_ok(), .time_ok(lr_tok));
     wire want = in_t & held;               // emu: hold_freeze = the scrub's want vector
     wire lin_mode_w = lin_seek & ~dvd;
     wire r_fire, r_dir, r_pend, r_pdir, r_evt, r_fail;  wire [31:0] r_base, r_off;
@@ -86,21 +113,43 @@ module fw_dpad_tb;
         .jump_base(r_base), .jump_off(r_off), .pend(r_pend), .pend_dir(r_pdir), .pend_n(r_n),
         .pend_min(r_min), .pend_sec(r_sec), .pend_evt(r_evt), .pend_fail(r_fail));
 
+    wire [16*32-1:0] out_flat;
+    // seek_time as emu.sv wired it before the port: the RTL D-pad's pend fields, the mode's
+    // live clock (lin_rate's while time_ok, as packed BCD, else the DVD playhead) and title
+    wire [16:0] r_psecs;  wire r_pok;
+    wire [31:0] live_bcd = to_bcd(live_s);
+    seek_time oracle_seek (.clk(clk), .rst_n(~rst), .pm_we(pm_we), .pm_waddr(pm_a),
+        .pm_wdata(pm_d), .cellf_we(cf_we), .cellf_idx(cf_i), .cellf_rbn(32'd0),
+        .cellf_secs(cf_s), .cellf_lwe(1'b0), .cellf_last(32'd0), .title_first_rbn(32'd0),
+        .title_last_rbn(32'd0), .dpad_pend(r_pend), .dpad_dir(r_pdir), .dpad_min(r_min),
+        .dpad_sec(r_sec), .chap_prev(chap_prev), .chap_pgm(chap_pgm), .bar_active(1'b0),
+        .bar_tgt_rbn(32'd0), .live_time(lr_tok ? to_bcd(lr_cur) : live_bcd),
+        .title_secs(lr_tok ? lr_tot[15:0] : title_s), .prev_secs(r_psecs), .prev_ok(r_pok),
+        .live_secs_o());
+    // the firmware's tables
+    wire [23:0] sm_rd;  wire [7:0] sm_pm_n, sm_cell_n;  wire sm_ovr;
+    seek_map smap (.clk(clk), .rst_n(~rst), .pm_we(pm_we), .pm_waddr(pm_a), .pm_wdata(pm_d),
+        .cellf_we(cf_we), .cellf_idx(cf_i), .cellf_secs(cf_s), .raddr(out_flat[15*32 +: 8]),
+        .rdata(sm_rd), .pm_n(sm_pm_n), .cell_n(sm_cell_n), .ovr(sm_ovr));
+    always @(posedge clk) if (sm_ovr === 1'b1) $fatal(1, "fw_dpad_tb: bench invalid -- seek_map lost a write");
+
     // ---- the firmware (emu.sv's wiring, io.h's slots) ----
     wire [31:0] io_addr, io_wdata, io_rdata;  wire [3:0] io_sel;  wire io_we, io_stb, io_ack;
-    wire [14*32-1:0] out_flat;  wire [5:0] pulse;  wire io_err;  wire [10:0] ev_ovr;
+    wire [5:0] pulse;  wire io_err;  wire [10:0] ev_ovr;
     wire [31:0] cur_rbn = dvd ? f_nv : lin_blk;
     wire [31:0] lin_ctl = {15'd0, en_l, host_l};
-    wire [19*32-1:0] in_flat = {
+    wire [20*32-1:0] in_flat = {
+        8'd0, sm_rd,                                             // 19 IN_SMAP
         f_rd, f_pv, f_nx, f_ea,                                  // 18..15
-        32'd0, 32'd0, lin_ctl, 32'd0, 32'd0,                     // 14..10
+        32'd0, 32'd0, lin_ctl, {16'd0, title_s}, live_bcd,       // 14..10
         32'd0, 32'd0, 32'd0, 32'd0, cur_rbn,                     // 9..5
         {26'd0, dsi_busy, 1'b0, lin_seek, dvd, menu_nav, in_t},  // 4: flags
-        32'd0, 32'd0, 32'd4000000, lin_blk};                     // 3..0
+        sm_cell_n, sm_pm_n, 7'd0, chap_prev, chap_pgm,           // 3 IN_CHAP
+        32'd0, 32'd4000000, lin_blk};                            // 2..0
     fw_cpu_sys #(.FW_HEX(FW_HEX)) cpu (.clk(clk), .reset(rst), .io_addr(io_addr),
         .io_wdata(io_wdata), .io_sel(io_sel), .io_we(io_we), .io_stb(io_stb),
         .io_ack(io_ack), .io_rdata(io_rdata), .irq(32'd0));
-    fw_io #(.NIN(19), .NOUT(14), .NEV(11), .NPULSE(6), .NCAP(2), .NEVS(4), .NDAT(3)) io (
+    fw_io #(.NIN(20), .NOUT(16), .NEV(11), .NPULSE(6), .NCAP(2), .NEVS(4), .NDAT(3)) io (
         .clk(clk), .rst(rst),
         .io_addr(io_addr), .io_wdata(io_wdata), .io_sel(io_sel), .io_we(io_we),
         .io_stb(io_stb), .io_ack(io_ack), .io_rdata(io_rdata), .in_flat(in_flat),
@@ -111,20 +160,48 @@ module fw_dpad_tb;
     assign f_ra = out_flat[13*32 +: 6];
     wire [31:0] f_hud = out_flat[10*32 +: 32], f_base = out_flat[11*32 +: 32], f_off = out_flat[12*32 +: 32];
     wire f_fire = pulse[3], f_evt = pulse[4], f_fail = pulse[5];
+    wire [17:0] f_pw = out_flat[14*32 +: 18], r_pw = {r_pok, r_psecs};   // {ok, secs}
+    wire [31:0] f_bcd3 = out_flat[3*32 +: 32];
     // [seam]: the pend bit is still set in the cycle before each fire. emu's time-seek
     // latch reads seek_time's registered prev_ok at dpad_jump_fire, and prev_ok follows
     // dpad_pend a cycle late; dpad_seek dropped pend in the fire's own cycle. The HIL found
     // a firmware that cleared pend first: every DVD D-pad seek took the sector fallback.
     reg f_pend_d = 1'b0, f_seam = 1'b0;  integer n_seam = 0;
+    // ...and the preview at the fire is the RTL's at its fire: the latch takes prev_ok and
+    // prev_secs there (a queue, as [outcome]; only while the two are compared)
+    reg [17:0] sq [0:1023];  integer sq_w = 0, sq_r = 0;
     always @(posedge clk) if (!rst) begin
         f_pend_d <= f_hud[0];
+        if (cmp_on && r_fire) begin sq[sq_w % 1024] = r_pw; sq_w = sq_w + 1; end
         if (f_fire) begin
             n_seam = n_seam + 1;
             if (f_pend_d !== 1'b1 && !f_seam) begin
                 $display("fw_dpad_tb: [seam] fire #%0d with dpad_pend already low", n_seam); f_seam = 1;
             end
+            if (cmp_on) begin
+                if (sq_r < sq_w && f_pw !== sq[sq_r % 1024] && !f_seam) begin
+                    $display("fw_dpad_tb: [seam] fire #%0d: OUT_SEEK_PREV %h at the strobe, RTL %h at its fire",
+                             n_seam, f_pw, sq[sq_r % 1024]);
+                    f_seam = 1;
+                end
+                sq_r = sq_r + 1;
+            end
         end
     end
+
+    // ---- [prev]: the preview word and its BCD, each a value the RTL held within LAG ----
+    wire f_prev_fail, f_bcd3_fail;
+    fw_ring #(.W(18), .LAG(LAG), .NAME("prev")) ring_prev (.clk(clk), .rst(rst), .on(cmp_on),
+        .r(r_pw), .f(f_pw), .fail(f_prev_fail));
+    // the state around a [prev] failure, once (the ring says only what differed)
+    reg prev_said = 1'b0;
+    always @(posedge clk) if (f_prev_fail && !prev_said) begin
+        prev_said = 1'b1;
+        $display("  [prev] state: RTL pend %b dir %b min %0d sec %0d / fw hud %h; dvd %b lin_tok %b cur %0d tot %0d; live %0d title %0d; chap %b pgm %0d",
+                 r_pend, r_pdir, r_min, r_sec, f_hud[13:0], dvd, lr_tok, lr_cur, lr_tot, live_s, title_s, chap_prev, chap_pgm);
+    end
+    fw_ring #(.W(32), .LAG(LAG), .NAME("prev bcd3")) ring_bcd3 (.clk(clk), .rst(rst), .on(cmp_on),
+        .r(to_bcd(r_psecs)), .f(f_bcd3), .fail(f_bcd3_fail));
 
     // ---- [outcome] / [evt] ----
     reg [64:0] rq [0:1023];  reg [31:0] rq_t [0:1023];  integer rq_n = 0, fq_n = 0;
@@ -132,6 +209,8 @@ module fw_dpad_tb;
     reg f_out_fail = 0, f_evt_fail = 0, f_hud_fail = 0, f_retry = 0, f_ioerr = 0;
     integer cyc = 0, n_fire = 0, n_failo = 0, n_lin = 0, n_vobu = 0, n_desc = 0, n_max = 0,
             n_sat = 0, n_part = 0, n_retry_j = 0;
+    integer n_pdp = 0, n_pcap = 0, n_pflo = 0, n_pch = 0, n_pfail = 0;
+    reg [17:0] r_pw_d = 18'd0;
     `include "fw_pass.svh"
     wire [64:0] f_word = f_fire ? {1'b1, f_hud[14], f_base[30:0], f_off} : 65'd0;
     always @(posedge clk) if (!rst) begin
@@ -175,6 +254,17 @@ module fw_dpad_tb;
         if (oracle.terms == 10'd63) n_max <= n_max + 1;
         if (oracle.state == 3'd6 && oracle.off_acc != 24'd0) n_part <= n_part + 1;
         if (io_err) f_ioerr <= 1;
+        // the RTL preview's answers (validity): each change of its word, by the question up
+        if (cmp_on && r_pw !== r_pw_d) begin
+            if (r_pend && r_pok) begin
+                n_pdp <= n_pdp + 1;
+                if (r_pdir && title_s != 0 && !lr_tok && r_psecs == {1'b0, title_s}) n_pcap <= n_pcap + 1;
+                if (!r_pdir && r_psecs == 17'd0) n_pflo <= n_pflo + 1;
+            end else if (!r_pend && chap_prev) begin
+                if (r_pok) n_pch <= n_pch + 1; else n_pfail <= n_pfail + 1;
+            end
+        end
+        r_pw_d <= r_pw;
         if (ev_ovr !== 11'd0) $fatal(1, "fw_dpad_tb: bench invalid -- event overrun %b", ev_ovr);
     end
 
@@ -303,6 +393,56 @@ module fw_dpad_tb;
         end
     endtask
     task automatic settle; wait_c(COAL + FRESH + 2 * LAG); endtask
+    // A PGC load: the reader's program-map walk, then its cell walk, as two streams the
+    // bench interleaves (a cell write and a map write in one cycle now and then: seek_map
+    // holds one). Entry cells past the cell count, and chapters past the map, are left in
+    // for the preview's fail paths. Loaded with no chapter question up: both models
+    // answer only when the question changes, and the firmware may be a pass behind.
+    integer n_load = 0;
+    task automatic load_map;
+        integer np, nc, i, j;
+        begin
+            chap_prev = 0; wait_c(LAG);
+            np = rnd(1, 99); nc = rnd(1, 255); i = 0; j = 0;
+            while (i < np || j < nc) begin
+                @(negedge clk);
+                pm_we = 0; cf_we = 0;
+                if (i < np && rnd(0, 2) != 0) begin
+                    pm_we = 1; pm_a = i; pm_d = rnd(0, 7) == 0 ? rnd(0, 255) : rnd(1, nc); i = i + 1;
+                end
+                if (j < nc && rnd(0, 1)) begin
+                    cf_we = 1; cf_i = j; cf_s = rnd(0, 7) == 0 ? 16'hffff : rnd(0, 40000); j = j + 1;
+                    @(negedge clk); pm_we = 0; cf_we = 0;       // the reader's cell pulses: never two running
+                end
+            end
+            @(negedge clk); pm_we = 0; cf_we = 0;
+            n_load = n_load + 1;
+        end
+    endtask
+    // a chapter burst's preview: a few chapters, each held longer than a pass
+    task automatic chap_burst;
+        integer i, nb;
+        begin
+            nb = rnd(1, 4);
+            for (i = 0; i < nb; i = i + 1) begin
+                chap_pgm = rnd(0, 7) == 0 ? rnd(0, 255) : rnd(1, 99); chap_prev = 1;
+                wait_c(rnd(LAG / 2, 2 * LAG));
+            end
+            chap_prev = 0; wait_c(LAG);
+        end
+    endtask
+    // the playhead and title, set where no gesture is pending (and, in taps(), between two
+    // presses: the window then still has COAL to run, so the two answers settle well before
+    // either fire)
+    task automatic new_clock;
+        integer r;
+        begin
+            title_s = rnd(0, 9) == 0 ? 16'd0 : rnd(60, 40000);
+            r = rnd(0, 3);
+            live_s = r == 0 ? rnd(0, 30) : r == 1 ? (title_s > 30 ? title_s - rnd(0, 30) : 0)
+                   : r == 2 ? rnd(0, 17'h1ffff) : rnd(0, title_s);
+        end
+    endtask
     // A mode switch happens at a load, which takes the title down: switching the levels
     // in one timestep instead would be a state the board never produces, and the
     // firmware, which reads its inputs at different points of a pass, could see
@@ -315,12 +455,23 @@ module fw_dpad_tb;
         end
     endtask
 
-    // one gesture of n presses spaced 3000..8000 cycles (each > a firmware pass)
+    // one gesture of n presses spaced 5500..9000 cycles: each longer than the pass budget
+    // (fw_pass.svh), so two presses of one direction never land in one pass (a real press
+    // is tens of ms from the next; the CPU runs at full speed under the 1/1000 time scale),
+    // and shorter than the window, so they coalesce
     task automatic taps(input integer n);
         integer i;
         begin
             for (i = 0; i < n; i = i + 1) begin
-                press(rnd(0, 3)); wait_c(rnd(3000, 8000));
+                press(rnd(0, 3));
+                // the playhead ticks mid-gesture, mid-gap: at the press's own instant the
+                // firmware could pair the new second with the request before the press for
+                // one pass (it reads the press in dpad_pass and the clock later), a transient
+                // the RTL, which sees both in one cycle, cannot hold. On the board the clock
+                // ticks once a second, apart from presses, and a one-pass blip is invisible.
+                wait_c(2750);
+                if (rnd(0, 3) == 0) live_s = live_s + 1;
+                wait_c(rnd(2750, 6250));
             end
         end
     endtask
@@ -338,7 +489,7 @@ module fw_dpad_tb;
         packet(32'd500000, 32'd40, 32'h8000_0011, 32'h8000_0022, 0); wait_c(LAG);
         press(0); wait_c(COAL + 2 * LAG);
         // D0b: exactly 120 s (two Ups: the 120 s rung, once) and one Left (the mirror)
-        press(2); wait_c(4000); press(2); wait_c(COAL + 2 * LAG);
+        press(2); wait_c(5500); press(2); wait_c(COAL + 2 * LAG);
         press(1); wait_c(COAL + 2 * LAG);
         // D0c: every cancel route inside a window: a jump ack / chapter skip, a mount, a
         // held scrub, leaving the title, armed menu buttons
@@ -370,7 +521,7 @@ module fw_dpad_tb;
         for (g = 0; g < 38; g = g + 1) tb_ent[g] = 32'h8000_0000 | 32'd50;
         tb_ent[0] = 32'hbfff_ffff; tb_ent[37] = 32'hbfff_ffff;
         packet(32'd900000, 32'd40, 32'h8000_0011, 32'h8000_0022, 0); wait_c(LAG);
-        for (g = 0; g < 70; g = g + 1) begin press(2); wait_c(3500); end
+        for (g = 0; g < 70; g = g + 1) begin press(2); wait_c(5500); end   // > the pass budget
         wait_c(COAL + 2 * LAG);
         // D7: a linear file at a host rate; then one with no rate (presses ignored)
         lin_blk = 123456; set_mode(1, 1, 861);
@@ -383,9 +534,30 @@ module fw_dpad_tb;
         press(0); wait_c(COAL + 2 * LAG);
         rnd_packet(0); wait_c(LAG);
 
+        // D9: the preview's directed cases: a known map, a chapter in range, past the map,
+        // an entry cell past the count, chapter 0; both clamps of a D-pad answer
+        chap_prev = 0; wait_c(LAG);
+        @(negedge clk); pm_we = 1; pm_a = 0; pm_d = 8'd2;          // ch 1 -> cell 2
+        @(negedge clk); pm_a = 1; pm_d = 8'd9;                     // ch 2 -> cell 9 (past 3 cells)
+        @(negedge clk); pm_we = 0; cf_we = 1; cf_i = 0; cf_s = 16'd100;
+        @(negedge clk); cf_we = 0;
+        @(negedge clk); cf_we = 1; cf_i = 1; cf_s = 16'd754; pm_we = 1; pm_a = 2; pm_d = 8'd1;  // a collision
+        @(negedge clk); cf_we = 0; pm_we = 0;
+        @(negedge clk); cf_we = 1; cf_i = 2; cf_s = 16'd3000;
+        @(negedge clk); cf_we = 0;
+        for (g = 0; g < 5; g = g + 1) begin
+            chap_pgm = g == 0 ? 8'd1 : g == 1 ? 8'd2 : g == 2 ? 8'd4 : g == 3 ? 8'd0 : 8'd3;
+            chap_prev = 1; wait_c(2 * LAG);
+        end
+        chap_prev = 0; wait_c(LAG);
+        title_s = 16'd1000; live_s = 17'd995; press(0); wait_c(COAL + 2 * LAG);   // capped at the title
+        live_s = 17'd4; press(1); wait_c(COAL + 2 * LAG);                         // floored at 0
+
         // ---- random ----
         for (g = 0; g < NGEST; g = g + 1) begin
-            sc = rnd(0, 9);
+            if (rnd(0, 3) == 0) load_map;
+            new_clock;
+            sc = rnd(0, 11);
             n = rnd(1, 5);
             case (sc)
             0, 1, 2, 3: begin                       // DVD taps on a fresh table
@@ -417,6 +589,13 @@ module fw_dpad_tb;
             7: begin                                // presses outside a title: ignored
                 in_t = 0; taps(n); in_t = 1; wait_c(COAL + 2 * LAG);
             end
+            8, 9: chap_burst;                       // the chapter preview
+            10: begin                               // a chapter question under a D-pad gesture
+                // the chapter answer settles first: a press inside seek_time's 5-cycle lookup
+                // pre-empts it in the RTL, which the firmware (a pass per question) cannot mirror
+                chap_pgm = rnd(1, 99); chap_prev = 1; wait_c(LAG); taps(n); wait_c(COAL + 2 * LAG);
+                chap_prev = 0; wait_c(LAG);
+            end
             default: ;                              // just a new table
             endcase
             // a new packet between gestures (never inside a resolve's race window)
@@ -435,7 +614,11 @@ module fw_dpad_tb;
                     for (h = 0; h < 38; h = h + 1) tb_ent[h] = pk_v[pk_n % 256];
                     pk_n = pk_n + 1;
                     packet(pk_nv[(pk_n - 1) % 256], 32'd40, 32'h8000_0011, 32'h8000_0022, 4);
-                    wait_c(rnd(2000, 4000));           // a commit per >= 4,400 cycles: > a pass
+                    // a commit per >= 5,500 cycles: longer than the pass BUDGET, so two never
+                    // land in one pass (EV_OVR). It was >= 4,400 ("> a pass"), which a mutant
+                    // that slows the pass crossed, voiding its run. On the board a VOBU's
+                    // commit is ~0.4-1 s from the next.
+                    wait_c(rnd(3100, 5000));
                 end
             end
             begin
@@ -448,18 +631,61 @@ module fw_dpad_tb;
                  rq_n, n_fire, n_lin, n_sat, n_failo, re_n, n_retry_j);
         $display("fw_dpad_tb: paths: %0d descents, %0d fallback cycles (%0d partial), %0d MAXTERMS",
                  n_desc, n_vobu, n_part, n_max);
+        $display("fw_dpad_tb: preview: %0d map loads, %0d chapter answers (%0d failed), %0d D-pad answers (%0d capped, %0d floored)",
+                 n_load, n_pch, n_pfail, n_pdp, n_pcap, n_pflo);
         if (!$test$plusargs("xrun") && (n_fire < 20 || n_failo < 2 || n_lin < 2 || n_sat < 1 || n_desc < 1 || n_vobu < 1 ||
-            n_max < 1 || n_retry_j < 20))
+            n_max < 1 || n_retry_j < 20 || n_load < 3 || n_pch < 10 || n_pfail < 3 || n_pdp < 20 ||
+            n_pcap < 1 || n_pflo < 1))
             $fatal(1, "fw_dpad_tb: bench invalid -- a path was not reached");
         $display("[outcome] %s", f_out_fail ? "FAIL" : "PASS");
         $display("[evt] %s",     f_evt_fail ? "FAIL" : "PASS");
         $display("[hud] %s",     f_hud_fail ? "FAIL" : "PASS");
         $display("[retry] %s",   f_retry    ? "FAIL" : "PASS");
         $display("[ioerr] %s",   f_ioerr    ? "FAIL" : "PASS");
+        $display("[prev] %s",    (f_prev_fail | f_bcd3_fail) ? "FAIL" : "PASS");
         $display("[seam] %s (%0d fires)", f_seam ? "FAIL" : "PASS", n_seam);
         $display("[pass] %s (worst %0d cycles over %0d passes, budget %0d)", f_pass ? "FAIL" : "PASS", pass_worst, pass_n, PASS_MAX);
-        if (f_out_fail | f_evt_fail | f_hud_fail | f_retry | f_ioerr | f_pass | f_seam) $fatal(1, "fw_dpad_tb: FAIL");
+        if (f_out_fail | f_evt_fail | f_hud_fail | f_retry | f_ioerr | f_pass | f_seam | f_prev_fail | f_bcd3_fail)
+            $fatal(1, "fw_dpad_tb: FAIL");
         $display("fw_dpad_tb: PASS");
         $finish;
+    end
+endmodule
+
+// A firmware output against an RTL one: each value the firmware shows must be one the RTL
+// held within the last LAG cycles (a ring of the RTL's last 32 values; the [hud] check above
+// as a module). A value the firmware holds after the RTL moved on is a failure once its RTL
+// entry is LAG old and no newer entry has the same value.
+module fw_ring #(parameter W = 18, parameter LAG = 10800, parameter NAME = "ring") (
+    input clk, input rst, input on, input [W-1:0] r, input [W-1:0] f, output reg fail = 1'b0);
+    reg [W-1:0] hv [0:31];  reg [31:0] hend [0:31];  integer hw = 0, fidx = -1, cyc = 0, j;
+    reg [W-1:0] f_prev;  reg f_init = 1'b0, bad;
+    always @(posedge clk) if (!rst) begin
+        cyc <= cyc + 1;
+        if (hw == 0 || r !== hv[(hw - 1) % 32]) begin
+            if (hw > 0) hend[(hw - 1) % 32] <= cyc;
+            hv[hw % 32] <= r; hend[hw % 32] <= 0; hw <= hw + 1;
+        end
+        if (on && (!f_init || f !== f_prev)) begin
+            fidx = -1;
+            for (j = 0; j < 32; j = j + 1)
+                if (j < hw && hv[j] === f && (hend[j] == 0 || cyc - hend[j] <= LAG)) fidx = j;
+            if (fidx < 0 && cyc > LAG && !fail) begin
+                $display("fw_dpad_tb: [%s] firmware %h not held by the RTL in the last %0d (cycle %0d, RTL %h)",
+                         NAME, f, LAG, cyc, r);
+                fail <= 1'b1;
+            end
+        end
+        f_prev <= f; f_init <= 1'b1;
+        if (on && fidx >= 0 && hend[fidx] != 0 && cyc - hend[fidx] > LAG) begin
+            bad = 1;
+            for (j = 0; j < 32; j = j + 1)
+                if (j < hw && hv[j] === f && (hend[j] == 0 || cyc - hend[j] <= LAG)) begin
+                    fidx = j; bad = 0;
+                end
+            if (bad && !fail) begin
+                $display("fw_dpad_tb: [%s] firmware stuck on %h, RTL %h", NAME, f, r); fail <= 1'b1;
+            end
+        end
     end
 endmodule

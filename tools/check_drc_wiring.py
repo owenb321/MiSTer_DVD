@@ -39,7 +39,7 @@ BITS = {61, 62}
 ROW = ',Dynamic Range,Normal,Full,Night'
 # [15:13] are overscan's (docs/overscan.md): ovs_bad and disp_vscale's synced {f_late, q_ovf}
 # [5] is the player firmware's IO_ERR (docs/firmware_model.md)
-FLAGS = "{ovs_bad,vs_flags_sys,eng_last_err_w,2'd0,fw_io_err,drc_capped_w,dts_dynf_w,dts_active_w,cb_tables_ok,~cb_busy}"
+FLAGS = "{ovs_bad,vs_flags_sys,eng_last_err_w,1'b0,smap_ovr,fw_io_err,drc_capped_w,dts_dynf_w,dts_active_w,cb_tables_ok,~cb_busy}"
 
 
 def conn(body, port):

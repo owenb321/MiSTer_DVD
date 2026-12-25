@@ -28,7 +28,9 @@
                           *           relative); the same value is EV_DAT 2 at a PTS */
 #define IN_TOT_BLK   1   /*           total_blk (title_last_rbn + 1; audio CD: track) */
 #define IN_PREV_RBN  2   /*           prev_rbn, the seek-preview target */
-#define IN_SECS3     3   /* secs_bcd: seek_prev_secs_w                      [16:0] */
+#define IN_CHAP      3   /* seek: [7:0] chap_pgm (hud_cur_ch) [8] chap_prev (a chapter
+                          *       burst's preview, DVD maps only) [23:16] seek_map pm_n
+                          *       [31:24] seek_map cell_n */
 #define IN_SCR_FLAGS 4   /* scrub: [0] in_title [2] tm_title (= cell_ready, which is also
                           *        live_ok's other half, and the D-pad's dvd_mode)
                           *        [4] jump_dir (latched at jmp_fire, as base/off);
@@ -39,8 +41,9 @@
 #define IN_T_LAST    7   /*        title_last_rbn  (envelope high) */
 #define IN_T_START   8   /*        title_start_rbn (first program's first sector) */
 #define IN_T_END     9   /*        title_end_rbn   (last program's last sector) */
-#define IN_LIVE_SECS 10  /*        seek_time's live_secs [16:0] (lin_rate's own clock
-                          *        replaces it while time_ok, inside the firmware) */
+#define IN_LIVE_BCD  10  /*        whole_eltm_w, the DVD playhead as packed BCD (decoded
+                          *        in the firmware; lin_rate's own clock replaces it while
+                          *        time_ok, as seek_time's live_time mux did) */
 #define IN_T_SECS    11  /*        title_secs [15:0] */
 #define IN_LIN_CTL   12  /* lin_rate: [15:0] host_blk10 [16] en [17] raw_mode [18] cdda_mode
                           *           [20:19] cdda_fs [21] prev_req (bar_active) */
@@ -50,7 +53,12 @@
 #define IN_DSI_NEXT  16  /*         dsi_next_vobu  IN_CUR_RBN = dsi_nv_pck_lbn in a DVD) */
 #define IN_DSI_PREV  17  /*         dsi_prev_vobu */
 #define IN_DSI_TBL   18  /*         nav_dsi tbl_rdata, one cycle after OUT_DSI_ADDR */
-#define FW_NIN       19
+#define IN_SMAP      19  /* seek:   seek_map rdata, one cycle after OUT_SMAP_ADDR:
+                          *         [23:16] program map (entry cell, 1-based)
+                          *         [15:0] the cell's start, seconds */
+#define FW_NIN       20
+
+#define CHAP_PREV      0x100u
 
 #define SCR_F_IN_TITLE 0x01u
 #define SCR_F_TM_TITLE 0x04u
@@ -69,7 +77,7 @@
 #define OUT_BCD0     0   /* {4'd0, h, m10, m1, s10, s1, 8'h00} of lin_rate's cur_secs */
 #define OUT_BCD1     1   /* ... of total_secs */
 #define OUT_BCD2     2   /* ... of prev_secs, or the held scrub's target while tgt_ok */
-#define OUT_BCD3     3   /* ... of IN_SECS3 */
+#define OUT_BCD3     3   /* ... of the seek preview (seek.h's prev_secs) */
 #define OUT_SEEK_RBN 4   /* scrub: the seek target, written before PULSE_SEEK */
 #define OUT_BAR_BASE 5   /*        bar_base_rbn */
 #define OUT_BAR_TGT  6   /*        bar_tgt_rbn */
@@ -93,7 +101,12 @@
 #define OUT_DPAD_BASE 11 /*        jump_base, written before PULSE_DPAD_FIRE */
 #define OUT_DPAD_OFF 12  /*        jump_off */
 #define OUT_DSI_ADDR 13  /*        nav_dsi tbl_raddr [5:0] (the one read port) */
-#define FW_NOUT      14
+#define OUT_SEEK_PREV 14 /* seek: [16:0] prev_secs [17] prev_ok (seek_time's outputs);
+                          *       written AFTER the strobe: emu's time-seek latch reads it
+                          *       at dpad_jump_fire (docs/firmware_model.md 4b) */
+#define SEEK_O_OK    17
+#define OUT_SMAP_ADDR 15 /* seek: seek_map raddr [7:0] */
+#define FW_NOUT      16
 
 /* ---- PULSE bits (fw_io NPULSE) ---- */
 #define PULSE_SEEK    0x1u   /* scrub_seek_pulse */

@@ -114,10 +114,22 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
 - **Bench speed (f79a118e):** the CPU-in-the-loop benches run under Verilator (a `--red` suite
   in about a minute, was 15–25), and `[pass]` gates the 5,400-cycle pass budget; measuring it
   found and fixed two overruns (`firmware_model.md` §8).
-- **Next concrete step:** `seek_time` (only its D-pad and chapter arms are live since issue
-  #127; the pmap and cell-start tables can share one M10K read through a window, giving back
-  3), then `cdda_toc`, then an `fw_io` trim. Each must give back M10K as well as ALMs before
-  phase 3 takes any (`firmware_model.md` §4b).
+- **The seek_time port (2026-12-25, local):** the preview's two live arms (D-pad, chapter)
+  are `dvd/fw/seek.h`; the tables stay in logic as `dvd/seek_map.sv` (one 256 × 24 RAM read
+  through a window, its lost-write flag in telemetry word 26 bit 6). The answer is written after
+  the strobe (the dpad lesson), checked statically (`check_tmap_seek_wiring.py` R4/R16) and in
+  `fw_dpad_tb` (`seek_time.sv` as oracle; new `[prev]`, `[seam]` extended). Gates green except
+  **linrate `[pass]`: worst 5,418 against 5,400**. The cause is not the preview's work but the
+  2 KiB I-cache: the hot loop is ~3.6 KB, and each port's layout shift moves the worst pass
+  ±400 cycles (`firmware_model.md` §4b "The I-cache", with the measured fixes and the three
+  reverted). ⏳ **Maintainer decision:** a 4 KiB I-cache, a budget re-based on the requirement,
+  or shaving per port.
+- **The seek fit (SEED 13): timing-clean** (clk_dec 90.63, clk_mem 97.07), 41,274 ALMs
+  (−136), **546 M10K (−3)**; by entity `seek_time` −321/−4 M10K, `seek_map` +19/+1, `fw_io`
+  +42.
+- **Next concrete step:** that decision; the HIL (chapter-burst preview, D-pad `tmap`,
+  against the control); then
+  `cdda_toc`, then an `fw_io` trim (`firmware_model.md` §4b).
 
 ---
 

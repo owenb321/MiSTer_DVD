@@ -20,7 +20,7 @@ these values and cannot see a wrong wire, and emu.sv has no bench, so:
                .chap_evt      toc_nav_on
     toc_rec_chg   the recording number changed (multi-title VR / multi-movie VCD),
                   ORed into hud_user_evt; the burst preview is off under toc_vr
-    seek_time  .chap_prev     masked by toc_nav_on
+    fw_io IN_CHAP chap_prev   masked by toc_nav_on (the seek preview, dvd/fw/seek.h)
     the burst projection (burst_cur/burst_nr/chap_past_start), hud_user_evt and
     the chapter debounce gate: toc_nav_on
 
@@ -69,14 +69,13 @@ def check(path):
                 bad(what, 'carries %r, must not use %s' % (expr, f))
 
     insts = {k: connections(src, k) for k in
-             ('cdda_toc', 'fw_io', 'seek_bar', 'transport_hud', 'seek_time')}
+             ('cdda_toc', 'fw_io', 'seek_bar', 'transport_hud')}
     for k, v in insts.items():
         if v is None:
             bad(k, 'no instantiation found')
     if fails:
         return fails
-    ct, lr, sb, th, st = (insts[k] for k in
-                          ('cdda_toc', 'fw_io', 'seek_bar', 'transport_hud', 'seek_time'))
+    ct, lr, sb, th = (insts[k] for k in ('cdda_toc', 'fw_io', 'seek_bar', 'transport_hud'))
 
     need('toc_nav_on', assign_expr(src, 'toc_nav_on'), ['toc_nav_w'])
     need('cdda_toc.skip_req', ct.get('skip_req'), ['chap_pulse', 'toc_nav_on'], ['cdda_mode_w'])
@@ -99,7 +98,9 @@ def check(path):
     if not re.search(r"toc_kind_w\s*!=\s*2'd1", th.get('trk_mode') or ''):
         bad('transport_hud.trk_mode', 'must exclude DVD-VR (kind 1): %r' % th.get('trk_mode'))
     need('transport_hud.chap_evt', th.get('chap_evt'), ['toc_nav_on'])
-    need('seek_time.chap_prev', st.get('chap_prev'), ['toc_nav_on'])
+    # the chapter preview's request bit (IN_CHAP [8]; check_fw_io_wiring pins its slot)
+    if not re.search(r'chap_disp_act\s*&\s*~\s*toc_nav_on\s*,\s*hud_cur_ch', lr.get('in_flat') or ''):
+        bad('IN_CHAP chap_prev', 'is not chap_disp_act & ~toc_nav_on (DVD maps only)')
 
     for w in ('burst_cur', 'burst_nr', 'chap_past_start', 'hud_user_evt'):
         need(w, assign_expr(src, w), ['toc_nav_on'])
@@ -155,6 +156,8 @@ MUTANTS = [
     ('toc_vr is any table', 'toc_vr',
      r"wire        toc_vr          = toc_nav_on && \(toc_kind_w == 2'd1\);",
      'wire        toc_vr          = toc_nav_on;'),
+    ('chapter preview from a DVD map on a CD', 'IN_CHAP chap_prev',
+     r'chap_disp_act & ~toc_nav_on, hud_cur_ch', 'chap_disp_act, hud_cur_ch'),
     ('HUD count stays the DVD chapter', 'burst_cur',
      r'wire \[7:0\]  burst_cur       = toc_nav_on', 'wire [7:0]  burst_cur       = 1\'b0'),
 ]

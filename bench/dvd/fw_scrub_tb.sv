@@ -46,7 +46,6 @@ module fw_scrub_tb;
     reg [16:0] seek_live = 1000;  reg tm_title = 1;
     reg [15:0] title_secs = 7200;  reg lin_ok = 0, en_l = 0, tick = 0;  reg [15:0] host_l = 0;
     reg        jump_fire = 0, jump_dir = 0;  reg [31:0] jump_base = 0, jump_off = 0;
-    reg [16:0] secs3 = 99;
 
     // ---- the oracle ----
     wire        r_pulse, r_tm, r_tok, r_hold, r_bar, r_dir;
@@ -58,7 +57,19 @@ module fw_scrub_tb;
         .prev_rbn(r_tgt), .prev_req(r_bar), .blk10(lr_b10), .blk10_ok(lr_ok),
         .cur_secs(lr_cur), .total_secs(lr_tot), .prev_secs(lr_prev), .prev_ok(lr_pok),
         .time_ok(lr_tok));
-    wire [16:0] live_secs = lr_tok ? lr_cur : seek_live;    // emu's old scrub_live_secs
+    // the DVD playhead reaches the firmware as packed BCD (IN_LIVE_BCD = whole_eltm_w, which
+    // saturates at 9:59:59) and is decoded there: the oracle takes the same clamp
+    wire [16:0] live_clamp = seek_live > 17'd35999 ? 17'd35999 : seek_live;
+    wire [16:0] live_secs = lr_tok ? lr_cur : live_clamp;    // emu's old scrub_live_secs
+    function automatic [31:0] to_bcd(input [16:0] s);
+        integer t, h, a, b, c;
+        begin
+            t = s; if (t > 35999) t = 35999;
+            h = t / 3600; t = t % 3600; a = t / 600; t = t % 600; b = t / 60; t = t % 60;
+            c = t / 10; t = t % 10;
+            to_bcd = {4'd0, h[3:0], a[3:0], b[3:0], c[3:0], t[3:0], 8'h00};
+        end
+    endfunction
     wire        live_ok   = lr_tok | tm_title;              //            scrub_live_ok
     wire [31:0] r_seek, r_base;  wire [16:0] r_tsecs;  wire [1:0] r_tier;
     scrub_ctrl #(.T1(54_000_000/S), .T2(121_500_000/S), .T3(216_000_000/S),
@@ -75,25 +86,26 @@ module fw_scrub_tb;
         .hud_tier(r_tier), .hud_dir(r_dir));
     wire [31:0] rb0, rb1, rb2, rb3;
     secs_bcd oracle_bcd (.clk(clk), .rst_n(~rst), .secs0(lr_cur), .secs1(lr_tot),
-        .secs2(r_tok ? r_tsecs : lr_prev), .secs3(secs3),
+        .secs2(r_tok ? r_tsecs : lr_prev), .secs3(17'd0),
         .bcd0(rb0), .bcd1(rb1), .bcd2(rb2), .bcd3(rb3));
 
     // ---- the firmware (emu.sv's wiring, io.h's slots) ----
     wire [31:0] io_addr, io_wdata, io_rdata;  wire [3:0] io_sel;  wire io_we, io_stb, io_ack;
-    wire [14*32-1:0] out_flat;  wire [5:0] pulse;  wire io_err;
+    wire [16*32-1:0] out_flat;  wire [5:0] pulse;  wire io_err;
     wire want_fwd = in_title & held_right & ~held_left;
     wire want_bwd = in_title & held_left & ~held_right;
     wire [31:0] f_tgt;  wire [31:0] f_scr;
     wire [31:0] lin_ctl = {10'd0, f_scr[18] /* bar_active */, 2'd0, 1'b0, 1'b0, en_l, host_l};
-    wire [19*32-1:0] in_flat = {
-        {4{32'd0}} /* the D-pad's DSI slots */, jump_off, jump_base, lin_ctl, {16'd0, title_secs}, {15'd0, seek_live},
+    wire [20*32-1:0] in_flat = {
+        32'd0 /* IN_SMAP */, {4{32'd0}} /* the D-pad's DSI slots */, jump_off, jump_base, lin_ctl,
+        {16'd0, title_secs}, to_bcd(seek_live) /* IN_LIVE_BCD */,
         t_end, t_start, t_last, t_first, cur_rbn,
         {27'd0, jump_dir, 1'b0, tm_title, 1'b0, in_title},
-        {15'd0, secs3}, f_tgt /* prev_rbn */, t_last + 32'd1, cur_rbn /* lin_blk */};
+        32'd0 /* IN_CHAP: no chapter preview */, f_tgt /* prev_rbn */, t_last + 32'd1, cur_rbn /* lin_blk */};
     fw_cpu_sys #(.FW_HEX(FW_HEX)) cpu (.clk(clk), .reset(rst), .io_addr(io_addr),
         .io_wdata(io_wdata), .io_sel(io_sel), .io_we(io_we), .io_stb(io_stb),
         .io_ack(io_ack), .io_rdata(io_rdata), .irq(32'd0));
-    fw_io #(.NIN(19), .NOUT(14), .NEV(11), .NPULSE(6), .NCAP(2), .NEVS(4), .NDAT(3)) io (
+    fw_io #(.NIN(20), .NOUT(16), .NEV(11), .NPULSE(6), .NCAP(2), .NEVS(4), .NDAT(3)) io (
         .clk(clk), .rst(rst),
         .io_addr(io_addr), .io_wdata(io_wdata), .io_sel(io_sel), .io_we(io_we),
         .io_stb(io_stb), .io_ack(io_ack), .io_rdata(io_rdata), .in_flat(in_flat),

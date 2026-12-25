@@ -6,7 +6,8 @@
 #   [host]     dvd/fw/test_xform.c: xform.h exhaustively on the host (2^18 inputs)
 #   [conv] [glitch] [latency] [ioerr]
 #              bench/dvd/fw_xform_tb.sv: fw_cpu_sys running dvd/fw/player.hex behind
-#              fw_io, with dvd/secs_bcd.sv on the same inputs as the oracle
+#              fw_io, with dvd/secs_bcd.sv on the same inputs as the oracle (slot 3
+#              through the chapter preview and a real dvd/seek_map.sv)
 #   [wiring]   tools/check_fw_io_wiring.py: emu.sv's slots match dvd/fw/io.h (its own
 #              mutations run under --red)
 # Prints RESULT: PASS / FAIL. --red runs mutations (of the firmware sources, rebuilt in
@@ -34,7 +35,7 @@ run_arms() {
     gcc -O1 -std=c11 -Wall -o "$d/test_xform" "$fw/test_xform.c" 2>"$d/host_build.log" \
       && timeout 60 "$d/test_xform" >"$d/host.log" 2>&1 || fails="$fails host"
     if iverilog -g2012 -o "$d/xf" -Pfw_xform_tb.FW_HEX=\"$fw/player.hex\" dvd/cpu/VexRiscv_Lite.v \
-            dvd/fw_cpu_sys.sv "$io" dvd/secs_bcd.sv bench/dvd/fw_xform_tb.sv 2>"$d/xf_build.log"; then
+            dvd/fw_cpu_sys.sv "$io" dvd/secs_bcd.sv dvd/seek_map.sv bench/dvd/fw_xform_tb.sv 2>"$d/xf_build.log"; then
         timeout 600 vvp -n "$d/xf" >"$d/xf.log" 2>&1
         grep -q '^fw_xform_tb: PASS' "$d/xf.log" || {
             for a in conv glitch latency ioerr; do
@@ -75,8 +76,8 @@ mut_io() { local name=$1 expr=$2 want=$3 m="$R/$1"
 
 # the 9:59:59 clamp moved to 10:59:59: the host test and the RTL comparison both see it
 fw_par mut_fw clamp   xform.h    's/35999u/39599u/g'                                       "host conv"
-# the seconds slot read from the wrong IN word: the pure function is right, the wiring is not
-fw_par mut_fw slot    io.h       's/#define IN_SECS3 *3/#define IN_SECS3 2/' "conv"
+# the preview's cell start read one index late: the pure function is right, the lookup is not
+fw_par mut_fw slot    seek.h     's/k->secs = sk_map(cell - 1u)/k->secs = sk_map(cell)/' "conv"
 # each OUT word written as two halfwords: the final value is right, a reader can see it torn
 fw_par mut_fw torn    player.c   's|FW_OUT(OUT_BCD0 + k) = secs_bcd(secs);|{ uint32_t v = secs_bcd(secs); volatile uint16_t *p = (volatile uint16_t *)\&FW_OUT(OUT_BCD0 + k); p[1] = v >> 16; p[0] = v; }|' "glitch"
 # a busy-wait in every pass: right values, too late

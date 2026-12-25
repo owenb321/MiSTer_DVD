@@ -170,7 +170,9 @@ set_global_assignment -name SYSTEMVERILOG_FILE dvd/ab_repeat.sv
 # "Keyboard / CEC input".
 set_global_assignment -name SYSTEMVERILOG_FILE dvd/kbd_map.sv
 # dvd/lin_rate.sv: player firmware since phase 2 (dvd/fw/linrate.h); kept as the bench oracle.
-set_global_assignment -name SYSTEMVERILOG_FILE dvd/seek_time.sv
+# dvd/seek_time.sv: player firmware since phase 2 (dvd/fw/seek.h); kept as the bench oracle.
+# What stays in logic is its chapter tables, dvd/seek_map.sv (read through a firmware window).
+set_global_assignment -name SYSTEMVERILOG_FILE dvd/seek_map.sv
 # The player firmware (docs/firmware_model.md): the soft CPU (generated Verilog, see
 # dvd/cpu/README.md), its TCM subsystem and register block. The image is the TCM's
 # power-up contents, dvd/fw/tcm.mif (ram_init_file): a firmware-only change can be
@@ -1700,5 +1702,3 @@ set_global_assignment -name PHYSICAL_SYNTHESIS_COMBO_LOGIC OFF
 # lin_rate port on SEED 13: 41,382 / 41,910 ALMs, clk_dec 89.67, clk_mem 94.45, timing-clean
 # (docs/firmware_model.md 4b).
 set_global_assignment -name SEED 13
-
-set_global_assignment -name SYSTEMVERILOG_FILE dvd/lin_rate.sv

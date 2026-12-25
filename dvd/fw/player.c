@@ -13,10 +13,13 @@
 #include "scrub.h"
 #include "linrate.h"
 #include "dpad.h"
+#include "seek.h"
 
 static scrub_t scr;                    /* .bss: all zero = scrub_ctrl's reset state */
 static lin_t lin;                      /* ... and lin_rate's */
 static dpad_t dp;                      /* ... and dpad_seek's */
+static seek_t sk;                      /* ... and seek_time's */
+static uint32_t sk_out;                /* OUT_SEEK_PREV as last written */
 static uint32_t dp_hud;                /* OUT_DPAD as last written (OUT resets to 0) */
 static uint32_t cap_overruns;          /* two want edges inside one pass (a bounce) */
 
@@ -28,6 +31,22 @@ static uint32_t dp_tbl(uint32_t addr)
     FW_OUT(OUT_DSI_ADDR) = addr;
     (void)FW_IN(IN_DSI_TBL);
     return FW_IN(IN_DSI_TBL);
+}
+/* the DVD playhead (IN_LIVE_BCD) in seconds. It changes about once a second and is read
+ * twice a pass (the scrub's base, the D-pad preview), so the decode is memoised: unmemoised
+ * it cost ~230 cycles a pass, which the linear-mode worst pass could not spare (fw_pass.svh) */
+static uint32_t live_raw, live_secs;           /* .bss: raw 0 decodes to 0 */
+static uint32_t live_dec(uint32_t raw)
+{
+    if (raw != live_raw) { live_raw = raw; live_secs = sk_bcd_secs(raw); }
+    return live_secs;
+}
+/* seek_map's read port, the same shape */
+static uint32_t sk_map(uint32_t i)
+{
+    FW_OUT(OUT_SMAP_ADDR) = i;
+    (void)FW_IN(IN_SMAP);
+    return FW_IN(IN_SMAP);
 }
 static void dp_dsi(uint32_t *ea, uint32_t *next, uint32_t *prev)
 {
@@ -138,6 +157,22 @@ __attribute__((noinline)) static void lin_events(const lin_in_t *in, uint32_t ev
     }
 }
 
+/* The seek preview, from the D-pad's state as emu now sees it (main calls it after the
+ * strobe; see there). FW_COLD, and called only when a question is up or one just went:
+ * inlined it grew main by ~500 bytes and the hot loop out of the I-cache (4b). The live
+ * clock is the mode's: lin_rate's while time_ok (seek_time read lin_cur_bcd_w, clamped at
+ * 9:59:59), else the DVD playhead. */
+FW_COLD static void seek_pass(uint32_t chap, uint32_t pend)
+{
+    uint32_t lv = lin.time_ok ? (lin.cur_secs > 35999u ? 35999u : lin.cur_secs)
+                              : live_dec(FW_IN(IN_LIVE_BCD));
+    uint32_t tsec = lin.time_ok ? (lin.total_secs & 0xffffu) : FW_IN(IN_T_SECS) & 0xffffu;
+    sk_pass(&sk, pend, dp.pend_dir, dp.pend_min, dp.pend_sec, chap, lv, tsec);
+    uint32_t so = sk.secs | sk.ok << SEEK_O_OK;
+    if (so != sk_out) { FW_OUT(OUT_SEEK_PREV) = so; sk_out = so; }
+    put_bcd(3, sk.secs);
+}
+
 static void read_scrub_in(scrub_in_t *in)
 {
     uint32_t f = FW_IN(IN_SCR_FLAGS);
@@ -149,7 +184,7 @@ static void read_scrub_in(scrub_in_t *in)
     in->last       = FW_IN(IN_T_LAST);
     in->start      = FW_IN(IN_T_START);
     in->end        = FW_IN(IN_T_END);
-    in->live_secs  = FW_IN(IN_LIVE_SECS);
+    in->live_secs  = live_dec(FW_IN(IN_LIVE_BCD));
     in->title_secs = FW_IN(IN_T_SECS);
     in->jump_base  = FW_IN(IN_JUMP_BASE);
     in->jump_off   = FW_IN(IN_JUMP_OFF);
@@ -210,7 +245,6 @@ int main(void)
         put_bcd(0, lin.cur_secs);
         put_bcd(1, lin.total_secs);
         put_bcd(2, tok ? ts : lin.prev_secs);       /* the held scrub's target */
-        put_bcd(3, FW_IN(IN_SECS3));
 
         dpad_pass(ev, now, FW_IN(IN_SCR_FLAGS), scr.want, b10, b10ok);
         /* The HUD word: once before the strobe and, on a fire, once after it. emu reads the
@@ -235,5 +269,13 @@ int main(void)
         }
 
         if (hud != dp_hud) { FW_OUT(OUT_DPAD) = hud; dp_hud = hud; }   /* pend falls, after */
+
+        /* The seek preview, from the D-pad's state as emu now sees it. Written AFTER the
+         * strobe, like pend: emu's time-seek latch takes prev_ok/prev_secs at
+         * dpad_jump_fire, so a fired gesture's answer must still be up at the strobe
+         * (docs/firmware_model.md 4b, the [seam] lesson). */
+        uint32_t chap = FW_IN(IN_CHAP), pend = dp.state != DP_IDLE;
+        if (pend || (chap & CHAP_PREV) || sk.sel_l != SK_NONE)   /* else a no-op */
+            seek_pass(chap, pend);
     }
 }

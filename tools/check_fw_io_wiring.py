@@ -19,7 +19,12 @@ What is checked (docs/firmware_model.md phase 2):
           the image emu.sv hands the simulation (FW_HEX), and DVD.qsf compiles the CPU,
           fw_cpu_sys and fw_io
   [err]   fw_io's io_err reaches telemetry word 26 bit 5 (never silent)
-  [retired] secs_bcd, scrub_ctrl, lin_rate and dpad_seek are no longer instantiated in emu.sv
+  [retired] secs_bcd, scrub_ctrl, lin_rate, dpad_seek and seek_time are no longer
+          instantiated in emu.sv
+  The seek preview (dvd/fw/seek.h): IN_CHAP's chapter fields and seek_map's counts,
+  IN_LIVE_BCD = the DVD playhead, OUT_SEEK_PREV on seek_prev_secs_w/ok_w, seek_map fed by
+  the reader's streams with the firmware its table's only reader, its ovr in telemetry
+  word 26 bit 6 ([err]).
   Also in [map]: the scrub's OUT_SCRUB and lin_rate's OUT_LIN fields, the PULSE bits, the
   cap_in edge vector, the ev_pulse vector (EV_*) and the stamped-event/data counts against
   io.h; EV_DAT's reader position is the very wire IN_LIN_BLK carries; the IN_LIN_CTL
@@ -56,13 +61,13 @@ SLOTS_IN = {
     'IN_LIN_BLK': ['lin_pos_blk'],
     'IN_TOT_BLK': ['lin_tot_blk'],
     'IN_PREV_RBN': ['lin_prev_rbn'],
-    'IN_SECS3': ["15'd0", 'seek_prev_secs_w'],
+    'IN_CHAP': ['smap_cell_n', 'smap_pm_n', "7'd0", 'chap_disp_act&~toc_nav_on', 'hud_cur_ch'],
     'IN_CUR_RBN': ['scrub_cur_rbn'],
     'IN_T_FIRST': ['scrub_title_first_rbn'],
     'IN_T_LAST': ['scrub_title_last_rbn'],
     'IN_T_START': ['scrub_title_start_rbn'],
     'IN_T_END': ['scrub_title_end_rbn'],
-    'IN_LIVE_SECS': ["15'd0", 'scrub_live_secs'],
+    'IN_LIVE_BCD': ['whole_eltm_w'],
     'IN_T_SECS': ["16'd0", 'scrub_title_secs'],
     'IN_JUMP_BASE': ['scrub_jump_base'],
     'IN_JUMP_OFF': ['scrub_jump_off'],
@@ -70,6 +75,7 @@ SLOTS_IN = {
     'IN_DSI_NEXT': ['dsi_next_vobu'],
     'IN_DSI_PREV': ['dsi_prev_vobu'],
     'IN_DSI_TBL': ['dsi_tbl_rdata'],
+    'IN_SMAP': ["8'd0", 'smap_rdata'],
 }
 # IN_SCR_FLAGS: io.h bit -> wire; the word is 5 bits wide, an unnamed bit is 1'b0
 FLAGS = {'SCR_F_IN_TITLE': 'scrub_in_title', 'SCR_F_TM_TITLE': 'scrub_tm_title',
@@ -83,7 +89,10 @@ LIN_CTL = {'LIN_C_EN': ('lin_mode_w', 1), 'LIN_C_RAW': ('raw_mode_w', 1),
 # fields of OUT_LIN / OUT_LIN_TOT
 LIN_FIELDS = {'lin_blk10_w': ('OUT_LIN', 0, 24), 'lin_blk10_ok_w': ('OUT_LIN', 'LIN_O_OK', 1),
               'lin_time_ok_w': ('OUT_LIN', 'LIN_O_TIME', 1), 'lin_prev_ok_w': ('OUT_LIN', 'LIN_O_PREV', 1),
-              'lin_total_secs_w': ('OUT_LIN_TOT', 0, 17)}
+              'lin_total_secs_w': ('OUT_LIN_TOT', 0, 17),
+              # the seek preview (dvd/fw/seek.h) and seek_map's read address
+              'seek_prev_secs_w': ('OUT_SEEK_PREV', 0, 17), 'seek_prev_ok_w': ('OUT_SEEK_PREV', 'SEEK_O_OK', 1),
+              'smap_raddr': ('OUT_SMAP_ADDR', 0, 8)}
 EVENTS = {'EV_PTS': 'ps_vid_pts_valid', 'EV_MOUNT': 'start_streaming', 'EV_FLUSH': 'load_flush',
           'EV_SEC': 'sec_tick', 'EV_JUMP': 'jmp_fire', 'EV_DSI': 'dsi_commit',
           'EV_CANCEL': 'dpad_cancel_ev', 'EV_RT': 'dpad_rt_ev', 'EV_LF': 'dpad_lf_ev',
@@ -349,6 +358,24 @@ def check(emu_p, ioh_p, qsf_p, sys_p, make_p):
         fails.append('[map] nav_dsi .tbl_raddr/.tbl_rdata are not dsi_tbl_raddr/dsi_tbl_rdata')
     if len(re.findall(r'\bdsi_tbl_rdata\b', emu)) != 3:      # declared, nav_dsi, in_flat
         fails.append('[map] dsi_tbl_rdata has a reader besides the firmware (or is not in in_flat)')
+    # seek_map: the reader's two map streams in, the firmware's window, the counts into
+    # IN_CHAP (above), the lost-write flag to telemetry ([err]); on reset_n, not a flush
+    # (the maps outlive the seeks they describe, as seek_time's did)
+    sm = instances(emu, 'seek_map')
+    want_sm = {'clk': 'clk_sys', 'rst_n': 'reset_n', 'pm_we': 'vm_pm_we', 'pm_waddr': 'vm_pm_waddr',
+               'pm_wdata': 'vm_pm_wdata', 'cellf_we': 'cellf_we_w', 'cellf_idx': 'cellf_idx_w',
+               'cellf_secs': 'cellf_secs_w', 'raddr': 'smap_raddr', 'rdata': 'smap_rdata',
+               'pm_n': 'smap_pm_n', 'cell_n': 'smap_cell_n', 'ovr': 'smap_ovr'}
+    if len(sm) != 1:
+        fails.append(f'[map] {len(sm)} seek_map instances, want 1')
+    else:
+        for p_, w_ in want_sm.items():
+            if conn(sm[0][1], p_) != w_:
+                fails.append(f'[map] seek_map .{p_}({conn(sm[0][1], p_)}), want {w_}')
+    if len(re.findall(r'\bsmap_rdata\b', emu)) != 3:         # declared, seek_map, in_flat
+        fails.append('[map] smap_rdata has a reader besides the firmware (or is not in in_flat)')
+    if not re.search(r'(?m)^\s*set_global_assignment\s+-name\s+SYSTEMVERILOG_FILE\s+dvd/seek_map\.sv\s*$', qsf):
+        fails.append('[map] DVD.qsf does not compile dvd/seek_map.sv')
     # [image]
     mif = re.search(r'ram_init_file\s*=\s*"([^"]+)"', sysv)
     if not mif or not re.search(r'(?m)^\s*set_global_assignment\s+-name\s+MIF_FILE\s+' + re.escape(mif.group(1)) + r'\s*$', qsf):
@@ -369,7 +396,7 @@ def check(emu_p, ioh_p, qsf_p, sys_p, make_p):
         fails.append(f'[err] fw_io .io_err({err}) or dvd_telem .dts_flags not found')
     else:
         bits, pos = [], 0     # walk the concat LSB first, by each element's width
-        width = {'ovs_bad': 1, 'vs_flags_sys': 2, 'eng_last_err_w': 5, 'drc_capped_w': 1,
+        width = {'ovs_bad': 1, 'smap_ovr': 1, 'vs_flags_sys': 2, 'eng_last_err_w': 5, 'drc_capped_w': 1,
                  'dts_dynf_w': 1, 'dts_active_w': 1, 'cb_tables_ok': 1, '~cb_busy': 1}
         ok = True
         for e in reversed(flags):
@@ -382,8 +409,10 @@ def check(emu_p, ioh_p, qsf_p, sys_p, make_p):
             pos += w
         if not ok or (5, err) not in bits:
             fails.append(f'[err] {err} is not dts_flags bit 5 ({flags})')
+        if not ok or (6, 'smap_ovr') not in bits:
+            fails.append(f'[err] smap_ovr is not dts_flags bit 6 ({flags})')
     # [retired]
-    for m in ('secs_bcd', 'scrub_ctrl', 'lin_rate', 'dpad_seek'):
+    for m in ('secs_bcd', 'scrub_ctrl', 'lin_rate', 'dpad_seek', 'seek_time'):
         if instances(emu, m):
             fails.append(f'[retired] {m} is still instantiated: two drivers on what the firmware drives')
     return fails
@@ -406,7 +435,7 @@ RED = [  # (name, file key, regex, replacement, arm that must fail)
     ('cap',      'emu',  r'\{scrub_want_bwd, scrub_want_fwd\}', '{scrub_want_fwd, scrub_want_bwd}', '[map]'),
     ('latch',    'emu',  r'scrub_jump_base <= jmp_base;', 'scrub_jump_base <= dpad_jump_base;', '[map]'),
     ('cd_window', 'emu', r"else if \(fw_jump_ack\)    cdda_skip_hold <= 1'b0;", "else                     cdda_skip_hold <= 1'b0;", '[map]'),
-    ('nout',     'emu',  r'\.NOUT\(14\)', '.NOUT(13)', '[map]'),
+    ('nout',     'emu',  r'\.NOUT\(16\)', '.NOUT(15)', '[map]'),
     ('dp_ev',    'emu',  r'wire dpad_up_ev  = dpad_seek_en & up_edge;', 'wire dpad_up_ev  = up_edge;', '[map]'),
     ('dp_tap',   'emu',  r'\| kbd_ff_jump  \| pad_ff_jump;', '| kbd_ff_jump;', '[map]'),
     ('dp_cancel', 'emu', r'wire dpad_cancel_ev = jump_ack \| chap_pulse;', 'wire dpad_cancel_ev = chap_pulse;', '[map]'),
@@ -421,11 +450,23 @@ RED = [  # (name, file key, regex, replacement, arm that must fail)
     ('dp_reader', 'emu', r'wire \[31:0\] hud_time_live =', 'wire [31:0] dsi_dbg = dsi_tbl_rdata;\nwire [31:0] hud_time_live =', '[map]'),
     ('bus',      'emu',  r'\.io_we    \(fw_io_we\),\n    \.io_stb   \(fw_io_stb\),\n    \.io_ack   \(fw_io_ack\),\n    \.io_rdata \(fw_io_rdata\),\n    \.irq', '.io_we (fw_io_stb),\n    .io_stb (fw_io_stb),\n    .io_ack (fw_io_ack),\n    .io_rdata (fw_io_rdata),\n    .irq', '[cpu]'),
     ('reset',    'emu',  r'\.rst      \(fw_rst\)', '.rst      (~reset_n)', '[cpu]'),
-    ('err_bit',  'emu',  r"2'd0, fw_io_err, drc_capped_w", "fw_io_err, 2'd0, drc_capped_w", '[err]'),
+    ('err_bit',  'emu',  r"1'b0, smap_ovr, fw_io_err, drc_capped_w", "fw_io_err, 1'b0, smap_ovr, drc_capped_w", '[err]'),
+    ('ovr_bit',  'emu',  r"1'b0, smap_ovr, fw_io_err,", "smap_ovr, 1'b0, fw_io_err,", '[err]'),
     ('image',    'make', r'TCM_IMAGE \?= player', 'TCM_IMAGE ?= selftest', '[image]'),
     ('qsf',      'qsf',  r'(?m)^set_global_assignment -name SYSTEMVERILOG_FILE dvd/fw_io\.sv\n', '', '[image]'),
     ('retired',  'emu',  r'// LINEAR-MODE RATE \+ CLOCK', 'scrub_ctrl x (.clk(clk_sys));\n// LINEAR-MODE RATE + CLOCK', '[retired]'),
     ('retired2', 'emu',  r'// LINEAR-MODE RATE \+ CLOCK', 'lin_rate y (.clk(clk_sys));\n// LINEAR-MODE RATE + CLOCK', '[retired]'),
+    ('sk_chap',  'emu',  r'chap_disp_act & ~toc_nav_on, hud_cur_ch,', 'chap_disp_act, hud_cur_ch,', '[map]'),
+    ('sk_cnt',   'emu',  r'smap_cell_n, smap_pm_n, 7\'d0,', "smap_pm_n, smap_cell_n, 7'd0,", '[map]'),
+    ('sk_live',  'emu',  r'whole_eltm_w,( +)// 10 IN_LIVE_BCD', r'hud_time_live,\1// 10 IN_LIVE_BCD', '[map]'),
+    ('sk_prev',  'emu',  r'assign seek_prev_ok_w   = fw_out_flat\[465\]', 'assign seek_prev_ok_w = fw_out_flat[464]', '[map]'),
+    ('sk_addr',  'emu',  r'assign smap_raddr       = fw_out_flat\[487:480\]', 'assign smap_raddr = fw_out_flat[455:448]', '[map]'),
+    ('sk_ioh',   'ioh',  r'#define SEEK_O_OK    17', '#define SEEK_O_OK    18', '[map]'),
+    ('sk_strm',  'emu',  r'\.cellf_idx  \(cellf_idx_w\)', '.cellf_idx  (cellf_idx_w + 8\'d1)', '[map]'),
+    ('sk_rst',   'emu',  r'\.rst_n      \(reset_n\),\n    \.pm_we', '.rst_n      (pipe_rst_n),\n    .pm_we', '[map]'),
+    ('sk_reader', 'emu', r'wire \[31:0\] hud_time_live =', 'wire [23:0] sm_dbg = smap_rdata;\nwire [31:0] hud_time_live =', '[map]'),
+    ('sk_qsf',   'qsf',  r'(?m)^set_global_assignment -name SYSTEMVERILOG_FILE dvd/seek_map\.sv\n', '', '[map]'),
+    ('retired4', 'emu',  r'// LINEAR-MODE RATE \+ CLOCK', 'seek_time w (.clk(clk_sys));\n// LINEAR-MODE RATE + CLOCK', '[retired]'),
     ('retired3', 'emu',  r'// LINEAR-MODE RATE \+ CLOCK', 'dpad_seek z (.clk(clk_sys));\n// LINEAR-MODE RATE + CLOCK', '[retired]'),
 ]
 

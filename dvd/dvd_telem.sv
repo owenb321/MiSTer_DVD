@@ -65,7 +65,8 @@
 //                               DYNF (not applied), [4] a Night DRC gain was capped (both
 //                               sticky until the audio reset; issue #189), [5] the player
 //                               firmware touched an address outside fw_io's map (sticky
-//                               until the reset; docs/firmware_model.md), [12:8] last refusal
+//                               until the reset; docs/firmware_model.md), [6] seek_map lost a
+//                               program-map write (sticky; never, by the bench), [12:8] last refusal
 //     word 27 cb_sum[31:16]  word 28 cb_sum[15:0] -- the copy's checksum (D4 rule 2)
 //     word 29 eng_frames     -- frames the engine decoded (AC-3 + DTS, wraps)
 //     word 30 eng_refused    -- frames it refused (wraps)

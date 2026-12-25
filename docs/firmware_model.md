@@ -418,8 +418,9 @@ Bench validity: `EV_OVR` never set, and every mode and outcome reached. The resu
 segments, 14 rates published, 14 rejected, time_ok reached 11 times, 46 previews. `fw_scrub_tb`
 now takes the scrub's rate, live time and `live_ok` from an oracle lin_rate (host-rate mode),
 because the firmware gets them from its own. `fw_xform_tb` keeps the conversion test on the one
-seconds slot still read from the core (`seek_prev_secs`) and requires the three lin_rate words
-to hold `0:00:00` while lin_rate is idle.
+seconds slot still read from the core (`seek_prev_secs`; since the fifth module, the seek
+preview's chapter arm) and requires the three lin_rate words to hold `0:00:00` while lin_rate
+is idle.
 
 **HIL, rig .149, against the phase 0 build** (v0.12.0 + the bench event; 2026-12-24): a
 scripted pass over a DVD-VR image (Next/Prev across recordings, a scrub), an SVCD `.cue`
@@ -494,6 +495,72 @@ as separate streams and could not see it; `[seam]` now scores the order the cons
 on. Look for the same shape in each later port: any RTL consumer that samples one output at
 another output's strobe.
 
+**Fifth module: `dvd/seek_time.sv` → `dvd/fw/seek.h`** (the seek-preview clock, 321 ALMs and
+4 M10K in the f79a118e fit). Two arms were live: a D-pad gesture (the live clock ± the request,
+floored at 0 and capped at the title) and a chapter burst (program map → entry cell → that
+cell's authored start). The bar arm, tied off for issue #127, was not ported; its three sector
+shadows were dead but still synthesised. Only the tables stay in logic, as **`dvd/seek_map.sv`**:
+one 256 × 24 RAM, `[23:16]` the program map and `[15:0]` the cell start. The reader's two
+streams arrive at parse speed, far faster than a pass, so they cannot be firmware events. The
+firmware reads the RAM through a window (`OUT_SMAP_ADDR` → `IN_SMAP` a cycle later, the
+nav_dsi pattern), and the counts ride in `IN_CHAP` beside the chapter question. The two
+streams write different fields at different indexes in one port, so the RAM has byte lanes. A
+program-map write that meets a cell write waits a cycle in a one-entry hold, and one that would
+have to wait behind it sets a sticky **`ovr`** (telemetry word 26 bit 6, `smap_ovr` in the
+Main's JSON). The reader never produces that: its cell pulses never run on consecutive cycles.
+The bench asserts `ovr` stays low.
+
+- **The answer goes out on `OUT_SEEK_PREV`, written after the strobe.** It is the fourth
+  module's lesson again: emu's time-seek latch takes `prev_ok`/`prev_secs` at
+  `dpad_jump_fire`, so a fired gesture's answer must still be up then. The preview runs in
+  `seek_pass()`, called after the post-strobe HUD write. `check_tmap_seek_wiring.py` requires
+  both the call order and that `OUT_SEEK_PREV` is written nowhere else (R4, R16), and
+  `fw_dpad_tb [seam]` requires the firmware's word at each fire to be the RTL's at its fire.
+- **The DVD playhead comes in as packed BCD** (`IN_LIVE_BCD` = `whole_eltm_w`) and is decoded
+  in the firmware, memoised because it changes about once a second. The scrub's live base,
+  seek_time's `live_secs_o` until now, is that decode too.
+- **Kept from the RTL:** an answer is worked out only when the question changes (a map
+  rewritten under an unchanged question is not re-read); no question clears ok and keeps the
+  seconds; a failed chapter lookup does the same. Accepted differences: the answer is ready in
+  the pass that saw the change (the RTL took 2–5 cycles, so a press inside its chapter lookup
+  pre-empted the chapter answer, which a pass-per-question firmware cannot mirror). A press
+  and a clock tick in the same pass can pair the new second with the request before that
+  press, for one pass.
+- **The pass budget, again.** The port put linrate's worst pass over budget (6,197 against
+  5,400). That was not the preview's own work, which is gated off outside a question; it was
+  the I-cache. Inlined, `seek_pass` grew `main` by ~500 bytes and pushed the hot loop out of
+  the cache. Fixes, measured one at a time: `seek_pass` is `FW_COLD` and called only when a
+  question is up (5,505); the live decode is memoised; `lin_secs` is `noinline`, because `-Os`
+  had hoisted its two multiplies into `lin_jobs`' preamble, so every call paid ~70 cycles for
+  them (5,418). Three more were measured and **reverted**, because each made it worse:
+  straight-line reciprocal BCD digits (6,110: larger code), forcing `lin_blk10_ok` inline
+  (5,690) and `-falign-functions=32` (5,495). ⏳ **linrate's worst pass is 5,418, 0.3 % over
+  the budget: a decision for the maintainer** (see the I-cache below).
+
+**Gates** (2026-12-25): `run_fw_dpad.sh` gained `seek_time.sv` as an oracle beside the
+firmware, fed by the RTL D-pad's pend fields and the same map streams as the firmware's
+`seek_map`. The stimulus adds random PGC loads (some writes of the two streams in one cycle),
+chapter bursts (chapters past the map, entry cells past the count, chapter 0), a chapter
+question under a D-pad gesture, and a playhead and title that move between and during
+gestures, near 0 and near the title. `[prev]` checks `OUT_SEEK_PREV` and `OUT_BCD3` against the
+RTL's values held within LAG; `[seam]` also checks the preview at each fire. Green: 18 map loads,
+14 chapter answers (9 failed lookups), 159 D-pad answers (9 capped, 8 floored). ⚠ Press
+spacing in the bench is now 5,500–9,000 cycles, longer than the pass **budget**. It had been
+3,000–8,000 ("each > a pass"), and D6's 3,500 sat 300 cycles above the measured worst pass, so
+the preview's work made two presses land in one pass (`EV_OVR`). `fw_xform_tb`'s slot 3 now
+goes through the chapter arm and a real `seek_map` (program 1 → cell 3, program 2 → cell 1,
+cells 2 and 4 decoys, so an off-by-one index reads a wrong number, never an unwritten word). The bench waits until the firmware has read `IN_CHAP` twice since each
+flip, because two flips unseen look like none. Once was not enough: the firmware's map reads
+come ~500 cycles after its `IN_CHAP` read, so the bench rewrote the map under them and the
+firmware answered the old chapter from the new map. Cells 1 and 3 holding the same value hid
+it, and two mutants exposed it. `fw_scrub_tb` drives `IN_LIVE_BCD` as BCD.
+
+**The seek fit (SEED 13, 2026-12-25, `DVD_fwspike_20261225_0623`): timing-clean** (clk_dec
+90.63, clk_mem 97.07), 41,274 ALMs needed (−136), **546 M10K (−3)**, 86 DSP. By entity:
+`seek_time` (321 ALM, 4 M10K) is gone, `seek_map` is 18.6 ALM and 1 M10K (inferred as one
+256 × 24 simple-dual-port RAM), and `fw_io` is +42 (584: two IN and two OUT words). Net
+≈ −260 ALM by entity.
+
 #### The I-cache
 
 The CPU's I-cache is 2 KiB, direct-mapped, 32-byte lines, refilled from the single-port TCM
@@ -517,6 +584,18 @@ check `player.map` for what landed in the hot run, and watch the scrub gate's la
 is the most cache-sensitive measurement on the bench. If the hot run outgrows the cache for
 good, the option is a larger I-cache (~1 M10K per doubling, against the M10K ledger). Decide by
 measurement.
+**The measurement (seek_time port, 2026-12-25).** A per-PC profile of linrate's worst pass:
+`lin_jobs` took 2,131 cycles, of which its 13 multiplies and divides account for ~750. Most
+of the rest are refill stalls (~10 cycles per instruction on lines just fetched). The pass
+executes ~3.6 KB of code against a 2 KiB direct-mapped cache, so nearly every line is
+refilled every pass, and the worst pass is decided by where functions land. Each port moves
+the worst pass by ±400 cycles, and adding or removing code moves it either way. ⏳ The options
+for the maintainer:
+- **(a)** a 4 KiB I-cache: about +2 M10K (the seek port frees 3 net), and regenerating
+  VexRiscv (SpinalHDL + sbt, not installed here) with its gates and a fit;
+- **(b)** a budget that reflects the requirement: 5,400 is a sixth of the HUD's ~1.2 ms
+  reload, so it has a 6× margin;
+- **(c)** keep shaving per port, accepting that layout makes it a lottery.
 
 ## 5. Firmware structure and responsiveness
 
@@ -804,9 +883,9 @@ fixed without changing results:
   conversions a pass, and libgcc's 64-bit divide in `lin_rate_q` (~600 cycles). `secs_bcd`
   now uses subtraction loops (the RTL's own method; host test exhaustive), and `lin_rate_q`
   uses two 32-bit divides (`x*100/d = (x/d)*100 + (x%d)*100/d`, exact; 10.5 M host checks).
-  Worst linrate pass: 5,181, **96 % of the budget** and the closest of the four. ⏳ The next
-  module that adds per-pass work to the loop has to buy room first: the candidates are
-  `put_bcd` (four slots in one pass; one a pass would do) and the I-cache misses (§4b).
+  Worst linrate pass: 5,181, **96 % of the budget** and the closest of the four. The seek_time
+  port then took it to 5,418 through layout alone, and the profile showed the I-cache, not
+  compute, sets the worst pass (§4b "The I-cache": the measurement and the open decision).
 - A PC profile is how both were found: sample `cpu.cpu.lastStagePc` per cycle in a long pass
   and attribute it through `player.map`. Do that before guessing.
 

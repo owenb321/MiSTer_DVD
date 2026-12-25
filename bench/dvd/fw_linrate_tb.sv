@@ -51,15 +51,15 @@ module fw_linrate_tb;
 
     // ---- the firmware ----
     wire [31:0] io_addr, io_wdata, io_rdata;  wire [3:0] io_sel;  wire io_we, io_stb, io_ack;
-    wire [14*32-1:0] out_flat;  wire [5:0] pulse;  wire io_err;
+    wire [16*32-1:0] out_flat;  wire [5:0] pulse;  wire io_err;
     wire [31:0] lin_ctl = {10'd0, prev_req, fs, cdda, raw, en, host};
-    wire [19*32-1:0] in_flat = {
-        {4{32'd0}} /* the D-pad's DSI slots */, 32'd0, 32'd0, lin_ctl, {7{32'd0}}, 32'd0 /* scrub flags: not in a title */,
+    wire [20*32-1:0] in_flat = {
+        32'd0 /* IN_SMAP */, {4{32'd0}} /* the D-pad's DSI slots */, 32'd0, 32'd0, lin_ctl, {7{32'd0}}, 32'd0 /* scrub flags: not in a title */,
         32'd0, prev_rbn, total_blk, lin_blk};
     fw_cpu_sys #(.FW_HEX(FW_HEX)) cpu (.clk(clk), .reset(rst), .io_addr(io_addr),
         .io_wdata(io_wdata), .io_sel(io_sel), .io_we(io_we), .io_stb(io_stb),
         .io_ack(io_ack), .io_rdata(io_rdata), .irq(32'd0));
-    fw_io #(.NIN(19), .NOUT(14), .NEV(11), .NPULSE(6), .NCAP(2), .NEVS(4), .NDAT(3)) io (
+    fw_io #(.NIN(20), .NOUT(16), .NEV(11), .NPULSE(6), .NCAP(2), .NEVS(4), .NDAT(3)) io (
         .clk(clk), .rst(rst),
         .io_addr(io_addr), .io_wdata(io_wdata), .io_sel(io_sel), .io_we(io_we),
         .io_stb(io_stb), .io_ack(io_ack), .io_rdata(io_rdata), .in_flat(in_flat),

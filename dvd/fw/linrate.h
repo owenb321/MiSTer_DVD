@@ -95,8 +95,11 @@ static inline uint32_t lin_rate_q(uint32_t d_blk, uint32_t d_pts)
 }
 
 /* a position in seconds: blk (<= 24 bits) * 10 / blk10, so 32 bits hold the product;
- * the 17-bit saturation is tighter than the engine's 24-bit one */
-static inline uint32_t lin_secs(uint32_t blk, uint32_t b10)
+ * the 17-bit saturation is tighter than the engine's 24-bit one. noinline: inlined, -Os
+ * hoisted the CUR and TOT multiplies (~34 cycles each) out of lin_jobs' loop into its
+ * preamble, so every call paid for both whether a job ran or not (~200 cycles a pass in
+ * fw_linrate_tb's worst pass; fw_pass.svh) */
+__attribute__((noinline)) static uint32_t lin_secs(uint32_t blk, uint32_t b10)
 {
     uint32_t q = blk * LIN_K_TEN / b10;
     return q > 0x1ffffu ? 0x1ffffu : q;

@@ -106,12 +106,15 @@ def check(path, player=PLAYER_C):
     # hold-to-seek is firmware (dvd/fw/scrub.h): its inputs are emu's scrub_* wires
     if scrub_wire(src, 'tm_title') != 'cell_ready':
         bad.append("scrub_tm_title is '%s', must be cell_ready (DVD titles only)" % scrub_wire(src, 'tm_title'))
-    if 'seek_live_secs_w' not in toks(scrub_wire(src, 'live_secs')):
-        bad.append("scrub_live_secs must carry seek_time's live clock (seek_live_secs_w)")
+    pc = re.sub(r'/\*.*?\*/', '', open(player).read(), flags=re.S)
+    # the scrub's DVD live base is the playhead (IN_LIVE_BCD = whole_eltm_w, check_fw_io_wiring),
+    # decoded in the firmware -- seek_time's live_secs_o, which it replaced
+    if not re.search(r'in->live_secs\s*=\s*live_dec\(\s*FW_IN\(\s*IN_LIVE_BCD\s*\)\s*\)', pc) or \
+            not re.search(r'live_secs\s*=\s*sk_bcd_secs\(\s*raw\s*\)', pc):
+        bad.append("player.c's scrub live base is not the decoded DVD playhead (live_dec(FW_IN(IN_LIVE_BCD)))")
     # ...and the third clock slot shows its time target while valid, chosen inside the
     # firmware (the BCD converter is firmware too, and so is lin_rate, whose preview the
     # slot shows otherwise: bench/dvd/fw_linrate_tb.sv)
-    pc = re.sub(r'/\*.*?\*/', '', open(player).read(), flags=re.S)
     if not re.search(r'put_bcd\(\s*2\s*,\s*tok\s*\?\s*ts\s*:', pc):
         bad.append("player.c no longer converts the scrub's time target in slot 2 (put_bcd(2, tok ? ts : ...))")
 
@@ -132,11 +135,22 @@ def check(path, player=PLAYER_C):
     if not re.search(r'wire\s+fw_jump_ack\s*=\s*fw_pulse\[2\]\s*;', src):
         bad.append('fw_jump_ack is not PULSE_JUMP_ACK (fw_pulse[2])')
 
-    st = instantiation_body(src, 'seek_time')
-    ba = port_expr(st, 'bar_active')
-    if ba != "1'b0":
-        bad.append("seek_time .bar_active is '%s' -- must be tied off: nothing previews an "
-                   "interpolated sector any more" % ba)
+    # The preview is firmware (dvd/fw/seek.h; seek_time's bar arm, tied off for this issue,
+    # was not ported). dpad_tm_s/v above latch it at dpad_jump_fire, so every write of
+    # OUT_SEEK_PREV must come AFTER the strobe's post-fire HUD write: written before it, a
+    # fired gesture's own pass would replace the answer the latch is about to take
+    # (docs/firmware_model.md 4b, the [seam] lesson; bench/dvd/fw_dpad_tb.sv [seam]).
+    # OUT_SEEK_PREV is written only inside seek_pass(), and main calls seek_pass() only
+    # after the post-strobe HUD write.
+    anchor = re.search(r'if\s*\(\s*hud\s*!=\s*dp_hud\s*\)\s*\{\s*FW_OUT\(\s*OUT_DPAD\s*\)', pc)
+    fn = re.search(r'\bvoid\s+seek_pass\s*\([^)]*\)\s*\{', pc)
+    body = (fn.end(), pc.find('\n}', fn.end())) if fn else (0, 0)
+    writes = [m.start() for m in re.finditer(r'FW_OUT\(\s*OUT_SEEK_PREV\s*\)\s*=', pc)]
+    calls = [m.start() for m in re.finditer(r'\bseek_pass\s*\(', pc) if not fn or m.start() != fn.start() + pc[fn.start():].find('seek_pass')]
+    if not anchor or not fn or not writes or not calls or \
+            any(not body[0] <= w < body[1] for w in writes) or min(calls) < anchor.start():
+        bad.append('player.c writes OUT_SEEK_PREV before the D-pad strobe (or not at all): the '
+                   'time-seek latch would take the next answer, not the fired one')
 
     m = re.search(r'wire\s+\[31:0\]\s+hud_prev_time\s*=\s*([^;]*);', src)
     if not m or not re.match(r'\(\s*dpad_hold\s*\|\|\s*dpad_pend\s*\)\s*\?\s*seek_prev_time_w', m.group(1).strip()):
@@ -186,7 +200,6 @@ def red():
         ('R2 the time is not seek_time\'s', 'dpad_tm_s     <= seek_prev_secs_w;', 'dpad_tm_s     <= 17\'d0;'),
         ('R3 time seeks outside a DVD title', 'dpad_tm_v     <= cell_ready && !menu_active && seek_prev_ok_w;',
          'dpad_tm_v     <= seek_prev_ok_w;'),
-        ('R4 seek_time interpolation back on', ".bar_active      (1'b0),", '.bar_active      (bar_active_w),'),
         ('R7 a held scrub seeks by time in a linear file', 'wire        scrub_tm_title    = cell_ready;',
          "wire        scrub_tm_title    = 1'b1;"),
         ('R5 HUD does not hold the answer', 'wire [31:0] hud_prev_time = (dpad_hold || dpad_pend) ? seek_prev_time_w',
@@ -206,8 +219,19 @@ def red():
     if pc.count(a) != 1:
         print('  BROKEN R8: anchor found %d times in player.c' % pc.count(a))
         rc = 1
-    for label, text, ptext in [(lb, t, None) for lb, t in cases] + \
-            [('R8 the scrub time never reaches the HUD', emu, pc.replace(a, 'put_bcd(2, lin.prev_secs);'))]:
+    a4 = '        dpad_pass(ev, now,'
+    a15 = 'in->live_secs  = live_dec(FW_IN(IN_LIVE_BCD));'
+    for lb, x in (('R4', a4), ('R15', a15)):
+        if pc.count(x) != 1:
+            print('  BROKEN %s: anchor found %d times in player.c' % (lb, pc.count(x)))
+            rc = 1
+    pm = [('R8 the scrub time never reaches the HUD', pc.replace(a, 'put_bcd(2, lin.prev_secs);')),
+          ('R4 the preview written before the strobe',
+           pc.replace(a4, '        seek_pass(FW_IN(IN_CHAP), 0);\n' + a4)),
+          ('R16 the preview written outside seek_pass, before the strobe',
+           pc.replace(a4, '        FW_OUT(OUT_SEEK_PREV) = sk_out;\n' + a4)),
+          ('R15 the scrub base is the title length', pc.replace(a15, 'in->live_secs  = FW_IN(IN_T_SECS);'))]
+    for label, text, ptext in [(lb, t, None) for lb, t in cases] + [(lb, emu, t) for lb, t in pm]:
         with tempfile.NamedTemporaryFile('w', suffix='.sv', delete=False) as f:
             f.write(text)
             tmp = f.name
