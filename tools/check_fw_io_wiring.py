@@ -19,7 +19,7 @@ What is checked (docs/firmware_model.md phase 2):
           the image emu.sv hands the simulation (FW_HEX), and DVD.qsf compiles the CPU,
           fw_cpu_sys and fw_io
   [err]   fw_io's io_err reaches telemetry word 26 bit 5 (never silent)
-  [retired] secs_bcd, scrub_ctrl, lin_rate, dpad_seek and seek_time are no longer
+  [retired] secs_bcd, scrub_ctrl, lin_rate, dpad_seek, seek_time and cdda_toc are no longer
           instantiated in emu.sv
   The seek preview (dvd/fw/seek.h): IN_CHAP's chapter fields and seek_map's counts,
   IN_LIVE_BCD = the DVD playhead, OUT_SEEK_PREV on seek_prev_secs_w/ok_w, seek_map fed by
@@ -34,12 +34,23 @@ What is checked (docs/firmware_model.md phase 2):
   instance gated them (the keyboard/pad taps not), the cancel, dsi_busy's set and clear,
   nav_dsi's one table read port on OUT_DSI_ADDR / IN_DSI_TBL with no other reader, the
   OUT_DPAD fields and PULSE_DPAD_* on the dpad_* wires, and dpad_jump_fire into jmp_fire.
+  The track table (dvd/fw/toc.h, the store dvd/toc_store.sv): IN_TOC_HDR from io.h's TOC_H_*
+  fields, the window (OUT_TOC_ADDR -> IN_TOC_LO/HI, the firmware its only reader), the
+  absolute lin_blk_w, EV_TOC_SKIP = chap_pulse & toc_nav_on, the OUT_TOC_* words and
+  PULSE_TOC_* into toc_store's output stage, whose OUT_TOC_TRK slices match io.h's TOC_O_*,
+  and its outputs onto cdda_toc's old wires; toc_err at telemetry word 26 bit 7 ([err]).
+  [seam]  the C side of two orders the consumers depend on (fw_toc_tb scores them in
+          simulation): a track skip's PULSE_TOC_* rides the same FW_PULSE store as the jump
+          ack (emu's cdda_skip_hold: fire wins a tie, so an ack in a LATER store would end
+          the skip's disc-span window early), after a re-check of the table; and
+          OUT_TOC_START/END are written before OUT_TOC_TRK, the echo after it.
 
 Traps written against: strip_comments() first (the comments quote the old secs_bcd
 hookup); nested parentheses in port nets (balanced extraction, not a regex); a lookup
 that finds nothing or two is a NAMED FAIL.
 
-Usage: check_fw_io_wiring.py [--emu F] [--io-h F] [--qsf F] [--sys F] [--make F] [--red]
+Usage: check_fw_io_wiring.py [--emu F] [--io-h F] [--qsf F] [--sys F] [--make F] [--toc F]
+                             [--player F] [--toc-h F] [--red]
 Exit 0 = wired; 1 = named failures. --red mutates copies and requires each to fail.
 """
 import argparse
@@ -76,7 +87,30 @@ SLOTS_IN = {
     'IN_DSI_PREV': ['dsi_prev_vobu'],
     'IN_DSI_TBL': ['dsi_tbl_rdata'],
     'IN_SMAP': ["8'd0", 'smap_rdata'],
+    'IN_TOC_TOT': ['toc_total_w'],
+    'IN_TOC_LO': ['toc_rdata_w[31:0]'],
+    'IN_TOC_HI': ["15'd0", 'toc_rdata_w[48:32]'],
+    'IN_TOC_LIN': ['lin_blk_w'],
 }
+# IN_TOC_HDR: io.h field (mask/bit/shift name) -> (wire, width), contiguous from bit 0
+TOC_HDR = {'TOC_H_N': ('toc_n_ent_w', 11), 'TOC_H_VALID': ('cdda_toc_valid_w', 1),
+           'TOC_H_GEN_SH': ('toc_gen_w', 4), 'TOC_H_DIR': ('chap_dir', 1),
+           'TOC_H_MAG_SH': ('chap_mag', 5)}
+# toc_store: port -> net
+TOC_STORE = {'clk': 'clk_sys', 'rst_n': 'reset_n', 'ioctl_download': 'ioctl_download',
+             'ioctl_wr': 'ioctl_wr', 'ioctl_addr': 'ioctl_addr', 'ioctl_dout': 'ioctl_dout',
+             'ioctl_index': 'ioctl_index', 'mount': 'start_streaming',
+             'toc_valid': 'cdda_toc_valid_w', 'kind': 'toc_kind_w', 'nav_on': 'toc_nav_w',
+             'n_ent': 'toc_n_ent_w', 'total_blk': 'toc_total_w', 'gen': 'toc_gen_w',
+             'raddr': 'toc_raddr', 'rdata': 'toc_rdata_w', 'fw_start': 'toc_fw_start',
+             'fw_end': 'toc_fw_end', 'fw_trk': 'toc_fw_trk', 'fw_echo': 'toc_echo',
+             'fw_fire': 'toc_fw_fire', 'fw_fire_end': 'toc_fw_fire_end',
+             'n_tracks': 'cdda_ntracks_w', 'cur_track': 'cdda_curtrk_w',
+             'cur_start': 'cdda_cur_start_w', 'cur_end': 'cdda_cur_end_w',
+             'cur_blk10': 'toc_blk10_w', 'past_start': 'cdda_past_start_w',
+             'skip_fire': 'cdda_jump_fire', 'skip_tgt': 'cdda_jump_base'}
+# fields of OUT_TOC_ADDR: wire -> (io.h bit name or literal low bit, width)
+TOC_ADDR_FIELDS = {'toc_raddr': (0, 10), 'toc_echo': ('TOC_O_ECHO', 4), 'toc_err': ('TOC_O_ERR', 1)}
 # IN_SCR_FLAGS: io.h bit -> wire; the word is 5 bits wide, an unnamed bit is 1'b0
 FLAGS = {'SCR_F_IN_TITLE': 'scrub_in_title', 'SCR_F_TM_TITLE': 'scrub_tm_title',
          'SCR_F_JUMP_DIR': 'scrub_jump_dir', 'SCR_F_MENU_NAV': 'menu_nav',
@@ -96,7 +130,7 @@ LIN_FIELDS = {'lin_blk10_w': ('OUT_LIN', 0, 24), 'lin_blk10_ok_w': ('OUT_LIN', '
 EVENTS = {'EV_PTS': 'ps_vid_pts_valid', 'EV_MOUNT': 'start_streaming', 'EV_FLUSH': 'load_flush',
           'EV_SEC': 'sec_tick', 'EV_JUMP': 'jmp_fire', 'EV_DSI': 'dsi_commit',
           'EV_CANCEL': 'dpad_cancel_ev', 'EV_RT': 'dpad_rt_ev', 'EV_LF': 'dpad_lf_ev',
-          'EV_UP': 'dpad_up_ev', 'EV_DN': 'dpad_dn_ev'}
+          'EV_UP': 'dpad_up_ev', 'EV_DN': 'dpad_dn_ev', 'EV_TOC_SKIP': 'toc_skip_ev'}
 # the D-pad's event wires, as dpad_seek_inst's ports were (whitespace-free)
 DPAD_EV = {'dpad_rt_ev': '(dpad_seek_en&rt_edge)|kbd_ff_jump|pad_ff_jump',
            'dpad_lf_ev': '(dpad_seek_en&lf_edge)|kbd_rew_jump|pad_rew_jump',
@@ -117,6 +151,9 @@ SLOTS_OUT = {
     'OUT_BAR_TGT': 'bar_tgt_rbn_w',
     'OUT_DPAD_BASE': 'dpad_jump_base',
     'OUT_DPAD_OFF': 'dpad_jump_off',
+    'OUT_TOC_START': 'toc_fw_start',
+    'OUT_TOC_END': 'toc_fw_end',
+    'OUT_TOC_TRK': 'toc_fw_trk',
 }
 # fields of OUT_SCRUB: wire -> (io.h bit name or literal low bit, width)
 SCRUB_FIELDS = {'scrub_tgt_secs': (0, 17), 'scrub_tgt_ok': ('SCRUB_O_TOK', 1),
@@ -124,7 +161,8 @@ SCRUB_FIELDS = {'scrub_tgt_secs': (0, 17), 'scrub_tgt_ok': ('SCRUB_O_TOK', 1),
                 'hud_tier_w': ('SCRUB_O_TIER', 2)}
 PULSES = {'PULSE_SEEK': 'scrub_seek_pulse', 'PULSE_SEEK_TM': 'scrub_tm_req',
           'PULSE_JUMP_ACK': 'fw_jump_ack', 'PULSE_DPAD_FIRE': 'dpad_jump_fire',
-          'PULSE_DPAD_EVT': 'dpad_pend_evt', 'PULSE_DPAD_FAIL': 'dpad_pend_fail'}
+          'PULSE_DPAD_EVT': 'dpad_pend_evt', 'PULSE_DPAD_FAIL': 'dpad_pend_fail',
+          'PULSE_TOC_FIRE': 'toc_fw_fire', 'PULSE_TOC_FIRE_END': 'toc_fw_fire_end'}
 CAPS = {'CAP_FWD': 'scrub_want_fwd', 'CAP_BWD': 'scrub_want_bwd'}
 IO_PORTS = ('io_addr', 'io_wdata', 'io_sel', 'io_we', 'io_stb', 'io_ack', 'io_rdata')
 
@@ -205,8 +243,11 @@ def defines(hsrc):
     return out
 
 
-def check(emu_p, ioh_p, qsf_p, sys_p, make_p):
+def check(emu_p, ioh_p, qsf_p, sys_p, make_p, toc_p, pc_p, th_p):
     fails = []
+    toc_src = strip_comments(open(toc_p).read())
+    cstrip = lambda t: re.sub(r'\s+', '', re.sub(r'//[^\n]*', '', re.sub(r'/\*.*?\*/', '', t, flags=re.S)))
+    pc, th = cstrip(open(pc_p).read()), cstrip(open(th_p).read())
     emu = strip_comments(open(emu_p).read())
     ioh = re.sub(r'/\*.*?\*/', '', open(ioh_p).read(), flags=re.S)
     qsf = '\n'.join(l for l in open(qsf_p).read().splitlines() if not l.lstrip().startswith('#'))
@@ -259,6 +300,21 @@ def check(emu_p, ioh_p, qsf_p, sys_p, make_p):
             if any(fld[i][0] != fld[i + 1][0] + fld[i + 1][2] for i in range(len(fld) - 1)) or fld[-1][0] != 0:
                 fails.append('[map] io.h LIN_C_* fields are not contiguous from bit 0: %s' % fld)
             el = ["%d'd0" % (32 - top)] + [w for _, w, _ in fld]
+        elif n == 'IN_TOC_HDR':
+            fld, top = [], 0
+            for f, (w, wd) in TOC_HDR.items():
+                v = d.get(f, -1)
+                if v < 0:
+                    fails.append(f'[map] io.h has no {f}')
+                lo = v if f.endswith('_SH') else (v & -v).bit_length() - 1
+                if f == 'TOC_H_N' and v != (1 << wd) - 1:
+                    fails.append(f'[map] io.h {f} is {v:#x}, want {(1 << wd) - 1:#x}')
+                fld.append((lo, w, wd))
+                top = max(top, lo + wd)
+            fld.sort(reverse=True)
+            if any(fld[i][0] != fld[i + 1][0] + fld[i + 1][2] for i in range(len(fld) - 1)) or fld[-1][0] != 0:
+                fails.append('[map] io.h TOC_H_* fields are not contiguous from bit 0: %s' % fld)
+            el = ["%d'd0" % (32 - top)] + [w for _, w, _ in fld]
         elif n in SLOTS_IN:
             el = SLOTS_IN[n]
         else:
@@ -304,6 +360,57 @@ def check(emu_p, ioh_p, qsf_p, sys_p, make_p):
         want = f'{outn}[{b0}]' if w == 1 else f'{outn}[{b0 + w - 1}:{b0}]'
         if assigned(net) != want:
             fails.append(f'[map] {net} = {assigned(net)}, want {want} ({slot})')
+    for net, (lo, w) in TOC_ADDR_FIELDS.items():
+        lo = d.get(lo, -999) if isinstance(lo, str) else lo
+        b0 = 32 * d.get('OUT_TOC_ADDR', -999) + lo
+        want = f'{outn}[{b0}]' if w == 1 else f'{outn}[{b0 + w - 1}:{b0}]'
+        if assigned(net) != want:
+            fails.append(f'[map] {net} = {assigned(net)}, want {want} (OUT_TOC_ADDR)')
+    # the track table's store: its ports, its window's only reader, the request event, and
+    # the OUT_TOC_TRK slices its output stage takes against io.h's TOC_O_* bits
+    ts = instances(emu, 'toc_store')
+    if len(ts) != 1:
+        fails.append(f'[map] {len(ts)} toc_store instances, want 1')
+    else:
+        for p_, w_ in TOC_STORE.items():
+            if conn(ts[0][1], p_) != w_:
+                fails.append(f'[map] toc_store .{p_}({conn(ts[0][1], p_)}), want {w_}')
+    if len(re.findall(r'\btoc_rdata_w\b', emu)) != 4:      # declared, toc_store, IN_TOC_HI/LO
+        fails.append('[map] toc_rdata_w has a reader besides the firmware (or is not in in_flat)')
+    tse = re.findall(r'\bwire\s+toc_skip_ev\s*=\s*([^;]+);', emu)
+    if len(tse) != 1 or re.sub(r'\s+', '', tse[0]) != 'chap_pulse&toc_nav_on':
+        fails.append(f'[map] toc_skip_ev = {tse}, want chap_pulse & toc_nav_on (cdda_toc .skip_req)')
+    if not re.search(r'(?m)^\s*set_global_assignment\s+-name\s+SYSTEMVERILOG_FILE\s+dvd/toc_store\.sv\s*$', qsf):
+        fails.append('[map] DVD.qsf does not compile dvd/toc_store.sv')
+    tsv = re.sub(r'\s+', '', toc_src)
+    for net, (lo, w) in {'cur_blk10': (0, 16), 'cur_track': ('TOC_O_TRK', 7),
+                         'n_tracks': ('TOC_O_NTR', 7), 'past_start': ('TOC_O_PAST', 1)}.items():
+        lo = d.get(lo, -999) if isinstance(lo, str) else lo
+        sl = f'fw_trk[{lo}]' if w == 1 else f'fw_trk[{lo + w - 1}:{lo}]'
+        if not re.search(r'assign' + net + r'=[^;]*' + re.escape(sl), tsv):
+            fails.append(f'[map] toc_store {net} does not take {sl} (io.h OUT_TOC_TRK)')
+    # [seam] the firmware's order (player.c, toc.h; comments stripped)
+    if not re.search(r'if\(tc\.pulse\)toc_recheck\(&tc\);uint32_tpul=scr\.pulse\|[^;]*\|tc\.pulse;', pc):
+        fails.append('[seam] player.c: tc.pulse is not ORed into the strobe with scr.pulse (the jump ack), right after toc_recheck')
+    if not re.search(r'toc_pass\(&tc,ev\);(?:(?!FW_PULSE=).)*uint32_tpul=', pc):
+        fails.append('[seam] player.c: toc_pass does not run before the strobe it feeds')
+    def fn_body(name):
+        m = re.search(r'staticvoid' + name + r'\(', th)
+        if not m:
+            return ''
+        i, depth = th.find('{', m.end()), 0
+        for j in range(i, len(th)):
+            depth += {'{': 1, '}': -1}.get(th[j], 0)
+            if depth == 0:
+                return th[i + 1:j]
+        return ''
+    lk = fn_body('toc_lookup').endswith('FW_OUT(OUT_TOC_START)=t->r_lo;FW_OUT(OUT_TOC_END)=t->r_hi;')
+    sl = fn_body('toc_slow')
+    i_trk, i_echo = sl.find('FW_OUT(OUT_TOC_TRK)=trk;'), sl.find('t->echo=t->gen;toc_put_addr(t);')
+    i_look = sl.find('toc_lookup(t,lin);')
+    if not lk or min(i_trk, i_echo, i_look) < 0 or not (i_look < i_trk < i_echo):
+        fails.append('[seam] toc.h: OUT_TOC_START/END are not written at the end of the lookup, '
+                     'before OUT_TOC_TRK, with the echo last')
     # PULSE / CAP / EVENT
     for prm, key in (('NEV', 'FW_NEV'), ('NPULSE', 'FW_NPULSE'), ('NCAP', 'FW_NCAP'),
                      ('NEVS', 'FW_NEVS'), ('NDAT', 'FW_NDAT')):
@@ -396,7 +503,7 @@ def check(emu_p, ioh_p, qsf_p, sys_p, make_p):
         fails.append(f'[err] fw_io .io_err({err}) or dvd_telem .dts_flags not found')
     else:
         bits, pos = [], 0     # walk the concat LSB first, by each element's width
-        width = {'ovs_bad': 1, 'smap_ovr': 1, 'vs_flags_sys': 2, 'eng_last_err_w': 5, 'drc_capped_w': 1,
+        width = {'ovs_bad': 1, 'smap_ovr': 1, 'toc_err': 1, 'vs_flags_sys': 2, 'eng_last_err_w': 5, 'drc_capped_w': 1,
                  'dts_dynf_w': 1, 'dts_active_w': 1, 'cb_tables_ok': 1, '~cb_busy': 1}
         ok = True
         for e in reversed(flags):
@@ -411,8 +518,10 @@ def check(emu_p, ioh_p, qsf_p, sys_p, make_p):
             fails.append(f'[err] {err} is not dts_flags bit 5 ({flags})')
         if not ok or (6, 'smap_ovr') not in bits:
             fails.append(f'[err] smap_ovr is not dts_flags bit 6 ({flags})')
+        if not ok or (7, 'toc_err') not in bits:
+            fails.append(f'[err] toc_err is not dts_flags bit 7 ({flags})')
     # [retired]
-    for m in ('secs_bcd', 'scrub_ctrl', 'lin_rate', 'dpad_seek', 'seek_time'):
+    for m in ('secs_bcd', 'scrub_ctrl', 'lin_rate', 'dpad_seek', 'seek_time', 'cdda_toc'):
         if instances(emu, m):
             fails.append(f'[retired] {m} is still instantiated: two drivers on what the firmware drives')
     return fails
@@ -435,11 +544,11 @@ RED = [  # (name, file key, regex, replacement, arm that must fail)
     ('cap',      'emu',  r'\{scrub_want_bwd, scrub_want_fwd\}', '{scrub_want_fwd, scrub_want_bwd}', '[map]'),
     ('latch',    'emu',  r'scrub_jump_base <= jmp_base;', 'scrub_jump_base <= dpad_jump_base;', '[map]'),
     ('cd_window', 'emu', r"else if \(fw_jump_ack\)    cdda_skip_hold <= 1'b0;", "else                     cdda_skip_hold <= 1'b0;", '[map]'),
-    ('nout',     'emu',  r'\.NOUT\(16\)', '.NOUT(15)', '[map]'),
+    ('nout',     'emu',  r'\.NOUT\(20\)', '.NOUT(19)', '[map]'),
     ('dp_ev',    'emu',  r'wire dpad_up_ev  = dpad_seek_en & up_edge;', 'wire dpad_up_ev  = up_edge;', '[map]'),
     ('dp_tap',   'emu',  r'\| kbd_ff_jump  \| pad_ff_jump;', '| kbd_ff_jump;', '[map]'),
     ('dp_cancel', 'emu', r'wire dpad_cancel_ev = jump_ack \| chap_pulse;', 'wire dpad_cancel_ev = chap_pulse;', '[map]'),
-    ('dp_evswap', 'emu', r'\{dpad_dn_ev, dpad_up_ev,', '{dpad_up_ev, dpad_dn_ev,', '[map]'),
+    ('dp_evswap', 'emu', r'toc_skip_ev, dpad_dn_ev, dpad_up_ev,', 'toc_skip_ev, dpad_up_ev, dpad_dn_ev,', '[map]'),
     ('dp_busy',  'emu',  r'else if \(ps_dsi_valid && ps_dsi_frame_start\) dsi_busy', 'else if (ps_dsi_valid) dsi_busy', '[map]'),
     ('dp_busy2', 'emu',  r'else if \(load_flush \|\| dsi_commit\) dsi_busy', 'else if (dsi_commit) dsi_busy', '[map]'),
     ('dp_flag',  'emu',  r'26\'d0, dsi_busy, scrub_jump_dir,', "26'd0, 1'b0, scrub_jump_dir,", '[map]'),
@@ -450,8 +559,8 @@ RED = [  # (name, file key, regex, replacement, arm that must fail)
     ('dp_reader', 'emu', r'wire \[31:0\] hud_time_live =', 'wire [31:0] dsi_dbg = dsi_tbl_rdata;\nwire [31:0] hud_time_live =', '[map]'),
     ('bus',      'emu',  r'\.io_we    \(fw_io_we\),\n    \.io_stb   \(fw_io_stb\),\n    \.io_ack   \(fw_io_ack\),\n    \.io_rdata \(fw_io_rdata\),\n    \.irq', '.io_we (fw_io_stb),\n    .io_stb (fw_io_stb),\n    .io_ack (fw_io_ack),\n    .io_rdata (fw_io_rdata),\n    .irq', '[cpu]'),
     ('reset',    'emu',  r'\.rst      \(fw_rst\)', '.rst      (~reset_n)', '[cpu]'),
-    ('err_bit',  'emu',  r"1'b0, smap_ovr, fw_io_err, drc_capped_w", "fw_io_err, 1'b0, smap_ovr, drc_capped_w", '[err]'),
-    ('ovr_bit',  'emu',  r"1'b0, smap_ovr, fw_io_err,", "smap_ovr, 1'b0, fw_io_err,", '[err]'),
+    ('err_bit',  'emu',  r"toc_err, smap_ovr, fw_io_err, drc_capped_w", "toc_err, fw_io_err, smap_ovr, drc_capped_w", '[err]'),
+    ('ovr_bit',  'emu',  r"toc_err, smap_ovr, fw_io_err,", "smap_ovr, toc_err, fw_io_err,", '[err]'),
     ('image',    'make', r'TCM_IMAGE \?= player', 'TCM_IMAGE ?= selftest', '[image]'),
     ('qsf',      'qsf',  r'(?m)^set_global_assignment -name SYSTEMVERILOG_FILE dvd/fw_io\.sv\n', '', '[image]'),
     ('retired',  'emu',  r'// LINEAR-MODE RATE \+ CLOCK', 'scrub_ctrl x (.clk(clk_sys));\n// LINEAR-MODE RATE + CLOCK', '[retired]'),
@@ -468,6 +577,32 @@ RED = [  # (name, file key, regex, replacement, arm that must fail)
     ('sk_qsf',   'qsf',  r'(?m)^set_global_assignment -name SYSTEMVERILOG_FILE dvd/seek_map\.sv\n', '', '[map]'),
     ('retired4', 'emu',  r'// LINEAR-MODE RATE \+ CLOCK', 'seek_time w (.clk(clk_sys));\n// LINEAR-MODE RATE + CLOCK', '[retired]'),
     ('retired3', 'emu',  r'// LINEAR-MODE RATE \+ CLOCK', 'dpad_seek z (.clk(clk_sys));\n// LINEAR-MODE RATE + CLOCK', '[retired]'),
+    # the track table (dvd/fw/toc.h, dvd/toc_store.sv)
+    ('tc_hdr',   'emu',  r'10\'d0, chap_mag, chap_dir, toc_gen_w,', "10'd0, chap_dir, chap_mag, toc_gen_w,", '[map]'),
+    ('tc_ioh',   'ioh',  r'#define TOC_H_MAG_SH 17', '#define TOC_H_MAG_SH 18', '[map]'),
+    ('tc_lin',   'emu',  r'\{lin_blk_w,( +)// 24 IN_TOC_LIN', r'{lin_pos_blk,\1// 24 IN_TOC_LIN', '[map]'),
+    ('tc_hi',    'emu',  r"15'd0, toc_rdata_w\[48:32\],", "15'd0, toc_rdata_w[47:31],", '[map]'),
+    ('tc_nin',   'emu',  r'\.NIN\(25\)', '.NIN(24)', '[map]'),
+    ('tc_ev',    'emu',  r'wire        toc_skip_ev = chap_pulse & toc_nav_on;', 'wire        toc_skip_ev = chap_pulse;', '[map]'),
+    ('tc_evpos', 'emu',  r'\.ev_pulse \(\{toc_skip_ev, dpad_dn_ev,', '.ev_pulse ({dpad_dn_ev, toc_skip_ev,', '[map]'),
+    ('tc_out',   'emu',  r'assign toc_fw_end       = fw_out_flat\[575:544\]', 'assign toc_fw_end = fw_out_flat[543:512]', '[map]'),
+    ('tc_addr',  'emu',  r'assign toc_raddr        = fw_out_flat\[617:608\]', 'assign toc_raddr = fw_out_flat[618:609]', '[map]'),
+    ('tc_echo',  'ioh',  r'#define TOC_O_ECHO   12', '#define TOC_O_ECHO   11', '[map]'),
+    ('tc_pulse', 'emu',  r'assign toc_fw_fire_end  = fw_pulse\[7\]', 'assign toc_fw_fire_end = fw_pulse[6]', '[map]'),
+    ('tc_port',  'emu',  r'\.fw_echo        \(toc_echo\)', '.fw_echo        (toc_gen_w)', '[map]'),
+    ('tc_mount', 'emu',  r"\.mount          \(start_streaming\),   // a table belongs to ONE disc\n    \.toc_valid", ".mount          (1'b0),\n    .toc_valid", '[map]'),
+    ('tc_reader', 'emu', r'wire \[31:0\] hud_time_live =', 'wire [48:0] toc_dbg = toc_rdata_w;\nwire [31:0] hud_time_live =', '[map]'),
+    ('tc_qsf',   'qsf',  r'(?m)^set_global_assignment -name SYSTEMVERILOG_FILE dvd/toc_store\.sv\n', '', '[map]'),
+    ('tc_slice', 'toc',  r'assign cur_track  = fresh \? \{1\'b0, fw_trk\[22:16\]\}', "assign cur_track  = fresh ? {1'b0, fw_trk[23:17]}", '[map]'),
+    ('tc_trkbit', 'ioh', r'#define TOC_O_NTR    23', '#define TOC_O_NTR    24', '[map]'),
+    ('tc_errbit', 'emu', r"eng_last_err_w, toc_err, smap_ovr,", "eng_last_err_w, 1'b0, smap_ovr,", '[err]'),
+    ('tc_retired', 'emu', r'// LINEAR-MODE RATE \+ CLOCK', 'cdda_toc v (.clk(clk_sys));\n// LINEAR-MODE RATE + CLOCK', '[retired]'),
+    ('tc_strobe', 'pc',  r'\n                     \| tc\.pulse;', ';\n        if (tc.pulse) { FW_PULSE = tc.pulse; tc.pulse = 0; }', '[seam]'),
+    ('tc_order', 'pc',   r'        toc_pass\(&tc, ev\);[^\n]*\n', '', '[seam]'),
+    ('tc_trkord', 'toch', r'    if \(t->state == TOC_READY && t->echo != t->gen\) \{ t->echo = t->gen; toc_put_addr\(t\); \}\n    t->busy',
+     '    t->busy', '[seam]'),
+    ('tc_startord', 'toch', r'    FW_OUT\(OUT_TOC_START\) = t->r_lo;           /\* before TRK: emu\'s toc_rec_chg \*/\n    FW_OUT\(OUT_TOC_END\)   = t->r_hi;\n',
+     '', '[seam]'),
 ]
 
 
@@ -478,9 +613,13 @@ def main():
     ap.add_argument('--qsf', default=os.path.join(ROOT, 'DVD.qsf'))
     ap.add_argument('--sys', default=os.path.join(ROOT, 'dvd', 'fw_cpu_sys.sv'))
     ap.add_argument('--make', default=os.path.join(ROOT, 'dvd', 'fw', 'Makefile'))
+    ap.add_argument('--toc', default=os.path.join(ROOT, 'dvd', 'toc_store.sv'))
+    ap.add_argument('--player', default=os.path.join(ROOT, 'dvd', 'fw', 'player.c'))
+    ap.add_argument('--toc-h', dest='toch', default=os.path.join(ROOT, 'dvd', 'fw', 'toc.h'))
     ap.add_argument('--red', action='store_true')
     a = ap.parse_args()
-    paths = {'emu': a.emu, 'ioh': a.ioh, 'qsf': a.qsf, 'sys': a.sys, 'make': a.make}
+    paths = {'emu': a.emu, 'ioh': a.ioh, 'qsf': a.qsf, 'sys': a.sys, 'make': a.make,
+             'toc': a.toc, 'pc': a.player, 'toch': a.toch}
     if not a.red:
         fails = check(*paths.values())
         for f in fails:

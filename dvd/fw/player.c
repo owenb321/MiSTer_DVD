@@ -1,6 +1,6 @@
 /* player.c -- the player firmware (docs/firmware_model.md). Phase 2: the transport
- * layer, replacing dvd/secs_bcd.sv, dvd/scrub_ctrl.sv, dvd/lin_rate.sv and
- * dvd/dpad_seek.sv.
+ * layer, replacing dvd/secs_bcd.sv, dvd/scrub_ctrl.sv, dvd/lin_rate.sv,
+ * dvd/dpad_seek.sv, dvd/seek_time.sv and dvd/cdda_toc.sv's walk.
  *
  * One main loop, no interrupts (section 5): each pass services every job once, with
  * bounded work. Edges and events are latched by fw_io (CAP_STAMP, EVENTS), so nothing
@@ -14,11 +14,13 @@
 #include "linrate.h"
 #include "dpad.h"
 #include "seek.h"
+#include "toc.h"
 
 static scrub_t scr;                    /* .bss: all zero = scrub_ctrl's reset state */
 static lin_t lin;                      /* ... and lin_rate's */
 static dpad_t dp;                      /* ... and dpad_seek's */
 static seek_t sk;                      /* ... and seek_time's */
+static toc_t tc;                       /* ... and cdda_toc's walk (toc.h) */
 static uint32_t sk_out;                /* OUT_SEEK_PREV as last written */
 static uint32_t dp_hud;                /* OUT_DPAD as last written (OUT resets to 0) */
 static uint32_t cap_overruns;          /* two want edges inside one pass (a bounce) */
@@ -247,6 +249,7 @@ int main(void)
         put_bcd(2, tok ? ts : lin.prev_secs);       /* the held scrub's target */
 
         dpad_pass(ev, now, FW_IN(IN_SCR_FLAGS), scr.want, b10, b10ok);
+        toc_pass(&tc, ev);                /* may leave a skip's PULSE_TOC_* in tc.pulse */
         /* The HUD word: once before the strobe and, on a fire, once after it. emu reads the
          * jump's direction from it at dpad_jump_fire (bit 14), and its time-seek latch reads
          * seek_time's prev_ok there, which seek_time drops a cycle after dpad_pend falls;
@@ -259,13 +262,19 @@ int main(void)
         uint32_t hud_pre = (dp.fire || dp.fail) ? hud | 1u << DPAD_O_PEND : hud;
         if (hud_pre != dp_hud) { FW_OUT(OUT_DPAD) = hud_pre; dp_hud = hud_pre; }
 
+        /* A track skip's fire rides the SAME store as this pass's jump ack: emu's
+         * cdda_skip_hold is set by the fire and cleared by an ack, the fire winning a tie,
+         * so an ack for an earlier jump in a LATER store would end the skip's disc-span
+         * window before the scrub has read its envelope (fw_toc_tb [seam]). */
+        if (tc.pulse) toc_recheck(&tc);
         uint32_t pul = scr.pulse | (dp.fire ? PULSE_DPAD_FIRE : 0u)
-                     | (dp.evt ? PULSE_DPAD_EVT : 0u) | (dp.fail ? PULSE_DPAD_FAIL : 0u);
+                     | (dp.evt ? PULSE_DPAD_EVT : 0u) | (dp.fail ? PULSE_DPAD_FAIL : 0u)
+                     | tc.pulse;
         if (pul) {                        /* the strobe goes last */
             if (scr.pulse) FW_OUT(OUT_SEEK_RBN) = scr.seek_rbn;
             if (dp.fire) { FW_OUT(OUT_DPAD_BASE) = dp.jump_base; FW_OUT(OUT_DPAD_OFF) = dp.jump_off; }
             FW_PULSE = pul;
-            scr.pulse = 0; dp.fire = 0; dp.evt = 0; dp.fail = 0;
+            scr.pulse = 0; dp.fire = 0; dp.evt = 0; dp.fail = 0; tc.pulse = 0;
         }
 
         if (hud != dp_hud) { FW_OUT(OUT_DPAD) = hud; dp_hud = hud; }   /* pend falls, after */

@@ -342,6 +342,8 @@ wire  [1:0] disp_vscale_ratio;   // disp_vscale: 0 = 3/4, 1 = 5/6, 2 = 5/8; assi
 wire        ovs_gen, ovs_ok, ovs_ok_h, ovs_ok_v, ovs_bad;
 wire        fw_io_err;        // the player firmware's sticky IO_ERR (fw_io_inst), word 26 [5]
 wire        smap_ovr;         // seek_map: a program-map write lost (sticky), word 26 [6]
+wire        toc_err;          // the track table (dvd/fw/toc.h): a skip dropped or a table
+                              // refused (sticky, the firmware's), word 26 [7]
 wire [11:0] ovs_hcon, ovs_hpad_tot, ovs_padl, ovs_top, ovs_hpic, ovs_dlines, ovs_voff, ovs_nlines;
 wire signed [11:0] ovs_raw_dx;
 wire [15:0] ovs_rcp_pic, ovs_rcp_con;
@@ -1424,7 +1426,7 @@ dvd_telem dvd_telem_inst (
     // [15:13] overscan (docs/overscan.md): ovs_geom refused the geometry, disp_vscale's
     // sticky f_late (a line start found its weight divider busy) and q_ovf (a third scan
     // pair pending). All three "cannot happen"; visible rather than silent.
-    .dts_flags    ({ovs_bad, vs_flags_sys, eng_last_err_w, 1'b0, smap_ovr, fw_io_err, drc_capped_w, dts_dynf_w, dts_active_w,
+    .dts_flags    ({ovs_bad, vs_flags_sys, eng_last_err_w, toc_err, smap_ovr, fw_io_err, drc_capped_w, dts_dynf_w, dts_active_w,
                     cb_tables_ok, ~cb_busy}),
     .cb_sum       (cb_sum_seen),
     .eng_frames   (eng_frames_w),
@@ -1787,12 +1789,22 @@ wire [5:0] chap_net_abs = chap_net[5] ? (6'd0 - chap_net) : chap_net;
 wire       chap_at_start;            // 1 = <~5 s into the current chapter (from DSI
                                      // c_eltm) -> prev steps back; else prev restarts
                                      // the current chapter. Assigned near nav_dsi below.
-// Audio-CD track table (driven by dvd/cdda_toc.sv further down). Declared HERE
+// Audio-CD track table (dvd/toc_store.sv + the player firmware's dvd/fw/toc.h, which
+// replaced dvd/cdda_toc.sv; the store is instanced further down). Declared HERE
 // because the chapter burst and its HUD projection read it, and they sit above
 // the instance -- a CD's track skip IS this burst.
 wire        cdda_toc_valid_w;
 wire [7:0]  cdda_ntracks_w, cdda_curtrk_w;
 wire        cdda_past_start_w;       // >~3 s into the track (cdda_toc's own rule)
+// the store's side of the firmware window, and the firmware's words back (fw_io below)
+wire [10:0] toc_n_ent_w;
+wire [31:0] toc_total_w;
+wire [3:0]  toc_gen_w;
+wire [48:0] toc_rdata_w;             // {flag, blk10, start}, one cycle after toc_raddr
+wire [9:0]  toc_raddr;               // OUT_TOC_ADDR [9:0]
+wire [3:0]  toc_echo;                // OUT_TOC_ADDR [15:12]
+wire [31:0] toc_fw_start, toc_fw_end, toc_fw_trk;   // OUT_TOC_START / END / TRK
+wire        toc_fw_fire, toc_fw_fire_end;           // PULSE_TOC_FIRE / _END
 // ★ THE TABLE IS NOT CD-ONLY ANY MORE (format v2, docs/dvd_vr.md §8): the Main
 // also sends one for a DVD-VR disc (recordings + chapter marks), a multi-track
 // VCD span, and a flat file (rate only). toc_nav_on is the GENERIC gate -- skips,
@@ -2688,7 +2700,8 @@ wire        ifo_bup_vmg_w, ifo_bup_vts_w, ifo_nogood_w;
 // ...and a HELD scrub's time (dvd/scrub_ctrl.sv): the preview, and on release in
 // a DVD title the time the reader seeks to (seek_rbn stays its fallback).
 wire        scrub_tm_req;           // pulses WITH scrub_seek_pulse
-wire  [5:0] fw_pulse;               // fw_io_inst PULSE: {dpad fail, evt, fire, jump ack, tm_req, seek}
+wire  [7:0] fw_pulse;               // fw_io_inst PULSE: {toc fire_end, toc fire, dpad fail, evt,
+                                    //  fire, jump ack, tm_req, seek}
 wire        fw_jump_ack = fw_pulse[2];
 wire [16:0] scrub_tgt_secs;
 wire        scrub_tgt_ok;           // a held scrub's time target exists (hold + linger)
@@ -2701,8 +2714,8 @@ wire [31:0] ab_jump_base, ab_jump_off;
 wire [1:0]  ab_state_w;
 wire        ab_evt_w;
 // Audio-CD track skip is the THIRD producer on this port (declared here so the
-// mux can see it; DRIVEN by cdda_toc's resolver, instantiated further down --
-// the resolver lives in that module because emu has no bench and "where does a
+// mux can see it; DRIVEN by toc_store's output stage, instantiated further down,
+// from the firmware's resolver, dvd/fw/toc.h -- emu has no bench and "where does a
 // track skip land" is exactly what a testbench answers best). It takes priority,
 // but only defensively: on a CD the other two cannot fire at all -- ab_repeat is
 // gated on cell_ready, which a CD never asserts, and dpad_seek needs either a
@@ -2736,19 +2749,26 @@ wire [16:0] lin_total_secs_w;                      // (cur/prev secs: inside the
 wire        lin_time_ok_w, lin_prev_ok_w;
 wire [31:0] lin_cur_bcd_w, lin_tot_bcd_w, lin_prev_bcd_w, seek_prev_time_w;
 // =========================================================================
-// AUDIO-CD TRACKS — dvd/cdda_toc.sv
+// AUDIO-CD TRACKS — dvd/toc_store.sv + dvd/fw/toc.h (was dvd/cdda_toc.sv)
 // =========================================================================
 // A physical CD arrives as one giant WAV, which is what makes it play at all
 // (the reader needs no CD mode) and is also why the core cannot see where one
 // track ends. The Main sends the boundaries over the ioctl-download channel and
 // this turns lin_blk back into "track 7 of 12".
+// ★ The walk and the skip resolver are the player firmware's now (dvd/fw/toc.h,
+// docs/firmware_model.md 4b "Sixth module"); dvd/cdda_toc.sv is the bench oracle
+// (bench/dvd/run_fw_toc.sh). What stays here is the store: the ioctl capture, the
+// 1024-entry RAM and its commit checks, read by the firmware through a window. The
+// firmware's words come back THROUGH the store's output stage, which masks them until
+// the firmware has published for the current table (the echoed generation) and takes a
+// skip's target from the RAM: the ports below are cdda_toc's, with cdda_toc's meaning.
 // cur_start/cur_end are the CURRENT RECORDING's bounds (a CD track; a DVD-VR
 // recording, whose chapter marks are skip stops INSIDE it).
 wire [31:0] cdda_cur_start_w, cdda_cur_end_w;
 // cdda_jump_fire / cdda_jump_base are declared UP with the jump mux (the mux
 // reads them before this point), so they are not re-declared here.
 
-cdda_toc cdda_toc_inst (
+toc_store toc_store_inst (
     .clk            (clk_sys),
     .rst_n          (reset_n),
     .ioctl_download (ioctl_download),
@@ -2757,25 +2777,36 @@ cdda_toc cdda_toc_inst (
     .ioctl_dout     (ioctl_dout),
     .ioctl_index    (ioctl_index),
     .mount          (start_streaming),   // a table belongs to ONE disc
-    .lin_blk        (lin_blk_w),
     .toc_valid      (cdda_toc_valid_w),
     .kind           (toc_kind_w),
     .nav_on         (toc_nav_w),
+    .n_ent          (toc_n_ent_w),
+    .total_blk      (toc_total_w),
+    .gen            (toc_gen_w),
+    .raddr          (toc_raddr),
+    .rdata          (toc_rdata_w),
+    .fw_start       (toc_fw_start),
+    .fw_end         (toc_fw_end),
+    .fw_trk         (toc_fw_trk),
+    .fw_echo        (toc_echo),
+    .fw_fire        (toc_fw_fire),
+    .fw_fire_end    (toc_fw_fire_end),
+    .fresh          (),
     .n_tracks       (cdda_ntracks_w),
     .cur_track      (cdda_curtrk_w),
     .cur_start      (cdda_cur_start_w),
     .cur_end        (cdda_cur_end_w),
     .cur_blk10      (toc_blk10_w),
-    .skip_req       (chap_pulse & toc_nav_on),
-    .skip_fwd       (chap_dir),
-    .skip_mag       (chap_mag),          // presses in the burst: skips STACK
     .past_start     (cdda_past_start_w),
     .skip_fire      (cdda_jump_fire),
     .skip_tgt       (cdda_jump_base)
 );
+// The skip request is a firmware event (EV_TOC_SKIP); chap_dir / chap_mag are held from
+// one chap_pulse to the next, so the firmware reads them in IN_TOC_HDR a pass later.
+wire        toc_skip_ev = chap_pulse & toc_nav_on;
 
 // Tracks behave as chapters: the SAME debounced burst the chapter FSM already
-// produces (chap_pulse/chap_dir) resolves to a track start inside cdda_toc, and
+// produces (chap_pulse/chap_dir) resolves to a track start in the firmware, and
 // the jump rides scrub_ctrl's existing pre-resolved port -- so the clamp, the
 // seek bar and the preview clock all come for free.
 //
@@ -7444,7 +7475,7 @@ wire       fw_rst = fw_rst_q[1];
 wire [31:0] fw_io_addr, fw_io_wdata, fw_io_rdata;
 wire  [3:0] fw_io_sel;
 wire        fw_io_we, fw_io_stb, fw_io_ack;   // fw_io_err: declared by ovs_bad (telemetry)
-wire [511:0] fw_out_flat;
+wire [639:0] fw_out_flat;
 // lin_rate's position inputs. ★ On an audio CD the CLOCK is TRACK-relative -- a CD
 // player counts within the track -- and so is the seek bar (per-track since
 // 2026-09-10): lin_rate's MEASUREMENT is bypassed in cdda mode (the fixed-rate arm),
@@ -7503,7 +7534,7 @@ fw_cpu_sys #(.FW_HEX("dvd/fw/player.hex")) fw_cpu_inst (
     .irq      (32'd0)
 );
 
-fw_io #(.NIN(20), .NOUT(16), .NEV(11), .NPULSE(6), .NCAP(2), .NEVS(4), .NDAT(3),
+fw_io #(.NIN(25), .NOUT(20), .NEV(12), .NPULSE(8), .NCAP(2), .NEVS(4), .NDAT(3),
         .CLK_HZ(27_000_000)) fw_io_inst (
     .clk      (clk_sys),
     .rst      (fw_rst),
@@ -7514,8 +7545,14 @@ fw_io #(.NIN(20), .NOUT(16), .NEV(11), .NPULSE(6), .NCAP(2), .NEVS(4), .NDAT(3),
     .io_stb   (fw_io_stb),
     .io_ack   (fw_io_ack),
     .io_rdata (fw_io_rdata),
-    // IN[19..0] (io.h, highest slot first)
-    .in_flat  ({8'd0, smap_rdata,                                // 19 IN_SMAP
+    // IN[24..0] (io.h, highest slot first)
+    .in_flat  ({lin_blk_w,                                       // 24 IN_TOC_LIN
+                15'd0, toc_rdata_w[48:32],                       // 23 IN_TOC_HI
+                toc_rdata_w[31:0],                               // 22 IN_TOC_LO
+                toc_total_w,                                     // 21 IN_TOC_TOT
+                10'd0, chap_mag, chap_dir, toc_gen_w,            // 20 IN_TOC_HDR
+                cdda_toc_valid_w, toc_n_ent_w,
+                8'd0, smap_rdata,                                // 19 IN_SMAP
                 dsi_tbl_rdata,                                   // 18 IN_DSI_TBL
                 dsi_prev_vobu,                                   // 17 IN_DSI_PREV
                 dsi_next_vobu,                                   // 16 IN_DSI_NEXT
@@ -7539,11 +7576,11 @@ fw_io #(.NIN(20), .NOUT(16), .NEV(11), .NPULSE(6), .NCAP(2), .NEVS(4), .NDAT(3),
                 lin_tot_blk,                                     //  1 IN_TOT_BLK
                 lin_pos_blk}),                                   //  0 IN_LIN_BLK
     .out_flat (fw_out_flat),
-    // EV_DN, EV_UP, EV_LF, EV_RT, EV_CANCEL, EV_DSI, EV_JUMP, EV_SEC, EV_FLUSH, EV_MOUNT,
-    // EV_PTS (the last four stamped). ⚠ rst is reset_n's, and a flush restarts only
+    // EV_TOC_SKIP, EV_DN, EV_UP, EV_LF, EV_RT, EV_CANCEL, EV_DSI, EV_JUMP, EV_SEC, EV_FLUSH,
+    // EV_MOUNT, EV_PTS (the last four stamped). ⚠ rst is reset_n's, and a flush restarts only
     // lin_rate's measurement WINDOW: on pipe_rst_n the estimate would be wiped by the
     // very seek it enabled.
-    .ev_pulse ({dpad_dn_ev, dpad_up_ev, dpad_lf_ev, dpad_rt_ev, dpad_cancel_ev, dsi_commit,
+    .ev_pulse ({toc_skip_ev, dpad_dn_ev, dpad_up_ev, dpad_lf_ev, dpad_rt_ev, dpad_cancel_ev, dsi_commit,
                 jmp_fire, sec_tick, load_flush, start_streaming, ps_vid_pts_valid}),
     .ev_dat   ({lin_pos_blk, 31'd0, ps_vid_pts}),                // EV_DAT 2, 1, 0
     .pulse_out(fw_pulse),                                        // PULSE_*
@@ -7592,6 +7629,16 @@ assign smap_raddr       = fw_out_flat[487:480];                  // OUT_SMAP_ADD
 assign dpad_jump_fire   = fw_pulse[3];                           // PULSE_DPAD_FIRE
 assign dpad_pend_evt    = fw_pulse[4];                           // PULSE_DPAD_EVT
 assign dpad_pend_fail   = fw_pulse[5];                           // PULSE_DPAD_FAIL
+// OUT[19..16] and PULSE[7:6]: the track table's walk (dvd/fw/toc.h), into toc_store's
+// output stage (its window address, the generation echo, the sticky error)
+assign toc_fw_start     = fw_out_flat[543:512];                  // OUT_TOC_START
+assign toc_fw_end       = fw_out_flat[575:544];                  // OUT_TOC_END
+assign toc_fw_trk       = fw_out_flat[607:576];                  // OUT_TOC_TRK
+assign toc_raddr        = fw_out_flat[617:608];                  // OUT_TOC_ADDR [9:0]
+assign toc_echo         = fw_out_flat[623:620];                  //              [15:12]
+assign toc_err          = fw_out_flat[624];                      //              [16]
+assign toc_fw_fire      = fw_pulse[6];                           // PULSE_TOC_FIRE
+assign toc_fw_fire_end  = fw_pulse[7];                           // PULSE_TOC_FIRE_END
 
 // LINEAR-MODE RATE + CLOCK: was dvd/lin_rate.sv, now the player firmware's
 // dvd/fw/linrate.h (the fw_io instance above; the module is the bench oracle).
