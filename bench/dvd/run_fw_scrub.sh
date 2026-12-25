@@ -74,11 +74,13 @@ mut_fw cross     scrub.h  's/int hi = s->dir \&\& b <= in->end \&\& acc > in->en
 # the edge handled at the time the loop noticed it, not at its stamp
 mut_fw stamp     player.c 's/scr_edge(\&scr, \&in, e, /scr_edge(\&scr, \&in, now, /' "seek outputs bcd"
 # the strobe before the data: the seek pulse fires with the previous target
-mut_fw strobe    player.c 's|            FW_OUT(OUT_SEEK_RBN) = scr.seek_rbn;\n||; s|        if (scr.pulse) {                  /\* the strobe goes last \*/|        if (scr.pulse) { FW_PULSE = scr.pulse; FW_OUT(OUT_SEEK_RBN) = scr.seek_rbn; scr.pulse = 0; }\n        if (0) {|' "seek"
-# a jump outside a title is taken
-mut_fw jump_gate scrub.h  's/if (!in->in_title || s->want) return;/if (s->want) return;/' "seek outputs"
+mut_fw strobe    player.c 's|            if (scr.pulse) FW_OUT(OUT_SEEK_RBN) = scr.seek_rbn;|            if (0) {}|; s|            FW_PULSE = pul;|            FW_PULSE = pul; if (scr.pulse) FW_OUT(OUT_SEEK_RBN) = scr.seek_rbn;|' "seek"
+# a jump outside a title is taken (its target then shows in the third clock slot too)
+mut_fw jump_gate scrub.h  's/if (!in->in_title || s->want) return;/if (s->want) return;/' "seek outputs bcd"
 # a refused or taken jump never acknowledged: emu's CD window would never close
 mut_fw no_ack    player.c 's/scr.pulse |= PULSE_JUMP_ACK;/(void)0;/' "ack"
+# the ack sent at once, ahead of the seek it causes: emu's D-pad time window closes first
+mut_fw ack_early player.c 's/scr.pulse |= PULSE_JUMP_ACK;/FW_PULSE = PULSE_JUMP_ACK;/' "ack"
 # the third clock slot never shows the scrub's target
 mut_fw slot2     player.c 's/put_bcd(2, tok ? ts : lin.prev_secs);/put_bcd(2, lin.prev_secs);/' "bcd"
 [ $bad = 0 ] && { echo "RESULT: PASS (red)"; exit 0; } || { echo "RESULT: FAIL (red)"; exit 1; }

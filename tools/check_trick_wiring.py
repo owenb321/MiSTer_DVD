@@ -225,16 +225,15 @@ def check(emu_src, qsf_src):
          f"kbd_ff_jump is {assign_rhs(src, 'kbd_ff_jump')!r}")
     want(assign_rhs(src, 'kbd_rew_jump') == 'trick_claim ? kbd_rew_tap : kbd_joy[14]',
          f"kbd_rew_jump is {assign_rhs(src, 'kbd_rew_jump')!r}")
-    ds = inst(src, 'dpad_seek')
-    if ds is not None:
-        want(re.search(r'\bkbd_ff_jump\b', port(ds, 'rt_edge') or '') and 'kbd_joy' not in (port(ds, 'rt_edge') or ''),
-             f"dpad_seek .rt_edge is not the keyboard FF tap: {port(ds, 'rt_edge')!r}")
-        want(re.search(r'\bkbd_rew_jump\b', port(ds, 'lf_edge') or '') and 'kbd_joy' not in (port(ds, 'lf_edge') or ''),
-             f"dpad_seek .lf_edge is not the keyboard REW tap: {port(ds, 'lf_edge')!r}")
-        want(re.search(r'\bpad_ff_jump\b', port(ds, 'rt_edge') or ''),
-             f"dpad_seek .rt_edge lacks the gamepad FF tap: {port(ds, 'rt_edge')!r}")
-        want(re.search(r'\bpad_rew_jump\b', port(ds, 'lf_edge') or ''),
-             f"dpad_seek .lf_edge lacks the gamepad REW tap: {port(ds, 'lf_edge')!r}")
+    # the D-pad seek is player firmware (dvd/fw/dpad.h): its Right/Left presses are the
+    # fw_io events dpad_rt_ev / dpad_lf_ev (they were dpad_seek's .rt_edge / .lf_edge)
+    rt, lf = assign_rhs(src, 'dpad_rt_ev') or '', assign_rhs(src, 'dpad_lf_ev') or ''
+    want(re.search(r'\bkbd_ff_jump\b', rt) and 'kbd_joy' not in rt,
+         f"dpad_rt_ev is not the keyboard FF tap: {rt!r}")
+    want(re.search(r'\bkbd_rew_jump\b', lf) and 'kbd_joy' not in lf,
+         f"dpad_lf_ev is not the keyboard REW tap: {lf!r}")
+    want(re.search(r'\bpad_ff_jump\b', rt), f"dpad_rt_ev lacks the gamepad FF tap: {rt!r}")
+    want(re.search(r'\bpad_rew_jump\b', lf), f"dpad_lf_ev lacks the gamepad REW tap: {lf!r}")
     # the gamepad: a tap is the 10 s jump, a hold is trick play (pad_hold)
     ph = inst(src, 'pad_hold')
     want(ph is not None, 'pad_hold is not instantiated')
@@ -321,12 +320,12 @@ RED = [
     ('R16 a keyboard hold never reaches trick play', '.held_ff    (pad_ff_held  | kbd_ff_held),', '.held_ff    (pad_ff_held),'),
     ('R23 the raw pad level drives trick play (a tap enters and leaves)', '.held_ff    (pad_ff_held  | kbd_ff_held),',
      '.held_ff    (joy_ff  | kbd_ff_held),'),
-    ('R24 a pad tap never jumps', '| kbd_ff_jump  | pad_ff_jump),', '| kbd_ff_jump),'),
+    ('R24 a pad tap never jumps', '| kbd_ff_jump  | pad_ff_jump;', '| kbd_ff_jump;'),
     ('R25 a pad tap jumps outside trick play too', 'wire pad_ff_jump  = trick_claim & pad_ff_tap;', 'wire pad_ff_jump  = pad_ff_tap;'),
     ('R17 a keyboard hold also jumps 10 s', 'wire kbd_ff_jump  = trick_claim ? kbd_ff_tap  : kbd_joy[13];',
      'wire kbd_ff_jump  = kbd_joy[13];'),
-    ('R18 the jump bypasses the tap', '.rt_edge        ((dpad_seek_en & rt_edge) | kbd_ff_jump  | pad_ff_jump),',
-     '.rt_edge        ((dpad_seek_en & rt_edge) | kbd_joy[13]  | pad_ff_jump),'),
+    ('R18 the jump bypasses the tap', 'wire dpad_rt_ev  = (dpad_seek_en & rt_edge) | kbd_ff_jump  | pad_ff_jump;',
+     'wire dpad_rt_ev  = (dpad_seek_en & rt_edge) | kbd_joy[13]  | pad_ff_jump;'),
     ('R19 the HUD clock adds the reader-timed cell start', '.a   (hud_use_l ? hud_cs_l   : cur_cell_start_w),',
      '.a   (cur_cell_start_w),'),
     ('R20 the pair not latched at a NAV pack', 'if (dsi_commit) begin hud_cs_l <= cur_cell_start_w;',

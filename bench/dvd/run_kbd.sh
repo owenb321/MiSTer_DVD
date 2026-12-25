@@ -18,6 +18,9 @@
 #                       it resolves to ONE seek; T19b proves the window still
 #                       closes, so coalescing cannot swallow a deliberate second
 #                       press. T0-T18 unchanged = the shipped D-Pad Seek gate.
+#                       (dpad_seek.sv is the oracle now: the core runs the same
+#                       logic as player firmware, dvd/fw/dpad.h, held equal to it
+#                       by bench/dvd/run_fw_dpad.sh.)
 #   3. nav_pci_tb     — T10 is the numpad digit -> menu button path. emu.sv's
 #                       digit block and kbd_map now share the set-2 scancode
 #                       space, so this is the guard that the two stay disjoint.

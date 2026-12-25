@@ -30,8 +30,10 @@
 #define IN_PREV_RBN  2   /*           prev_rbn, the seek-preview target */
 #define IN_SECS3     3   /* secs_bcd: seek_prev_secs_w                      [16:0] */
 #define IN_SCR_FLAGS 4   /* scrub: [0] in_title [2] tm_title (= cell_ready, which is also
-                          *        live_ok's other half) [4] jump_dir (latched at jmp_fire,
-                          *        as base/off); [1], [3] retired with lin_rate */
+                          *        live_ok's other half, and the D-pad's dvd_mode)
+                          *        [4] jump_dir (latched at jmp_fire, as base/off);
+                          * D-pad: [1] menu_nav [3] lin_seek_ok [5] dsi_busy (a DSI packet
+                          *        is being parsed: its first byte .. its commit or a flush) */
 #define IN_CUR_RBN   5   /*        cur_rbn: the playhead (DVD RBN or linear block) */
 #define IN_T_FIRST   6   /*        title_first_rbn (envelope low) */
 #define IN_T_LAST    7   /*        title_last_rbn  (envelope high) */
@@ -44,11 +46,18 @@
                           *           [20:19] cdda_fs [21] prev_req (bar_active) */
 #define IN_JUMP_BASE 13  /*        jmp_base, latched at jmp_fire (emu: the source mux */
 #define IN_JUMP_OFF  14  /*        jmp_off    switches back the next cycle) */
-#define FW_NIN       15
+#define IN_DSI_EA    15  /* D-pad:  dsi_vobu_ea   (the +/-1-VOBU fallback; the base is */
+#define IN_DSI_NEXT  16  /*         dsi_next_vobu  IN_CUR_RBN = dsi_nv_pck_lbn in a DVD) */
+#define IN_DSI_PREV  17  /*         dsi_prev_vobu */
+#define IN_DSI_TBL   18  /*         nav_dsi tbl_rdata, one cycle after OUT_DSI_ADDR */
+#define FW_NIN       19
 
 #define SCR_F_IN_TITLE 0x01u
 #define SCR_F_TM_TITLE 0x04u
 #define SCR_F_JUMP_DIR 0x10u
+#define SCR_F_MENU_NAV 0x02u
+#define SCR_F_LIN_SEEK 0x08u
+#define SCR_F_DSI_BUSY 0x20u
 
 #define LIN_C_EN       (1u << 16)
 #define LIN_C_RAW      (1u << 17)
@@ -74,7 +83,17 @@
 #define LIN_O_TIME   25  /*           time_ok */
 #define LIN_O_PREV   26  /*           prev_ok */
 #define OUT_LIN_TOT  9   /*           total_secs [16:0] */
-#define FW_NOUT      10
+#define OUT_DPAD     10  /* D-pad: the HUD fields and the jump's direction (bits below) */
+#define DPAD_O_PEND  0   /*        pend */
+#define DPAD_O_DIR   1   /*        pend_dir */
+#define DPAD_O_N     2   /*        pend_n [3:2] */
+#define DPAD_O_MIN   4   /*        pend_min [10:4] */
+#define DPAD_O_SEC   11  /*        pend_sec [13:11] */
+#define DPAD_O_JDIR  14  /*        jump_dir */
+#define OUT_DPAD_BASE 11 /*        jump_base, written before PULSE_DPAD_FIRE */
+#define OUT_DPAD_OFF 12  /*        jump_off */
+#define OUT_DSI_ADDR 13  /*        nav_dsi tbl_raddr [5:0] (the one read port) */
+#define FW_NOUT      14
 
 /* ---- PULSE bits (fw_io NPULSE) ---- */
 #define PULSE_SEEK    0x1u   /* scrub_seek_pulse */
@@ -82,7 +101,10 @@
 #define PULSE_JUMP_ACK 0x4u  /* a jump event was handled (taken or refused): ends emu's
                               * audio-CD disc-span window, which must outlast the
                               * firmware's read of the envelope */
-#define FW_NPULSE     3
+#define PULSE_DPAD_FIRE 0x08u /* dpad_jump_fire: into emu's jmp mux, back as EV_JUMP */
+#define PULSE_DPAD_EVT  0x10u /* dpad_pend_evt: a counted press (pops the HUD) */
+#define PULSE_DPAD_FAIL 0x20u /* dpad_pend_fail */
+#define FW_NPULSE     6
 
 /* ---- CAP bits (fw_io NCAP): the held scrub's want, edges stamped ---- */
 #define CAP_FWD       0x1u   /* in_title && Fast Fwd && !Rewind */
@@ -96,6 +118,13 @@
 #define EV_FLUSH      0x04u  /* load_flush */
 #define EV_SEC        0x08u  /* sec_tick (1 Hz) */
 #define EV_JUMP       0x10u  /* jmp_fire: a D-pad, A-B or audio-CD jump */
-#define FW_NEV        5
+#define EV_DSI        0x20u  /* dsi_commit: a DSI packet parsed (the table is fresh) */
+#define EV_CANCEL     0x40u  /* jump_ack | chap_pulse: drop a D-pad gesture (with EV_MOUNT
+                              * and the scrub's own want, dpad_seek's cancel) */
+#define EV_RT         0x80u  /* D-pad Right edge (gated by O[45]) | Fast Fwd tap */
+#define EV_LF         0x100u /* D-pad Left edge  (gated by O[45]) | Rewind tap */
+#define EV_UP         0x200u /* D-pad Up edge    (gated by O[45]) */
+#define EV_DN         0x400u /* D-pad Down edge  (gated by O[45]) */
+#define FW_NEV        11
 #define FW_NEVS       4
 #define FW_NDAT       3

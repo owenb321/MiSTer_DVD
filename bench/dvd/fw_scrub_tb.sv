@@ -20,7 +20,10 @@
 //   [bcd]     the third clock slot shows the held scrub's target while it is valid,
 //             else lin_rate's preview (an RTL secs_bcd on the RTL's own outputs is the oracle)
 //   [ack]     every jump event is acknowledged (PULSE_JUMP_ACK) exactly once, within LAG
-//             cycles, taken or refused: emu holds the audio-CD disc-span window until it
+//             cycles, taken or refused, and a jump the RTL took (it seeks two clocks after
+//             the fire) has its seek pulse IN THE ACK'S CYCLE, a refused one none: emu's
+//             D-pad time-seek window (dpad_tm_v) closes on the ack, so a seek after it would
+//             lose its time. emu also holds the audio-CD disc-span window until it
 //   [ioerr]   the firmware never touches an address outside fw_io's map
 // Bench validity (a $fatal, not an arm): no CAP overrun -- edges are spaced so each
 // is stamped exactly, which is what makes the values comparable bit for bit.
@@ -77,24 +80,24 @@ module fw_scrub_tb;
 
     // ---- the firmware (emu.sv's wiring, io.h's slots) ----
     wire [31:0] io_addr, io_wdata, io_rdata;  wire [3:0] io_sel;  wire io_we, io_stb, io_ack;
-    wire [10*32-1:0] out_flat;  wire [2:0] pulse;  wire io_err;
+    wire [14*32-1:0] out_flat;  wire [5:0] pulse;  wire io_err;
     wire want_fwd = in_title & held_right & ~held_left;
     wire want_bwd = in_title & held_left & ~held_right;
     wire [31:0] f_tgt;  wire [31:0] f_scr;
     wire [31:0] lin_ctl = {10'd0, f_scr[18] /* bar_active */, 2'd0, 1'b0, 1'b0, en_l, host_l};
-    wire [15*32-1:0] in_flat = {
-        jump_off, jump_base, lin_ctl, {16'd0, title_secs}, {15'd0, seek_live},
+    wire [19*32-1:0] in_flat = {
+        {4{32'd0}} /* the D-pad's DSI slots */, jump_off, jump_base, lin_ctl, {16'd0, title_secs}, {15'd0, seek_live},
         t_end, t_start, t_last, t_first, cur_rbn,
         {27'd0, jump_dir, 1'b0, tm_title, 1'b0, in_title},
         {15'd0, secs3}, f_tgt /* prev_rbn */, t_last + 32'd1, cur_rbn /* lin_blk */};
     fw_cpu_sys #(.FW_HEX(FW_HEX)) cpu (.clk(clk), .reset(rst), .io_addr(io_addr),
         .io_wdata(io_wdata), .io_sel(io_sel), .io_we(io_we), .io_stb(io_stb),
         .io_ack(io_ack), .io_rdata(io_rdata), .irq(32'd0));
-    fw_io #(.NIN(15), .NOUT(10), .NEV(5), .NPULSE(3), .NCAP(2), .NEVS(4), .NDAT(3)) io (
+    fw_io #(.NIN(19), .NOUT(14), .NEV(11), .NPULSE(6), .NCAP(2), .NEVS(4), .NDAT(3)) io (
         .clk(clk), .rst(rst),
         .io_addr(io_addr), .io_wdata(io_wdata), .io_sel(io_sel), .io_we(io_we),
         .io_stb(io_stb), .io_ack(io_ack), .io_rdata(io_rdata), .in_flat(in_flat),
-        .out_flat(out_flat), .ev_pulse({jump_fire, tick, 3'b000}), .pulse_out(pulse),
+        .out_flat(out_flat), .ev_pulse({6'd0, jump_fire, tick, 3'b000}), .pulse_out(pulse),
         .ev_dat({cur_rbn, 64'd0}), .cap_in({want_bwd, want_fwd}), .io_err(io_err));
     wire [31:0] f_seek = out_flat[4*32 +: 32], f_base = out_flat[5*32 +: 32], f_bcd2 = out_flat[2*32 +: 32];
     assign f_tgt = out_flat[6*32 +: 32];  assign f_scr = out_flat[7*32 +: 32];
@@ -102,18 +105,23 @@ module fw_scrub_tb;
     // ---- [seek]: the two seek streams, in order ----
     reg [49:0] rq [0:255];  integer rq_n = 0, fq_n = 0;  reg [31:0] rq_t [0:255];
     reg f_seek_fail = 0, f_out_fail = 0, f_bcd_fail = 0, f_ioerr = 0, f_ack = 0;
-    integer n_fire = 0, n_ack = 0, fire_t = 0;
+    integer n_fire = 0, n_ack = 0, fire_t = 0;  reg took [0:255];  integer n_took = 0;
     integer cyc = 0, worst_seek = 0;
     always @(posedge clk) if (!rst) begin
         cyc <= cyc + 1;
         if (r_pulse) begin rq[rq_n] <= {r_tsecs, r_tm, r_seek}; rq_t[rq_n] <= cyc; rq_n <= rq_n + 1; end
         if (jump_fire) begin
             if (n_ack != n_fire && !f_ack) begin $display("fw_scrub_tb: [ack] a jump before the last was acked"); f_ack = 1; end
-            n_fire <= n_fire + 1; fire_t <= cyc;
+            n_fire <= n_fire + 1; fire_t <= cyc; took[n_fire % 256] = 0;
         end
+        if (r_pulse && n_fire > 0 && cyc - fire_t <= 4) begin took[(n_fire - 1) % 256] = 1; n_took <= n_took + 1; end
         if (pulse[2]) begin
             if (n_ack + 1 != n_fire && !f_ack) begin
                 $display("fw_scrub_tb: [ack] ack #%0d for %0d jumps", n_ack + 1, n_fire); f_ack = 1;
+            end
+            if (pulse[0] !== took[n_ack % 256] && !f_ack) begin
+                $display("fw_scrub_tb: [ack] jump #%0d: seek pulse %b in its ack's cycle, the RTL %s it",
+                         n_ack, pulse[0], took[n_ack % 256] ? "took" : "refused"); f_ack = 1;
             end
             n_ack <= n_ack + 1;
         end
@@ -137,7 +145,7 @@ module fw_scrub_tb;
         end
         if (io_err !== 1'b0 && !f_ioerr) begin f_ioerr = 1; $display("fw_scrub_tb: [ioerr] unmapped access"); end
         if (io.cap_ovr) $fatal(1, "fw_scrub_tb: bench invalid -- two want edges inside one firmware pass");
-        if (io.ev_ovr !== 5'd0) $fatal(1, "fw_scrub_tb: bench invalid -- event overrun %b", io.ev_ovr);
+        if (io.ev_ovr !== 11'd0) $fatal(1, "fw_scrub_tb: bench invalid -- event overrun %b", io.ev_ovr);
     end
 
     // ---- [outputs] / [bcd]: the firmware's value is one the RTL held in the last LAG cycles
@@ -316,6 +324,8 @@ module fw_scrub_tb;
             $display("fw_scrub_tb: [seek] %0d RTL seeks, %0d firmware seeks", rq_n, fq_n); f_seek_fail = 1;
         end
         if (rq_n < NGEST / 3) $fatal(1, "fw_scrub_tb: bench invalid -- only %0d seeks", rq_n);
+        if (n_took < 1 || n_fire - n_took < 1)
+            $fatal(1, "fw_scrub_tb: bench invalid -- jumps taken %0d, refused %0d", n_took, n_fire - n_took);
         $display("[seek] %s",    f_seek_fail ? "FAIL" : "PASS");
         $display("[outputs] %s", f_out_fail  ? "FAIL" : "PASS");
         $display("[bcd] %s",     f_bcd_fail  ? "FAIL" : "PASS");

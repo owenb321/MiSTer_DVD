@@ -159,7 +159,7 @@ set_global_assignment -name SYSTEMVERILOG_FILE dvd/trick_ctrl.sv
 set_global_assignment -name SYSTEMVERILOG_FILE dvd/trick_es_filter.sv
 set_global_assignment -name SYSTEMVERILOG_FILE dvd/kbd_hold.sv
 set_global_assignment -name SYSTEMVERILOG_FILE dvd/pad_hold.sv
-set_global_assignment -name SYSTEMVERILOG_FILE dvd/dpad_seek.sv
+# dvd/dpad_seek.sv: retired into the player firmware (dvd/fw/dpad.h); kept as the bench oracle
 # DVD-remote buttons (2026-09-13): Stop + screensaver, the Aspect button's
 # OSD-override/settle, and A-B repeat. Extracted from emu.sv rather than written
 # inline for the usual reason -- emu.sv has no bench.
@@ -1695,6 +1695,10 @@ set_global_assignment -name PHYSICAL_SYNTHESIS_COMBO_LOGIC OFF
 # sweep: clk_dec 91.22/90.03, clk_mem 91.0/93.52 (@100C / @-40C). 41,337 / 41,910 ALMs (99 %),
 # 528 / 553 M10K, 86 / 112 DSP. clock_check PASS (0 fail, 0 warn); clk_mem setup slack
 # +0.122 ns. Build releases/DVD_20261223.rbf.
+# feature/fw-spike (firmware model, phase 2): the scrub_ctrl port's netlist missed by 5 LABs
+# on SEED 9; SEEDs 7 and 11 do not route; SEED 13 routes (clk_dec 83.75, MARGINAL). The
+# lin_rate port on SEED 13: 41,382 / 41,910 ALMs, clk_dec 89.67, clk_mem 94.45, timing-clean
+# (docs/firmware_model.md 4b).
 set_global_assignment -name SEED 13
 
 set_global_assignment -name SYSTEMVERILOG_FILE dvd/lin_rate.sv

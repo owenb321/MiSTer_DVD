@@ -1,5 +1,6 @@
 /* player.c -- the player firmware (docs/firmware_model.md). Phase 2: the transport
- * layer, replacing dvd/secs_bcd.sv, dvd/scrub_ctrl.sv and dvd/lin_rate.sv.
+ * layer, replacing dvd/secs_bcd.sv, dvd/scrub_ctrl.sv, dvd/lin_rate.sv and
+ * dvd/dpad_seek.sv.
  *
  * One main loop, no interrupts (section 5): each pass services every job once, with
  * bounded work. Edges and events are latched by fw_io (CAP_STAMP, EVENTS), so nothing
@@ -11,10 +12,75 @@
 #include "xform.h"
 #include "scrub.h"
 #include "linrate.h"
+#include "dpad.h"
 
 static scrub_t scr;                    /* .bss: all zero = scrub_ctrl's reset state */
 static lin_t lin;                      /* ... and lin_rate's */
+static dpad_t dp;                      /* ... and dpad_seek's */
+static uint32_t dp_hud;                /* OUT_DPAD as last written (OUT resets to 0) */
 static uint32_t cap_overruns;          /* two want edges inside one pass (a bounce) */
+
+/* nav_dsi's one table read port. Its RAM answers one cycle after the address; the
+ * dummy read is a whole bus access of margin over that, so a register added on
+ * either wire in emu.sv still reads the new entry. */
+static uint32_t dp_tbl(uint32_t addr)
+{
+    FW_OUT(OUT_DSI_ADDR) = addr;
+    (void)FW_IN(IN_DSI_TBL);
+    return FW_IN(IN_DSI_TBL);
+}
+static void dp_dsi(uint32_t *ea, uint32_t *next, uint32_t *prev)
+{
+    *ea = FW_IN(IN_DSI_EA); *next = FW_IN(IN_DSI_NEXT); *prev = FW_IN(IN_DSI_PREV);
+}
+
+/* One pass of the D-pad seek: events, then the window, then the resolve (dpad.h). */
+__attribute__((noinline)) static void dpad_pass(uint32_t ev, uint32_t now, uint32_t flags, uint32_t want,
+                      uint32_t b10, uint32_t b10ok)
+{
+    uint32_t dvd = (flags & SCR_F_TM_TITLE) != 0;
+    uint32_t lin = (flags & SCR_F_LIN_SEEK) && !dvd && b10ok;
+    uint32_t seek_ok = (flags & SCR_F_IN_TITLE) && !(flags & SCR_F_MENU_NAV) && (dvd || lin);
+    uint32_t mine = ev & (EV_DSI | EV_CANCEL | EV_RT | EV_LF | EV_UP | EV_DN);
+    if (mine) FW_EVENTS = mine;               /* EV_FLUSH and EV_MOUNT: lin_events */
+    if (ev & EV_FLUSH) dp.fresh = 0;          /* with a commit in the same pass too */
+    else if (ev & EV_DSI) dp.fresh = 1;
+    if ((ev & (EV_CANCEL | EV_MOUNT)) || want || !seek_ok) { dp_idle(&dp); return; }
+    if (ev & (EV_RT | EV_LF | EV_UP | EV_DN)) {   /* a press cycle does nothing else */
+        if (ev & EV_RT) dp_press(&dp, 1, now);
+        if (ev & EV_LF) dp_press(&dp, -1, now);
+        if (ev & EV_UP) dp_press(&dp, 6, now);
+        if (ev & EV_DN) dp_press(&dp, -6, now);
+        return;
+    }
+    if (dp.state == DP_WIN) {
+        if (now - dp.t0 <= DP_COALESCE) return;
+        if (!dp.net10) { dp.state = DP_IDLE; return; }    /* L and R cancelled out */
+        dp.req_dir = dp.net10 > 0;
+        dp.units = dp_abs(dp.net10);
+        dp.t0 = now;
+        if (lin) dp.base = FW_IN(IN_CUR_RBN);
+        dp.state = DP_WAIT;
+    }
+    if (dp.state != DP_WAIT) return;
+    if (lin) {                                /* units x the rate, saturating at 24 bits */
+        uint64_t o = (uint64_t)dp.units * b10;
+        dp_fire(&dp, o > 0xffffffu ? 0xffffffu : (uint32_t)o);
+        return;
+    }
+    if (now - dp.t0 > DP_FRESH_TO) { dp.fail = 1; dp.net10 = 0; dp.state = DP_IDLE; return; }
+    if (!dp.fresh) return;
+    uint32_t base = FW_IN(IN_CUR_RBN);
+    uint32_t off = dp_ladder(&dp);
+    /* trusted only if no packet is mid-parse and none committed (or flushed) since the
+     * pass began: the one check, after the reads (dpad.h) */
+    if ((FW_IN(IN_SCR_FLAGS) & SCR_F_DSI_BUSY) || (FW_EVENTS & (EV_DSI | EV_FLUSH))) {
+        dp.retries++;
+        return;
+    }
+    dp.base = base;
+    dp_fire(&dp, off);
+}
 
 /* The clock words: a conversion costs ~400 cycles (four iterative divides), so it runs
  * only when its seconds change, which is at most once a second (once a tick for the
@@ -44,7 +110,7 @@ static void read_lin_in(lin_in_t *in)
 
 /* the clock's events, taken in the order they happened (their fw_io stamps; a tie in
  * lin_rate's priority: mount, flush, PTS, tick), each followed by the jobs it queues */
-static void lin_events(const lin_in_t *in, uint32_t ev)
+__attribute__((noinline)) static void lin_events(const lin_in_t *in, uint32_t ev)
 {
     uint32_t now = FW_CYCLES;   /* after EVENTS was read, so no taken stamp is later */
     static const uint8_t order[4][2] = {        /* { bit, stamp index } */
@@ -146,10 +212,19 @@ int main(void)
         put_bcd(2, tok ? ts : lin.prev_secs);       /* the held scrub's target */
         put_bcd(3, FW_IN(IN_SECS3));
 
-        if (scr.pulse) {                  /* the strobe goes last */
-            FW_OUT(OUT_SEEK_RBN) = scr.seek_rbn;
-            FW_PULSE = scr.pulse;
-            scr.pulse = 0;
+        dpad_pass(ev, now, FW_IN(IN_SCR_FLAGS), scr.want, b10, b10ok);
+        uint32_t hud = (dp.state != DP_IDLE) << DPAD_O_PEND | dp.pend_dir << DPAD_O_DIR
+                     | dp.pend_n << DPAD_O_N | dp.pend_min << DPAD_O_MIN
+                     | dp.pend_sec << DPAD_O_SEC | dp.jump_dir << DPAD_O_JDIR;
+        if (hud != dp_hud) { FW_OUT(OUT_DPAD) = hud; dp_hud = hud; }
+
+        uint32_t pul = scr.pulse | (dp.fire ? PULSE_DPAD_FIRE : 0u)
+                     | (dp.evt ? PULSE_DPAD_EVT : 0u) | (dp.fail ? PULSE_DPAD_FAIL : 0u);
+        if (pul) {                        /* the strobe goes last */
+            if (scr.pulse) FW_OUT(OUT_SEEK_RBN) = scr.seek_rbn;
+            if (dp.fire) { FW_OUT(OUT_DPAD_BASE) = dp.jump_base; FW_OUT(OUT_DPAD_OFF) = dp.jump_off; }
+            FW_PULSE = pul;
+            scr.pulse = 0; dp.fire = 0; dp.evt = 0; dp.fail = 0;
         }
     }
 }

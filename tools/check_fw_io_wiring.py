@@ -19,12 +19,16 @@ What is checked (docs/firmware_model.md phase 2):
           the image emu.sv hands the simulation (FW_HEX), and DVD.qsf compiles the CPU,
           fw_cpu_sys and fw_io
   [err]   fw_io's io_err reaches telemetry word 26 bit 5 (never silent)
-  [retired] secs_bcd, scrub_ctrl and lin_rate are no longer instantiated in emu.sv
+  [retired] secs_bcd, scrub_ctrl, lin_rate and dpad_seek are no longer instantiated in emu.sv
   Also in [map]: the scrub's OUT_SCRUB and lin_rate's OUT_LIN fields, the PULSE bits, the
   cap_in edge vector, the ev_pulse vector (EV_*) and the stamped-event/data counts against
   io.h; EV_DAT's reader position is the very wire IN_LIN_BLK carries; the IN_LIN_CTL
   word from io.h's LIN_C_* bits; the jump operands latched at jmp_fire; the audio-CD
   disc-span window held until the firmware's jump ack; hold_freeze from the want vector.
+  The D-pad seek (dvd/fw/dpad.h): the press edges gated by O[45] exactly as dpad_seek's
+  instance gated them (the keyboard/pad taps not), the cancel, dsi_busy's set and clear,
+  nav_dsi's one table read port on OUT_DSI_ADDR / IN_DSI_TBL with no other reader, the
+  OUT_DPAD fields and PULSE_DPAD_* on the dpad_* wires, and dpad_jump_fire into jmp_fire.
 
 Traps written against: strip_comments() first (the comments quote the old secs_bcd
 hookup); nested parentheses in port nets (balanced extraction, not a regex); a lookup
@@ -62,11 +66,16 @@ SLOTS_IN = {
     'IN_T_SECS': ["16'd0", 'scrub_title_secs'],
     'IN_JUMP_BASE': ['scrub_jump_base'],
     'IN_JUMP_OFF': ['scrub_jump_off'],
+    'IN_DSI_EA': ['dsi_vobu_ea'],
+    'IN_DSI_NEXT': ['dsi_next_vobu'],
+    'IN_DSI_PREV': ['dsi_prev_vobu'],
+    'IN_DSI_TBL': ['dsi_tbl_rdata'],
 }
 # IN_SCR_FLAGS: io.h bit -> wire; the word is 5 bits wide, an unnamed bit is 1'b0
 FLAGS = {'SCR_F_IN_TITLE': 'scrub_in_title', 'SCR_F_TM_TITLE': 'scrub_tm_title',
-         'SCR_F_JUMP_DIR': 'scrub_jump_dir'}
-FLAGS_W = 5
+         'SCR_F_JUMP_DIR': 'scrub_jump_dir', 'SCR_F_MENU_NAV': 'menu_nav',
+         'SCR_F_LIN_SEEK': 'lin_seek_ok_w', 'SCR_F_DSI_BUSY': 'dsi_busy'}
+FLAGS_W = 6
 # IN_LIN_CTL: io.h bit (or shift) -> (wire, width); [15:0] is the host rate
 LIN_CTL = {'LIN_C_EN': ('lin_mode_w', 1), 'LIN_C_RAW': ('raw_mode_w', 1),
            'LIN_C_CDDA': ('cdda_mode_w', 1), 'LIN_C_FS_SH': ('cdda_fs_w', 2),
@@ -76,7 +85,18 @@ LIN_FIELDS = {'lin_blk10_w': ('OUT_LIN', 0, 24), 'lin_blk10_ok_w': ('OUT_LIN', '
               'lin_time_ok_w': ('OUT_LIN', 'LIN_O_TIME', 1), 'lin_prev_ok_w': ('OUT_LIN', 'LIN_O_PREV', 1),
               'lin_total_secs_w': ('OUT_LIN_TOT', 0, 17)}
 EVENTS = {'EV_PTS': 'ps_vid_pts_valid', 'EV_MOUNT': 'start_streaming', 'EV_FLUSH': 'load_flush',
-          'EV_SEC': 'sec_tick', 'EV_JUMP': 'jmp_fire'}
+          'EV_SEC': 'sec_tick', 'EV_JUMP': 'jmp_fire', 'EV_DSI': 'dsi_commit',
+          'EV_CANCEL': 'dpad_cancel_ev', 'EV_RT': 'dpad_rt_ev', 'EV_LF': 'dpad_lf_ev',
+          'EV_UP': 'dpad_up_ev', 'EV_DN': 'dpad_dn_ev'}
+# the D-pad's event wires, as dpad_seek_inst's ports were (whitespace-free)
+DPAD_EV = {'dpad_rt_ev': '(dpad_seek_en&rt_edge)|kbd_ff_jump|pad_ff_jump',
+           'dpad_lf_ev': '(dpad_seek_en&lf_edge)|kbd_rew_jump|pad_rew_jump',
+           'dpad_up_ev': 'dpad_seek_en&up_edge', 'dpad_dn_ev': 'dpad_seek_en&dn_edge',
+           'dpad_cancel_ev': 'jump_ack|chap_pulse'}
+# fields of OUT_DPAD: wire -> (io.h bit name, width)
+DPAD_FIELDS = {'dpad_pend': ('DPAD_O_PEND', 1), 'dpad_pend_dir': ('DPAD_O_DIR', 1),
+               'dpad_pend_n': ('DPAD_O_N', 2), 'dpad_pend_min': ('DPAD_O_MIN', 7),
+               'dpad_pend_sec': ('DPAD_O_SEC', 3), 'dpad_jump_dir': ('DPAD_O_JDIR', 1)}
 # OUT slot -> the wire an `assign <wire> = fw_out_flat[..]` drives from the whole word
 SLOTS_OUT = {
     'OUT_BCD0': 'lin_cur_bcd_w',
@@ -86,13 +106,16 @@ SLOTS_OUT = {
     'OUT_SEEK_RBN': 'scrub_seek_rbn',
     'OUT_BAR_BASE': 'bar_base_rbn_w',
     'OUT_BAR_TGT': 'bar_tgt_rbn_w',
+    'OUT_DPAD_BASE': 'dpad_jump_base',
+    'OUT_DPAD_OFF': 'dpad_jump_off',
 }
 # fields of OUT_SCRUB: wire -> (io.h bit name or literal low bit, width)
 SCRUB_FIELDS = {'scrub_tgt_secs': (0, 17), 'scrub_tgt_ok': ('SCRUB_O_TOK', 1),
                 'bar_active_w': ('SCRUB_O_BAR', 1), 'hud_dir_w': ('SCRUB_O_DIR', 1),
                 'hud_tier_w': ('SCRUB_O_TIER', 2)}
 PULSES = {'PULSE_SEEK': 'scrub_seek_pulse', 'PULSE_SEEK_TM': 'scrub_tm_req',
-          'PULSE_JUMP_ACK': 'fw_jump_ack'}
+          'PULSE_JUMP_ACK': 'fw_jump_ack', 'PULSE_DPAD_FIRE': 'dpad_jump_fire',
+          'PULSE_DPAD_EVT': 'dpad_pend_evt', 'PULSE_DPAD_FAIL': 'dpad_pend_fail'}
 CAPS = {'CAP_FWD': 'scrub_want_fwd', 'CAP_BWD': 'scrub_want_bwd'}
 IO_PORTS = ('io_addr', 'io_wdata', 'io_sel', 'io_we', 'io_stb', 'io_ack', 'io_rdata')
 
@@ -258,6 +281,14 @@ def check(emu_p, ioh_p, qsf_p, sys_p, make_p):
         want = f'{outn}[{b0}]' if w == 1 else f'{outn}[{b0 + w - 1}:{b0}]'
         if assigned(net) != want:
             fails.append(f'[map] {net} = {assigned(net)}, want {want} (OUT_SCRUB)')
+    for net, (lo, w) in DPAD_FIELDS.items():
+        b0 = 32 * d.get('OUT_DPAD', -999) + d.get(lo, -999)
+        want = f'{outn}[{b0}]' if w == 1 else f'{outn}[{b0 + w - 1}:{b0}]'
+        if assigned(net) != want:
+            fails.append(f'[map] {net} = {assigned(net)}, want {want} (OUT_DPAD)')
+    b0 = 32 * d.get('OUT_DSI_ADDR', -999)
+    if assigned('dsi_tbl_raddr') != f'{outn}[{b0 + 5}:{b0}]':
+        fails.append(f'[map] dsi_tbl_raddr = {assigned("dsi_tbl_raddr")}, want {outn}[{b0 + 5}:{b0}] (OUT_DSI_ADDR)')
     for net, (slot, lo, w) in LIN_FIELDS.items():
         lo = d.get(lo, -999) if isinstance(lo, str) else lo
         b0 = 32 * d.get(slot, -999) + lo
@@ -300,6 +331,24 @@ def check(emu_p, ioh_p, qsf_p, sys_p, make_p):
         fails.append('[map] cdda_skip_hold is not set by cdda_jump_fire, cleared by fw_jump_ack and gating cdda_trk_span')
     if re.sub(r'\s+', '', (re.findall(r'\bassign\s+hold_freeze\s*=\s*([^;]+);', emu) or [''])[0]) != 'scrub_want_fwd|scrub_want_bwd':
         fails.append('[map] hold_freeze is not scrub_want_fwd | scrub_want_bwd')
+    # the D-pad: its events, as dpad_seek_inst's ports were; its jump into the jmp mux
+    for net, want in DPAD_EV.items():
+        got = re.findall(r'\bwire\s+' + net + r'\s*=\s*([^;]+);', emu)
+        got = re.sub(r'\s+', '', got[0]) if len(got) == 1 else None
+        if got != want:
+            fails.append(f'[map] {net} = {got}, want {want}')
+    if 'dpad_jump_fire' not in re.split(r'\|', re.sub(r'\s+', '', (re.findall(r'\bwire\s+jmp_fire\s*=\s*([^;]+);', emu) or [''])[0])):
+        fails.append('[map] dpad_jump_fire does not reach jmp_fire')
+    # dsi_busy: set by a packet's first byte, cleared by its commit or a flush (nav_dsi's reset)
+    busy = re.sub(r'\s+', '', ' '.join(re.findall(r'(?s)always\s*@\([^)]*\)\s*if\s*\(\s*!reset_n\s*\)\s*dsi_busy[^;]*;.*?dsi_busy\s*<=\s*1\'b1\s*;', emu)))
+    if "elseif(load_flush||dsi_commit)dsi_busy<=1'b0;elseif(ps_dsi_valid&&ps_dsi_frame_start)dsi_busy<=1'b1;" not in busy:
+        fails.append('[map] dsi_busy is not set by ps_dsi_valid && ps_dsi_frame_start and cleared by load_flush || dsi_commit')
+    # nav_dsi's one table read port: the firmware's address, and the firmware its only reader
+    nd = instances(emu, 'nav_dsi')
+    if len(nd) != 1 or conn(nd[0][1], 'tbl_raddr') != 'dsi_tbl_raddr' or conn(nd[0][1], 'tbl_rdata') != 'dsi_tbl_rdata':
+        fails.append('[map] nav_dsi .tbl_raddr/.tbl_rdata are not dsi_tbl_raddr/dsi_tbl_rdata')
+    if len(re.findall(r'\bdsi_tbl_rdata\b', emu)) != 3:      # declared, nav_dsi, in_flat
+        fails.append('[map] dsi_tbl_rdata has a reader besides the firmware (or is not in in_flat)')
     # [image]
     mif = re.search(r'ram_init_file\s*=\s*"([^"]+)"', sysv)
     if not mif or not re.search(r'(?m)^\s*set_global_assignment\s+-name\s+MIF_FILE\s+' + re.escape(mif.group(1)) + r'\s*$', qsf):
@@ -334,7 +383,7 @@ def check(emu_p, ioh_p, qsf_p, sys_p, make_p):
         if not ok or (5, err) not in bits:
             fails.append(f'[err] {err} is not dts_flags bit 5 ({flags})')
     # [retired]
-    for m in ('secs_bcd', 'scrub_ctrl', 'lin_rate'):
+    for m in ('secs_bcd', 'scrub_ctrl', 'lin_rate', 'dpad_seek'):
         if instances(emu, m):
             fails.append(f'[retired] {m} is still instantiated: two drivers on what the firmware drives')
     return fails
@@ -342,12 +391,12 @@ def check(emu_p, ioh_p, qsf_p, sys_p, make_p):
 
 RED = [  # (name, file key, regex, replacement, arm that must fail)
     ('in_swap',  'emu',  r'lin_tot_blk,( +)//  1', r'lin_prev_rbn,\1//  1', '[map]'),
-    ('flag_swap', 'emu', r"scrub_tm_title, 1'b0, scrub_in_title", "1'b0, scrub_tm_title, scrub_in_title", '[map]'),
+    ('flag_swap', 'emu', r"scrub_tm_title, menu_nav, scrub_in_title", "menu_nav, scrub_tm_title, scrub_in_title", '[map]'),
     ('ioh_flag', 'ioh',  r'#define SCR_F_TM_TITLE 0x04u', '#define SCR_F_TM_TITLE 0x02u', '[map]'),
     ('ctl_swap', 'emu',  r'cdda_mode_w,( +)// 12 IN_LIN_CTL\n( +)raw_mode_w,', r'raw_mode_w,\1// 12 IN_LIN_CTL\n\2cdda_mode_w,', '[map]'),
     ('ioh_ctl',  'ioh',  r'#define LIN_C_PREV_REQ \(1u << 21\)', '#define LIN_C_PREV_REQ (1u << 22)', '[map]'),
     ('lin_field', 'emu', r'assign lin_time_ok_w    = fw_out_flat\[281\]', 'assign lin_time_ok_w = fw_out_flat[282]', '[map]'),
-    ('ev_swap',  'emu',  r'\{jmp_fire, sec_tick, load_flush,', '{jmp_fire, load_flush, sec_tick,', '[map]'),
+    ('ev_swap',  'emu',  r'jmp_fire, sec_tick, load_flush,', 'jmp_fire, load_flush, sec_tick,', '[map]'),
     ('ev_dat',   'emu',  r'\.ev_dat   \(\{lin_pos_blk,', '.ev_dat   ({lin_blk_w,', '[map]'),
     ('nevs',     'emu',  r'\.NEVS\(4\)', '.NEVS(3)', '[map]'),
     ('out_swap', 'emu',  r'assign lin_tot_bcd_w    = fw_out_flat\[63:32\]', 'assign lin_tot_bcd_w = fw_out_flat[95:64]', '[map]'),
@@ -357,7 +406,19 @@ RED = [  # (name, file key, regex, replacement, arm that must fail)
     ('cap',      'emu',  r'\{scrub_want_bwd, scrub_want_fwd\}', '{scrub_want_fwd, scrub_want_bwd}', '[map]'),
     ('latch',    'emu',  r'scrub_jump_base <= jmp_base;', 'scrub_jump_base <= dpad_jump_base;', '[map]'),
     ('cd_window', 'emu', r"else if \(fw_jump_ack\)    cdda_skip_hold <= 1'b0;", "else                     cdda_skip_hold <= 1'b0;", '[map]'),
-    ('nout',     'emu',  r'\.NOUT\(10\)', '.NOUT(11)', '[map]'),
+    ('nout',     'emu',  r'\.NOUT\(14\)', '.NOUT(13)', '[map]'),
+    ('dp_ev',    'emu',  r'wire dpad_up_ev  = dpad_seek_en & up_edge;', 'wire dpad_up_ev  = up_edge;', '[map]'),
+    ('dp_tap',   'emu',  r'\| kbd_ff_jump  \| pad_ff_jump;', '| kbd_ff_jump;', '[map]'),
+    ('dp_cancel', 'emu', r'wire dpad_cancel_ev = jump_ack \| chap_pulse;', 'wire dpad_cancel_ev = chap_pulse;', '[map]'),
+    ('dp_evswap', 'emu', r'\{dpad_dn_ev, dpad_up_ev,', '{dpad_up_ev, dpad_dn_ev,', '[map]'),
+    ('dp_busy',  'emu',  r'else if \(ps_dsi_valid && ps_dsi_frame_start\) dsi_busy', 'else if (ps_dsi_valid) dsi_busy', '[map]'),
+    ('dp_busy2', 'emu',  r'else if \(load_flush \|\| dsi_commit\) dsi_busy', 'else if (dsi_commit) dsi_busy', '[map]'),
+    ('dp_flag',  'emu',  r'26\'d0, dsi_busy, scrub_jump_dir,', "26'd0, 1'b0, scrub_jump_dir,", '[map]'),
+    ('dp_field', 'emu',  r'assign dpad_pend_min    = fw_out_flat\[330:324\]', 'assign dpad_pend_min = fw_out_flat[329:323]', '[map]'),
+    ('dp_addr',  'emu',  r'assign dsi_tbl_raddr    = fw_out_flat\[421:416\]', 'assign dsi_tbl_raddr = fw_out_flat[389:384]', '[map]'),
+    ('dp_pulse', 'emu',  r'assign dpad_jump_fire   = fw_pulse\[3\]', 'assign dpad_jump_fire = fw_pulse[4]', '[map]'),
+    ('dp_jmp',   'emu',  r'wire        jmp_fire = cdda_jump_fire \| ab_jump_fire \| dpad_jump_fire;', 'wire        jmp_fire = cdda_jump_fire | ab_jump_fire;', '[map]'),
+    ('dp_reader', 'emu', r'wire \[31:0\] hud_time_live =', 'wire [31:0] dsi_dbg = dsi_tbl_rdata;\nwire [31:0] hud_time_live =', '[map]'),
     ('bus',      'emu',  r'\.io_we    \(fw_io_we\),\n    \.io_stb   \(fw_io_stb\),\n    \.io_ack   \(fw_io_ack\),\n    \.io_rdata \(fw_io_rdata\),\n    \.irq', '.io_we (fw_io_stb),\n    .io_stb (fw_io_stb),\n    .io_ack (fw_io_ack),\n    .io_rdata (fw_io_rdata),\n    .irq', '[cpu]'),
     ('reset',    'emu',  r'\.rst      \(fw_rst\)', '.rst      (~reset_n)', '[cpu]'),
     ('err_bit',  'emu',  r"2'd0, fw_io_err, drc_capped_w", "fw_io_err, 2'd0, drc_capped_w", '[err]'),
@@ -365,6 +426,7 @@ RED = [  # (name, file key, regex, replacement, arm that must fail)
     ('qsf',      'qsf',  r'(?m)^set_global_assignment -name SYSTEMVERILOG_FILE dvd/fw_io\.sv\n', '', '[image]'),
     ('retired',  'emu',  r'// LINEAR-MODE RATE \+ CLOCK', 'scrub_ctrl x (.clk(clk_sys));\n// LINEAR-MODE RATE + CLOCK', '[retired]'),
     ('retired2', 'emu',  r'// LINEAR-MODE RATE \+ CLOCK', 'lin_rate y (.clk(clk_sys));\n// LINEAR-MODE RATE + CLOCK', '[retired]'),
+    ('retired3', 'emu',  r'// LINEAR-MODE RATE \+ CLOCK', 'dpad_seek z (.clk(clk_sys));\n// LINEAR-MODE RATE + CLOCK', '[retired]'),
 ]
 
 

@@ -68,17 +68,19 @@ mut_fw bound     linrate.h 's/#define LIN_BLK10_MAX  12000u/#define LIN_BLK10_MA
 # the EMA's weight: every refined rate drifts
 mut_fw ema       linrate.h 's/+ (q >> 2)) \& 0xffffffu)/+ (q >> 1)) \& 0xffffffu)/' "order outputs bcd"
 # events taken in a fixed order instead of the order they happened
-mut_fw order     player.c  's/age\[i\] = now - FW_EV_STAMP(order\[i\]\[1\]);/age[i] = 0;/' "order outputs bcd"
+mut_fw order     player.c  's/age\[i\] = now - FW_EV_STAMP(order\[i\]\[1\]);/age[i] = 0u * (now - FW_EV_STAMP(order[i][1]));/' "order outputs bcd"
 # the > 20 s discontinuity guard dropped: a PTS jump measures a bogus window
 mut_fw guard     linrate.h 's/int bad = p < p0 || (p - p0) > LIN_PTS_MAX ||/int bad = p < p0 ||/' "outputs bcd"
-# positions past 24 bits not saturated
-mut_fw sat24     linrate.h 's/return v > 0xffffffu ? 0xffffffu : v;/return v;/' "outputs bcd"
+# positions past 24 bits not saturated: only the conversions see a position (the clock
+# words), the rate's measurement windows are bounded far below 2^24
+mut_fw sat24     linrate.h 's/return v > 0xffffffu ? 0xffffffu : v;/return v;/' "bcd"
 # the first arm no longer converts at once: the clock waits for the next tick
 mut_fw firstarm  linrate.h 's/if (ok \&\& !l->ok_d) l->req |= LIN_J_CUR | LIN_J_TOT;/(void)l->ok_d;/' "order outputs bcd"
 # the preview's validity kept after the preview ends
 mut_fw prev_ok   linrate.h 's/if (!in->prev_req) { l->prev_new = 0; l->prev_ok = 0; }/if (!in->prev_req) { l->prev_new = 0; }/' "outputs"
-# a mount that drops nothing
-mut_fw mount     player.c  's/case EV_MOUNT: lin_mount(\&lin); break;/case EV_MOUNT: break;/' "order outputs bcd"
+# a mount that drops nothing (the directed [order] phase starts from reset, so its own
+# mount drops nothing either way)
+mut_fw mount     player.c  's/case EV_MOUNT: lin_mount(\&lin); break;/case EV_MOUNT: break;/' "outputs bcd"
 # a PTS measured while lin_mode is off (both guards: the event's and the per-pass close)
 mut_fw en        player.c  's/case EV_PTS:   if (in->en) lin_pts/case EV_PTS:   lin_pts/; s/if (!li.en) lin.win_open = 0;//' "outputs bcd"
 [ $bad = 0 ] && { echo "RESULT: PASS (red)"; exit 0; } || { echo "RESULT: FAIL (red)"; exit 1; }

@@ -2679,7 +2679,6 @@ wire [31:0] dpad_jump_base, dpad_jump_off;
 // a 1-bit implicit net). Driven beside the HUD preview mux below.
 reg         dpad_tm_v;              // the next scrub_ctrl seek is this gesture's
 reg  [16:0] dpad_tm_s;              // ...target, PGC-relative seconds
-reg  [1:0]  dpad_tm_age;            // the window that pairs it with ITS seek pulse
 reg         dpad_hold;              // show the fired gesture's own answer (linger)
 reg         dpad_bar_seen;
 wire        tmap_used_w, tmap_fell_w;   // the reader: the last time seek used / skipped the map
@@ -2688,7 +2687,7 @@ wire        ifo_bup_vmg_w, ifo_bup_vts_w, ifo_nogood_w;
 // ...and a HELD scrub's time (dvd/scrub_ctrl.sv): the preview, and on release in
 // a DVD title the time the reader seeks to (seek_rbn stays its fallback).
 wire        scrub_tm_req;           // pulses WITH scrub_seek_pulse
-wire  [2:0] fw_pulse;               // fw_io_inst PULSE: {jump ack, tm_req, seek}
+wire  [5:0] fw_pulse;               // fw_io_inst PULSE: {dpad fail, evt, fire, jump ack, tm_req, seek}
 wire        fw_jump_ack = fw_pulse[2];
 wire [16:0] scrub_tgt_secs;
 wire        scrub_tgt_ok;           // a held scrub's time target exists (hold + linger)
@@ -2942,69 +2941,16 @@ ab_repeat ab_repeat_inst (
 );
 
 // =========================================================================
-// D-PAD FIXED-TIME SEEK (O[45], default Off) - dvd/dpad_seek.sv
+// D-PAD FIXED-TIME SEEK (O[45], default Off) - the player firmware, dvd/fw/dpad.h
 // =========================================================================
 // Left/Right = -/+10 s, Down/Up = -/+60 s, resolved from the disc's authored
-// DSI fwda/bwda tables (or the exact CD geometry on a raw VCD/SVCD image) and
-// handed to scrub_ctrl's jump port, which clamps and issues the ONE proven
+// DSI fwda/bwda tables (or the step of a linear file) and handed to the
+// scrub's jump port (the jmp mux), which clamps and issues the ONE proven
 // raw-RBN seek. The D-pad is taken ONLY where the nav layer has not claimed it:
 // menu_nav and in_title_menu both suppress it, exactly like the transport above,
 // so a disc menu or an in-title game menu always keeps its button walk.
-// `cancel` guarantees no late surprise jump survives a context change.
-dpad_seek dpad_seek_inst (
-    .clk            (clk_sys),
-    .rst_n          (reset_n),                  // NOT pipe_rst_n: the gesture
-                                                // must survive its own seek
-    // ★ `en` is read in exactly ONE place inside dpad_seek
-    // (seek_ok = en && in_title && (dvd_mode || lin_mode)), so the O[45] gate is
-    // applied to the D-PAD EDGES instead and the module needs no change. That is
-    // what lets the keyboard's Fast Fwd/Rewind keys in unconditionally:
-    // O[45] exists solely to stop the D-PAD fighting a game disc that wants
-    // directional input, and a dedicated Fast Fwd key has no such conflict.
-    .en             (1'b1),
-    .in_title       ((cell_ready || lin_seek_ok_w) && !menu_active &&
-                     !in_title_menu && !menu_nav),
-    .dvd_mode       (cell_ready),               // DSI tables available
-    // Every linear source, not just raw CD: the step arrives on lin_blk10 --
-    // exact geometry for a VCD/SVCD image or a WAV/CD-DA source, a measured
-    // rate for a flat .mpg or .VOB (issue #39). Gated on the rate being VALID
-    // rather than letting a zero step through, so a tap in the ~0.5 s before
-    // the estimate arms does nothing instead of firing a jump resolved against
-    // nothing.
-    .lin_mode       (lin_mode_w && lin_blk10_ok_w),
-    .up_edge        (dpad_seek_en & up_edge),
-    .dn_edge        (dpad_seek_en & dn_edge),
-    // Keyboard/remote Fast Fwd + Rewind ride the COALESCING fixed-time path
-    // rather than scrub_ctrl's hold-to-scrub: a tap-repeating IR remote turns a
-    // held button into ~9 complete seek gestures a second, and a swallowed
-    // release freezes the picture. Here the same burst builds ONE jump.
-    // (dvd/kbd_map.sv header carries the measurements.)
-    .lf_edge        ((dpad_seek_en & lf_edge) | kbd_rew_jump | pad_rew_jump),  // Rewind   = -10 s (a TAP: kbd_hold, pad_hold)
-    .rt_edge        ((dpad_seek_en & rt_edge) | kbd_ff_jump  | pad_ff_jump),   // Fast Fwd = +10 s (a TAP: kbd_hold, pad_hold)
-    .cancel         (jump_ack | chap_pulse | start_streaming | hold_freeze),
-    .nav_flush      (load_flush),               // nav_dsi's own reset condition
-    .dsi_commit     (dsi_commit),
-    .dsi_stream     (ps_dsi_valid),
-    .dsi_nv_pck_lbn (dsi_nv_pck_lbn),
-    .dsi_vobu_ea    (dsi_vobu_ea),
-    .dsi_next_vobu  (dsi_next_vobu),
-    .dsi_prev_vobu  (dsi_prev_vobu),
-    .tbl_raddr      (dsi_tbl_raddr),
-    .tbl_rdata      (dsi_tbl_rdata),
-    .lin_blk        (lin_blk_w),
-    .lin_blk10      (lin_blk10_w),
-    .jump_fire      (dpad_jump_fire),
-    .jump_dir       (dpad_jump_dir),
-    .jump_base      (dpad_jump_base),
-    .jump_off       (dpad_jump_off),
-    .pend           (dpad_pend),
-    .pend_dir       (dpad_pend_dir),
-    .pend_n         (dpad_pend_n),
-    .pend_min       (dpad_pend_min),
-    .pend_sec       (dpad_pend_sec),
-    .pend_evt       (dpad_pend_evt),
-    .pend_fail      (dpad_pend_fail)
-);
+// The cancel guarantees no late surprise jump survives a context change. Its
+// event and flag wires are beside the fw_io instance below (was dvd/dpad_seek.sv).
 // While a seek gesture is held the video simply PAUSES (a plain, proven freeze --
 // no repeated flushing) and audio holds; releasing does one seek. ORed into the
 // manual-pause paths below (governor/STC + audio).
@@ -7517,7 +7463,7 @@ wire       fw_rst = fw_rst_q[1];
 wire [31:0] fw_io_addr, fw_io_wdata, fw_io_rdata;
 wire  [3:0] fw_io_sel;
 wire        fw_io_we, fw_io_stb, fw_io_ack;   // fw_io_err: declared by ovs_bad (telemetry)
-wire [319:0] fw_out_flat;
+wire [447:0] fw_out_flat;
 // lin_rate's position inputs. ★ On an audio CD the CLOCK is TRACK-relative -- a CD
 // player counts within the track -- and so is the seek bar (per-track since
 // 2026-09-10): lin_rate's MEASUREMENT is bypassed in cdda mode (the fixed-rate arm),
@@ -7528,6 +7474,40 @@ wire [31:0] lin_pos_blk  = toc_nav_on ? (lin_blk_w - cdda_cur_start_w) : lin_blk
 wire [31:0] lin_tot_blk  = toc_nav_on ? (cdda_cur_end_w - cdda_cur_start_w)
                                       : (title_last_rbn_w + 32'd1);
 wire [31:0] lin_prev_rbn = toc_nav_on ? cdda_prev_rel : bar_tgt_rbn_w;
+
+// D-PAD FIXED-TIME SEEK: was dvd/dpad_seek.sv, now the player firmware's dvd/fw/dpad.h
+// (the module is the bench oracle, bench/dvd/run_fw_dpad.sh). Its inputs are these
+// wires, unchanged: the press edges, the cancel and the DSI commit are fw_io events,
+// the levels are IN_SCR_FLAGS bits, the DSI scalars and the table's one read port are
+// IN slots and OUT_DSI_ADDR. Its outputs come back as the same dpad_* wires (OUT_DPAD*,
+// PULSE_DPAD_*), so the jmp mux, the HUD, seek_time and the time-seek latch are as
+// they were.
+// ★ `en` was read in exactly ONE place inside dpad_seek (seek_ok), so the O[45] gate is
+// applied to the D-PAD EDGES instead. That is what lets the keyboard's Fast Fwd/Rewind
+// keys in unconditionally: O[45] exists solely to stop the D-PAD fighting a game disc
+// that wants directional input, and a dedicated Fast Fwd key has no such conflict.
+// Keyboard/remote Fast Fwd + Rewind ride the COALESCING fixed-time path rather than the
+// hold-to-scrub: a tap-repeating IR remote turns a held button into ~9 complete seek
+// gestures a second, and a swallowed release freezes the picture. Here the same burst
+// builds ONE jump. (dvd/kbd_map.sv header carries the measurements.)
+wire dpad_rt_ev  = (dpad_seek_en & rt_edge) | kbd_ff_jump  | pad_ff_jump;   // Fast Fwd = +10 s (a TAP)
+wire dpad_lf_ev  = (dpad_seek_en & lf_edge) | kbd_rew_jump | pad_rew_jump;  // Rewind   = -10 s (a TAP)
+wire dpad_up_ev  = dpad_seek_en & up_edge;
+wire dpad_dn_ev  = dpad_seek_en & dn_edge;
+// No late surprise jumps: a VM/reader jump or a chapter skip drops the gesture (a mount
+// is EV_MOUNT, a held scrub the firmware's own want, both inside the firmware).
+wire dpad_cancel_ev = jump_ack | chap_pulse;
+// The gesture is offered in a title (or a linear file with a rate) with no menu
+// buttons armed: scrub_in_title && !menu_nav (IN_SCR_FLAGS [0] and [1]).
+// ★ dsi_busy: a DSI packet is being parsed, from its first byte to its commit (or a
+// flush, which resets nav_dsi). nav_dsi rewrites dsi_nv_pck_lbn at byte 7 and the
+// table at 0xEE..0x18D, so inside that span a base and a table entry can belong to
+// different VOBUs; the firmware trusts a resolve only if this is low once it is done.
+reg  dsi_busy;
+always @(posedge clk_sys or negedge reset_n)
+    if (!reset_n)                      dsi_busy <= 1'b0;
+    else if (load_flush || dsi_commit) dsi_busy <= 1'b0;
+    else if (ps_dsi_valid && ps_dsi_frame_start) dsi_busy <= 1'b1;
 
 fw_cpu_sys #(.FW_HEX("dvd/fw/player.hex")) fw_cpu_inst (
     .clk      (clk_sys),
@@ -7542,7 +7522,7 @@ fw_cpu_sys #(.FW_HEX("dvd/fw/player.hex")) fw_cpu_inst (
     .irq      (32'd0)
 );
 
-fw_io #(.NIN(15), .NOUT(10), .NEV(5), .NPULSE(3), .NCAP(2), .NEVS(4), .NDAT(3),
+fw_io #(.NIN(19), .NOUT(14), .NEV(11), .NPULSE(6), .NCAP(2), .NEVS(4), .NDAT(3),
         .CLK_HZ(27_000_000)) fw_io_inst (
     .clk      (clk_sys),
     .rst      (fw_rst),
@@ -7553,8 +7533,12 @@ fw_io #(.NIN(15), .NOUT(10), .NEV(5), .NPULSE(3), .NCAP(2), .NEVS(4), .NDAT(3),
     .io_stb   (fw_io_stb),
     .io_ack   (fw_io_ack),
     .io_rdata (fw_io_rdata),
-    // IN[14..0] (io.h, highest slot first)
-    .in_flat  ({scrub_jump_off,                                  // 14 IN_JUMP_OFF
+    // IN[18..0] (io.h, highest slot first)
+    .in_flat  ({dsi_tbl_rdata,                                   // 18 IN_DSI_TBL
+                dsi_prev_vobu,                                   // 17 IN_DSI_PREV
+                dsi_next_vobu,                                   // 16 IN_DSI_NEXT
+                dsi_vobu_ea,                                     // 15 IN_DSI_EA
+                scrub_jump_off,                                  // 14 IN_JUMP_OFF
                 scrub_jump_base,                                 // 13 IN_JUMP_BASE
                 10'd0, bar_active_w, cdda_fs_w, cdda_mode_w,     // 12 IN_LIN_CTL
                 raw_mode_w, lin_mode_w, toc_blk10_w,
@@ -7565,17 +7549,19 @@ fw_io #(.NIN(15), .NOUT(10), .NEV(5), .NPULSE(3), .NCAP(2), .NEVS(4), .NDAT(3),
                 scrub_title_last_rbn,                            //  7 IN_T_LAST
                 scrub_title_first_rbn,                           //  6 IN_T_FIRST
                 scrub_cur_rbn,                                   //  5 IN_CUR_RBN
-                27'd0, scrub_jump_dir, 1'b0,                     //  4 IN_SCR_FLAGS
-                scrub_tm_title, 1'b0, scrub_in_title,
+                26'd0, dsi_busy, scrub_jump_dir, lin_seek_ok_w,  //  4 IN_SCR_FLAGS
+                scrub_tm_title, menu_nav, scrub_in_title,
                 15'd0, seek_prev_secs_w,                         //  3 IN_SECS3
                 lin_prev_rbn,                                    //  2 IN_PREV_RBN
                 lin_tot_blk,                                     //  1 IN_TOT_BLK
                 lin_pos_blk}),                                   //  0 IN_LIN_BLK
     .out_flat (fw_out_flat),
-    // EV_JUMP, EV_SEC, EV_FLUSH, EV_MOUNT, EV_PTS (the first four stamped). ⚠ rst is
-    // reset_n's, and a flush restarts only lin_rate's measurement WINDOW: on pipe_rst_n
-    // the estimate would be wiped by the very seek it enabled.
-    .ev_pulse ({jmp_fire, sec_tick, load_flush, start_streaming, ps_vid_pts_valid}),
+    // EV_DN, EV_UP, EV_LF, EV_RT, EV_CANCEL, EV_DSI, EV_JUMP, EV_SEC, EV_FLUSH, EV_MOUNT,
+    // EV_PTS (the last four stamped). ⚠ rst is reset_n's, and a flush restarts only
+    // lin_rate's measurement WINDOW: on pipe_rst_n the estimate would be wiped by the
+    // very seek it enabled.
+    .ev_pulse ({dpad_dn_ev, dpad_up_ev, dpad_lf_ev, dpad_rt_ev, dpad_cancel_ev, dsi_commit,
+                jmp_fire, sec_tick, load_flush, start_streaming, ps_vid_pts_valid}),
     .ev_dat   ({lin_pos_blk, 31'd0, ps_vid_pts}),                // EV_DAT 2, 1, 0
     .pulse_out(fw_pulse),                                        // PULSE_*
     .cap_in   ({scrub_want_bwd, scrub_want_fwd}),                // CAP_BWD, CAP_FWD
@@ -7606,6 +7592,19 @@ assign lin_blk10_ok_w   = fw_out_flat[280];                      //         [24]
 assign lin_time_ok_w    = fw_out_flat[281];                      //         [25]
 assign lin_prev_ok_w    = fw_out_flat[282];                      //         [26]
 assign lin_total_secs_w = fw_out_flat[304:288];                  // OUT_LIN_TOT [16:0]
+// OUT[13..10] and PULSE[5:3]: the D-pad seek, as the wires dpad_seek drove
+assign dpad_pend        = fw_out_flat[320];                      // OUT_DPAD [0]
+assign dpad_pend_dir    = fw_out_flat[321];                      //          [1]
+assign dpad_pend_n      = fw_out_flat[323:322];                  //          [3:2]
+assign dpad_pend_min    = fw_out_flat[330:324];                  //          [10:4]
+assign dpad_pend_sec    = fw_out_flat[333:331];                  //          [13:11]
+assign dpad_jump_dir    = fw_out_flat[334];                      //          [14]
+assign dpad_jump_base   = fw_out_flat[383:352];                  // OUT_DPAD_BASE
+assign dpad_jump_off    = fw_out_flat[415:384];                  // OUT_DPAD_OFF
+assign dsi_tbl_raddr    = fw_out_flat[421:416];                  // OUT_DSI_ADDR [5:0]
+assign dpad_jump_fire   = fw_pulse[3];                           // PULSE_DPAD_FIRE
+assign dpad_pend_evt    = fw_pulse[4];                           // PULSE_DPAD_EVT
+assign dpad_pend_fail   = fw_pulse[5];                           // PULSE_DPAD_FAIL
 
 // LINEAR-MODE RATE + CLOCK: was dvd/lin_rate.sv, now the player firmware's
 // dvd/fw/linrate.h (the fw_io instance above; the module is the bench oracle).
@@ -7618,24 +7617,27 @@ wire [31:0] hud_time_live = lin_time_ok_w ? lin_cur_bcd_w
 // ★ Issue #127: a fired D-pad gesture seeks to a TIME (the reader resolves it
 // through the disc's time map), so its preview must stay that time -- through the
 // bar's linger -- rather than become an interpolation of the sector scrub_ctrl
-// resolved. dpad_tm_* pairs the time with the ONE seek pulse the gesture causes
-// (scrub_ctrl issues it two clocks after jump_fire); the window closes after that,
-// so a jump scrub_ctrl refuses cannot lend its time to a later, unrelated seek.
+// resolved. dpad_tm_* pairs the time with the ONE seek pulse the gesture causes. The
+// firmware takes the jump a pass after dpad_jump_fire (it is an event) and answers it
+// with PULSE_JUMP_ACK, in the same store as the seek pulse it causes, if any; the
+// window closes on that ack, so a jump the firmware refuses cannot lend its time to a
+// later, unrelated seek. ⚠ It used to close two clocks after the fire, which was
+// scrub_ctrl's latency: with the scrub in the firmware that window had always expired
+// by the seek, and every D-pad gesture took its sector fallback (found while porting
+// dpad_seek; tools/check_tmap_seek_wiring.py now requires the ack).
 // Only a DVD title in the title domain: a linear file keeps its sector seek.
 always @(posedge clk_sys or negedge reset_n) begin
     if (!reset_n) begin
-        dpad_tm_v <= 1'b0; dpad_tm_s <= 17'd0; dpad_tm_age <= 2'd0;
+        dpad_tm_v <= 1'b0; dpad_tm_s <= 17'd0;
         dpad_hold <= 1'b0; dpad_bar_seen <= 1'b0;
     end else begin
         if (dpad_jump_fire && !cdda_jump_fire && !ab_jump_fire) begin
             dpad_tm_v     <= cell_ready && !menu_active && seek_prev_ok_w;
             dpad_tm_s     <= seek_prev_secs_w;
-            dpad_tm_age   <= 2'd3;
             dpad_hold     <= seek_prev_ok_w;
             dpad_bar_seen <= 1'b0;
         end else begin
-            if (dpad_tm_age != 2'd0) dpad_tm_age <= dpad_tm_age - 2'd1;
-            if (dpad_tm_age == 2'd1 || scrub_seek_pulse) dpad_tm_v <= 1'b0;
+            if (fw_jump_ack || scrub_seek_pulse) dpad_tm_v <= 1'b0;
             if (dpad_hold) begin
                 if (bar_active_w)       dpad_bar_seen <= 1'b1;
                 else if (dpad_bar_seen) dpad_hold     <= 1'b0;   // the linger is over

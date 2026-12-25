@@ -4,8 +4,8 @@
 
 **Phase 2 under way (2026-12-24, `feature/fw-spike`, local).** Phase 0 (the bench instrument,
 the baselines in §6, the reader-split measurement in §7) and the phase 1 spike (§4a) are done.
-In phase 2, `secs_bcd`, `scrub_ctrl` and `lin_rate` are firmware. The full core fits again,
-timing-clean on the pinned SEED 9 (41,382 ALMs), but M10K is at 549 / 553 (§4b). Written 2026-12-23 on the maintainer's request. The §10
+In phase 2, `secs_bcd`, `scrub_ctrl`, `lin_rate` and `dpad_seek` are firmware. The full core fits again,
+timing-clean on SEED 13 (41,382 ALMs), but M10K is at 549 / 553 (§4b). Written 2026-12-23 on the maintainer's request. The §10
 decisions were answered the same day; none is open. Benchmark: **v0.12.0** (tag `v0.12.0`, release commit `2f9d0750`).
 
 Decided with the maintainer before writing (2026-12-23):
@@ -386,7 +386,8 @@ now 5,400 cycles (200 µs), a sixth of the HUD's ~1.2 ms reload. The old 2,700 b
 had no consumer behind it, and every module ported into the loop lengthens the pass. The rule
 for the next modules is the same: do work when an input changed, never every pass.
 
-**The fit after `lin_rate`** (SEED 9, the pinned seed, no sweep): **41,382 ALMs needed (99 %),
+**The fit after `lin_rate`** (SEED 13, the seed the scrub sweep left pinned, no sweep; first
+recorded here as SEED 9 by mistake, corrected from the build's `.rbf.json`): **41,382 ALMs needed (99 %),
 clk_dec 89.67 MHz, clk_mem 94.45: timing-clean**, the first full-core fit with the CPU that
 passes `fmax_check`'s release thresholds. M10K is unchanged at 549 / 553. The net saving is
 smaller than lin_rate's 350 ALMs because `fw_io` grew from 289 to 471 ALMs (four 32-bit
@@ -417,6 +418,93 @@ now takes the scrub's rate, live time and `live_ok` from an oracle lin_rate (hos
 because the firmware gets them from its own. `fw_xform_tb` keeps the conversion test on the one
 seconds slot still read from the core (`seek_prev_secs`) and requires the three lin_rate words
 to hold `0:00:00` while lin_rate is idle.
+
+**HIL, rig .149, against the phase 0 build** (v0.12.0 + the bench event; 2026-12-24): a
+scripted pass over a DVD-VR image (Next/Prev across recordings, a scrub), an SVCD `.cue`
+(scrub), a WAV, a flat `.mpg` (rewind scrub) and I, Robot (a 6 s hold with Trick Play off,
+then D-pad ±). The firmware build matches on every reading: per-recording totals 2:15 / 2:23 /
+2:04, `TT n/6`, `TR 1/8`, WAV 3:00, D-pad +19 s / −10 s. A 6 s DVD hold, 5 reps per build:
+content jump 8.4–10.2 s (control) against 9.3–10.3 s (firmware), the same within ssh
+jitter on the hold.
+
+**HIL suite** (`tools/hil_suite.py`, the same two builds, 2026-12-24): 14 checks over
+Dragon's Lair 2 and 20th, Mad Dog (first shootout, VTS 15), Thayer's Quest, Time Traveler and
+The Weakest Link: **0 regressions, 0 fixed**. These discs exercise none of the ported modules
+directly; the run says the CPU and `fw_io` disturb nothing around them.
+
+**Fourth module: `dvd/dpad_seek.sv` → `dvd/fw/dpad.h`** (the D-pad fixed-time seek,
+~250 ALMs). Every seam keeps its wire. The press edges (still gated by O[45], the keyboard and
+pad taps not), the cancel (`jump_ack | chap_pulse`) and `dsi_commit` are `fw_io` events; a
+mount is `EV_MOUNT` and a held scrub the firmware's own want, which together were dpad_seek's
+`cancel`. The levels are `IN_SCR_FLAGS` bits, the DSI scalars and nav_dsi's one table read
+port are IN slots (`IN_DSI_*`) and `OUT_DSI_ADDR`. The outputs come back as the same
+`dpad_*` wires (`OUT_DPAD`, `OUT_DPAD_BASE/OFF`, `PULSE_DPAD_*`), so the jmp mux, the HUD,
+`seek_time` and the time-seek latch are unchanged; the fire returns to the firmware as
+`EV_JUMP` a pass later. No RAM window was needed: nav_dsi's RAM answers one cycle after the
+address, and the firmware's next bus access is later than that (a dummy read is kept as
+margin against a register added on either wire).
+
+- **The resolve is whole, in one pass.** The RTL walked the ladder one read per state and
+  restarted on any DSI byte, commit or flush. The firmware reads the base, the rungs and the
+  fallback scalars in one go, then trusts the result only if **`dsi_busy`** is low and no
+  commit or flush is pending. `dsi_busy` is one register in `emu.sv`: set at a packet's first
+  byte, cleared at its commit or a flush. One check, after the reads, is enough: a resolve that
+  began inside a packet ends with it still busy, or with its commit pending. A plain sampled
+  level of `ps_dsi_valid` would not do: it is a byte strobe, low between bytes. Each table
+  entry is read at most once; the RTL re-read a rung on every greedy term, 128 reads for a
+  70-press gesture past an END_OF_CELL 120 s rung.
+- **An RTL hole it closes:** `dpad_seek` could enter a resolve in any cycle between two DSI
+  byte strobes, with `dsi_fresh` still set by the previous commit, and so read a new packet's
+  base (nav_dsi rewrites it at byte 7) against the old table.
+- **Accepted differences** (in `dpad.h`): windows timed from the pass that saw the press; a
+  flush and a commit in one pass leave the table not fresh (the next VOBU's commit, ≤ 1 s, makes
+  it fresh); a cancel and a press in one pass drop the press; the MM:SS readout is exact at once.
+- **A regression the port found, from the scrub port.** `emu.sv` pairs a fired gesture's TIME
+  with the seek pulse it causes (`dpad_tm_v`, issue #127's time-map seek) in a window that
+  closed two clocks after the fire, which was `scrub_ctrl`'s latency. With the scrub in the
+  firmware the seek comes a pass later, so the window had always closed by then, and every D-pad
+  gesture in a DVD title took its sector fallback (~1 s coarser). Never shipped: it existed on
+  this branch from 91d17090. The window now closes on `fw_jump_ack`, which the firmware sends
+  in the same store as the seek; `tools/check_tmap_seek_wiring.py` requires it (R13, R14).
+
+**Gate** (`bench/dvd/run_fw_dpad.sh`): `fw_dpad_tb.sv` runs `player_b1000.hex` beside
+`dpad_seek.sv`, both reading **real `nav_dsi.sv` instances** fed the same synthesized DSI
+packets (one table port each), so the base changes at byte 7, the table at 0xEE..0x18D and the
+commit fires at 0x191, as on the board. Directed: one tap on a known table, exactly 120 s, a
+Left (the mirror), each cancel route, L+R cancelling out, the descent to a fine rung both
+ways, the ±1-VOBU fallback, a flush with no packet (the 2 s timeout) and with a late one, a
+70-press gesture past MAXTERMS, a linear file with and without a rate, 2^24 offsets. Then
+random gestures. Arms: `[outcome]` (every jump's dir, base and offset, or failure, in order),
+`[evt]`, `[hud]` (ring), `[retry]` (continuous DSI traffic with no oracle: every jump pairs a
+packet's base with that packet's table), `[ioerr]`, `[constants]`
+(`tools/fw_dpad_consts.py`). ⚠ The bench's packet serializer first took each byte's lane
+from `i % 4`, which rotated every entry of the non-aligned table by 16 bits; the compare
+passed anyway (both sides read the same rotated table) and only the `[retry]` arm, which
+knows the values, caught it. It now checks each commit's scalars against what was sent.
+
+#### The I-cache
+
+The CPU's I-cache is 2 KiB, direct-mapped, 32-byte lines, refilled from the single-port TCM
+it shares with data. Once `dpad.h` landed, `-Os` inlined every helper into `main`
+(3,332 bytes), and the main loop's own lines evicted each other on every pass. The first sign
+was `fw_scrub_tb` failing `[bcd]` (a seconds digit written one pass late), with the worst seek
+lag up from 4,439 to 6,204 cycles. Nothing in the logic had changed. The fix is layout, not code:
+
+- Code that runs on an event, not every pass (`dp_press`, `dp_ladder`, `dp_fire`, `scr_edge`,
+  `scr_jump`, `lin_mount`, `lin_pts`), is marked `FW_COLD` (`noinline, cold`) and so lands in
+  `.text.unlikely.*`. `dpad_pass` and `lin_events` are `noinline`, so their early returns
+  touch few lines.
+- `link.ld` places `.text.unlikely*` ahead of the hot text (as GNU ld's default script does),
+  so the hot path is one contiguous run after it: `main` is now 1,432 bytes.
+
+All four gates pass again. The worst seek lag is 6,117 cycles (bound 8,000), against 4,439
+before dpad. The rest of the difference is real per-pass work (`dpad_pass` every pass), not
+thrash. The hot span (`main` plus the per-pass helpers) is ~3.9 KB, still over 2 KiB, so
+each new module adds to it. ⚠ **Rule for each later port:** mark event-only code `FW_COLD`,
+check `player.map` for what landed in the hot run, and watch the scrub gate's lag figure: it
+is the most cache-sensitive measurement on the bench. If the hot run outgrows the cache for
+good, the option is a larger I-cache (~1 M10K per doubling, against the M10K ledger). Decide by
+measurement.
 
 ## 5. Firmware structure and responsiveness
 

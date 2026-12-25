@@ -13,6 +13,10 @@ passes every module bench, and quietly breaks the feature:
     the HUD previews another -- the defect this feature exists to remove;
   * dpad_tm_v set outside a DVD title (a linear file, a menu): a time map that is
     not the playing title's, or none;
+  * dpad_tm_v's window closed by a cycle count instead of the firmware's jump ack:
+    the scrub is firmware, which takes the jump a pass after the fire, so a window
+    sized for the RTL's two clocks had always closed by the seek and every gesture
+    took its sector fallback (it did, on the firmware branch, until the dpad port);
   * seek_time's bar left ungated / the HUD mux not holding the answer: after the
     fire the preview becomes an interpolation of the fallback sector again;
   * a save-state restore's landing seek (dvd/vm_snap.sv rst_seek_pulse,
@@ -118,6 +122,15 @@ def check(path, player=PLAYER_C):
     if not m or not {'cell_ready', 'menu_active', 'seek_prev_ok_w'} <= toks(m.group(1)) \
             or '!menu_active' not in m.group(1).replace(' ', ''):
         bad.append('dpad_tm_v must require cell_ready && !menu_active && seek_prev_ok_w')
+    # the window closes on the firmware's answer to the jump (PULSE_JUMP_ACK goes out in
+    # the same store as the seek it causes: bench/dvd/fw_scrub_tb.sv [ack]), never on a count
+    if not re.search(r"if\s*\(\s*fw_jump_ack\s*\|\|\s*scrub_seek_pulse\s*\)\s*dpad_tm_v\s*<=\s*1'b0\s*;", src):
+        bad.append("dpad_tm_v must be cleared on (fw_jump_ack || scrub_seek_pulse): the firmware "
+                   "answers a jump a pass after the fire")
+    if re.search(r'\bdpad_tm_age\b', src):
+        bad.append('dpad_tm_age is back: a cycle-count window expires before the firmware seeks')
+    if not re.search(r'wire\s+fw_jump_ack\s*=\s*fw_pulse\[2\]\s*;', src):
+        bad.append('fw_jump_ack is not PULSE_JUMP_ACK (fw_pulse[2])')
 
     st = instantiation_body(src, 'seek_time')
     ba = port_expr(st, 'bar_active')
@@ -164,6 +177,12 @@ def red():
         ('R12 the restore pops the HUD',
          '                  | scrub_seek_pulse\n                  | trick_seek_pulse\n                  | dpad_pend_evt;',
          '                  | seek_any_pulse\n                  | dpad_pend_evt;'),
+        ('R13 the window expires by count again',
+         "if (fw_jump_ack || scrub_seek_pulse) dpad_tm_v <= 1'b0;",
+         "if (dpad_tm_age == 2'd1 || scrub_seek_pulse) dpad_tm_v <= 1'b0;"),
+        ('R14 the window never closes on a refused jump',
+         "if (fw_jump_ack || scrub_seek_pulse) dpad_tm_v <= 1'b0;",
+         "if (scrub_seek_pulse) dpad_tm_v <= 1'b0;"),
         ('R2 the time is not seek_time\'s', 'dpad_tm_s     <= seek_prev_secs_w;', 'dpad_tm_s     <= 17\'d0;'),
         ('R3 time seeks outside a DVD title', 'dpad_tm_v     <= cell_ready && !menu_active && seek_prev_ok_w;',
          'dpad_tm_v     <= seek_prev_ok_w;'),

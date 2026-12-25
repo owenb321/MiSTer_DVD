@@ -81,12 +81,27 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
   seconds change took an idle pass from 3,054 to 1,539 cycles. The update bound is now
   200 µs (a sixth of the HUD's reload). Accepted differences are in `linrate.h`. The port
   found an RTL bug: `lin_rate` lost a preview re-request in the cycle its engine started the job
-  (fixed in the oracle). **Fit SEED 9: 41,382 ALMs, clk_dec 89.67 MHz, timing-clean**;
+  (fixed in the oracle). **Fit SEED 13 (the sweep's pin): 41,382 ALMs, clk_dec 89.67 MHz, timing-clean**;
   `fw_io` grew to 471 ALMs.
-- **Next concrete step:** fit the lin_rate build, then HIL it on rig .149 against v0.12.0
-  (scrub every tier, D-pad jumps, audio-CD track skip, the linear clock on `.mpg`/VCD/DVD-VR).
-  Then `seek_time`, `cdda_toc`, `dpad_seek`. Each must give back M10K as well as ALMs before
-  phase 3 takes any (`firmware_model.md` §4b).
+  **HIL on .149** against the phase 0 build: DVD-VR totals and title stepping, SVCD scrub,
+  WAV, `.mpg` rewind, DVD D-pad and 6 s holds all match; `hil_suite` 14 checks, 0 regressions.
+- **Phase 2, `dpad_seek` → `dvd/fw/dpad.h` (2026-12-24):** every seam keeps its wire; the
+  presses, cancel and DSI commit are events, nav_dsi's table port an IN slot and an OUT word.
+  The resolve runs whole in one pass and is trusted only if `dsi_busy` (new, one register in
+  `emu.sv`: a packet's first byte to its commit or a flush) is low and no commit or flush is
+  pending after the reads. That also closes an RTL hole: `dpad_seek` could resolve between two
+  DSI byte strobes, pairing a new packet's base with the old table. `run_fw_dpad.sh` runs
+  both against real `nav_dsi` instances. **A regression found on the way, from the scrub port
+  (91d17090, never shipped):** the D-pad time-map seek's pairing window (`dpad_tm_v`) closed
+  two clocks after the fire, the RTL scrub's latency, so with the firmware's one-pass latency
+  every DVD gesture took its sector fallback. It now closes on the firmware's jump ack.
+  Bench fixes from the red runs: `fw_linrate_tb` gained the PTS-before-flush case (only it
+  tells stamps from the table order) and a publishable rate in the en-low segment (it hid
+  the `en` mutant). The seed recorded for the lin_rate fit was wrong: SEED 13, not 9.
+- **Next concrete step:** fit the dpad build, then HIL on .149 (D-pad ±10/±60 s in a DVD title,
+  checking the reader took the time map: `tmap_used`; a `.mpg` and a VCD; FF/REW taps).
+  Then `seek_time`, `cdda_toc`. Each must give back M10K as well as ALMs before phase 3 takes
+  any (`firmware_model.md` §4b).
 
 ---
 

@@ -12,6 +12,11 @@
  * No I/O here: player.c reads the inputs into scrub_in_t and writes the outputs. */
 #pragma once
 #include <stdint.h>
+/* rare paths out of line, so the main loop's hot path fits the 2 KiB I-cache
+ * (docs/firmware_model.md 4b, "The I-cache") */
+#ifndef FW_COLD
+#define FW_COLD __attribute__((noinline, cold))
+#endif
 
 #ifndef SCRUB_SCALE              /* the bench divides every time constant by this */
 #define SCRUB_SCALE 1u
@@ -128,7 +133,7 @@ static inline uint32_t scr_t_tgt(const scrub_t *s, const scrub_in_t *in)
 }
 
 /* a want edge captured at stamp e, with value v */
-static inline void scr_edge(scrub_t *s, const scrub_in_t *in, uint32_t e, uint32_t v)
+FW_COLD static void scr_edge(scrub_t *s, const scrub_in_t *in, uint32_t e, uint32_t v)
 {
     if (s->want) scr_ticks_to(s, in, e, 0);
     if (!s->want && v) {                                       /* rise */
@@ -157,7 +162,7 @@ static inline void scr_edge(scrub_t *s, const scrub_in_t *in, uint32_t e, uint32
 }
 
 /* dpad_seek's resolved jump (JUMP MODE): a held gesture always wins */
-static inline void scr_jump(scrub_t *s, const scrub_in_t *in, uint32_t now)
+FW_COLD static void scr_jump(scrub_t *s, const scrub_in_t *in, uint32_t now)
 {
     if (!in->in_title || s->want) return;
     s->t_ok = 0;

@@ -2,7 +2,13 @@
 ENTRY(_start)
 MEMORY { TCM (rwx) : ORIGIN = 0x00000000, LENGTH = 16K }
 SECTIONS {
-    .text : { KEEP(*(.text.start)) *(.text*) *(.rodata*) *(.srodata*) *(.rovol*) } > TCM
+    /* Cold code (FW_COLD: .text.unlikely*) first, then the hot code in one contiguous run:
+     * the I-cache is 2 KiB, direct-mapped, and the main loop's lines must not alias each
+     * other (docs/firmware_model.md 4b, "The I-cache"). The first matching pattern wins,
+     * so the unlikely sections are taken before .text.* can claim them. */
+    .text : { KEEP(*(.text.start)) *(.text.unlikely .text.unlikely.*)
+              *(.text.startup .text.startup.*) *(.text .text.*)
+              *(.rodata*) *(.srodata*) *(.rovol*) } > TCM
     .data : { *(.data*) *(.sdata*) } > TCM
     .bss  : { __bss_start = .; *(.bss*) *(.sbss*) *(COMMON) . = ALIGN(4); __bss_end = .; } > TCM
     __stack_top = ORIGIN(TCM) + LENGTH(TCM);

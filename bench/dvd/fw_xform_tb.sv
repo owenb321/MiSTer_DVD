@@ -27,18 +27,18 @@ module fw_xform_tb;
     reg  [31:0] in_w [0:3];
     // the player's whole map (io.h): slot 3 and lin_rate's positions driven, the rest
     // idle (IN_LIN_CTL = 0: en low, no host rate)
-    wire [15*32-1:0] in_flat = {{11{32'd0}}, in_w[3], in_w[2], in_w[1], in_w[0]};
-    wire [10*32-1:0] out_flat;  wire io_err;  wire [2:0] pulse;
+    wire [19*32-1:0] in_flat = {{15{32'd0}}, in_w[3], in_w[2], in_w[1], in_w[0]};
+    wire [14*32-1:0] out_flat;  wire io_err;  wire [5:0] pulse;
     wire [31:0] rb [0:3];
 
     fw_cpu_sys #(.FW_HEX(FW_HEX)) cpu (.clk(clk), .reset(rst), .io_addr(io_addr),
         .io_wdata(io_wdata), .io_sel(io_sel), .io_we(io_we), .io_stb(io_stb),
         .io_ack(io_ack), .io_rdata(io_rdata), .irq(32'd0));
-    fw_io #(.NIN(15), .NOUT(10), .NEV(5), .NPULSE(3), .NCAP(2), .NEVS(4), .NDAT(3)) io (
+    fw_io #(.NIN(19), .NOUT(14), .NEV(11), .NPULSE(6), .NCAP(2), .NEVS(4), .NDAT(3)) io (
         .clk(clk), .rst(rst),
         .io_addr(io_addr), .io_wdata(io_wdata), .io_sel(io_sel), .io_we(io_we),
         .io_stb(io_stb), .io_ack(io_ack), .io_rdata(io_rdata), .in_flat(in_flat),
-        .out_flat(out_flat), .ev_pulse(5'd0), .pulse_out(pulse), .cap_in(2'b00),
+        .out_flat(out_flat), .ev_pulse(11'd0), .pulse_out(pulse), .cap_in(2'b00),
         .ev_dat(96'd0), .io_err(io_err));
     secs_bcd oracle (.clk(clk), .rst_n(~rst), .secs0(17'd0), .secs1(17'd0),
         .secs2(17'd0), .secs3(in_w[3][16:0]),

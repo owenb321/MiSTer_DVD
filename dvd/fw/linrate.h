@@ -26,6 +26,11 @@
  * outputs. */
 #pragma once
 #include <stdint.h>
+/* rare paths out of line, so the main loop's hot path fits the 2 KiB I-cache
+ * (docs/firmware_model.md 4b, "The I-cache") */
+#ifndef FW_COLD
+#define FW_COLD __attribute__((noinline, cold))
+#endif
 
 /* lin_rate.sv's parameter defaults (tools/fw_linrate_consts.py checks they agree) */
 #define LIN_WIN_ARM    45000u      /* 0.5 s of PTS */
@@ -91,7 +96,7 @@ static inline uint32_t lin_secs(uint32_t blk, uint32_t b10)
 }
 
 /* a video PTS (33 bits as hi:lo) with the reader position latched in its cycle */
-static inline void lin_pts(lin_t *l, uint32_t lo, uint32_t hi, uint32_t blk)
+FW_COLD static void lin_pts(lin_t *l, uint32_t lo, uint32_t hi, uint32_t blk)
 {
     if (!l->win_open) {
         l->pts0_lo = lo; l->pts0_hi = hi; l->blk0 = blk; l->win_open = 1;
@@ -110,7 +115,7 @@ static inline void lin_pts(lin_t *l, uint32_t lo, uint32_t hi, uint32_t blk)
     l->pts0_lo = lo; l->pts0_hi = hi; l->blk0 = blk;   /* restart (bad, or done) */
 }
 
-static inline void lin_mount(lin_t *l)
+FW_COLD static void lin_mount(lin_t *l)
 {
     l->blk10_r = 0; l->blk10_ok_r = 0; l->win_open = 0;
     l->cur_seen = 0; l->tot_seen = 0; l->prev_new = 0; l->ok_d = 0;

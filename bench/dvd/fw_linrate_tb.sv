@@ -12,8 +12,9 @@
 //   [bcd]     the three clock words (cur, total, prev) likewise, against secs_bcd on the
 //             RTL's seconds
 //   [order]   directed: a flush a few cycles BEFORE a PTS, inside one firmware pass, must
-//             anchor the next window at that PTS (and after it, must not); a tick before
-//             a PTS converts with the rate from before it
+//             anchor the next window at that PTS; a PTS a few cycles before a flush must
+//             not (it is taken first, so the window closes after it); a tick before a PTS
+//             converts with the rate from before it
 //   [ioerr]   the firmware never touches an address outside fw_io's map
 // Bench validity ($fatal, not an arm): no event overrun (EV_OVR) -- events of one kind are
 // spaced so each is taken with its own stamp -- and every mode was exercised: rates
@@ -50,19 +51,19 @@ module fw_linrate_tb;
 
     // ---- the firmware ----
     wire [31:0] io_addr, io_wdata, io_rdata;  wire [3:0] io_sel;  wire io_we, io_stb, io_ack;
-    wire [10*32-1:0] out_flat;  wire [2:0] pulse;  wire io_err;
+    wire [14*32-1:0] out_flat;  wire [5:0] pulse;  wire io_err;
     wire [31:0] lin_ctl = {10'd0, prev_req, fs, cdda, raw, en, host};
-    wire [15*32-1:0] in_flat = {
-        32'd0, 32'd0, lin_ctl, {7{32'd0}}, 32'd0 /* scrub flags: not in a title */,
+    wire [19*32-1:0] in_flat = {
+        {4{32'd0}} /* the D-pad's DSI slots */, 32'd0, 32'd0, lin_ctl, {7{32'd0}}, 32'd0 /* scrub flags: not in a title */,
         32'd0, prev_rbn, total_blk, lin_blk};
     fw_cpu_sys #(.FW_HEX(FW_HEX)) cpu (.clk(clk), .reset(rst), .io_addr(io_addr),
         .io_wdata(io_wdata), .io_sel(io_sel), .io_we(io_we), .io_stb(io_stb),
         .io_ack(io_ack), .io_rdata(io_rdata), .irq(32'd0));
-    fw_io #(.NIN(15), .NOUT(10), .NEV(5), .NPULSE(3), .NCAP(2), .NEVS(4), .NDAT(3)) io (
+    fw_io #(.NIN(19), .NOUT(14), .NEV(11), .NPULSE(6), .NCAP(2), .NEVS(4), .NDAT(3)) io (
         .clk(clk), .rst(rst),
         .io_addr(io_addr), .io_wdata(io_wdata), .io_sel(io_sel), .io_we(io_we),
         .io_stb(io_stb), .io_ack(io_ack), .io_rdata(io_rdata), .in_flat(in_flat),
-        .out_flat(out_flat), .ev_pulse({1'b0, tick, flush, mount, pv}), .pulse_out(pulse),
+        .out_flat(out_flat), .ev_pulse({6'd0, 1'b0, tick, flush, mount, pv}), .pulse_out(pulse),
         .cap_in(2'b00), .ev_dat({lin_blk, 31'd0, pts[32], pts[31:0]}), .io_err(io_err));
     wire [31:0] f_lin = out_flat[8*32 +: 32], f_tot = out_flat[9*32 +: 32];
 
@@ -70,7 +71,7 @@ module fw_linrate_tb;
     always @(posedge clk) if (!rst) begin
         cyc <= cyc + 1;
         if (io_err !== 1'b0 && !f_ioerr) begin f_ioerr = 1; $display("fw_linrate_tb: [ioerr] unmapped access"); end
-        if (io.ev_ovr !== 5'd0) $fatal(1, "fw_linrate_tb: bench invalid -- event overrun %b at cycle %0d", io.ev_ovr, cyc);
+        if (io.ev_ovr !== 11'd0) $fatal(1, "fw_linrate_tb: bench invalid -- event overrun %b at cycle %0d", io.ev_ovr, cyc);
     end
 
     // ---- [outputs] / [bcd]: the firmware's value is one the RTL held in the last LAG cycles
@@ -221,6 +222,16 @@ module fw_linrate_tb;
             @(negedge clk); tick = 1; @(negedge clk); tick = 0;
             pts = pts + 400000; lin_blk = lin_blk + 1700; pv = 1;
             @(negedge clk); pv = 0; wait_c(LAG + 2000);
+            // ...and the reverse: a PTS a few cycles BEFORE a flush, in one pass. lin_rate
+            // takes the PTS into the window, then closes it, and anchors at the next PTS; a
+            // firmware in a fixed order (flush first, the table's) would anchor at this one.
+            // Only this case tells the stamps from the table order: the flush-before-PTS
+            // case above IS the table order.
+            picture(30000, 90); wait_c(9000);
+            picture(30000, 75); wait_c(5);
+            @(negedge clk); flush = 1; @(negedge clk); flush = 0; wait_c(9000);
+            picture(30000, 80); wait_c(9000);                     // anchors here (PTS first)
+            picture(700000, 2300); wait_c(LAG + 2000);            // RTL: 2300 over 700000
             // [order] owns every failure of the directed phase; [outputs]/[bcd] the rest
             f_order = f_out_fail | f_bcd_fail;
             f_out_fail = 0; f_bcd_fail = 0;
@@ -249,6 +260,10 @@ module fw_linrate_tb;
             pulse_mount();
             wait_c(rnd(LAG, 2 * LAG));
             b10 = rnd(0, 7) == 0 ? rnd(20, 99) : rnd(0, 7) == 0 ? rnd(12001, 20000) : rnd(100, 12000);
+            // with en low the rate must be one lin_rate would publish: a firmware that
+            // measured while en is low is then seen publishing it (a rejected rate never
+            // shows, and hid exactly that mutant)
+            if (mode == 3) b10 = rnd(100, 12000);
             npic = rnd(12, 40);
             stream(npic, b10);
             if (mode == 3) begin en = 1; stream(8, b10); end      // en comes up mid-stream
