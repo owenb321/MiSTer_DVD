@@ -167,8 +167,10 @@ and the net saving is small, the old decision stands.
   file named by the `ram_init_file` attribute: the updated `.rbf` is bit-identical to a full
   compile of the new image. A `$readmemh`-initialised RAM would not work: Quartus turns that
   into its own MIF at synthesis and `--update_mif` never re-reads the source. ⏳ Still to see on
-  the board: boot the updated firmware (with the boot copy, the image moves to its host RAM;
-  the same attribute applies there). An ioctl dev-firmware override
+  the board: ✅ done 2026-12-25 on the full design (`DVD_fwspike_20261225_0503`: the `[seam]`
+  fix applied to the dpad fit with `quartus_cdb DVD -c DVD --update_mif` + `quartus_asm DVD -c
+  DVD` in the pinned image, then `build_release.sh` to pack; it booted and ran the new image).
+  With the boot copy the image moves to its host RAM, and the same attribute applies there. An ioctl dev-firmware override
   for HIL stays optional and was not chosen.
 
 ### 4a. Phase 1 spike results (2026-12-24, `feature/fw-spike`, local)
@@ -481,6 +483,16 @@ packet's base with that packet's table), `[ioerr]`, `[constants]`
 from `i % 4`, which rotated every entry of the non-aligned table by 16 bits; the compare
 passed anyway (both sides read the same rotated table) and only the `[retry]` arm, which
 knows the values, caught it. It now checks each commit's scalars against what was sent.
+
+**The dpad fit and its HIL (2026-12-25).** Timing-clean at SEED 13; by entity `dpad_seek`
+−252, `fw_io` +71 (542). On the board every DVD D-pad seek took the sector fallback
+(`flags.tmap 0`; v0.12.0's baseline reads 1): `player.c` wrote the HUD word, pend clear,
+before the fire strobe, and emu's time-seek latch reads seek_time's `prev_ok` at the fire, a
+cycle behind pend. ⚠ **The lesson for every port: a seam's contract includes the ORDER of the
+words the firmware writes, not only their values.** The bench scored the HUD and the outcomes
+as separate streams and could not see it; `[seam]` now scores the order the consumer depends
+on. Look for the same shape in each later port: any RTL consumer that samples one output at
+another output's strobe.
 
 #### The I-cache
 

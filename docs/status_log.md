@@ -98,10 +98,26 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
   Bench fixes from the red runs: `fw_linrate_tb` gained the PTS-before-flush case (only it
   tells stamps from the table order) and a publishable rate in the en-low segment (it hid
   the `en` mutant). The seed recorded for the lin_rate fit was wrong: SEED 13, not 9.
-- **Next concrete step:** fit the dpad build, then HIL on .149 (D-pad ±10/±60 s in a DVD title,
-  checking the reader took the time map: `tmap_used`; a `.mpg` and a VCD; FF/REW taps).
-  Then `seek_time`, `cdda_toc`. Each must give back M10K as well as ALMs before phase 3 takes
-  any (`firmware_model.md` §4b).
+- **The dpad fit (SEED 13, 2026-12-25): timing-clean** (clk_dec 93.6, clk_mem 102.1), 41,410
+  ALMs needed, 549 M10K. By entity `dpad_seek` −252 and `fw_io` +71 (542 now); the device total
+  moved +28, inside the packing slack of a 99 % fit, so ports are measured by entity.
+  `seek_time` still holds 4 M10K (all four shadows survive synthesis).
+- **HIL on .149 found a regression the benches missed, fixed (18fdc088):** every DVD D-pad seek
+  read `flags.tmap 0` (sector fallback) where v0.12.0's baseline reads 1 (Black Hawk Down). The
+  firmware cleared the HUD word's pend bit before the fire strobe; emu's time-seek latch reads
+  seek_time's `prev_ok` at the fire, a cycle behind pend. Fixed by holding pend over the strobe;
+  `fw_dpad_tb [seam]` checks that order. The fixed image went in by `quartus_cdb --update_mif` +
+  `quartus_asm` on the fitted design, no refit (`DVD_fwspike_20261225_0503`, the first board
+  boot of an updated image): `tmap 1` both directions, 0 lates. `.mpg` and VCD D-pad and DVD
+  FF/REW taps match the control build. ⏳ An `.mpg` SEEK BACK preview read later than the live
+  clock on BOTH builds (pre-existing, or the screenshot instrument's HUD toggling): a lead.
+- **Bench speed (f79a118e):** the CPU-in-the-loop benches run under Verilator (a `--red` suite
+  in about a minute, was 15–25), and `[pass]` gates the 5,400-cycle pass budget; measuring it
+  found and fixed two overruns (`firmware_model.md` §8).
+- **Next concrete step:** `seek_time` (only its D-pad and chapter arms are live since issue
+  #127; the pmap and cell-start tables can share one M10K read through a window, giving back
+  3), then `cdda_toc`, then an `fw_io` trim. Each must give back M10K as well as ALMs before
+  phase 3 takes any (`firmware_model.md` §4b).
 
 ---
 
