@@ -1234,8 +1234,10 @@ seamless-branch disc, chapter skips).
      cache. The hot set (`FW_XHOT`, `.xtext.hot`, linked first) is now ~2.8 KB contiguous.
   4. **The slice.** What remains is the main loop and the walk evicting each other at every
      300 µs slice (2,642 XMEM misses at 8,100 cycles; 1,069 at 27,000, which would give
-     19.5 ms; 612 unbounded). The slice is unchanged: it is the documented pass budget, and
-     a longer one is the maintainer's call if the HIL gate wants it.
+     19.5 ms; 612 unbounded). The slice stays at 300 µs (maintainer, 2026-12-26): the gain is
+     real only near the spec maximum (real PGCs measured ≤ 56 cells walk in a few ms either
+     way), and the change is one firmware constant (no refit). Revisit if a real disc's walk
+     passes a frame, or if a later job chains several walks per jump.
 - **The gate:** the spec-maximum case is over a frame (25.7 ms), but the gate is measured on
   discs, below.
 
