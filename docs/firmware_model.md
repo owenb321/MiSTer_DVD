@@ -1126,6 +1126,64 @@ the firmware fault bit at 0.
   firmware now, the likely shape is a firmware-side extent table in XMEM-backed DDR3 with the
   pump fed one extent at a time, and a telemetry flag if a disc ever exceeds even that.
 
+### 4e. Phase 3 job 2: the PGC walker's three walks (contract, written before any code)
+
+The byte walker (`S_WALK_RD`/`S_WALK_CAP`, about 250 lines plus the cell-walk side block) is
+entered from three places, and each becomes one job on §4d's protocol: same window, same
+claim/READ/GO, same ownership rule, same `fw_bad`. The RTL keeps every state on either side
+of the walker. What moves is the walk itself, plus the arithmetic that exists only for it.
+
+| Job | Opened where the RTL set | GO (legal codes) | Firmware writes (reader outputs in **bold**) |
+|---|---|---|---|
+| 2 `JOB_PGCHDR` | `wphase <= P_ACTL` (after `pgc_ctl_valid <= 0`) | `CELLCHK` → `S_PGC_CELLCHK` | **`pgc_ctl_*`** strobes (32 audio + 32 subpicture words), **`next/prev/goup_pgcn`**, `pgc_still_time`, `cmd_tbl_off`, `prog_map_off16`, `cell_pb_off16`, **`pal_*`** strobes (not in First Play), **`cmd_nr_pre/post/cell`**, `cc_first`, **`cmd_*`** strobes, `fx_mem`, `link_pgcn_u/c`, **`pm_*`** strobes, `jcell_l` |
+| 3 `JOB_CELLS` | `wphase <= P_CELL` | `DONE` → `S_PGC_DONE` (the RTL sets `cell_count <= nr_cells` on the GO, as the last byte did) | `cell_first/last/lv/start/meta/cat_mem[i]`, **`cellf_we/idx/rbn/secs`**, **`cellf_lwe/last`**, **`title_first/start/last/end_rbn`**, `run_secs` (= **`title_secs_o`**) |
+| 4 `JOB_PTT` | `wphase <= P_PTT` | `DONE` → `S_PTTLD_DONE` | `ptt_mem[i]`, `ptt_hit` |
+
+**Inputs** are read from new read-only window registers (`0x2000_2014`+): `pgc_sec`,
+`pgc_off`, `dom`, `nr_cells`, `cmd_nr_pgm`, `use_jcell`, `jpgn_l`, `want_pgcn`, and for job 4
+`ptt_srpt_lba`, the `ttu0` offset and `cnt_c` (the RTL still computes those in `S_PTTLD_OFF`;
+moving that arithmetic is a later step). The firmware computes every walk address itself
+(`pgc_wsum`, `walk_sec_w`, the shared walk adder) and reads sectors with READ.
+
+**Output order is the contract.** These walks drive reader output ports, so the trace sees
+every write. The rules:
+- **A strobe is one register write.** A table strobe's label carries address and data in one
+  word, and the reader sets address, data and `*_we` in the same cycle and clears `*_we` on the
+  next, exactly as `S_WALK_CAP` did. `pgc_ctl` and `cmd` addresses plus data fit in 32 bits,
+  so one write each.
+- **A field the RTL wrote byte by byte is written byte by byte.** `next/prev/goup_pgcn` took
+  their high byte and low byte on different cycles, so the trace holds the half-written value.
+  The firmware writes them through byte labels in the same order. Untimed comparison allows a
+  one-cycle transition to arrive in parts, but it does not allow two transitions to merge.
+- **Writes the RTL made in one cycle may land in any order inside that step** (e.g. byte 11 of
+  a cell record: the `cellf_*` strobe, `title_first/start_rbn` and `run_secs`). Each bit
+  changes once, which the comparator's partial-step rule accepts. The strobe goes last, so a
+  consumer that latches on `cellf_we` sees the finished values, as it did.
+- `fx_mem`, `link_pgcn_*`, `jcell_l`, `cc_first`, the offsets and the cell memories are not
+  ports. They are written before the GO, with no order beyond that.
+
+**What leaves the reader:** the walker states and `wphase`, `walk_sec/off/idx/left`, `wacc`,
+`cell_bi/wi`, `cmd_b0/b1/b6`, `nr_*16`, the `*_c` capture registers, `pt_c`, `run_eltm`,
+`blk_eltm/secs`, the BCD adder `run_eltm_add`, `cmd_fixed_w`, the still heuristic
+(`heur_*`, `eff_still_w`, the 30× compare), `pb_dur_w` and its frame round-up, and the
+walk-only terms of the shared `pgc_woff` adder. `bcd_secs_w`'s multipliers stay while
+`dur_scan` still uses them. The firmware has one C implementation of the BCD sum and the
+round-up, checked against `tools/` models in a host unit test before any bench.
+
+**Spec maxima** carry over unchanged: 255 cells (`MAXCELL`), 511 commands with the
+255-per-class clamp the RTL applies, 32 subpicture and 8 audio streams, the program map's
+99 programs, `PTT_CAP` chapters. The firmware's loop bounds are those constants, and a value
+past one is clamped exactly where the RTL clamped it (the trace proves it).
+
+**Budget.** A spec-maximum PGC (255 cells × 24 B, 511 commands × 8 B) is ~10 KB of walked
+bytes. At word reads that is ~2.5k window reads, with the pass slice (§4d) bounding each pass.
+The cell walk is the hot loop: one record per iteration, word-aligned where the record is.
+
+**Verification:** the same as job 1. All 53 `run_reader_regress.sh` arms must be verdict-equal
+and untimed-trace-equivalent to `d0599750`, plus the per-feature runners, a mutation arm per
+new label in `check_fw_reader_wiring.py`, then the fit, then HIL (menus, angles, a
+seamless-branch disc, chapter skips).
+
 ## 5. Firmware structure and responsiveness
 
 Users praise how responsive the player is. Firmware adds microseconds to milliseconds (estimates:
