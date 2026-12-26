@@ -11,7 +11,7 @@
 # GREEN: iso_reader_autoptt_tb (the gate) + iso_reader_pgc_tb (TEST 5 is the
 #        issue's disc shape) + iso_reader_ptt_tb (Disc Menus On must not move).
 # RED  : sed-mutated copies of dvd_iso_reader.sv, or of the firmware where the decision
-#        moved there (M1/M3/M5: dvd/fw/rd_look.h, phase 3 job 3; M4: rd_walk.h, job 2),
+#        moved there (M1/M3/M5: dvd/fw/rd_look.h, phase 3 job 3; M4: rd_walk.h; M2: rd_vtsi.h, job 4),
 #        built by bench/dvd/fw_mut.sh. Each must fail exactly the arms listed, and no
 #        others:
 #          M1 no-reload   : never reload after the scan            -> A B D F
@@ -31,6 +31,21 @@ RED=0; [ "${1:-}" = "--red" ] && RED=1
 RTL="dvd/dvd_iso_reader.sv"
 OUT=".sim/auto_ptt"; mkdir -p "$OUT"
 fail=0
+# Arms are independent (own binary, own log), so they run side by side, JOBS at a time, and
+# report in order: `par <cmd...>` starts one, `join` waits, prints and collects failures.
+JOBS=${JOBS:-6}; parn=0
+par() {
+    while [ "$(jobs -rp | wc -l)" -ge "$JOBS" ]; do wait -n; done
+    parn=$((parn+1)); rm -f "$OUT/res.$parn.ok"
+    ( fail=0; "$@"; [ $fail -eq 0 ] && : > "$OUT/res.$parn.ok" ) > "$OUT/res.$parn" 2>&1 &
+}
+join() {
+    wait
+    for ((k=1; k<=parn; k++)); do
+        cat "$OUT/res.$k"; [ -f "$OUT/res.$k.ok" ] || fail=1
+    done
+    parn=0
+}
 
 # run <name> <pass-string> <rtl> <tb>
 run() {
@@ -47,11 +62,12 @@ run() {
 }
 
 echo "== GREEN =="
-run autoptt "ISO_READER_AUTOPTT_TB: ALL TESTS PASSED" $RTL bench/dvd/iso_reader_autoptt_tb.sv
-grep -E 'PASS$' "$OUT/autoptt.log" | sed 's/^/    /'
-run pgc     "ISO_READER_PGC_TB: ALL TESTS PASSED"     $RTL bench/dvd/iso_reader_pgc_tb.sv
-run ptt     "ISO_READER_PTT_TB: ALL TESTS PASSED"     $RTL bench/dvd/iso_reader_ptt_tb.sv
+par run autoptt "ISO_READER_AUTOPTT_TB: ALL TESTS PASSED" $RTL bench/dvd/iso_reader_autoptt_tb.sv
+par run pgc     "ISO_READER_PGC_TB: ALL TESTS PASSED"     $RTL bench/dvd/iso_reader_pgc_tb.sv
+par run ptt     "ISO_READER_PTT_TB: ALL TESTS PASSED"     $RTL bench/dvd/iso_reader_ptt_tb.sv
 
+join
+grep -E 'PASS$' "$OUT/autoptt.log" | sed 's/^/    /'
 if [ $RED -eq 1 ]; then
     echo "== RED (each mutation must fail exactly its arms) =="
     # mutate <name> <expected arms> <rtl | a dvd/fw file> <sed-expr>
@@ -81,18 +97,19 @@ if [ $RED -eq 1 ]; then
             echo "  FAIL $name: failed [$got], expected [$want]"; fail=1
         fi
     }
-    mutate M1_no_reload   "A B D F" rd_look.h \
+    par mutate M1_no_reload   "A B D F" rd_look.h \
         "s/if ((l->dur_pick \&\& (l->want != 1u ||/if ((0 \&\& l->dur_pick \&\& (l->want != 1u ||/"
-    mutate M2_no_member   "B" rtl \
-        "s/if (!ptt_hit) nr_ptt <= 11'd0;/if (1'b0) nr_ptt <= 11'd0;/"
-    mutate M3_bit7_ttn    "D" rd_look.h \
-        "s/RD_W(W_RELOAD) = t != 0 ? t : 1u;/RD_W(W_RELOAD) = (e \& 0x80u) ? t : 1u;/"
-    mutate M4_ptt0_member "C E" rd_walk.h \
-        "s/if (pgcn == k->want) RD_W(W_PTT_HIT) = 1u;/if (pgcn == k->want \&\& (i >> 2) == 0) RD_W(W_PTT_HIT) = 1u;/"
-    mutate M5_no_gate     "E" rd_look.h \
+    par mutate M2_no_member   "B" rd_vtsi.h \
+        "s/if (!v->hit) RD_W(W_NRPTT) = 0;/if (0) RD_W(W_NRPTT) = 0;/"
+    par mutate M3_bit7_ttn    "D" rd_look.h \
+        "s/vt_reload(r, t != 0 ? t : 1u);/vt_reload(r, (e \& 0x80u) ? t : 1u);/"
+    par mutate M4_ptt0_member "C E" rd_walk.h \
+        "s/if (pgcn == k->want) r->v.hit = 1;/if (pgcn == k->want \&\& (i >> 2) == 0) r->v.hit = 1;/"
+    par mutate M5_no_gate     "E" rd_look.h \
         "s/!LK_MENU(l) \&\& !LK_PTTRES(l) \&\&/!LK_MENU(l) \&\&/"
-    mutate M6_no_fallthru "F" rtl \
+    par mutate M6_no_fallthru "F" rtl \
         "s/dur_pick   <= !ptt_res_tt;/dur_pick   <= 1'b0;/"
+    join
 fi
 
 if [ $fail -eq 0 ]; then echo "RUN_AUTO_PTT: PASS"; else echo "RUN_AUTO_PTT: FAIL"; exit 1; fi

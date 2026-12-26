@@ -36,12 +36,12 @@
 #define JOB_BUSY     0x40000000u
 
 #define JOB_MOUNT    1u                /* the mount walk (rd_mount.h) */
-#define JOB_PGCHDR   2u                /* the PGC walker's three walks (rd_walk.h) */
+#define JOB_PGCHDR   2u                /* the PGC walker (rd_walk.h) */
 #define JOB_CELLS    3u
-#define JOB_PTT      4u
 #define JOB_UT       5u                /* the PGC lookup (rd_look.h): from the PGCI_UT */
-#define JOB_PGCIT    6u                /* ...from a resident PGCIT */
 #define JOB_SRP      7u                /* ...from srp_i */
+#define JOB_VTSI     8u                /* the title chain (rd_vtsi.h), then the lookup */
+                                       /* (4 JOB_PTT and 6 JOB_PGCIT are retired) */
 #define GO_NEXT      1u                /* a walk's one GO: where the walker handed over */
 #define GO_FINALIZE  1u
 #define GO_FLAT      2u
@@ -107,8 +107,16 @@ typedef struct {                       /* the PGC lookup's state (rd_look.h) */
     uint8_t  ph, go, scan, scan_title, dur, dur_pick, ttn_pick;
 } look_t;
 
+enum { VT_ATTR, VT_HDR, VT_OFF, VT_WALK, VT_DONE, VT_RES, VT_ROFF, VT_RPGC, VT_MAT, VT_PIT };
+typedef struct {                       /* the title chain's state (rd_vtsi.h) */
+    uint32_t lba, ttn, nr, last, res;  /* VTS_PTT_SRPT: its LBA, header, the title */
+    uint8_t  ph, reld, hit;            /* reld: a reload the lookup asked for; hit: the
+                                        * table names want_pgcn */
+} vtsi_t;
+
 typedef struct {
     uint8_t  live, seq, job;
+    uint8_t  vt;                       /* the lookup is in rd_vtsi.h's chain, not its own */
     uint8_t  fx;                       /* the fetch crossed a sector end: resume it */
     uint8_t  sh;                       /* the shadow is in rb (a crossing fetch); else the
                                         * fields are read from the window at fb */
@@ -120,6 +128,7 @@ typedef struct {
     mount_t  m;
     walk_t   k;
     look_t   l;
+    vtsi_t   v;
 } rd_t;
 
 /* The reader's 45-byte shadow fetch at r->fb, exactly as S_FETCH does it, quirks
@@ -166,6 +175,7 @@ static inline __attribute__((always_inline)) uint32_t sh32(const rd_t *r, uint32
 #include "rd_mount.h"
 #include "rd_walk.h"
 #include "rd_look.h"
+#include "rd_vtsi.h"
 
 /* Once a pass: find the open job, claim it, run a slice. */
 static void rd_pass(rd_t *r)
@@ -178,8 +188,9 @@ static void rd_pass(rd_t *r)
         r->live = 1; r->seq = (uint8_t)seq; r->job = (uint8_t)j; r->fx = 0;
         r->jobs++;
         if (r->job == JOB_MOUNT) mount_init(&r->m);
-        else if (r->job >= JOB_PGCHDR && r->job <= JOB_PTT && fw_xok()) wk_init(r);
-        else if (r->job >= JOB_UT && r->job <= JOB_SRP && fw_xok()) lk_init(r);
+        else if (r->job >= JOB_PGCHDR && r->job <= JOB_CELLS && fw_xok()) wk_init(r);
+        else if ((r->job == JOB_UT || r->job == JOB_SRP) && fw_xok()) { r->vt = 0; lk_init(r); }
+        else if (r->job == JOB_VTSI) { r->vt = 1; r->v.ph = VT_ATTR; r->v.reld = 0; }
     }
     if (j & JOB_BUSY) return;                  /* a sector read is in flight */
     r->t0 = FW_CYCLES;
@@ -199,8 +210,10 @@ static void rd_pass(rd_t *r)
     for (;;) {
         switch (r->job) {
         case JOB_MOUNT: mount_step(r); break;
-        case JOB_PGCHDR: case JOB_CELLS: case JOB_PTT: wk_step(r); break;
-        case JOB_UT: case JOB_PGCIT: case JOB_SRP: lk_step(r); break;
+        case JOB_PGCHDR: case JOB_CELLS: wk_step(r); break;
+        case JOB_UT: case JOB_SRP: case JOB_VTSI:
+            if (r->vt) vt_step(r); else lk_step(r);
+            break;
         default: r->bad_go++; RD_GO = GO_ILLEGAL; r->live = 0; break;
         }
         if (!r->live) return;

@@ -1,4 +1,4 @@
-/* rd_walk.h -- phase 3 job 2: the PGC walker's three walks (docs/firmware_model.md 4e).
+/* rd_walk.h -- phase 3 job 2: the PGC walker's walks (docs/firmware_model.md 4e).
  *
  * The specification is the RTL it replaced: dvd/dvd_iso_reader.sv's S_WALK_RD /
  * S_WALK_CAP byte walker (phases P_ACTL, P_SUBP, P_HDR, P_CMDH, P_CMD, P_PMAP, P_CELL,
@@ -9,7 +9,8 @@
  *               palette, the three table offsets; the command table; the program map
  *   JOB_CELLS   the cell playback table (24 B a cell): the cell memories, cellf_*, the
  *               title span, the running elapsed time
- *   JOB_PTT     one title's PTT entries (4 B each) -> ptt_mem, ptt_hit
+ *   (the PTT walk, one title's PTT entries (4 B each) -> ptt_mem, is WK_PTT: rd_vtsi.h
+ *   sets it up and runs it inside JOB_VTSI)
  *
  * ★ Every write is made at the byte that triggered it in the RTL, between the same two
  * sector reads. The walker emitted as it consumed bytes, and the trace sees sd_rd and
@@ -34,7 +35,7 @@
 #define WK_CELL  6u
 #define WK_PTT   7u
 
-/* JOB_PGCHDR / JOB_CELLS / JOB_PTT register writes (the reader's 11'h400 + k) */
+/* the walks' register writes (the reader's 11'h400 + k) */
 #define W_CTL_D   0x20u   /* pgc_ctl_wdata (staged) */
 #define W_CTL_A   0x21u   /* pgc_ctl_waddr + pgc_ctl_we: the strobe */
 #define W_NAVB    0x22u   /* {sel[10:8], byte}: next/prev/goup_pgcn hi/lo, byte by byte */
@@ -63,13 +64,9 @@
 #define W_CL_GO   0x3Cu   /* {last[17], heur[16], cat[15:8], idx[7:0]}: byte 23's strobe */
 #define W_PTT_A   0x40u   /* ptt_waddr (staged) */
 #define W_PTT_D   0x41u   /* ptt_wdata + ptt_we */
-#define W_PTT_HIT 0x42u
 
 /* read-only inputs (the window's 11'h000 + k) */
 #define RD_R(k)   (*(volatile uint32_t *)(0x20002000u + 4u * (k)))
-#define R_PTTLBA  0x05u
-#define R_TTU0    0x06u
-#define R_NRPTT   0x07u
 #define R_WANT    0x08u
 #define R_PGCSEC  0x09u
 #define R_PGCOFF  0x0Au
@@ -178,16 +175,10 @@ FW_XMEM static void wk_init(rd_t *r)
     k->nr_cells = misc & 0xFFu;
     if (r->job == JOB_PGCHDR) {
         k->ph = WK_ACTL; k->left = 16; wk_at(k, 12);
-    } else if (r->job == JOB_CELLS) {
+    } else {                                    /* JOB_CELLS */
         k->ph = WK_CELL; k->left = (k->nr_cells * 24u) & 0x1FFFu;
         k->bi = 0; k->wi = 0;
         wk_at(k, RD_R(R_CPBOFF) & 0xFFFFu);
-    } else {                                    /* JOB_PTT */
-        uint32_t ttu0 = RD_R(R_TTU0);
-        k->ph = WK_PTT; k->left = (RD_R(R_NRPTT) * 4u) & 0x1FFFu;
-        k->want = RD_R(R_WANT) & 0xFFFFu;
-        k->sec = RD_R(R_PTTLBA) + ((ttu0 & 0x1FFFFFu) >> 11);
-        k->off = ttu0 & 0x7FFu;
     }
 }
 
@@ -406,9 +397,9 @@ static inline __attribute__((always_inline)) int wk_byte(rd_t *r, uint32_t ph, u
             uint32_t pgcn = k->rb.w[0] >> 16;
             RD_W(W_PTT_A) = (i >> 2) & 0x3FFu;
             RD_W(W_PTT_D) = pgcn << 8 | v;
-            if (pgcn == k->want) RD_W(W_PTT_HIT) = 1u;
+            if (pgcn == k->want) r->v.hit = 1;
         }
-        if (last) { RD_GO = GO_NEXT; r->live = 0; return WK_GO; }
+        if (last) { r->v.ph = VT_DONE; return WK_GO; }   /* the walk ends, not the job */
         return 0;
     }
     return 0;

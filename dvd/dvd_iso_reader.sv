@@ -285,7 +285,7 @@ module dvd_iso_reader #(
     //     latched while the P_PMAP walk streams the program map (pm[n-1]-1),
     //     overriding jump_cell (a direct program link, e.g. LinkPGN).
     //   jump_ptt != 0 (TT domain, Phase 6): EXACT chapter/PTT. Resolve
-    //     VTS_PTT_SRPT[want_ttn][jump_ptt-1] = {pgcn, pgn} in S_PTT_OFF/PGC
+    //     VTS_PTT_SRPT[want_ttn][jump_ptt-1] = {pgcn, pgn} (rd_vtsi.h)
     //     (offset the PTT read by 4*(jump_ptt-1)) and start at that PGC+program.
     //     jump_ptt == 0/1 -> PTT[0] = the title entry (JumpTT / JumpVTS_TT /
     //     the white-rabbit JumpVTS_PTT ttn=6, all unchanged). Supersedes the old
@@ -399,7 +399,7 @@ module dvd_iso_reader #(
     // Phase-10 track enumeration. The title VTSI_MAT carries how many audio
     // and subpicture streams the feature actually has, plus each stream's
     // codec / channel count / ISO-639 language. Parsed once at the title mount
-    // (S_ATTR sweep, off S_PGC_BEGIN) directly out of the resident VTSI_MAT
+    // (JOB_VTSI's sweep, dvd/fw/rd_vtsi.h) directly out of the resident VTSI_MAT
     // sector. audio_ntracks/subp_ntracks BOUND the gamepad Audio/Subtitle
     // cycle in emu (a switch can never land on a stream that isn't there ->
     // silence). The per-track readout (selected by attr_a_sel/attr_s_sel) is
@@ -685,7 +685,7 @@ reg [7:0] rbuf [0:FETCH_N-1];
 
 // =========================================================================
 // Phase-10 track-attribute store (title VTS audio/subpicture streams).
-// Filled by the S_ATTR sweep from the resident VTSI_MAT sector. 8 audio +
+// Filled by JOB_VTSI's sweep (rd_vtsi.h) from the resident VTSI_MAT sector. 8 audio +
 // 8 subpicture entries (the ps_demux substream select is 3-bit, so only the
 // low-8 of each 0x8x / 0x2x range is ever routable). Read by emu through a
 // single indexed mux (attr_a_sel / attr_s_sel) - NOT an async multi-offset
@@ -699,8 +699,7 @@ assign attr_a_lang = a_lang_mem[attr_a_sel];
 // PR #152; docs/track_selection.md "32 subtitle tracks"). 8 audio is
 // already the spec maximum. A 32x16 table in flops plus a 32:1 read would cost
 // ~400 registers and a wide mux at ~3 % ALM headroom, so it lives in a block RAM:
-// written by the S_ATTR sweep (one full-word write per stream: the high byte is
-// latched first), read with a registered address. attr_s_lang is therefore one
+// written by JOB_VTSI's sweep (one full-word write per stream), read with a registered address. attr_s_lang is therefore one
 // cycle behind attr_s_sel -- the HUD popup re-formats every ~1.2 ms, and
 // transport_hud_tb checks the first rendered pass shows the new track's language.
 // Kept out of the reset always-block on purpose: a memory written there cannot
@@ -709,7 +708,6 @@ assign attr_a_lang = a_lang_mem[attr_a_sel];
 reg        s_lang_we;
 reg [4:0]  s_lang_waddr;
 reg [15:0] s_lang_wdata;
-reg [7:0]  s_lang_hi;           // the language's first byte, held for the word write
 reg [15:0] attr_s_lang_q;
 always @(posedge clk) begin
     if (s_lang_we) s_lang_ram[s_lang_waddr] <= s_lang_wdata;
@@ -717,16 +715,8 @@ always @(posedge clk) begin
 end
 assign attr_s_lang = attr_s_lang_q;
 
-// S_ATTR sweep bookkeeping. attr_addr walks parse_buf; attr_idx/attr_j track
-// the current stream and byte-within-stream (stride 8 audio / 6 subp).
-reg [10:0] attr_addr;
-reg [4:0]  attr_idx;            // stream index: 0..7 audio, 0..31 subpicture
-reg [2:0]  attr_j;
-reg        attr_phase;           // 0 = audio table, 1 = subpicture table
-reg        attr_vatr;            // 1 = the pending read is VTS_V_ATTR@0x200 (one-shot)
-reg        attr_cnt_pending;     // 1 = the pending read is a stream-count byte
-reg        ptt_res_tt;           // Phase 6: after the PTT-table load, 1 = S_PTT_MAT (a
-                                 // jump's part resolve), 0 = S_PGC_MAT (the Auto mount)
+reg        ptt_res_tt;           // the loaded title was named by a jump (rd_vtsi.h; read
+                                 // by S_PGC_CELLCHK's unusable-winner fallthrough)
 
 // =========================================================================
 // Extent table (2048-sector ranges). Winner slice [best_base..best_base+best_cnt).
@@ -1174,7 +1164,7 @@ reg  [9:0] g_t;                       // resolved global target (CH_T read addre
 
 // ---- Phase 6: exact chapters / PTT ------------------------------------
 // Resident PTT table for the CURRENTLY-PLAYING title: ptt_mem[c] = {pgcn,pgn}
-// of chapter c+1, loaded at title mount (P_PTT walker) from VTS_PTT_SRPT.
+// of chapter c+1, loaded at title mount (JOB_VTSI) from VTS_PTT_SRPT.
 // CONSUMED (read side wired, spec-hardening Phase-5 follow-up) by the CH_G*
 // chapter states: the exact reverse map (current chapter -> HUD cur_pgm) and
 // the cross-PGC user skip. Capped at PTT_CAP (Phase 5: 256 -> 1024. nr_of_ptts is
@@ -1183,19 +1173,16 @@ reg  [9:0] g_t;                       // resolved global target (CH_T read addre
 // the old 256. 1024 covers the JumpVTS_PTT operand's full 10-bit range; a
 // hypothetical >1024 title still clamps the user-skip/HUD gracefully -- VM
 // JumpVTS_PTT is unaffected either way, it resolves the part on-demand in
-// S_PTT_*). Sync-read M10K, no async indexing (fit).
-localparam PTT_CAP = 11'd1024;
+// rd_vtsi.h, which also applies the cap). Sync-read M10K, no async indexing (fit).
+// (The cap itself is rd_vtsi.h's PTT_CAP = 1024, the depth of ptt_mem below.)
 reg [23:0] ptt_mem [0:1023];          // {pgcn[15:0], pgn[7:0]} - pgcn is a 15-bit field
 reg [23:0] ptt_rd_q;                  // sync read of ptt_mem[ptt_raddr]
 reg [9:0]  ptt_raddr;
-reg        ptt_we;                    // P_PTT write strobe
+reg        ptt_we;                    // the PTT walk's write strobe
 reg [9:0]  ptt_waddr;
 reg [23:0] ptt_wdata;
 reg [10:0] nr_ptt;                    // chapter count of the current title (0 = none)
 reg [6:0]  cur_ttn;                   // vts_ttn of the loaded title (for the PTT map)
-// PTT-load bookkeeping (VTS_PTT_SRPT header + TTU span)
-reg [15:0] ptt_nr_srpt;              // nr_of_srpts of the VTS_PTT_SRPT
-reg [31:0] ptt_last_byte;            // last_byte @4
 
 always @(posedge clk) begin
     if (ptt_we) ptt_mem[ptt_waddr] <= ptt_wdata;
@@ -1299,24 +1286,21 @@ reg        probe;
 // DUR_SCAN_MAX = 128 PGCs there).
 // Auto chapter-table reload (issue #132). The mount loads title 1's VTS_PTT_SRPT
 // BEFORE the duration scan picks a PGC, so once the scan has picked one the
-// reader reloads the table of the title that PGC belongs to (S_SRP_EVAL), and
-// checks the PGC is in it (P_PTT); not in it -> nr_ptt = 0, and the HUD falls
+// reader reloads the table of the title that PGC belongs to (rd_look.h), and
+// checks the PGC is in it; not in it -> nr_ptt = 0, and the HUD falls
 // back to the PGC's own program count.
-reg        dur_pick;                  // 1 = the next S_SRP_EVAL re-takes dur_scan's winner
-// 1 = a VM title jump named a PGCN but no title (LinkPGCN, an RSM resume): S_PTTLD_MAT
-// loaded title 1's table, so S_SRP_EVAL reloads the OWNING title's (the SRP's
-// entry_id[6:0]) when title 1's does not name the PGC (ptt_hit) -- libdvdnav's
+reg        dur_pick;                  // 1 = the next lookup takes Auto's pick
+// 1 = a VM title jump named a PGCN but no title (LinkPGCN, an RSM resume): the title chain
+// loaded title 1's table, so the lookup reloads the OWNING title's (the SRP's
+// entry_id[6:0]) when title 1's does not name the PGC -- libdvdnav's
 // vm_get_current_title_part takes the lowest title that names it. Without it a resume into title 2 of a VTS read title
 // 1's chapters: SPRM7 found no part, and the HUD showed title 1's chapter total. 1,139
 // of 1,531 library discs have a VTS with more than one title (2026-10-08).
 reg        ttn_pick;
-reg        ptt_reld;                  // 1 = this PTT load is that reload
-reg        ptt_hit;                   // the reload's table names want_pgcn
-reg [6:0]  reld_ttn;                  // title the reload loads (the winner's entry_id[6:0])
 reg [15:0] srp_i;                     // SRP cursor (PGCITs can exceed 255 entries)
 reg        sel_ret;                   // S_SELECT return: 0=title (S_PGC_BEGIN), 1=VTSM menu
 reg [31:0] jmp_ifo_lba;               // VTSI LBA of a VTSM jump target
-reg [31:0] ptt_srpt_lba;              // abs LBA of the VTS_PTT_SRPT (PTT resolve)
+
 reg [31:0] jmp_ut_lba;                // abs LBA of the active PGCI_UT
 // Phase 4 PGCI_UT language-unit walk (S_LU_EVAL)
 reg [31:0] menu_base_blk;             // menu VOB base (2048-sector LBA)
@@ -1419,15 +1403,14 @@ localparam GO_FINALIZE = 8'd1, GO_FLAT = 8'd2, GO_ERROR = 8'd3;
 // GO_NEXT (1): the state the byte walker used to hand over to.
 localparam JOB_PGCHDR = 8'd2;         // PGC@12..233, commands, program map -> S_PGC_CELLCHK
 localparam JOB_CELLS  = 8'd3;         // the cell playback table -> S_PGC_DONE
-localparam JOB_PTT    = 8'd4;         // one title's PTT table -> S_PTTLD_DONE
 localparam GO_NEXT = 8'd1;
 // Job 3, the PGC lookup (docs/firmware_model.md §4f; dvd/fw/rd_look.h): opened by the
 // three states every caller enters. JOB_UT runs on into the PGCIT and the SRP loop.
 localparam JOB_UT     = 8'd5;         // S_UT_HDR: the PGCI_UT sector is resident
-localparam JOB_PGCIT  = 8'd6;         // S_PGCIT_HDR: the PGCIT sector, nr_pgci_srp shadowed
+localparam JOB_VTSI   = 8'd8;         // S_VTSI: the title chain (§4g; rd_vtsi.h), then the lookup
 localparam JOB_SRP    = 8'd7;         // S_SRP_FETCH: take or scan from srp_i
 localparam GO_DONE = 8'd1, GO_DONE_ERR = 8'd2, GO_DONE_TOK = 8'd3, GO_FINAL2 = 8'd4,
-           GO_PTTLD = 8'd5, GO_HDR = 8'd6;
+           GO_HDR = 8'd6;            // jobs 4 and 6 and code 5 are retired (§4g)
 reg [31:0] fw_cstart;                 // JOB_CELLS staging: cell_start_mem's value
 reg [31:0] fw_clv;                    // JOB_CELLS staging: cell_lv_mem's value
 reg [31:0] fw_cmeta;                  // JOB_CELLS staging: cell_meta_mem[31:0]
@@ -1664,11 +1647,11 @@ localparam S_FLAT_INIT    = 6'd13;   // whole-file single-extent setup -> S_EXT_
 localparam S_SELECT       = 6'd16;   // scan group table for target VTS
 // PGC / cell-timeline states (Phase 7; appended)
 localparam S_PGC_BEGIN    = 6'd17;   // decide PGC-parse vs linear fallback; read VTSI_MAT
-localparam S_PGC_MAT      = 6'd18;   // parse vts_pgcit ptr -> read VTS_PGCIT sector
+
 // Phase-2: the one-shot S_PGC_PGCIT/S_PGC_HDR2/S_CELL_F/S_CELL_L/S_PAL_EMIT
 // states were replaced by the generalized PGCIT path + the sector-crossing
 // walker; their slots are reused (values below).
-localparam S_PGCIT_HDR    = 6'd19;   // nr_of_pgci_srp -> pick/scan an SRP
+
 localparam S_PGC_HDR      = 6'd20;   // nr_of_cells -> start the P_HDR walk
 localparam S_SRP_FETCH    = 6'd21;   // read SRP[srp_i] (entry_id + pgc_start_byte)
 // 6'd22 free (S_SRP_EVAL: firmware since phase 3 job 3)
@@ -1698,26 +1681,17 @@ localparam S_TT_RES2      = 6'd39;   // JumpTT: entry -> {vts, vts_ttn} -> scan
 // feature). This is what made Matrix's special-feature buttons all play the
 // movie. VTSI_MAT.vts_ptt_srpt @200 -> nr_of_srpts@0, ttu_offset[i] u32 @8+4i,
 // ptt[0] {pgcn u16@0, pgn u16@2} at VTS_PTT_SRPT + ttu_offset. All rel. VTSI.
-localparam S_PTT_MAT      = 6'd40;   // read VTSI@200 -> vts_ptt_srpt ptr
-localparam S_PTT_OFF      = 6'd41;   // read ttu_offset[ttn-1]
-localparam S_PTT_PGC      = 6'd42;   // read ptt[0].pgcn/pgn -> want_pgcn/jpgn
+
 localparam S_RBN_SCAN     = 6'd44;   // sub-cell scrub: find the cell containing seek_rbn_l
 localparam S_ANGLE_SCAN   = 6'd46;   // Phase 9: count the angle-block cells (block_type==1)
 localparam S_MENU_VATR    = 6'd43;   // capture menu aspect (V_ATR@0x100) then read the PGCI_UT
-localparam S_ATTR_RD      = 6'd48;   // Phase 10: address parse_buf @attr_addr (read latency #1)
-localparam S_ATTR_CAP     = 6'd49;   // Phase 10: capture pb_rdata -> track-attr store
+
+localparam S_VTSI         = 6'd48;   // the title's VTSI_MAT is resident: open JOB_VTSI
 // Scrub NAV-align (VOBU snap): before the containing-cell scan, walk forward from
 // the raw scrub target to the first NAV pack (VOBU boundary) so the decoder re-locks
 // on a clean GOP and av_sync anchors on the VOBU-first video PTS. See docs/dvd_nav.md.
 localparam S_NAV_SEEK     = 6'd50;   // extent-walk / issue a 1-block probe read
 localparam S_NAV_CHK      = 6'd52;   // evaluate the NAV signature in rbuf
-// Phase-6 PTT-table load (resident ptt_mem for the current title). Runs off the
-// title-mount attr-sweep resume, BEFORE the PGC parse, for BOTH Auto and jump
-// mounts, then chains to S_PTT_MAT / S_PGC_MAT (ptt_res_tt).
-localparam S_PTTLD_MAT    = 6'd53;   // entered after VTSI@200 shadow: vts_ptt_srpt ptr
-localparam S_PTTLD_HDR    = 6'd54;   // nr_of_srpts@0 + last_byte@4 -> read ttu offsets
-localparam S_PTTLD_OFF    = 6'd55;   // ttu_offset[ttn-1]/[ttn] -> nr_ptt, launch P_PTT
-localparam S_PTTLD_DONE   = 6'd56;   // re-fetch the resume field (@200 / @204) -> S_PTT_MAT / S_PGC_MAT
 localparam S_CHK_RAW      = 6'd58;   // raw MODE2/2352 (VCD/SVCD .bin) signature probe
 localparam S_ANGLE_PRE    = 6'd59;   // hold the angle pick until the VM's PRE has run
 localparam S_ANGLE_PICK   = 6'd60;   // load the effective angle's cell
@@ -1756,13 +1730,13 @@ reg [5:0]  fi_save;     // fi latched at the straddle point (restored after the 
 // as base + offset; S_SECREAD issues sd_lba <= sec_base + sec_off, so the ~37
 // read sites share ONE adder instead of each carrying their own. (It was a
 // sec_lba register written with the finished sum at each site.) A site that also
-// loaded pit_sec / pgc_sec / ptt_srpt_lba / tm_sec with the same sum sets a flag
+// loaded pgc_sec / tm_sec with the same sum sets a flag
 // instead; the flagged register takes the sum on the next cycle at the top of
 // the clocked block, whichever branch then runs, so a seek that pre-empts the
-// read still sees it loaded. Nothing reads those four registers on that cycle.
+// read still sees it loaded. Nothing reads those two registers on that cycle.
 reg [31:0] sec_base, sec_off;
 wire [31:0] sec_sum_w = sec_base + sec_off;
-reg        ld_pit, ld_pgc, ld_ptt, ld_tm;
+reg        ld_pgc, ld_tm;
 
 // IFO header gate (audit 8, docs/dvd_nav.md "IFO header gate and .BUP fallback").
 // The five reads of an IFO's sector 0 (First Play / VMGM / JumpTT on the VMGI,
@@ -1937,7 +1911,7 @@ wire [11:0] ls_pos   = (ls_phase == 11'd0) ? 12'd0
                                            : (12'd2352 - {1'b0, ls_phase});
 
 // parse_buf read address (combinational; 1-cycle latency to pb_rdata). The
-// firmware window (S_FW) and S_ATTR_RD address it directly; every other state
+// firmware window (S_FW) addresses it directly; every other state
 // goes through the rbuf shadow fetch.
 // Shadow byte index (may run past 2047 into the next sector; the fetch refills
 // parse_buf and sets fetch_xw so the wrapped bytes read the correct next-sector
@@ -1951,9 +1925,8 @@ wire       fw_pb_ok = fw_own && (state == S_FW);   // the window owns the read p
 wire       fw_go_err = rw_stb && !rw_ack && rw_addr[13] && rw_we && fw_own &&
                        rw_addr[12:2] == 11'h003 && state == S_FW &&
                        rw_wdata[7:0] == GO_DONE_ERR &&
-                       (fw_job == JOB_UT || fw_job == JOB_PGCIT || fw_job == JOB_SRP);
+                       (fw_job == JOB_UT || fw_job == JOB_SRP || fw_job == JOB_VTSI);
 wire [10:0] pb_raddr = (state == S_FW)       ? rw_addr[12:2] + {9'd0, rw_ph[1:0]} :   // window
-                       (state == S_ATTR_RD)  ? attr_addr :
                        // SECTOR-CROSSING SHADOW FETCH: while wrapped, the shadow
                        // reads the NEXT resident sector at (fb_fi-2048); otherwise
                        // the in-sector byte. fb_fi>2047 with fetch_xw==0 is the
@@ -2051,7 +2024,6 @@ wire [31:0] nav_step   = (nav_in_blk && nav_ilvuea != 32'd0)
 
 // IFO big-endian field taps (rbuf shadow fetched at the relevant offset)
 wire [31:0] tt_srpt_ptr = {rbuf[0], rbuf[1], rbuf[2], rbuf[3]};   // VMGI@196
-wire [15:0] nr_of_srpts = {rbuf[0], rbuf[1]};                     // TT_SRPT@0
 
 // PGC big-endian field taps. Reads set fetch_base to the field's byte offset so
 // the field lands in the low shadow bytes. A field that straddles the sector end
@@ -2065,15 +2037,8 @@ wire [7:0]  nr_of_cells_b   = rbuf[3];                               // PGC@3 (s
 // Player menu language = SPRM0 (the OSD "Player Language" setting, threaded
 // in as the lu_lang_pref port; emu drives dvd_vm.cfg_lang with the same code
 // so the VM's SPRM0/16/18 reads always agree with the LU pick).
-// VTS_PTT_SRPT resolve taps: pgcn = nr_pgci_srp (rbuf@0-1), pgn @2-3 (BE u16).
-wire [15:0] ptt_pgn         = {rbuf[2], rbuf[3]};
-// Phase 6 exact PTT: byte offset of ptt[part-1] = ttu_off (in vts_pgcit_ptr,
-// reused during S_PTT_OFF) + 4*(jptt_l-1). jptt_l 0/1 -> ptt[0].
-wire [20:0] eff_ptt_off     = vts_pgcit_ptr[20:0] +
-                              ((jptt_l > 11'd1) ? {8'd0, (jptt_l - 11'd1), 2'b00}
-                                                : 21'd0);
-// PTT-load taps: VTS_PTT_SRPT last_byte@4 / ttu_offset[ttn]@(shadow+4) = rbuf[4..7]
-// (BE u32). tt_srpt_ptr (rbuf[0..3]) doubles as ttu_offset[ttn-1].
+// Second-word tap: rbuf[4..7]
+// (BE u32).
 wire [31:0] rbuf_be32_4     = {rbuf[4], rbuf[5], rbuf[6], rbuf[7]};
 // Phase 8b (issue #127) S_TMAP address math. tmap_offset[pgcn-1] sits at
 // TMAPT+8+4*(pgcn-1); entry j at the map header +4+4j (j = k-1, clamped to the
@@ -2088,7 +2053,6 @@ wire [9:0]  tm_qd_try   = {tm_rem, tm_acc[39]};
 wire        tm_qd_ge    = (tm_qd_try >= {2'd0, tm_tmu});
 wire [8:0]  tm_qd_sub   = tm_qd_try[8:0] - {1'b0, tm_tmu};
 wire [8:0]  tm_qd_rem   = tm_qd_try[8:0];
-
 
 // =========================================================================
 // parse_buf write (during navigation sector reads)
@@ -2446,7 +2410,7 @@ always @(posedge clk or negedge rst_n) begin
         sec_base     <= 32'd0;
         sec_off      <= 32'd0;
         lat_ret      <= S_IDLE;
-        {ld_pit, ld_pgc, ld_ptt, ld_tm} <= 4'b0000;
+        {ld_pgc, ld_tm} <= 2'b00;
         sd_rd        <= 1'b0;
         blk_inflight <= 1'b0;
         sd_ack_d     <= 1'b0;
@@ -2499,7 +2463,7 @@ always @(posedge clk or negedge rst_n) begin
         vmgm_probed  <= 1'b0;
         vmgm_title_ok <= 1'b0;
         // Phase-10: default to unconstrained (8) so pre-parse / linear playback
-        // behaves exactly as before; the S_ATTR sweep tightens it per title.
+        // behaves exactly as before; JOB_VTSI's sweep tightens it per title.
         // Title-level state: reset ONLY here (rst_n), never on a per-seek pipe
         // reset (cf. the pgc-palette-seek-reset-bug lesson).
         audio_ntracks <= 4'd8;
@@ -2610,7 +2574,6 @@ always @(posedge clk or negedge rst_n) begin
         s_lang_we     <= 1'b0;
         s_lang_waddr  <= 5'd0;
         s_lang_wdata  <= 16'd0;
-        s_lang_hi     <= 8'd0;
         pgc_ctl_wdata <= 32'd0;
         pgc_ctl_valid <= 1'b0;
         pgc_dom_tt    <= 1'b0;
@@ -2635,16 +2598,12 @@ always @(posedge clk or negedge rst_n) begin
         title_ar_wide<= 1'b0;             // default 4:3 until a title V_ATR is read
         vmg_rmask    <= 8'h00;            // every region allowed (region 1) until read
         vmgcat_base  <= 11'd0;
-        attr_vatr    <= 1'b0;
         use_jcell    <= 1'b0;
         want_pgcn    <= 16'd1;
         want_entry   <= 4'd0;
         want_ttn     <= 7'd0;
         dur_pick     <= 1'b0;
         ttn_pick     <= 1'b0;
-        ptt_reld     <= 1'b0;
-        ptt_hit      <= 1'b0;
-        reld_ttn     <= 7'd0;
         sel_ret      <= 1'b0;
         nav_ready    <= 1'b0;
         still_pend   <= 1'b0;
@@ -2674,8 +2633,6 @@ always @(posedge clk or negedge rst_n) begin
         nr_ptt       <= 11'd0;
         cur_ttn      <= 7'd0;
         ptt_res_tt   <= 1'b0;
-        ptt_nr_srpt  <= 16'd0;
-        ptt_last_byte<= 32'd0;
         follow_cnt   <= 2'd0;
         link_pgcn_u  <= 16'd0;
         link_pgcn_c  <= 16'd0;
@@ -2753,21 +2710,19 @@ always @(posedge clk or negedge rst_n) begin
                                           fw_seq, fw_job};                  // JOB
                     11'h004: rw_rdata <= pb_sec;                            // PBSEC
                     // job 2's inputs (firmware_model.md §4e)
-                    11'h005: rw_rdata <= ptt_srpt_lba;
-                    11'h006: rw_rdata <= tt_srpt_ptr;                       // ttu0
-                    11'h007: rw_rdata <= {21'd0, nr_ptt};
                     11'h008: rw_rdata <= {16'd0, want_pgcn};
                     11'h009: rw_rdata <= pgc_sec;
                     11'h00A: rw_rdata <= {21'd0, pgc_off};
                     11'h00B: rw_rdata <= {dom, 5'd0, use_jcell, jpgn_l, cmd_nr_pgm, nr_cells};
                     11'h00C: rw_rdata <= {16'd0, cell_pb_off16};
-                    // job 3's inputs (firmware_model.md §4f)
+                    // job 4's (§4g), then job 3's inputs (firmware_model.md §4f)
+                    11'h005: rw_rdata <= {jhint_l, 20'd0, jptt_l};
                     11'h00D: rw_rdata <= {probe, vm_mode, menu_dom, ptt_res_tt, dur_pick,
-                                          ttn_pick, ptt_hit, 5'd0, want_entry, 1'b0,
+                                          ttn_pick, 6'd0, want_entry, 1'b0,
                                           want_ttn, 1'b0, cur_ttn};
                     11'h00E: rw_rdata <= {nr_srp_l, srp_i};
                     11'h00F: rw_rdata <= pit_sec;
-                    11'h010: rw_rdata <= {nr_pgci_srp, 5'd0, pit_off};
+                    11'h010: rw_rdata <= {21'd0, pit_off};
                     11'h011: rw_rdata <= eff_ifo_lba;
                     11'h012: rw_rdata <= jmp_ut_lba;
                     11'h013: rw_rdata <= {16'd0, lu_lang_pref};
@@ -2793,33 +2748,24 @@ always @(posedge clk or negedge rst_n) begin
                                  {JOB_MOUNT, GO_ERROR}:    state <= S_ERROR;
                                  {JOB_PGCHDR, GO_NEXT}:    state <= S_PGC_CELLCHK;
                                  {JOB_CELLS, GO_NEXT}:     state <= S_PGC_DONE;
-                                 {JOB_PTT, GO_NEXT}:       state <= S_PTTLD_DONE;
                                  // job 3: every job of the three has the same exits
-                                 {JOB_UT, GO_DONE}, {JOB_PGCIT, GO_DONE}, {JOB_SRP, GO_DONE}:
+                                 {JOB_UT, GO_DONE}, {JOB_VTSI, GO_DONE}, {JOB_SRP, GO_DONE}:
                                      state <= S_DONE;
-                                 {JOB_UT, GO_DONE_ERR}, {JOB_PGCIT, GO_DONE_ERR},
+                                 {JOB_UT, GO_DONE_ERR}, {JOB_VTSI, GO_DONE_ERR},
                                  {JOB_SRP, GO_DONE_ERR}:
                                      state <= S_DONE;     // + pgc_error (fw_go_err, below)
-                                 {JOB_UT, GO_DONE_TOK}, {JOB_PGCIT, GO_DONE_TOK},
+                                 {JOB_UT, GO_DONE_TOK}, {JOB_VTSI, GO_DONE_TOK},
                                  {JOB_SRP, GO_DONE_TOK}: begin
                                      vmgm_title_ok <= 1'b1;
                                      state         <= S_DONE;
                                  end
-                                 {JOB_UT, GO_FINAL2}, {JOB_PGCIT, GO_FINAL2},
+                                 {JOB_UT, GO_FINAL2}, {JOB_VTSI, GO_FINAL2},
                                  {JOB_SRP, GO_FINAL2}:
                                      state <= S_FINAL2;
-                                 // The two exits whose next state reads the shadow: the
+                                 // The exit whose next state reads the shadow: the
                                  // firmware has READ the sector, the pump fetches it (a
                                  // crossing included) as S_SECREAD -> S_FETCH did.
-                                 {JOB_UT, GO_PTTLD}, {JOB_PGCIT, GO_PTTLD},
-                                 {JOB_SRP, GO_PTTLD}: begin
-                                     fetch_base <= 11'd200;     // VTSI_MAT.vts_ptt_srpt
-                                     fetch_ret  <= S_PTTLD_MAT;
-                                     fi <= 6'd0; fi_cap_v <= 1'b0; fetch_xw <= 1'b0;
-                                     pb_skip <= 1'b0;
-                                     state      <= S_FETCH;
-                                 end
-                                 {JOB_UT, GO_HDR}, {JOB_PGCIT, GO_HDR}, {JOB_SRP, GO_HDR}: begin
+                                 {JOB_UT, GO_HDR}, {JOB_VTSI, GO_HDR}, {JOB_SRP, GO_HDR}: begin
                                      fetch_base <= pgc_off;
                                      fetch_ret  <= S_PGC_HDR;
                                      fi <= 6'd0; fi_cap_v <= 1'b0; fetch_xw <= 1'b0;
@@ -2894,11 +2840,10 @@ always @(posedge clk or negedge rst_n) begin
                     // memories): cell_count lands with it, in the same cycle as the
                     // walker's last byte set it beside cellf_lwe
                     11'h43C: if (rw_wdata[17]) cell_count <= nr_cells;
-                    // JOB_PTT
+                    // the PTT walk (JOB_VTSI)
                     11'h440: ptt_waddr <= rw_wdata[9:0];                    // stage
                     11'h441: begin ptt_wdata <= rw_wdata[23:0]; ptt_we <= 1'b1; end
-                    11'h442: ptt_hit <= 1'b1;
-                    // JOB_UT / JOB_PGCIT / JOB_SRP (firmware_model.md §4f)
+                    // the lookup (firmware_model.md §4f)
                     11'h450: cur_pgcn <= rw_wdata[15:0];
                     11'h451: pgc_sec  <= rw_wdata;
                     11'h452: pgc_off  <= rw_wdata[10:0];
@@ -2907,8 +2852,23 @@ always @(posedge clk or negedge rst_n) begin
                     11'h455: want_pgcn <= rw_wdata[15:0];
                     11'h456: pit_sec  <= rw_wdata;
                     11'h457: pit_off  <= rw_wdata[10:0];
-                    11'h458: begin ptt_reld <= 1'b1; ptt_hit <= 1'b0; reld_ttn <= rw_wdata[6:0]; end
                     11'h459: begin dur_pick <= 1'b0; ttn_pick <= 1'b0; end
+                    // JOB_VTSI (firmware_model.md §4g)
+                    11'h460: title_ar_wide <= rw_wdata[0];
+                    11'h461: if (rw_wdata[8]) subp_ntracks  <= rw_wdata[5:0];
+                             else             audio_ntracks <= rw_wdata[3:0];
+                    11'h462: case (rw_wdata[13:12])
+                             2'd0:    a_fmt_mem [rw_wdata[10:8]]       <= rw_wdata[2:0];
+                             2'd1:    a_lang_mem[rw_wdata[10:8]][15:8] <= rw_wdata[7:0];
+                             default: a_lang_mem[rw_wdata[10:8]][7:0]  <= rw_wdata[7:0];
+                             endcase
+                    11'h463: begin s_lang_waddr <= rw_wdata[20:16]; s_lang_wdata <= rw_wdata[15:0];
+                                   s_lang_we <= 1'b1; end
+                    11'h464: begin {ptt_res_tt, cur_ttn} <= {rw_wdata[8], rw_wdata[6:0]};
+                                   nr_ptt <= 11'd0; end
+                    11'h465: nr_ptt <= rw_wdata[10:0];
+                    11'h466: begin want_ttn <= 7'd0; jptt_l <= 11'd0; end  // resolve consumed
+                    11'h467: jpgn_l <= rw_wdata[7:0];
                     default: ;
                     endcase
                 end
@@ -3228,7 +3188,7 @@ always @(posedge clk or negedge rst_n) begin
                         chap_st <= CH_IDLE;      // malformed entry -> no move
                 end else if (!jump_pending && play_vtsn != 8'd0) begin
                     // CROSS-PGC: dispatch an internal JumpVTS_PTT-shaped jump -
-                    // the exact S_PTT_MAT/OFF/PGC + want_pgcn/jpgn_l machinery
+                    // the exact part resolve + want_pgcn/jpgn_l machinery
                     // the VM's JumpVTS_PTT uses (resolved from disc, lands on
                     // the part's start program). User action: jnat_l=0 =
                     // immediate (no tail-drain gate), and the title-domain
@@ -3245,7 +3205,7 @@ always @(posedge clk or negedge rst_n) begin
                     jcell_l  <= 8'd0;
                     jttn_l   <= cur_ttn;
                     jhint_l  <= 1'b0;            // a real PTT resolve, not a restore hint
-                    jpgn_l   <= 8'd0;            // S_PTT_PGC sets the start pgn
+                    jpgn_l   <= 8'd0;            // the part resolve sets the start pgn
                     jptt_l   <= {1'b0, g_t} + 11'd1;
                     chap_st  <= CH_IDLE;
                 end else
@@ -3288,11 +3248,9 @@ always @(posedge clk or negedge rst_n) begin
 
         // Sector-address unit: registers flagged by last cycle's read site take
         // the read's sector now (see the sec_base declaration).
-        if (ld_pit) pit_sec      <= sec_sum_w;
         if (ld_pgc) pgc_sec      <= sec_sum_w;
-        if (ld_ptt) ptt_srpt_lba <= sec_sum_w;
         if (ld_tm)  tm_sec       <= sec_sum_w;
-        {ld_pit, ld_pgc, ld_ptt, ld_tm} <= 4'b0000;
+        {ld_pgc, ld_tm} <= 2'b00;
 
         // IFO header gate: accumulate a magic mismatch while the read streams.
         if (hdr_byte_bad) hdr_bad <= 1'b1;
@@ -3359,7 +3317,6 @@ always @(posedge clk or negedge rst_n) begin
             want_ttn        <= 7'd0;
             dur_pick        <= 1'b0;
             ttn_pick        <= 1'b0;
-            ptt_reld        <= 1'b0;
             sel_ret         <= 1'b0;
             nav_ready       <= 1'b0;
             still_pend      <= 1'b0;
@@ -3410,7 +3367,6 @@ always @(posedge clk or negedge rst_n) begin
             follow_cnt   <= 2'd0;
             dur_pick     <= 1'b0;
             ttn_pick     <= 1'b0;
-            ptt_reld     <= 1'b0;
             want_ttn     <= (jdom_l == DOM_TT) ? jttn_l : 7'd0;
             dom          <= jdom_l;
             case (jdom_l)
@@ -3502,7 +3458,6 @@ always @(posedge clk or negedge rst_n) begin
                     want_pgcn   <= (jttn_l != 7'd0 && !jhint_l) ? 16'd0
                                    : ((jpgcn_l == 16'd0) ? 16'd1 : jpgcn_l);
                     ttn_pick    <= (jttn_l == 7'd0);    // no title named: find its owner
-                    ptt_hit     <= 1'b0;   // ...unless title 1's table names it (P_PTT)
                     state       <= S_LAT;
                     lat_ret     <= S_SELECT;
                 end
@@ -3877,7 +3832,7 @@ always @(posedge clk or negedge rst_n) begin
                 // starts. So it is decided here, once per mount, and emu.sv drops
                 // the key when vmgm_title_ok is 0. dom stays DOM_TT throughout (so
                 // menu_active does not rise); the walk's `probe` arms are in
-                // S_JMP_VMGI, S_PGCIT_HDR and S_SRP_EVAL, and S_DONE finishes it.
+                // S_JMP_VMGI and the lookup, and S_DONE finishes it.
                 // Cost: the VMGI sector 0, the PGCI_UT and the PGCIT (often one
                 // sector) read before First Play.
                 if (vm_mode && vmgi_found) begin
@@ -4002,28 +3957,12 @@ always @(posedge clk or negedge rst_n) begin
             S_PGC_BEGIN: begin
                 dom      <= DOM_TT;                    // title path (mount + TT jump)
                 play_vtsn <= sel_valid ? target_vtsn : best_vtsn;
-                // Phase-10: the VTSI_MAT sector these branches read in also
-                // carries the audio/subpicture stream-attribute tables. Sweep
-                // them out (S_ATTR) once the sector is resident, THEN resume
-                // the normal PGC parse. The rbuf shadow fetched below (@200 /
-                // @204) is untouched by the sweep (it reads parse_buf directly),
-                // so the sweep's exit to S_PTTLD_MAT proceeds exactly as before.
                 if (iso_mode && eff_ifo_lba != 32'd0) begin
-                    // Both Auto and jump mounts fetch VTSI@200 (vts_ptt_srpt) so
-                    // the Phase-6 PTT-table load (S_PTTLD_*) can run for the
-                    // current title BEFORE the PGC parse; S_PTTLD_DONE re-fetches
-                    // the resume field (@200 for the jump's S_PTT_MAT part-resolve,
-                    // @204 for Auto's S_PGC_MAT) so the resume proceeds unchanged.
+                    // The title VTS's VTSI_MAT; JOB_VTSI (S_VTSI) takes it from there.
                     sec_base <= eff_ifo_lba;
                     sec_off  <= 32'd0;
-                    fetch_base <= 11'd200;             // VTSI_MAT.vts_ptt_srpt @200
-                    fetch_ret  <= S_ATTR_RD;
-                    attr_phase <= 1'b0; attr_cnt_pending <= 1'b1;
-                    // ONE extra byte before the audio count: VTS_V_ATTR@0x200's
-                    // high byte, in the same resident sector (issue #81).
-                    attr_vatr  <= 1'b1;
-                    attr_addr  <= 11'd512;             // VTS_V_ATTR @0x200 (high byte)
-                    attr_idx   <= 5'd0; attr_j <= 3'd0;
+                    pb_skip    <= 1'b1;                // the firmware reads parse_buf itself
+                    fetch_ret  <= S_VTSI;
                     hdr_chk    <= HC_TT;               // VTSI sector 0: header gate
                     state      <= S_SECREAD;
                 end else begin
@@ -4031,286 +3970,17 @@ always @(posedge clk or negedge rst_n) begin
                 end
             end
 
-            // ---------------------------------------------------------------
-            // Phase-10 track-attribute sweep. Walks the resident VTSI_MAT
-            // sector: audio count @515 + vts_audio_attr[8] @516 (stride 8),
-            // then subp count @597 + vts_subp_attr[32] @598 (stride 6, first 8
-            // routable). Two cycles per byte (S_ATTR_RD sets the parse_buf
-            // address, S_ATTR_CAP consumes the 1-cycle-late pb_rdata). ~120
-            // cycles, one-off at the title mount. Resumes at S_PTTLD_MAT.
-            S_ATTR_RD: state <= S_ATTR_CAP;   // pb_raddr = attr_addr; latch next cycle
-            S_ATTR_CAP: begin
-                if (attr_vatr) begin
-                    // VTS_V_ATTR@0x200 high byte. display_aspect_ratio is bits
-                    // 11:10 of the BE u16 (both set = 3 = 16:9) = 0x0C here --
-                    // the same decode S_MENU_VATR does for the menu domains.
-                    title_ar_wide <= (pb_rdata & 8'h0C) == 8'h0C;
-                    attr_vatr <= 1'b0;
-                    attr_addr <= 11'd515;              // on to the audio count
-                    state     <= S_ATTR_RD;
-                end else if (attr_cnt_pending) begin
-                    // stream-count byte. Clamp to 1..spec max (a switch needs >=1
-                    // valid target): 8 audio streams, 32 subpicture streams.
-                    // ⚠ This count is a CLAIM the authoring tool wrote: 140/1,431
-                    // library discs say 32 while their PGCs declare far fewer (and
-                    // Universal's copy-protection decoy VTS declares 32 streams of one
-                    // unit each). emu steps the Subtitle button over the PGC's
-                    // DECLARED bits and uses this only when there is no PGC table.
-                    if (!attr_phase)
-                        audio_ntracks <= (pb_rdata == 8'd0) ? 4'd1 :
-                                         (pb_rdata >  8'd8) ? 4'd8 : pb_rdata[3:0];
-                    else
-                        subp_ntracks  <= (pb_rdata == 8'd0)  ? 6'd1  :
-                                         (pb_rdata >  8'd32) ? 6'd32 : pb_rdata[5:0];
-                    attr_cnt_pending <= 1'b0;
-                    attr_addr <= attr_phase ? 11'd598 : 11'd516;  // table base
-                    attr_idx  <= 5'd0; attr_j <= 3'd0;
-                    state     <= S_ATTR_RD;
-                end else begin
-                    // attribute byte attr_j of stream attr_idx
-                    if (!attr_phase) begin
-                        case (attr_j)
-                          3'd0: a_fmt_mem [attr_idx[2:0]] <= pb_rdata[7:5];  // audio_format
-                          // byte 1 = channel count: nothing reads it (the HUD shows the
-                          // codec and language only), so it is not stored.
-                          3'd2: a_lang_mem[attr_idx[2:0]][15:8] <= pb_rdata; // lang hi
-                          3'd3: a_lang_mem[attr_idx[2:0]][7:0]  <= pb_rdata; // lang lo
-                          default: ;                                        // bytes 4..7 unused
-                        endcase
-                    end else begin
-                        case (attr_j)
-                          3'd2: s_lang_hi <= pb_rdata;                       // lang hi (held)
-                          3'd3: begin                                        // lang lo: write the word
-                                    s_lang_we    <= 1'b1;
-                                    s_lang_waddr <= attr_idx;
-                                    s_lang_wdata <= {s_lang_hi, pb_rdata};
-                                end
-                          default: ;                                        // byte0=type,4,5 unused
-                        endcase
-                    end
-                    attr_addr <= attr_addr + 11'd1;
-                    if (attr_j == (attr_phase ? 3'd5 : 3'd7)) begin
-                        attr_j <= 3'd0;
-                        // finished this table: all 8 audio entries, or all 32
-                        // subpicture entries (both the DVD-Video spec maximum)
-                        if (attr_idx == (attr_phase ? 5'd31 : 5'd7)) begin
-                            if (!attr_phase) begin
-                                attr_phase       <= 1'b1;
-                                attr_cnt_pending <= 1'b1;
-                                attr_addr        <= 11'd597;   // subp count
-                                attr_idx <= 5'd0;
-                                state <= S_ATTR_RD;
-                            end else begin
-                                state <= S_PTTLD_MAT;          // sweep done
-                            end
-                        end else begin
-                            attr_idx <= attr_idx + 5'd1;
-                            state <= S_ATTR_RD;
-                        end
-                    end else begin
-                        attr_j <= attr_j + 3'd1;
-                        state <= S_ATTR_RD;
-                    end
-                end
-            end
-
-            // VTS_PTT_SRPT resolve (vts_ttn -> pgcn). @200 = sector ptr rel VTSI.
-            S_PTT_MAT: begin
-                if (vts_pgcit_ptr == 32'd0 || vts_pgcit_ptr > 32'd1048575 ||
-                    want_ttn == 7'd0) begin
-                    // no PTT table -> fall back to the title-entry scan (@204;
-                    // want_ttn kept so S_PGCIT_HDR scans by title, else SRP[0]).
-                    sec_base <= eff_ifo_lba;
-                    sec_off  <= 32'd0;
-                    fetch_base <= 11'd204;
-                    fetch_ret  <= S_PGC_MAT;
-                    state      <= S_SECREAD;
-                end else begin
-                    ld_ptt     <= 1'b1;   // ptt_srpt_lba <= this read's sector (loaded next cycle)
-                    // read ttu_offset[ttn-1] = u32 @ 8 + 4*(ttn-1) = 4*ttn + 4
-                    sec_base <= eff_ifo_lba;
-                    sec_off  <= vts_pgcit_ptr;
-                    fetch_base <= {2'b00, want_ttn, 2'b00} + 11'd4;
-                    fetch_ret  <= S_PTT_OFF;
-                    state      <= S_SECREAD;
-                end
-            end
-
-            // ttu_offset[ttn-1] (BE u32, byte offset rel. VTS_PTT_SRPT) -> read
-            // ptt[part-1] {pgcn u16@0, pgn u16@2}. Phase 6: EXACT chapter/PTT --
-            // add 4*(jptt_l-1) to the TTU base so JumpVTS_PTT / LinkPTTN land on
-            // the requested part's {pgcn, pgn} (jptt_l 0/1 -> ptt[0] = the title
-            // entry, unchanged). eff_ptt_off = ttu_off + 4*(part-1); this crosses
-            // sectors via the >>11 / [10:0] split like any other IFO field read.
-            S_PTT_OFF: begin
-                if (vts_pgcit_ptr == 32'd0 || vts_pgcit_ptr > 32'd2097151) begin
-                    // bad ttu offset -> title-entry scan (want_ttn preserved)
-                    sec_base <= eff_ifo_lba;
-                    sec_off  <= 32'd0;
-                    fetch_base <= 11'd204;
-                    fetch_ret  <= S_PGC_MAT;
-                    state      <= S_SECREAD;
-                end else begin
-                    sec_base <= ptt_srpt_lba;
-                    sec_off  <= (eff_ptt_off[20:0] >> 11);
-                    fetch_base <= eff_ptt_off[10:0];
-                    fetch_ret  <= S_PTT_PGC;
-                    state      <= S_SECREAD;
-                end
-            end
-
-            // ptt[part-1].pgcn -> want_pgcn (direct SRP pick); .pgn -> start
-            // program (P_PMAP start-cell latch). Phase 6: for an exact part
-            // (jptt_l > 1) the pgn is authoritative even when 1 (a chapter can
-            // start at program 1 of a LATER PGC), so set jpgn_l whenever valid.
-            S_PTT_PGC: begin
-                want_ttn <= 7'd0;
-                jptt_l   <= 11'd0;                     // resolve consumed
-                // DVD-FORK FIX (save states, 2026-10-31): a restore's TTN HINT (jhint_l) only
-                // names the title, for cur_ttn / the chapter map loaded above. The jump
-                // already carries the exact PGCN and start cell, and this resolve read the
-                // title's FIRST part {pgcn, pgn}: it overwrote want_pgcn with that part's PGC
-                // and set the start program, whose entry cell replaced the saved cell. A state
-                // saved in a later PGC, or in a later cell of the entry PGC, restored to the
-                // title's first program (Mad Dog's hideout shootout restarted from its first
-                // frame). iso_reader_restore_tb.
-                if (jhint_l) begin
-                    // keep want_pgcn (the jump's PGCN) and jpgn_l (0: start at jcell_l)
-                end else if (nr_pgci_srp == 16'd0) begin
-                    want_pgcn <= 16'd1;                // garbage -> PGCN 1
-                end else begin
-                    want_pgcn <= nr_pgci_srp;          // = ptt[part-1].pgcn (u16)
-                    if (ptt_pgn >= 16'd1 && ptt_pgn <= 16'd255)
-                        jpgn_l <= ptt_pgn[7:0];        // start at program pgn
-                end
-                sec_base <= eff_ifo_lba;
-                sec_off  <= 32'd0;
-                fetch_base <= 11'd204;                 // VTSI_MAT.vts_pgcit @204
-                fetch_ret  <= S_PGC_MAT;
-                state      <= S_SECREAD;
-            end
-
-            // ---- Phase-6 PTT-table load (resident ptt_mem for the mounted
-            // title) -----------------------------------------------------------
-            // Entered after the @200 shadow is resident (vts_pgcit_ptr wire =
-            // vts_ptt_srpt sector ptr). Reads VTS_PTT_SRPT header + the current
-            // title's TTU span, then streams {pgcn,pgn} per chapter into ptt_mem
-            // (P_PTT walker). Always exits via S_PTTLD_DONE, which restores the
-            // resume field the PGC parse needs. cur_ttn = the loaded title's
-            // vts_ttn: want_ttn on a jump; on an Auto mount 1 first, then, on
-            // the reload after the duration scan (ptt_reld), the title of the
-            // PGC the scan picked (reld_ttn, see S_SRP_EVAL).
-            S_PTTLD_MAT: begin
-                cur_ttn    <= ptt_reld ? reld_ttn :
-                              (want_ttn != 7'd0) ? want_ttn : 7'd1;
-                nr_ptt     <= 11'd0;
-                ptt_res_tt <= (want_ttn != 7'd0);
-                if (vts_pgcit_ptr == 32'd0 || vts_pgcit_ptr > 32'd1048575) begin
-                    state <= S_PTTLD_DONE;             // no PTT table
-                end else begin
-                    ld_ptt     <= 1'b1;   // ptt_srpt_lba <= this read's sector (loaded next cycle)
-                    sec_base <= eff_ifo_lba;
-                    sec_off  <= vts_pgcit_ptr;
-                    fetch_base <= 11'd0;               // VTS_PTT_SRPT header @0
-                    fetch_ret  <= S_PTTLD_HDR;
-                    state      <= S_SECREAD;
-                end
-            end
-
-            // header: nr_of_srpts@0, last_byte@4. Validate cur_ttn, then read the
-            // two adjacent ttu_offsets (ttn-1 @8+4*(ttn-1), ttn @+4) in one shadow.
-            S_PTTLD_HDR: begin
-                ptt_nr_srpt   <= nr_of_srpts;
-                ptt_last_byte <= rbuf_be32_4;          // last_byte @4
-                if (nr_of_srpts == 16'd0 ||
-                    {9'd0, cur_ttn} > nr_of_srpts) begin
-                    state <= S_PTTLD_DONE;             // ttn out of range -> no table
-                end else begin
-                    // ttu_offset[ttn-1] sits at byte 8+4*(ttn-1) <= 512 (ttn is
-                    // 7-bit), so it is always in the header's own first sector.
-                    sec_base <= ptt_srpt_lba;
-                    sec_off  <= 32'd0;
-                    fetch_base <= ({2'b00, cur_ttn, 2'b00} + 11'd4);  // 8+4*(ttn-1)
-                    fetch_ret  <= S_PTTLD_OFF;
-                    state      <= S_SECREAD;
-                end
-            end
-
-            // ttu_offset[ttn-1] = rbuf[0..3], ttu_offset[ttn] = rbuf[4..7]. Span
-            // -> nr_ptt (clamped to PTT_CAP). Launch the P_PTT walker over the TTU.
-            S_PTTLD_OFF: begin : pttoff
-                reg [31:0] ttu0, ttu1, span, cnt;
-                reg [10:0] cnt_c;
-                ttu0 = tt_srpt_ptr;                    // ttu_offset[ttn-1]
-                ttu1 = ({9'd0, cur_ttn} < ptt_nr_srpt) ? rbuf_be32_4
-                                                       : (ptt_last_byte + 32'd1);
-                span = (ttu1 > ttu0) ? (ttu1 - ttu0) : 32'd0;
-                cnt  = span >> 2;
-                cnt_c = (cnt > {21'd0, PTT_CAP}) ? PTT_CAP : cnt[10:0];
-                if (cnt == 32'd0 || ttu0 > 32'd2097151) begin
-                    nr_ptt <= 11'd0;
-                    state  <= S_PTTLD_DONE;
-                end else begin
-                    nr_ptt    <= cnt_c;
-                    // JOB_PTT walks the cnt_c entries at ptt_srpt_lba + ttu0
-                    // (firmware_model.md §4e): it reads ptt_srpt_lba, tt_srpt_ptr
-                    // (= ttu0, the rbuf shadow is untouched until the GO) and nr_ptt.
-                    fw_job    <= JOB_PTT;
-                    fw_on     <= 1'b1;
-                    fw_seq    <= fw_seq + 8'd1;
-                    state     <= S_FW;
-                end
-            end
-
-            // Restore the resume field then continue the normal mount: the jump
-            // path re-reads VTSI@200 (S_PTT_MAT needs vts_ptt_srpt), Auto re-reads
-            // VTSI@204 (S_PGC_MAT needs vts_pgcit). vts_pgcit_ptr is a live tap of
-            // the shadow, so the resume state reads the right value next.
-            // The Auto reload (ptt_reld) instead returns straight to the re-take
-            // of the duration scan's winner: srp_i still holds winner-1, and the
-            // PTT load touches none of pit_sec / pit_off / nr_srp_l / want_pgcn.
-            // Going back through @204 -> S_PGCIT_HDR would re-arm the scan when
-            // the winner is PGCN 1. A table that does not name the winner is not
-            // its chapter table: nr_ptt = 0 publishes "no table", so the HUD
-            // total and the seek-bar notches use the PGC's own nr_of_programs
-            // and CH_G (gated on nr_ptt != 0) never reads the stale ptt_mem.
-            S_PTTLD_DONE: if (ptt_reld) begin
-                ptt_reld <= 1'b0;
-                if (!ptt_hit) nr_ptt <= 11'd0;
-                state    <= S_SRP_FETCH;
-            end else begin
-                sec_base <= eff_ifo_lba;
-                sec_off  <= 32'd0;
-                fetch_base <= ptt_res_tt ? 11'd200 : 11'd204;
-                fetch_ret  <= ptt_res_tt ? S_PTT_MAT : S_PGC_MAT;
-                state      <= S_SECREAD;
-            end
-
-            // vts_pgcit: sector ptr rel. to VTSI start (BE). The title PGCIT is
-            // sector-aligned (pit_off = 0); enter the generalized PGCIT path.
-            S_PGC_MAT: begin
-                if (vts_pgcit_ptr == 32'd0 || vts_pgcit_ptr > 32'd1048575) begin
-                    state <= S_FINAL2;
-                end else begin
-                    ld_pit     <= 1'b1;   // pit_sec <= this read's sector (loaded next cycle)
-                    pit_off    <= 11'd0;
-                    sec_base <= eff_ifo_lba;
-                    sec_off  <= vts_pgcit_ptr;
-                    fetch_base <= 11'd0;               // nr_pgci_srp@0
-                    fetch_ret  <= S_PGCIT_HDR;
-                    state      <= S_SECREAD;
-                end
-            end
-
             // ------------------------------------------------------------
-            // The PGC lookup is firmware since phase 3 job 3 (docs/firmware_model.md
-            // §4f, dvd/fw/rd_look.h): the PGCIT header's decision, every SRP read and
-            // its evaluation (the entry scan, Auto's longest-PGC scan and its chapter-
-            // table reload, the Title-entry probe), ending in a GO (S_DONE, S_FINAL2,
-            // the reload's S_PTTLD_MAT, or the take's S_PGC_HDR). The three states
-            // every caller enters open the jobs, so no caller changed.
-            S_PGCIT_HDR: begin                     // the PGCIT sector is resident
-                fw_job    <= JOB_PGCIT;
+            // The title chain is firmware since phase 3 job 4 (docs/firmware_model.md
+            // §4g, dvd/fw/rd_vtsi.h): with the title's VTSI_MAT resident, the stream-
+            // attribute sweep, the title's chapter table, the jump's part resolve and
+            // VTS_PGCIT, then job 3's lookup (dvd/fw/rd_look.h: the PGCIT's decision,
+            // the entry scan, Auto's longest-PGC scan and its chapter-table reload, the
+            // Title-entry probe), ending in a GO (S_DONE, S_FINAL2, or the take's
+            // S_PGC_HDR). It is opened HERE, after the read, because the IFO header gate
+            // may move eff_ifo_lba to the .BUP as that read completes.
+            S_VTSI: begin
+                fw_job    <= JOB_VTSI;
                 fw_on     <= 1'b1;
                 fw_seq    <= fw_seq + 8'd1;
                 state     <= S_FW;
@@ -5975,8 +5645,8 @@ assign nav_ready_o          = nav_ready;
 assign auto_vts             = (title_sel != 7'd0) ? {1'd0, title_sel} : best_vtsn;
 assign cell_count_o         = cell_count;
 // SPRM5 (VTS_TTN) source: cur_ttn = the loaded title's vts_ttn (latched in
-// S_PTTLD_MAT on every title load, BEFORE the PTT resolve clears want_ttn in
-// S_PTT_PGC). Using want_ttn directly zeroed res_ttn/SPRM5 after a JumpTT on any
+// JOB_VTSI on every title load, BEFORE the PTT resolve clears
+// want_ttn). Using want_ttn directly zeroed res_ttn/SPRM5 after a JumpTT on any
 // disc with a VTS_PTT_SRPT (the resolve path clears want_ttn pre-pgc_loaded),
 // which then broke the VM's cross-PGC LinkPTT resolve (jump_ttn=SPRM5=0).
 assign res_ttn              = cur_ttn;

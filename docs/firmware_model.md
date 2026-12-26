@@ -1462,6 +1462,46 @@ pointer is `FINAL2`.
 `autoptt`, `restore`, `chapedge`, `pgc`, `bup`, and every arm that mounts a title. Then the
 `--red` arms of `run_auto_ptt`, `run_restore_land` and the wiring check, the fit, and HIL.
 
+### 4h. Phase 3 job 5: the jump's IFO hops (contract, written before any code)
+
+A VM jump leaves `jump_go` with one gated IFO sector-0 read in flight: the VMGI for First Play,
+a VMGM menu, the Title-entry probe and JumpTT, or (after `S_SELECT`) a title set's VTSI for a
+VTSM menu. What follows only parses. It becomes **one job, `JOB_JUMP` (9)**, opened by one state
+(`S_JMP`) once that read has completed, and it runs on into job 3's lookup where the hop
+ends in a PGCI_UT.
+
+**States that leave:** `S_VMG_CAT`, `S_JMP_VMGI`, `S_JMP_VTSM`, `S_MENU_VATR`, `S_UT_HDR`,
+`S_TT_RES`, `S_TT_RES2`, with `vmgcat_base`. **Job that leaves:** `JOB_UT` (5), whose only
+callers were these states. `S_SELECT` stays: it scans the group table and arms the gated read.
+
+`{probe, dom}` says which hop it is, so the callers pass nothing new:
+
+| `probe`, `dom` | Resident | Steps |
+|---|---|---|
+| probe (dom TT) | VMGI | region mask @35; `vmgm_pgci_ut` @200; 0 or > 1,048,575 → `DONE`; `jmp_ut_lba`, READ it, lookup. The menu aspect is not written |
+| FP | VMGI | region mask; First Play PGC byte offset @132. 0 → the no-First-Play rule (below); > 1,048,575 → `DONE_ERR`; else `cur_pgcn` and `link_pgcn_*` ← 0, `pgc_sec`/`pgc_off`, READ, `HDR` |
+| VMGM | VMGI | region mask; @200; bad → `DONE_ERR`; `jmp_ut_lba`; menu aspect @256; READ the UT, lookup |
+| VTSM | VTSI | `vtsm_pgci_ut` @208; bad → `DONE_ERR`; `jmp_ut_lba = jmp_ifo_lba + ptr`; menu aspect; READ, lookup |
+| TT (JumpTT) | VMGI | `tt_srpt` @196; 0, > 65,535 or title 0 → `DONE_ERR`; READ `vmgi_lba + ptr`; entry @`12·ttn−4` (≤ 1,520: never crosses): title set 0 or > 99, or VTS title 0 → `DONE_ERR`; else the title registers, `SELECT` |
+
+**The no-First-Play rule stays one write** (`W_FPNONE`), because the RTL changed all of it in
+one cycle and `dom` drives ports: `fp_none <= 1`, `dom <= VMGM`, the VMGM VOB's base and length,
+`want_pgcn` (the jump's, 0 → 1), `want_entry <= 0`, `use_jcell`. The hop then continues as VMGM,
+with @200 read from the sector already resident. No region mask is written a second time.
+
+**Inputs:** `vmgi_lba` (0x06), `jmp_ifo_lba` (0x07), `jttn_l` (0x05 [22:16]). The gate may have
+moved either LBA to the `.BUP`, so they are read in the job.
+
+**Writes** (0x470+): `vmg_rmask`; `W_FPNONE`; `jmp_ut_lba`; `{menu_ar_wide, menu_ar_df}`; the
+JumpTT result `{want_ttn, title_set}`, which sets `want_ttn`, `target_vtsn`, `play_vtsn` and
+`want_pgcn <= 0` in one cycle.
+
+**New exit:** `SELECT` (7): `sel_i <= 0`, `sel_ret <= 0`, then the `S_LAT` → `S_SELECT` pair.
+
+**Verification:** the 54 regress arms (`vm`, `vmgm`, `menu*`, `lu`, `fpnone`, `intitle_link`,
+`atmos`, `cluedo_menu`, `callss_return` reach this code), then `run_sprm67`, `run_title_probe`,
+`run_player_regs` and `run_menu_panscan` with `--red`, the wiring check, the fit, and HIL.
+
 ## 5. Firmware structure and responsiveness
 
 Users praise how responsive the player is. Firmware adds microseconds to milliseconds (estimates:

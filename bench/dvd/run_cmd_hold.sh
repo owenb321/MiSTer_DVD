@@ -70,6 +70,7 @@ RD="dvd/dvd_iso_reader.sv"
 TB="bench/dvd/iso_reader_cmdhold_tb.sv"
 OUT=".sim/cmd_hold"; mkdir -p "$OUT"
 fail=0
+source bench/dvd/par_arms.sh
 
 # run <name> <pass-string> <tb> <rtl...>
 run() {
@@ -86,13 +87,14 @@ run() {
 }
 
 echo "== GREEN =="
-run cmdhold  "ISO_READER_CMDHOLD_TB: ALL TESTS PASSED" $TB $RD
+par run cmdhold  "ISO_READER_CMDHOLD_TB: ALL TESTS PASSED" $TB $RD
+par run celldur  "ALL TESTS PASSED"     bench/dvd/iso_reader_celldur_tb.sv $RD
+par run vm       "ALL TESTS PASSED"     bench/dvd/iso_reader_vm_tb.sv $RD
+par run auddrain "RESULT: PASS"         bench/dvd/iso_reader_auddrain_tb.sv $RD
+par run stilloff "ISO_READER_STILLOFF_TB: ALL TESTS PASSED" bench/dvd/iso_reader_stilloff_tb.sv $RD
+par run navrejudge "NAV_PCI_REJUDGE_TB: ALL TESTS PASSED" bench/dvd/nav_pci_rejudge_tb.sv dvd/nav_pci.sv
+join
 grep -E '^(A1|A2|B|C|D|E|F|G|H|I|P[1-4]) PASS' "$OUT/cmdhold.log" | sed 's/^/    /'
-run celldur  "ALL TESTS PASSED"     bench/dvd/iso_reader_celldur_tb.sv $RD
-run vm       "ALL TESTS PASSED"     bench/dvd/iso_reader_vm_tb.sv $RD
-run auddrain "RESULT: PASS"         bench/dvd/iso_reader_auddrain_tb.sv $RD
-run stilloff "ISO_READER_STILLOFF_TB: ALL TESTS PASSED" bench/dvd/iso_reader_stilloff_tb.sv $RD
-run navrejudge "NAV_PCI_REJUDGE_TB: ALL TESTS PASSED" bench/dvd/nav_pci_rejudge_tb.sv dvd/nav_pci.sv
 grep -E '^[a-e] PASS' "$OUT/navrejudge.log" | sed 's/^/    /'
 # emu.sv has no bench: the seam is read out of the file
 if python3 tools/check_cmd_hold_wiring.py --red > "$OUT/wiring.log" 2>&1; then
@@ -106,12 +108,19 @@ if [ $RED -eq 1 ]; then
     # mutate <name> <expected arms> <perl -0pe expression>
     mutate() {
         local name=$1 want=$2 expr=$3
-        local src="$OUT/$name.sv"
-        perl -0pe "$expr" "$RD" > "$src"
-        if cmp -s "$RD" "$src"; then
-            echo "  FAIL $name: the expression matched nothing (mutation is stale)"; fail=1; return
+        local src="$OUT/$name.sv" out="" defs=()
+        if [ "${fw:-}" ]; then              # fw=<file in dvd/fw>: a firmware mutant
+            src="$RD"
+            out=$(bench/dvd/fw_mut.sh "$OUT/$name.fw" "$fw" "$expr") \
+                || { echo "  FAIL $name: firmware mutant not built"; fail=1; return; }
+            mapfile -t defs <<< "$out"
+        else
+            perl -0pe "$expr" "$RD" > "$src"
+            if cmp -s "$RD" "$src"; then
+                echo "  FAIL $name: the expression matched nothing (mutation is stale)"; fail=1; return
+            fi
         fi
-        if ! iverilog -g2012 -y dvd -Y .sv -o "$OUT/$name" "$src" "$TB" 2>"$OUT/$name.build"; then
+        if ! iverilog -g2012 ${defs[@]+"${defs[@]}"} -y dvd -Y .sv -o "$OUT/$name" "$src" "$TB" 2>"$OUT/$name.build"; then
             echo "  FAIL $name (build)"; sed 's/^/      /' "$OUT/$name.build" | head; fail=1; return
         fi
         timeout 900 vvp "$OUT/$name" > "$OUT/$name.log" 2>&1
@@ -126,21 +135,22 @@ if [ $RED -eq 1 ]; then
             echo "  FAIL $name: failed [$got], expected [$want]"; fail=1
         fi
     }
-    mutate R1_no_hold     "A1 A2 B C D E G H I P3" 's/end else if \(cmd_hold_w\) begin/end else if (1'"'"'b0) begin/'
-    mutate R2_no_buttons  "B"           's/(cmd_hold_w = vm_mode && !menu_dom && )cc_btns &&/$1/'
-    mutate R3_jump_stale  "D P4"         's/vmw_cmd_pend <= 1'"'"'b0;\n(\s*jump_ack     <= 1'"'"'b1;)/$1/'
-    mutate R4_no_watchdog "E"           's/\(vmw_pgc_pend \|\| vmw_cmd_pend \|\| \(jump_pending/(vmw_pgc_pend || (jump_pending/'
-    mutate R5_cache_only  "A1 A2 B E G H I P3" 's/\(vmw_cmd_pend && ~vbuf_empty\)\)/(1'"'"'b0))/'
-    mutate R6_vbuf_only   "C H"         's/if \(strm_done && !blk_inflight && !cache_has_data && !tail_wait\)/if (strm_done \&\& !blk_inflight \&\& (!cache_has_data || vmw_cmd_pend) \&\& !tail_wait)/'
-    mutate R7_all_held    "P1 P2"       's/!fx_rd && \(cm_rd/(cm_rd/'
-    mutate R8_tail_fixed  "P3"          's/pb_rdata\[4:0\] != 5'"'"'d13 && //'
-    mutate R9_no_nr_guard "G H P3 P4"      's/!fx_rd && \(cm_rd\[7:0\] <= cmd_nr_cell\)/!fx_rd/'
-    mutate R10_set_fixed  "C G H I"     's/\(\(cmd_b0\[7:5\] == 3'"'"'d0\) \|\|/((cmd_b0[7:5] != 3'"'"'d1) ||/'
-    mutate R11_cond_fixed "A1 A2 B D E" 's/wire       cmd_fixed_w = \(cmd_b1\[6:4\] == 3'"'"'d0\) &&/wire       cmd_fixed_w = 1'"'"'b1 \&\&/'
-    mutate R13_dur_first  "G H"         's/if \(dur_hold_w && !cmd_hold_w\) begin/if (dur_hold_w) begin/'
-    mutate R14_no_residual "H"          's/end else if \(vmw_cmd_pend && dur_hold_w\) begin/end else if (1'"'"'b0) begin/'
-    mutate R15_angle_out  "I"           's/cmd_hold_w = vm_mode && !menu_dom && cc_btns && !seamless_active &&/cmd_hold_w = vm_mode \&\& !menu_dom \&\& cc_btns \&\& !angle_active \&\& !seamless_active \&\&/'
-    mutate R16_sibling    "I"           's/wire \[7:0\] cell_after = angle_active \? \(block_last \+ 8.d1\) : \(cell_i \+ 8.d1\);/wire [7:0] cell_after = cell_i + 8'"'"'d1;/'
+    par mutate R1_no_hold     "A1 A2 B C D E G H I P3" 's/end else if \(cmd_hold_w\) begin/end else if (1'"'"'b0) begin/'
+    par mutate R2_no_buttons  "B"           's/(cmd_hold_w = vm_mode && !menu_dom && )cc_btns &&/$1/'
+    par mutate R3_jump_stale  "D P4"         's/vmw_cmd_pend <= 1'"'"'b0;\n(\s*jump_ack     <= 1'"'"'b1;)/$1/'
+    par mutate R4_no_watchdog "E"           's/\(vmw_pgc_pend \|\| vmw_cmd_pend \|\| \(jump_pending/(vmw_pgc_pend || (jump_pending/'
+    par mutate R5_cache_only  "A1 A2 B E G H I P3" 's/\(vmw_cmd_pend && ~vbuf_empty\)\)/(1'"'"'b0))/'
+    par mutate R6_vbuf_only   "C H"         's/if \(strm_done && !blk_inflight && !cache_has_data && !tail_wait\)/if (strm_done \&\& !blk_inflight \&\& (!cache_has_data || vmw_cmd_pend) \&\& !tail_wait)/'
+    par mutate R7_all_held    "P1 P2"       's/!fx_rd && \(cm_rd/(cm_rd/'
+    # the FIXED-command classifier is firmware (phase 3 job 2: cmd_fixed, rd_walk.h)
+    fw=rd_walk.h par mutate R8_tail_fixed "P3" 's/ && s != 13 / /'
+    par mutate R9_no_nr_guard "G H P3 P4"      's/!fx_rd && \(cm_rd\[7:0\] <= cmd_nr_cell\)/!fx_rd/'
+    fw=rd_walk.h par mutate R10_set_fixed "C G H I" 's/if ((b0 >> 5) == 0) return 1;/if ((b0 >> 5) != 1) return 1;/'
+    fw=rd_walk.h par mutate R11_cond_fixed "A1 A2 B D E" 's/if (((b1 >> 4) \& 7u) != 0) return 0;//'
+    par mutate R13_dur_first  "G H"         's/if \(dur_hold_w && !cmd_hold_w\) begin/if (dur_hold_w) begin/'
+    par mutate R14_no_residual "H"          's/end else if \(vmw_cmd_pend && dur_hold_w\) begin/end else if (1'"'"'b0) begin/'
+    par mutate R15_angle_out  "I"           's/cmd_hold_w = vm_mode && !menu_dom && cc_btns && !seamless_active &&/cmd_hold_w = vm_mode \&\& !menu_dom \&\& cc_btns \&\& !angle_active \&\& !seamless_active \&\&/'
+    par mutate R16_sibling    "I"           's/wire \[7:0\] cell_after = angle_active \? \(block_last \+ 8.d1\) : \(cell_i \+ 8.d1\);/wire [7:0] cell_after = cell_i + 8'"'"'d1;/'
     # nav_pci mutations, scored on nav_pci_rejudge_tb's arms a-e
     nmutate() {
         local name=$1 want=$2 expr=$3
@@ -162,13 +172,14 @@ if [ $RED -eq 1 ]; then
             echo "  FAIL $name: failed [$got], expected [$want]"; fail=1
         fi
     }
-    nmutate N1_no_coherent "b c e" "s/    else if \(rj_go && rj_ok\) hli_coherent <= 1'b1;[^\n]*\n//"
-    nmutate N2_no_pre      "b e"   "s/        if \(rj_go && rj_ok\)  nxt_pre <= 1'b1;\n//"
-    nmutate N3_no_tol_guard "d"    "s/\(rj_d  >= -\\\$signed\(RJ_TOL\)\)/1'b1/"
-    nmutate N4_tol_zero    "e"     "s/parameter \[31:0\] RJ_TOL          = 32'd9_000/parameter [31:0] RJ_TOL          = 32'd0/"
-    nmutate N5_lead_back   "a c d" "s/wire nxt_sched = nxt_v && nxt_pre && !nxt_dist\[31\] && stc_trusted;/wire nxt_sched = nxt_v \&\& nxt_pre \&\& (nxt_dist >= -32'sd90000) \&\& stc_trusted;/"
-    nmutate N6_arm_at_once "b"     "s/wire nxt_sched = nxt_v && nxt_pre && !nxt_dist\[31\] && stc_trusted;/wire nxt_sched = nxt_v \&\& stc_trusted \&\& ((nxt_pre \&\& !nxt_dist[31]) || !nxt_pre);/"
-    nmutate N7_too_soon    "b d e" "s/else if \(stc_reanchor\)    rj_cnt <= 12'd4095;/else if (stc_reanchor)    rj_cnt <= 12'd255;/"
+    par nmutate N1_no_coherent "b c e" "s/    else if \(rj_go && rj_ok\) hli_coherent <= 1'b1;[^\n]*\n//"
+    par nmutate N2_no_pre      "b e"   "s/        if \(rj_go && rj_ok\)  nxt_pre <= 1'b1;\n//"
+    par nmutate N3_no_tol_guard "d"    "s/\(rj_d  >= -\\\$signed\(RJ_TOL\)\)/1'b1/"
+    par nmutate N4_tol_zero    "e"     "s/parameter \[31:0\] RJ_TOL          = 32'd9_000/parameter [31:0] RJ_TOL          = 32'd0/"
+    par nmutate N5_lead_back   "a c d" "s/wire nxt_sched = nxt_v && nxt_pre && !nxt_dist\[31\] && stc_trusted;/wire nxt_sched = nxt_v \&\& nxt_pre \&\& (nxt_dist >= -32'sd90000) \&\& stc_trusted;/"
+    par nmutate N6_arm_at_once "b"     "s/wire nxt_sched = nxt_v && nxt_pre && !nxt_dist\[31\] && stc_trusted;/wire nxt_sched = nxt_v \&\& stc_trusted \&\& ((nxt_pre \&\& !nxt_dist[31]) || !nxt_pre);/"
+    par nmutate N7_too_soon    "b d e" "s/else if \(stc_reanchor\)    rj_cnt <= 12'd4095;/else if (stc_reanchor)    rj_cnt <= 12'd255;/"
+    join
 fi
 
 if [ $fail -eq 0 ]; then echo "run_cmd_hold: PASS"; else echo "run_cmd_hold: FAIL"; exit 1; fi

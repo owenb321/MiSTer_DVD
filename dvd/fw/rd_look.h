@@ -9,11 +9,11 @@
  * S_PGCIT_HDR, S_SRP_FETCH/S_SRP_EVAL and S_PGC_HDR's dur_scan arm, decision for
  * decision; the reads are the RTL's reads, in its order.
  *
- * Three jobs, one per state the callers enter (so no caller changed):
+ * Entered three ways:
  *   JOB_UT     the PGCI_UT sector is resident (S_MENU_VATR / the probe's S_JMP_VMGI read it)
- *   JOB_PGCIT  the PGCIT sector is resident and shadowed (S_PGC_MAT read it)
+ *   JOB_VTSI   the title chain found VTS_PGCIT and calls lk_pgcit() (rd_vtsi.h)
  *   JOB_SRP    take or scan from srp_i (S_PGC_CELLCHK, the next_pgcn advance, S_VM_WAIT's
- *              POST fall-through, S_PTTLD_DONE's return after the chapter-table reload)
+ *              POST fall-through)
  *
  * ★ The rationale for each decision (Auto plays the longest PGC; the reload of the
  * winner's chapter table, issue #132; the libdvdnav LU rule; the probe's no-fallback
@@ -23,11 +23,11 @@
 
 /* job 3's inputs (window reads, 0x2000_2000 + 4k) */
 #define R_LKF     0x0Du   /* {probe[31], vm_mode[30], menu_dom[29], ptt_res_tt[28], dur_pick[27],
-                           *  ttn_pick[26], ptt_hit[25], want_entry[19:16], want_ttn[14:8],
+                           *  ttn_pick[26], want_entry[19:16], want_ttn[14:8],
                            *  cur_ttn[6:0]} */
 #define R_SRP     0x0Eu   /* {nr_srp_l[31:16], srp_i[15:0]} */
 #define R_PITSEC  0x0Fu
-#define R_PIT     0x10u   /* {nr_pgci_srp[31:16], pit_off[10:0]} */
+#define R_PIT     0x10u   /* pit_off[10:0] */
 #define R_IFO     0x11u   /* eff_ifo_lba */
 #define R_UT      0x12u   /* jmp_ut_lba */
 #define R_LANG    0x13u   /* lu_lang_pref */
@@ -41,7 +41,6 @@
 #define W_WANT    0x55u
 #define W_PITSEC  0x56u
 #define W_PITOFF  0x57u
-#define W_RELOAD  0x58u   /* ptt_reld <= 1, ptt_hit <= 0, reld_ttn <= [6:0] */
 #define W_PICKS0  0x59u   /* dur_pick <= 0, ttn_pick <= 0 */
 #define W_LINK    0x2Au   /* job 2's link_pgcn_u / _c label: [16] picks _c */
 
@@ -49,14 +48,13 @@
 #define GO_DONE_ERR  2u
 #define GO_DONE_TOK  3u
 #define GO_FINAL2    4u
-#define GO_PTTLD     5u
 #define GO_HDR       6u
 
 #define DOM_TT       3u
 #define DUR_SCAN_MAX 128u   /* PGCs Auto's scan reads (its heuristic, not a spec bound; the
                              * scan stops there, as the RTL's did) */
 
-enum { LK_UT, LK_PGCIT, LK_PIT, LK_SRP_RD, LK_SRP_EV, LK_DUR, LK_GO };
+enum { LK_UT, LK_PIT, LK_SRP_RD, LK_SRP_EV, LK_DUR, LK_GO };
 
 static inline __attribute__((always_inline)) uint32_t sh_be16(const rd_t *r, uint32_t k) {
     return sh8(r, k) << 8 | sh8(r, k + 1u);
@@ -74,6 +72,8 @@ static inline __attribute__((always_inline)) uint32_t pb_be32(uint32_t i) {
     return (w & 0xFFu) << 24 | ((w >> 8) & 0xFFu) << 16 | ((w >> 16) & 0xFFu) << 8 | w >> 24;
 }
 
+FW_XMEM static void vt_reload(rd_t *r, uint32_t ttn);   /* rd_vtsi.h */
+
 FW_XMEM static void lk_init(rd_t *r)
 {
     look_t *l = &r->l;
@@ -88,14 +88,13 @@ FW_XMEM static void lk_init(rd_t *r)
     l->scan = 0; l->scan_title = 0; l->dur = 0;
     l->dur_pick = (f >> 27) & 1u;
     l->ttn_pick = (f >> 26) & 1u;
-    l->ph = r->job == JOB_UT ? LK_UT : r->job == JOB_PGCIT ? LK_PGCIT : LK_SRP_RD;
+    l->ph = r->job == JOB_UT ? LK_UT : LK_SRP_RD;   /* JOB_VTSI: lk_pgcit sets it */
 }
 
 #define LK_PROBE(l)   ((l)->flags >> 31)
 #define LK_VM(l)      (((l)->flags >> 30) & 1u)
 #define LK_MENU(l)    (((l)->flags >> 29) & 1u)
 #define LK_PTTRES(l)  (((l)->flags >> 28) & 1u)
-#define LK_PTTHIT(l)  (((l)->flags >> 25) & 1u)
 #define LK_ENTRY(l)   (((l)->flags >> 16) & 15u)
 #define LK_TTN(l)     (((l)->flags >> 8) & 0x7Fu)
 #define LK_CURTTN(l)  ((l)->flags & 0x7Fu)
@@ -196,14 +195,11 @@ FW_XMEM static void lk_srp_eval(rd_t *r)
         return;
     }
     if ((l->dur_pick && (l->want != 1u || (t != 0 && t != LK_CURTTN(l)))) ||
-        (l->ttn_pick && !LK_PTTHIT(l) && t != 0 && t != LK_CURTTN(l))) {
+        (l->ttn_pick && !r->v.hit && t != 0 && t != LK_CURTTN(l))) {
         /* reload the chapter table of the title this PGC belongs to (issue #132), then
-         * S_PTTLD_DONE comes back to S_SRP_FETCH (JOB_SRP) to take it */
+         * come back to take it (rd_vtsi.h) */
         l->dur_pick = 0; l->ttn_pick = 0; RD_W(W_PICKS0) = 0;
-        RD_W(W_RELOAD) = t != 0 ? t : 1u;
-        RD_W(W_SRPI) = l->srp_i;
-        RD_READ = RD_R(R_IFO);                 /* VTSI_MAT; the pump shadows @200 */
-        l->go = GO_PTTLD; l->ph = LK_GO;
+        vt_reload(r, t != 0 ? t : 1u);
         return;
     }
     /* the take: position the PGC (pgc_start_byte rel. to the PGCIT) and read its header */
@@ -249,7 +245,6 @@ FW_XMEM static void lk_step(rd_t *r)
     for (;;) {
         switch (l->ph) {
         case LK_UT: lk_ut(r); break;
-        case LK_PGCIT: lk_pgcit(r, RD_R(R_PIT) >> 16); break;
         case LK_PIT:                           /* the PGCIT's sector is in: shadow it */
             if (!rd_fetch(r)) return;
             lk_pgcit(r, sh_be16(r, 0));
@@ -272,7 +267,7 @@ FW_XMEM static void lk_step(rd_t *r)
             lk_go(r, l->go);
             return;
         }
-        if (!r->live) return;
+        if (!r->live || r->vt) return;         /* the job ended, or a table reload began */
         if (RD_JOB & JOB_BUSY) return;         /* a READ went out: resume next pass */
         if (FW_CYCLES - r->t0 > RD_SLICE) return;
     }
