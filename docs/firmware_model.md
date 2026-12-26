@@ -1376,6 +1376,26 @@ firmware's speed against a bench's fixed window. Neither was a wrong result:
   sectors of the loop cell, sampled at the negedge, and the run ends there. All three benches
   changed identically in the baseline tree too, and the RTL's verdicts there are unchanged.
   Result: all 54 arms untimed-equivalent to `d0599750`.
+
+**Job 3 fit (2026-12-26, SEED 7, `DVD_fwspike_20261226_1629.rbf`).** Timing-clean: clk_dec
+91.73 MHz, clk_mem 100.65 MHz at the worst corner, `clock_check` PASS. 39,054 ALMs (−32 vs
+job 2), 548 M10K (unchanged). `dvd_iso_reader` is 4,336 ALMs (−73). The lookup's logic was
+small: two adders, the LU walk and the BCD converter. The reader's area is in the states still
+to move (`S_SELECT`, `S_JMP_*`, `S_TT_RES*`, `S_PTT_*`, TMAP).
+
+**Job 3 HIL (2026-12-26, rig .149, against the job 2 build `DVD_fwspike_20261226_0824.rbf`).**
+- **Seven mounts** (T2, The Matrix, a DVD-VR image, an SVCD `.cue`, a flat `.vob`, a `.wav`,
+  Terminator 3): the same mode, flags and raster as job 2, 0 lates or drops, display rates
+  within sampling noise.
+- **`fw_bench`, five reps each against today's job 2 sets, floors pooled from the v0.12.0
+  sets.** Thayer's Quest PASS, button jumps included. Castle's first set flagged mount
+  `parse` (p50 58.7 → 84.3 ms), but v0.12.0's own reps are bimodal (~58 and ~80–95 ms). A
+  10-rep repeat (`job3b`) PASSES, with p50 ~60 ms. One rep in 15, at 125.9 ms, is slower than
+  all 25 of v0.12.0's, so it is a watch item for the slow-mode rate test. I, Robot and AVP
+  flag only time-seek `pic1`, pointing both ways (one seek slower, another faster), which is
+  the known slow mode. A time seek inside a title never enters the PGC lookup.
+- **`hil_suite` quick tier:** 14 checks, build FAIL 0, 0 regressions. The two "fixed" rows
+  are the control's NODATA alignment. There are no picture-dead gaps in either arm.
 - ⏳ **A pre-existing lead the atmos fix uncovered.** Its JumpSS VMGM PGC2 check read
   `n_loaded == 0`, which counted from the start of the run, so the menu phase's load had
   always satisfied it. Counted from the jump, the RTL baseline (d0599750, the FSM) pulses

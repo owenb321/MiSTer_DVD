@@ -256,11 +256,14 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
   progress in both trees. ⏳ Lead: counted properly, atmos's JumpSS VMGM PGC2 pulses
   `pgc_error` on the FSM too (pre-existing). Gates: `check_fw_reader_wiring.py --red`
   (24 mutations); `run_auto_ptt`, `run_sprm67`, `run_title_probe` `--red` with firmware
-  mutations (`bench/dvd/fw_mut.sh`). Fit and HIL pending.
+  mutations (`bench/dvd/fw_mut.sh`). Fit SEED 7, timing-clean, `clock_check` PASS; 39,054
+  ALMs, `dvd_iso_reader` 4,336 (−73). HIL on .149 vs job 2: seven mounts identical;
+  `fw_bench` PASS on Thayer's and on Castle's 10-rep repeat; the only flags are time-seek
+  `pic1` in both directions (the known slow mode); `hil_suite` 14 checks, 0 regressions
+  (`firmware_model.md` §4f "Job 3 HIL").
 - **Pooled noise floor (2026-12-26):** `fw_bench compare --floor A --floor B` measures the
   spread across every base set.
-- **Next concrete step:** job 3's fit and HIL A/B against the job 2 build; then the remaining
-  phase 3 jobs (`S_SELECT`, `S_JMP_*`, `S_MENU_VATR`, `S_VMG_CAT`, `S_TT_RES*`, `S_PTT_*`,
+- **Next concrete step:** the remaining phase 3 jobs (`S_SELECT`, `S_JMP_*`, `S_MENU_VATR`, `S_VMG_CAT`, `S_TT_RES*`, `S_PTT_*`,
   `S_ATTR`, TMAP).
 
 ---
