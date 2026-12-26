@@ -2,8 +2,7 @@
  *
  * Every PGC the reader plays is found here: a PGCIT (a title's VTS_PGCIT, or a menu
  * language unit's), then an SRP taken by number or scanned for an entry, then the PGC
- * header sector, which the take hands back to the pump (GO_HDR: the reader shadows it at
- * pgc_off and S_PGC_HDR opens JOB_PGCHDR). Menu jumps reach the PGCIT through the
+ * header sector, where the PGC chain takes over in the same job (rd_pgc.h, pc_take). Menu jumps reach the PGCIT through the
  * PGCI_UT and its language units. Auto's longest-PGC scan and the chapter-table reload
  * run inside the same loop. This is dvd_iso_reader.sv's S_UT_HDR, S_LU_EVAL,
  * S_PGCIT_HDR, S_SRP_FETCH/S_SRP_EVAL and S_PGC_HDR's dur_scan arm, decision for
@@ -12,8 +11,13 @@
  * Entered three ways:
  *   JOB_JUMP   a jump's hop read the PGCI_UT (rd_jump.h): LK_UT
  *   JOB_VTSI   the title chain found VTS_PGCIT and calls lk_pgcit() (rd_vtsi.h)
- *   JOB_SRP    take or scan from srp_i (S_PGC_CELLCHK, the next_pgcn advance, S_VM_WAIT's
- *              POST fall-through)
+ *   JOB_SRP    take want_pgcn from the PGCIT of the last lookup (the next_pgcn advance,
+ *              S_VM_WAIT's POST fall-through)
+ * and a fourth time by the PGC chain, for a PGC it cannot play (rd_pgc.h, pc_chk).
+ *
+ * ★ l->pit_sec, l->pit_off and l->nr are the ACTIVE PGCIT and PERSIST from job to job (they
+ * were reader registers until job 6): a PGC-to-PGC move needs no IFO walk. Nothing but a
+ * new PGCIT may write them.
  *
  * ★ The rationale for each decision (Auto plays the longest PGC; the reload of the
  * winner's chapter table, issue #132; the libdvdnav LU rule; the probe's no-fallback
@@ -22,39 +26,29 @@
  */
 
 /* job 3's inputs (window reads, 0x2000_2000 + 4k) */
-#define R_LKF     0x0Du   /* {probe[31], vm_mode[30], menu_dom[29], ptt_res_tt[28], dur_pick[27],
+#define R_LKF     0x0Du   /* {probe[31], vm_mode[30], menu_dom[29], ptt_res_tt[28],
                            *  ttn_pick[26], want_entry[19:16], want_ttn[14:8],
                            *  cur_ttn[6:0]} */
-#define R_SRP     0x0Eu   /* {nr_srp_l[31:16], srp_i[15:0]} */
-#define R_PITSEC  0x0Fu
-#define R_PIT     0x10u   /* pit_off[10:0] */
 #define R_IFO     0x11u   /* eff_ifo_lba */
 #define R_UT      0x12u   /* jmp_ut_lba */
 #define R_LANG    0x13u   /* lu_lang_pref */
 
 /* job 3's writes (labels 0x450 + k) */
 #define W_CURPGCN 0x50u
-#define W_PGCSEC  0x51u
-#define W_PGCOFF2 0x52u
-#define W_SRPI    0x53u
 #define W_NRSRP   0x54u
 #define W_WANT    0x55u
-#define W_PITSEC  0x56u
-#define W_PITOFF  0x57u
-#define W_PICKS0  0x59u   /* dur_pick <= 0, ttn_pick <= 0 */
-#define W_LINK    0x2Au   /* job 2's link_pgcn_u / _c label: [16] picks _c */
+#define W_PICKS0  0x59u   /* ttn_pick <= 0 */
 
 #define GO_DONE      1u
 #define GO_DONE_ERR  2u
 #define GO_DONE_TOK  3u
 #define GO_FINAL2    4u
-#define GO_HDR       6u
 
 #define DOM_TT       3u
 #define DUR_SCAN_MAX 128u   /* PGCs Auto's scan reads (its heuristic, not a spec bound; the
                              * scan stops there, as the RTL's did) */
 
-enum { LK_UT, LK_PIT, LK_SRP_RD, LK_SRP_EV, LK_DUR, LK_GO };
+enum { LK_UT, LK_PIT, LK_SRP_RD, LK_SRP_EV, LK_DUR };
 
 static inline __attribute__((always_inline)) uint32_t sh_be16(const rd_t *r, uint32_t k) {
     return sh8(r, k) << 8 | sh8(r, k + 1u);
@@ -73,20 +67,18 @@ static inline __attribute__((always_inline)) uint32_t pb_be32(uint32_t i) {
 }
 
 FW_XMEM static void vt_reload(rd_t *r, uint32_t ttn);   /* rd_vtsi.h */
+FW_XMEM static void pc_take(rd_t *r, uint32_t sec, uint32_t off);   /* rd_pgc.h */
 
 FW_XMEM static void lk_init(rd_t *r)
 {
     look_t *l = &r->l;
-    uint32_t f = RD_R(R_LKF), s = RD_R(R_SRP), p = RD_R(R_PIT);
+    uint32_t f = RD_R(R_LKF);
     l->flags   = f;
     l->dom     = RD_R(R_MISC) >> 30;
     l->want    = RD_R(R_WANT) & 0xFFFFu;
-    l->srp_i   = s & 0xFFFFu;
-    l->nr      = s >> 16;
-    l->pit_sec = RD_R(R_PITSEC);
-    l->pit_off = p & 0x7FFu;
+    l->srp_i   = (l->want - 1u) & 0xFFFFu;     /* JOB_SRP's: every caller names a PGCN */
     l->scan = 0; l->scan_title = 0; l->dur = 0;
-    l->dur_pick = (f >> 27) & 1u;
+    l->dur_pick = 0;
     l->ttn_pick = (f >> 26) & 1u;
     l->ph = LK_SRP_RD;                         /* JOB_VTSI, JOB_JUMP: their chain sets it */
 }
@@ -141,8 +133,6 @@ FW_XMEM static void lk_pit_at(rd_t *r, uint32_t start)
     uint32_t ut = RD_R(R_UT);
     l->pit_off = start & 0x7FFu;
     l->pit_sec = ut + ((start & 0x1FFFFFu) >> 11);
-    RD_W(W_PITSEC) = l->pit_sec;
-    RD_W(W_PITOFF) = l->pit_off;
     RD_READ = l->pit_sec;
     r->fb = l->pit_off;
     l->ph = LK_PIT;
@@ -206,17 +196,13 @@ FW_XMEM static void lk_srp_eval(rd_t *r)
     l->dur_pick = 0; l->ttn_pick = 0; RD_W(W_PICKS0) = 0;
     l->scan = 0; l->scan_title = 0;
     RD_W(W_CURPGCN) = (l->srp_i + 1u) & 0xFFFFu;
-    RD_W(W_LINK) = 0;                          /* link_pgcn_u */
-    RD_W(W_LINK) = 0x10000u;                   /* link_pgcn_c */
     sum = (l->pit_off + (st & 0x1FFFFFu)) & 0x1FFFFFu;
-    l->pgc_off = sum & 0x7FFu;
-    l->pgc_sec = l->pit_sec + (sum >> 11);
-    RD_W(W_PGCSEC) = l->pgc_sec;
-    RD_W(W_PGCOFF2) = l->pgc_off;
-    RD_W(W_SRPI) = l->srp_i;
-    RD_READ = l->pgc_sec;
-    if (l->dur) { r->fb = l->pgc_off; l->ph = LK_DUR; }
-    else        { l->go = GO_HDR; l->ph = LK_GO; }   /* the pump shadows it at pgc_off */
+    if (l->dur) {                              /* Auto's scan: only the header's shadow */
+        RD_READ = l->pit_sec + (sum >> 11);
+        r->fb = sum & 0x7FFu;
+        l->ph = LK_DUR;
+    } else
+        pc_take(r, l->pit_sec + (sum >> 11), sum & 0x7FFu);
 }
 
 /* S_PGC_HDR's dur_scan arm: this PGC's header is shadowed (nr_of_cells@3, BCD @4..6) */
@@ -263,11 +249,8 @@ FW_XMEM static void lk_step(rd_t *r)
             if (!rd_fetch(r)) return;
             lk_dur(r);
             break;
-        case LK_GO:                            /* the sector the next state shadows is in */
-            lk_go(r, l->go);
-            return;
         }
-        if (!r->live || r->vt) return;         /* the job ended, or a table reload began */
+        if (!r->live || r->vt || r->pc) return;   /* the end, a table reload, or the take */
         if (RD_JOB & JOB_BUSY) return;         /* a READ went out: resume next pass */
         if (FW_CYCLES - r->t0 > RD_SLICE) return;
     }

@@ -36,14 +36,12 @@
 #define JOB_BUSY     0x40000000u
 
 #define JOB_MOUNT    1u                /* the mount walk (rd_mount.h) */
-#define JOB_PGCHDR   2u                /* the PGC walker (rd_walk.h) */
-#define JOB_CELLS    3u
-#define JOB_SRP      7u                /* the PGC lookup (rd_look.h) from srp_i */
+#define JOB_SRP      7u                /* the PGC lookup (rd_look.h), PGCIT known */
 #define JOB_VTSI     8u                /* the title chain (rd_vtsi.h), then the lookup */
 #define JOB_JUMP     9u                /* a jump's IFO hops (rd_jump.h), then the lookup */
-                                       /* (4 JOB_PTT, 5 JOB_UT, 6 JOB_PGCIT are retired) */
-#define GO_NEXT      1u                /* a walk's one GO: where the walker handed over */
+                                       /* (2 to 6 are retired) */
 #define GO_FINALIZE  1u
+#define GO_PLAY      8u                /* the cells are in: S_PGC_DONE (rd_pgc.h) */
 #define GO_FLAT      2u
 #define GO_ERROR     3u
 #define GO_ILLEGAL   0xFFu             /* no job accepts it: S_ERROR + fw_bad */
@@ -94,6 +92,8 @@ typedef struct {                       /* the walks' state (rd_walk.h) */
     uint32_t sec, off, pbs;            /* the cursor; the sector resident in parse_buf */
     uint32_t i, left, i8;              /* byte index in the phase; bytes left in it; i << 8 */
     uint32_t pgc_sec, pgc_off, dom, use_jcell, jpgn, nr_pgm, nr_cells, want;
+    uint32_t cpb;                      /* cell_playback_offset (PGC@232) */
+    uint16_t link[2];                  /* the last LinkPGCN in PRE: [0] unconditional, [1] not */
     uint32_t p1, cmd_off, pmap_off, pre, post, cellc, cc_first, b0, b1, b6;
     uint32_t bi, wi, pb, first, run_secs, blk_secs, tfirst, tlast;
     union { uint32_t w; uint8_t b[4]; } run_eltm, blk_eltm;   /* BCD dvd_time; b[3] = hh */
@@ -102,9 +102,9 @@ typedef struct {                       /* the walks' state (rd_walk.h) */
 } walk_t;
 
 typedef struct {                       /* the PGC lookup's state (rd_look.h) */
-    uint32_t flags, dom, want, srp_i, nr, pit_sec, pit_off, pgc_sec, pgc_off;
+    uint32_t flags, dom, want, srp_i, nr, pit_sec, pit_off;
     uint32_t best_secs, best_pgcn;
-    uint8_t  ph, go, scan, scan_title, dur, dur_pick, ttn_pick;
+    uint8_t  ph, scan, scan_title, dur, dur_pick, ttn_pick;
 } look_t;
 
 enum { VT_ATTR, VT_HDR, VT_OFF, VT_WALK, VT_DONE, VT_RES, VT_ROFF, VT_RPGC, VT_MAT, VT_PIT };
@@ -114,10 +114,13 @@ typedef struct {                       /* the title chain's state (rd_vtsi.h) */
                                         * table names want_pgcn */
 } vtsi_t;
 
-enum { JP_HOP, JP_TTSRP, JP_HDR };
+enum { JP_HOP, JP_TTSRP };
+enum { PC_NONE, PC_HDR, PC_WALK, PC_CHK, PC_CELLS };   /* the PGC chain (rd_pgc.h) */
 
 typedef struct {
     uint8_t  live, seq, job;
+    uint8_t  pc;                       /* PC_*: the PGC chain's step; 0: not in it */
+    uint8_t  follow;                   /* 0-cell PGCs followed in this job */
     uint8_t  jp;                       /* 1 + JP_*: in rd_jump.h's hops; 0: past them */
     uint32_t j_off;                    /* JumpTT's entry in the TT_SRPT sector */
     uint8_t  vt;                       /* the lookup is in rd_vtsi.h's chain, not its own */
@@ -179,6 +182,7 @@ static inline __attribute__((always_inline)) uint32_t sh32(const rd_t *r, uint32
 #include "rd_mount.h"
 #include "rd_walk.h"
 #include "rd_look.h"
+#include "rd_pgc.h"
 #include "rd_vtsi.h"
 #include "rd_jump.h"
 
@@ -192,8 +196,8 @@ static void rd_pass(rd_t *r)
         RD_CLAIM = seq;
         r->live = 1; r->seq = (uint8_t)seq; r->job = (uint8_t)j; r->fx = 0;
         r->jobs++;
+        r->pc = PC_NONE; r->follow = 0;
         if (r->job == JOB_MOUNT) mount_init(&r->m);
-        else if (r->job >= JOB_PGCHDR && r->job <= JOB_CELLS && fw_xok()) wk_init(r);
         else if (r->job == JOB_SRP && fw_xok()) { r->vt = 0; r->jp = 0; lk_init(r); }
         else if (r->job == JOB_JUMP) { r->vt = 0; r->jp = 1 + JP_HOP; }
         else if (r->job == JOB_VTSI) { r->jp = 0; r->vt = 1; r->v.ph = VT_ATTR; r->v.reld = 0; }
@@ -216,9 +220,8 @@ static void rd_pass(rd_t *r)
     for (;;) {
         switch (r->job) {
         case JOB_MOUNT: mount_step(r); break;
-        case JOB_PGCHDR: case JOB_CELLS: wk_step(r); break;
         case JOB_SRP: case JOB_VTSI: case JOB_JUMP:
-            if (r->jp) jp_step(r); else if (r->vt) vt_step(r); else lk_step(r);
+            if (r->pc) pc_step(r); else if (r->jp) jp_step(r); else if (r->vt) vt_step(r); else lk_step(r);
             break;
         default: r->bad_go++; RD_GO = GO_ILLEGAL; r->live = 0; break;
         }

@@ -1462,6 +1462,15 @@ pointer is `FINAL2`.
 `autoptt`, `restore`, `chapedge`, `pgc`, `bup`, and every arm that mounts a title. Then the
 `--red` arms of `run_auto_ptt`, `run_restore_land` and the wiring check, the fit, and HIL.
 
+**Job 4 result (2026-12-26, sim).** All 54 arms untimed-equivalent. `iso_reader_attr` sampled the
+attribute sweep a fixed 800 cycles after it began, so it now waits for the last entry's write and
+holds the mock drive while it checks (the same change in the baseline tree). Porting the
+runners found **stale mutations from job 2**: `run_subp32` red-walk16, `run_chap_edge` R7 and
+`run_cmd_hold` R8/R10/R11 still edited RTL that had become firmware. They now mutate `dvd/fw`
+through `bench/dvd/fw_mut.sh`, in parallel (`bench/dvd/par_arms.sh`). ★ When a state leaves the
+reader, grep every runner's `sed` for its text: a `--red` arm that matches nothing fails, but
+only when somebody runs `--red`.
+
 ### 4h. Phase 3 job 5: the jump's IFO hops (contract, written before any code)
 
 A VM jump leaves `jump_go` with one gated IFO sector-0 read in flight: the VMGI for First Play,
@@ -1501,6 +1510,58 @@ JumpTT result `{want_ttn, title_set}`, which sets `want_ttn`, `target_vtsn`, `pl
 **Verification:** the 54 regress arms (`vm`, `vmgm`, `menu*`, `lu`, `fpnone`, `intitle_link`,
 `atmos`, `cluedo_menu`, `callss_return` reach this code), then `run_sprm67`, `run_title_probe`,
 `run_player_regs` and `run_menu_panscan` with `--red`, the wiring check, the fit, and HIL.
+
+**Job 5 result (2026-12-26, sim).** All 54 arms untimed-equivalent.
+
+★ **A bug it uncovered: a mount could be judged on the old disc's bytes.** A firmware `READ` sets
+`pb_skip` (no shadow fetch at its end). A mount that landed while one was in flight left the flag
+set, so the new disc's byte-0 read skipped its fetch and the format probe looked at the previous
+disc's shadow: a VCD `.bin` played as a flat file. The byte walker had the same hole for the few
+cycles of its own refills; firmware jobs widened it to every parse. `start`, `jump_go` and the
+seek branch now clear `pb_skip` and `fetch_cross`. `iso_reader_remount_tb` (in `run_mgl.sh`) fails
+its arm [B] without the fix.
+
+### 4i. Phase 3 job 6: the PGC chain (contract, written before any code)
+
+After the lookup finds a PGC, four pieces remained: `S_PGC_HDR` (the shadowed header bytes),
+job 2's header walk, `S_PGC_CELLCHK` (what to do with a PGC that has no cells) and job 2's cell
+walk. Three window crossings for one parse, with reader registers in between that only carried
+values from one firmware job to the next. It becomes **the tail of whichever job found the PGC**
+(`JOB_JUMP`, `JOB_VTSI`, `JOB_SRP`): `dvd/fw/rd_pgc.h`.
+
+**States that leave:** `S_PGC_HDR`, `S_PGC_CELLCHK`. **Jobs and codes that leave:** `JOB_PGCHDR`
+(2), `JOB_CELLS` (3), `GO_NEXT`, `GO_HDR` (6). `S_PGC_DONE` stays: it starts the pump.
+
+**Reads:** the RTL's, in its order: the PGC's sector (and the next, when PGC@0..44 crosses), then
+the walks'. The follow and the Auto fallthrough re-read the SRP, as `JOB_SRP` did.
+
+**The decision, in order** (after the header walk):
+
+| Condition | Result |
+|---|---|
+| First Play domain | loaded, no cells (`GO_FP`; `cell_mode` untouched) |
+| cells and a cell table | the cell walk, then `GO_PLAY` → `S_PGC_DONE` |
+| VM on and PRE or POST commands | a stub: loaded, `cell_mode <= 0` (`GO_STUB`) |
+| menu | follow the last unconditional LinkPGCN in PRE, else the last conditional one, at most twice a job; none, or beyond the PGCIT → `DONE_ERR` |
+| Auto, another PGC exists | the next PGCN, with its chapter table reloaded unless a jump named the title |
+| otherwise | `FINAL2` (the title linearly) |
+
+`GO_FP` and `GO_STUB` pulse `pgc_loaded` in the GO's cycle, as `S_PGC_CELLCHK` did on its way to
+`S_DONE` (the `fw_go_err` pattern).
+
+**Writes** (0x480+): `pgc_playback_time`; then `W_HDR`: `cmd_nr_pgm` (> 99 → 0), with the old
+PGC's still time and links cleared and `pgc_ctl_valid` dropped. The RTL did all of it in one
+cycle; the trace comparison allows the split. `W_HDR` also carries `nr_cells` and `pgc_off`,
+which the reader ignores: benches read them off the bus.
+
+**State that moves into the firmware:** `pgc_sec`/`pgc_off`, `pit_sec`/`pit_off`, `srp_i`,
+`nr_cells`, `cell_pb_off16`, `link_pgcn_u`/`_c`, `follow_cnt`, `dur_pick`: ~170 flip-flops and the
+window reads that returned them. ★ The active PGCIT now **persists in `rd_t` between jobs**: the
+next `JOB_SRP` (a `next_pgcn` advance) takes a PGCN from it with no IFO walk. Only a new
+PGCIT may write it.
+
+**Verification:** the 54 regress arms; the wiring check; `run_auto_ptt` M6 (the Auto
+fallthrough's reload, now an `rd_pgc.h` mutation); then the feature runners, the fit and HIL.
 
 ## 5. Firmware structure and responsiveness
 

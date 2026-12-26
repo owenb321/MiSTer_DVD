@@ -64,11 +64,8 @@ FW_XMEM static void jp_hop(rd_t *r)
         if (p != 0) {
             if (p > PTR_MAX) { lk_go(r, GO_DONE_ERR); return; }
             RD_W(W_CURPGCN) = 0;
-            RD_W(W_LINK) = 0; RD_W(W_LINK) = 0x10000u;
-            RD_W(W_PGCSEC) = vmgi + (p >> 11);
-            RD_W(W_PGCOFF2) = p & 0x7FFu;
-            RD_READ = vmgi + (p >> 11);
-            r->jp = 1 + JP_HDR;
+            r->jp = 0;
+            pc_take(r, vmgi + (p >> 11), p & 0x7FFu);
             return;
         }
         /* No First Play PGC: libdvdnav's set_FP_PGC plays VMGM PGC 1 in the First Play
@@ -88,15 +85,12 @@ FW_XMEM static void jp_step(rd_t *r)
     uint32_t vts, ttn;
     switch (r->jp - 1) {
     case JP_HOP: jp_hop(r); return;
-    case JP_TTSRP:                             /* title_set_nr@6, vts_ttn@7 */
+    default:                                   /* JP_TTSRP: title_set_nr@6, vts_ttn@7 */
         vts = RD_PBU(r->j_off + 6u);
         ttn = (vts >> 8) & 0xFFu; vts &= 0xFFu;
         if (vts == 0 || vts > 99u || ttn == 0) { lk_go(r, GO_DONE_ERR); return; }
         RD_W(W_JTT) = (ttn & 0x7Fu) << 8 | vts;
         lk_go(r, GO_SELECT);
-        return;
-    default:                                   /* the FP PGC's sector is in */
-        lk_go(r, GO_HDR);
         return;
     }
 }

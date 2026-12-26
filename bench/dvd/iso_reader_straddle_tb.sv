@@ -25,7 +25,7 @@
 //      them. Here PGC-B starts at pgc_off=2046 and must load with nr_cells=3.
 //
 // Both jumps hold busy=1 (no streaming); the check is the PARSE OUTCOME latched at
-// the cell-check state (S_PGC_CELLCHK=32), mirroring iso_reader_atmos_tb Phase-A.
+// the end of the header walk, mirroring iso_reader_atmos_tb Phase-A.
 // On the pre-fix RTL both cases FAIL (Test A: wrong pgc_off/pgc_error; Test B:
 // pgc_error from the give-up guard).
 
@@ -288,17 +288,26 @@ module iso_reader_straddle_tb;
         begin if (!cond) begin errors = errors + 1; $display("  ERR %0s", msg); end end
     endtask
 
-    // Latch the parse outcome at S_PGC_CELLCHK (state 32) for a given PGCN.
+    // The PGC's header fields are the firmware's (docs/firmware_model.md §4i): read them off
+    // its W_HDR write, {pgc_off, nr_cells, nr_pgm}. The header walk is over at the job's next
+    // cell write (0x430) or its GO (0x003): what S_PGC_CELLCHK used to mark.
+    wire        fww     = dut.rw_stb && dut.rw_we && !dut.rw_ack && dut.rw_addr[13] && dut.fw_own;
+    wire        chk_evt = fww && (dut.rw_addr[12:2] == 11'h430 || dut.rw_addr[12:2] == 11'h003);
+    reg  [7:0]  hdr_ncells = 8'hFF;
+    reg  [10:0] hdr_off    = 11'h7FF;
+    always @(posedge clk) if (fww && dut.rw_addr[12:2] == 11'h481)
+        {hdr_off, hdr_ncells} <= dut.rw_wdata[26:8];
+    // Latch the parse outcome at the end of a given PGCN's header walk.
     reg        probe_on = 0;
     reg [7:0]  probe_pgcn = 0;
     reg [7:0]  seen_ncells = 8'hFF;
     reg [10:0] seen_pgcoff = 11'h7FF;
     reg        seen = 0;
     always @(posedge clk)
-        if (probe_on && dut.state == 6'd32 && dut.cur_pgcn == probe_pgcn && !seen) begin
+        if (probe_on && chk_evt && dut.cur_pgcn == probe_pgcn && !seen) begin
             seen        <= 1'b1;
-            seen_ncells <= dut.nr_cells;
-            seen_pgcoff <= dut.pgc_off;
+            seen_ncells <= hdr_ncells;
+            seen_pgcoff <= hdr_off;
         end
 
     integer t;
@@ -357,6 +366,11 @@ module iso_reader_straddle_tb;
         chk(seen_pgcoff == 11'd2046, "B: PGC-B header at pgc_off=2046");
         chk(seen_ncells == 8'd3, "B: PGC-B nr_cells=3 (read from the next sector, not zeroed/bailed)");
 
+        // end on an event, not on a cycle count: PGC-B loaded (the untimed regress compares
+        // this bench's trace across a change of who parses it)
+        t = 0;
+        while (dut.pgc_loaded !== 1'b1 && t < 200000) begin @(posedge clk); t = t+1; end
+        chk(dut.pgc_loaded === 1'b1, "B: PGC-B loaded");
         if (errors == 0) $display("ISO_READER_STRADDLE_TB: ALL TESTS PASSED");
         else             $display("ISO_READER_STRADDLE_TB: FAILED with %0d errors", errors);
         $finish;

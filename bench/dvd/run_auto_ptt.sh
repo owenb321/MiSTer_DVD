@@ -93,8 +93,8 @@ if [ $RED -eq 1 ]; then
         "s/if (pgcn == k->want) r->v.hit = 1;/if (pgcn == k->want \&\& (i >> 2) == 0) r->v.hit = 1;/"
     par mutate M5_no_gate     "E" rd_look.h \
         "s/!LK_MENU(l) \&\& !LK_PTTRES(l) \&\&/!LK_MENU(l) \&\&/"
-    par mutate M6_no_fallthru "F" rtl \
-        "s/dur_pick   <= !ptt_res_tt;/dur_pick   <= 1'b0;/"
+    par mutate M6_no_fallthru "F" rd_pgc.h \
+        "s/l->dur_pick = !((f >> 28) \& 1u);/l->dur_pick = 0;/"
     join
 fi
 

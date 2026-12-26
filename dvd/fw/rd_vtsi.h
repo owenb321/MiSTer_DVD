@@ -181,8 +181,6 @@ FW_XMEM static void vt_step(rd_t *r)
             if (p == 0 || p > PTR_MAX) { lk_go(r, GO_FINAL2); return; }
             lk_init(r);                                   /* after the resolve's writes */
             r->l.pit_off = 0; r->l.pit_sec = RD_R(R_IFO) + p;
-            RD_W(W_PITSEC) = r->l.pit_sec;
-            RD_W(W_PITOFF) = 0;
             RD_READ = r->l.pit_sec;
             v->ph = VT_PIT;
             break;

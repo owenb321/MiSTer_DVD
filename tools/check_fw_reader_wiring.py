@@ -48,9 +48,9 @@ W_TARGET = {
     'W_BEST_BUP': 'best_bup_lba<=', 'W_BEST_MBLK': 'best_mnu_blk<=', 'W_BEST_MVTS': 'best_mnu_vts<=',
     # job 2 (rd_walk.h)
     'W_CTL_D': 'pgc_ctl_wdata<=rw_wdata', 'W_CTL_A': "pgc_ctl_we<=1'b1", 'W_NAVB': 'next_pgcn[15:8]<=',
-    'W_STILL': 'pgc_still_time<=', 'W_CPBOFF': 'cell_pb_off16<=', 'W_PAL_D': 'pal_wdata<=',
+    'W_STILL': 'pgc_still_time<=', 'W_PAL_D': 'pal_wdata<=',
     'W_PAL_A': "pal_we<=1'b1", 'W_CMDNR': '{cmd_nr_cell,cmd_nr_post,cmd_nr_pre}<=',
-    'W_CMD': "cmd_we<=1'b1", 'W_FX': "fx_we<=1'b1", 'W_LINK': 'link_pgcn_c<=', 'W_PM': "pm_we<=1'b1",
+    'W_CMD': "cmd_we<=1'b1", 'W_FX': "fx_we<=1'b1", 'W_PM': "pm_we<=1'b1",
     'W_JCELL': 'jcell_l<=', 'W_CF_RBN': 'cellf_rbn<=', 'W_CF_ST': 'fw_cstart<=',
     'W_CF_SECS': 'cellf_secs<=', 'W_RUNSECS': 'run_secs<=', 'W_TFIRST': 'title_first_rbn<=',
     'W_TSTART': 'title_start_rbn<=', 'W_CF_GO': "cellf_we<=1'b1", 'W_CL_LAST': 'cellf_last<=',
@@ -58,10 +58,8 @@ W_TARGET = {
     'W_CL_META': 'fw_cmeta<=', 'W_CL_GO': "cellf_lwe<=1'b1", 'W_PTT_A': 'ptt_waddr<=',
     'W_PTT_D': "ptt_we<=1'b1",
     # job 3 (rd_look.h)
-    'W_CURPGCN': 'cur_pgcn<=', 'W_PGCSEC': 'pgc_sec<=', 'W_PGCOFF2': 'pgc_off<=',
-    'W_SRPI': 'srp_i<=', 'W_NRSRP': 'nr_srp_l<=', 'W_WANT': 'want_pgcn<=',
-    'W_PITSEC': 'pit_sec<=', 'W_PITOFF': 'pit_off<=',
-    'W_PICKS0': "dur_pick<=1'b0;ttn_pick<=1'b0;",
+    'W_CURPGCN': 'cur_pgcn<=', 'W_NRSRP': 'nr_srp_l<=', 'W_WANT': 'want_pgcn<=',
+    'W_PICKS0': "ttn_pick<=1'b0;",
     # job 4 (rd_vtsi.h)
     'W_VATR': 'title_ar_wide<=rw_wdata[0]',
     'W_NTRK': 'if(rw_wdata[8])subp_ntracks<=rw_wdata[5:0];elseaudio_ntracks<=rw_wdata[3:0];',
@@ -78,21 +76,25 @@ W_TARGET = {
     'W_UTLBA': 'jmp_ut_lba<=rw_wdata', 'W_MENUAR': '{menu_ar_wide,menu_ar_df}<=rw_wdata[2:0]',
     'W_JTT': "want_ttn<=rw_wdata[14:8];target_vtsn<=rw_wdata[7:0];play_vtsn<=rw_wdata[7:0];"
              "want_pgcn<=16'd0;",
+    # job 6 (rd_pgc.h)
+    'W_PBT': 'pgc_playback_time<=rw_wdata;',
+    'W_HDR': "cmd_nr_pgm<=rw_wdata[7:0];pgc_still_time<=8'd0;next_pgcn<=16'd0;prev_pgcn<=16'd0;"
+             "goup_pgcn<=16'd0;pgc_ctl_valid<=1'b0;",
 }
 # rd_walk.h R_* (a label k: RD_R(k) reads the reader's 11'h000 + k) -> what it must return
 R_TARGET = {'R_JPTT': "{jhint_l,8'd0,jttn_l,5'd0,jptt_l}",   # job 4 (rd_vtsi.h)
             'R_VMGI': 'vmgi_lba', 'R_JIFO': 'jmp_ifo_lba',   # job 5 (rd_jump.h)
-            'R_WANT': 'want_pgcn', 'R_PGCSEC': 'pgc_sec', 'R_PGCOFF': 'pgc_off',
-            'R_MISC': "{dom,5'd0,use_jcell,jpgn_l,cmd_nr_pgm,nr_cells}",
-            'R_CPBOFF': 'cell_pb_off16',
+            'R_WANT': 'want_pgcn', 'R_MISC': "{dom,5'd0,use_jcell,jpgn_l,16'd0}",
             # job 3 (rd_look.h)
-            'R_LKF': "{probe,vm_mode,menu_dom,ptt_res_tt,dur_pick,ttn_pick,6'd0,"
+            'R_LKF': "{probe,vm_mode,menu_dom,ptt_res_tt,1'b0,ttn_pick,6'd0,"
                      "want_entry,1'b0,want_ttn,1'b0,cur_ttn}",
-            'R_SRP': '{nr_srp_l,srp_i}', 'R_PITSEC': 'pit_sec', 'R_PIT': "{21'd0,pit_off}",
             'R_IFO': 'eff_ifo_lba', 'R_UT': 'jmp_ut_lba', 'R_LANG': "{16'd0,lu_lang_pref}"}
-# each walk's GO, inside GO's case: the state the byte walker handed over to
-GO_LAND = {'JOB_PGCHDR': '{JOB_PGCHDR,GO_NEXT}:state<=S_PGC_CELLCHK',
-           'JOB_CELLS': '{JOB_CELLS,GO_NEXT}:state<=S_PGC_DONE',
+# each GO code, inside GO's case: the state the RTL handed over to
+GO_LAND = {# job 6: a PGC parsed, a command-only one, a First Play one (firmware_model.md 4i)
+           'GO_PLAY': '{JOB_JUMP,GO_PLAY},{JOB_VTSI,GO_PLAY},{JOB_SRP,GO_PLAY}:state<=S_PGC_DONE;',
+           'GO_STUB': '{JOB_JUMP,GO_STUB},{JOB_VTSI,GO_STUB},{JOB_SRP,GO_STUB}:'
+                      "begincell_count<=8'd0;cell_mode<=1'b0;state<=S_DONE;end",
+           'GO_FP': "{JOB_JUMP,GO_FP}:begincell_count<=8'd0;state<=S_DONE;end",
            # job 3: every job of the three exits the same ways (firmware_model.md 4f)
            'GO_DONE': '{JOB_JUMP,GO_DONE},{JOB_VTSI,GO_DONE},{JOB_SRP,GO_DONE}:state<=S_DONE',
            'GO_DONE_ERR': '{JOB_JUMP,GO_DONE_ERR},{JOB_VTSI,GO_DONE_ERR},{JOB_SRP,GO_DONE_ERR}:'
@@ -101,9 +103,7 @@ GO_LAND = {'JOB_PGCHDR': '{JOB_PGCHDR,GO_NEXT}:state<=S_PGC_CELLCHK',
                           "beginvmgm_title_ok<=1'b1;state<=S_DONE;end",
            'GO_FINAL2': '{JOB_JUMP,GO_FINAL2},{JOB_VTSI,GO_FINAL2},{JOB_SRP,GO_FINAL2}:'
                         'state<=S_FINAL2',
-           'GO_SELECT': "{JOB_JUMP,GO_SELECT}:beginsel_i<=7'd0;sel_ret<=1'b0;lat_ret<=S_SELECT;state<=S_LAT;end",
-           'GO_HDR': '{JOB_JUMP,GO_HDR},{JOB_VTSI,GO_HDR},{JOB_SRP,GO_HDR}:'
-                     'beginfetch_base<=pgc_off;fetch_ret<=S_PGC_HDR;'}
+           'GO_SELECT': "{JOB_JUMP,GO_SELECT}:beginsel_i<=7'd0;sel_ret<=1'b0;lat_ret<=S_SELECT;state<=S_LAT;end"}
 # rd.h register -> (reader label, what that label's arm must contain)
 REG_TARGET = {'RD_JOB': (0x000, 'fw_seq'), 'RD_CLAIM': (0x001, 'fw_wseq<='),
               'RD_READ': (0x002, 'state<=S_SECREAD'), 'RD_GO': (0x003, "fw_on<=1'b0"),
@@ -146,7 +146,7 @@ def check(p):
     emu = strip_comments(open(p['emu']).read())
     rd = strip_comments(open(p['rd']).read())
     fio = strip_comments(open(p['fwio']).read())
-    rdh = open(p['rdh']).read() + open(p['wkh']).read() + open(p['lkh']).read() + open(p['vth']).read() + open(p['jph']).read()
+    rdh = open(p['rdh']).read() + open(p['wkh']).read() + open(p['lkh']).read() + open(p['vth']).read() + open(p['jph']).read() + open(p['pch']).read()
     d = cdefs(rdh)
 
     fios, rds = instances(emu, 'fw_io'), instances(emu, 'dvd_iso_reader')
@@ -205,7 +205,7 @@ def check(p):
             fails.append(f'[map] rd_walk.h has no {name}')
         elif want not in arms.get(k, ''):
             fails.append(f"[map] rd_walk.h {name} = {k:#x}: the reader's label {k:#05x} does not return {want}")
-    if 'if(rw_wdata[17])cell_count<=nr_cells' not in arms.get(0x400 + d.get('W_CL_GO', 0), ''):
+    if 'if(rw_wdata[17])cell_count<=rw_wdata[7:0]+8\'d1' not in arms.get(0x400 + d.get('W_CL_GO', 0), ''):
         fails.append("[map] the last cell's strobe (W_CL_GO [17]) does not set cell_count")
     for job, want in GO_LAND.items():
         if want not in arms.get(0x003, ''):
@@ -214,15 +214,18 @@ def check(p):
     # so it is decoded from the GO write and assigned with the default (same cycle as S_DONE)
     rdw = re.sub(r'\s+', '', rd)
     if ('pgc_error<=fw_go_err;' not in rdw or
-            not re.search(r'wirefw_go_err=[^;]*rw_addr\[12:2\]==11\'h003[^;]*rw_wdata\[7:0\]==GO_DONE_ERR', rdw)):
+            'wirefw_go_err=fw_go_w&&rw_wdata[7:0]==GO_DONE_ERR;' not in rdw or
+            not re.search(r'wirefw_go_w=[^;]*rw_addr\[12:2\]==11\'h003[^;]*;', rdw)):
         fails.append('[map] GO_DONE_ERR does not pulse pgc_error with the GO (fw_go_err)')
+    if ('pgc_loaded<=fw_go_ld;' not in rdw or
+            'wirefw_go_ld=fw_go_w&&(rw_wdata[7:0]==GO_STUB||(rw_wdata[7:0]==GO_FP&&' not in rdw):
+        fails.append('[map] GO_STUB / GO_FP do not pulse pgc_loaded with the GO (fw_go_ld)')
     for st, job in (('S_VTSI', 'JOB_VTSI'), ('S_JMP', 'JOB_JUMP'), ('S_SRP_FETCH', 'JOB_SRP')):
         if f"{st}:beginfw_job<={job};fw_on<=1'b1;fw_seq<=fw_seq+8'd1;state<=S_FW;end" not in rdw:
             fails.append(f'[map] {st} does not open {job}')
     for n in ['JOB_MOUNT', 'GO_FINALIZE', 'GO_FLAT', 'GO_ERROR',
-              'JOB_PGCHDR', 'JOB_CELLS', 'GO_NEXT',
               'JOB_JUMP', 'JOB_VTSI', 'JOB_SRP', 'GO_DONE', 'GO_DONE_ERR', 'GO_DONE_TOK',
-              'GO_FINAL2', 'GO_HDR', 'GO_SELECT']:
+              'GO_FINAL2', 'GO_SELECT', 'GO_PLAY', 'GO_STUB', 'GO_FP']:
         m = re.search(n + r"\s*=\s*8'd(\d+)", rd)
         if not m or int(m.group(1)) != d.get(n):
             fails.append(f'[map] {n}: reader {m and m.group(1)}, rd.h {d.get(n)}')
@@ -245,17 +248,18 @@ RED = [  # (name, file key, regex, replacement, arm that must fail)
     ('rd_label', 'rd',   r"11'h40A: grp_ifo_lba <= rw_wdata;", "11'h40A: grp_mnu_lba <= rw_wdata;", '[map]'),
     ('wk_label', 'wkh',  r'#define W_CMD     0x28u', '#define W_CMD     0x2Bu', '[map]'),
     ('wk_cell',  'rd',   r"11'h437: cellf_last      <= rw_wdata;", "11'h437: cellf_rbn       <= rw_wdata;", '[map]'),
-    ('wk_rreg',  'wkh',  r'#define R_PGCSEC  0x09u', '#define R_PGCSEC  0x0Au', '[map]'),
-    ('wk_misc',  'rd',   r"\{dom, 5'd0, use_jcell, jpgn_l, cmd_nr_pgm, nr_cells\}",
-                         "{dom, 5'd0, use_jcell, jpgn_l, nr_cells, cmd_nr_pgm}", '[map]'),
+    ('wk_rreg',  'wkh',  r'#define R_WANT    0x08u', '#define R_WANT    0x07u', '[map]'),
+    ('wk_misc',  'rd',   r"\{dom, 5'd0, use_jcell, jpgn_l, 16'd0\}", "{dom, 5'd0, use_jcell, 16'd0, jpgn_l}", '[map]'),
     ('wk_ccnt',  'rd',   r"11'h43C: if \(rw_wdata\[17\]\) cell_count", "11'h43C: if (rw_wdata[16]) cell_count", '[map]'),
-    ('wk_job',   'rdh',  r'#define JOB_CELLS    3u', '#define JOB_CELLS    4u', '[map]'),
-    ('wk_go',    'rd',   r'\{JOB_CELLS, GO_NEXT\}:     state <= S_PGC_DONE;',
-                         '{JOB_CELLS, GO_NEXT}:     state <= S_PGC_CELLCHK;', '[map]'),
-    ('lk_label', 'lkh',  r'#define W_SRPI    0x53u', '#define W_SRPI    0x54u', '[map]'),
+    ('pc_label', 'pch',  r'#define W_HDR     0x81u', '#define W_HDR     0x80u', '[map]'),
+    ('pc_clear', 'rd',   r"goup_pgcn      <= 16'd0;\n(?= {33}pgc_ctl_valid)", "", '[map]'),
+    ('pc_play',  'rd',   r"\{JOB_SRP, GO_PLAY\}:\n {37}state <= S_PGC_DONE;",
+                         "{JOB_SRP, GO_PLAY}:\n                                     state <= S_DONE;", '[map]'),
+    ('pc_stub',  'rd',   r"rw_wdata\[7:0\] == GO_STUB", "rw_wdata[7:0] == GO_DONE", '[map]'),
+    ('pc_code',  'pch',  r'#define GO_FP     10u', '#define GO_FP     9u', '[map]'),
+    ('lk_label', 'lkh',  r'#define W_NRSRP   0x54u', '#define W_NRSRP   0x55u', '[map]'),
     ('lk_rreg',  'lkh',  r'#define R_UT      0x12u', '#define R_UT      0x11u', '[map]'),
     ('lk_inputs','rd',   r"ttn_pick, 6'd0, want_entry,", "ttn_pick, 6'd0, want_ttn[3:0],", '[map]'),
-    ('lk_hdr',   'rd',   r'fetch_base <= pgc_off;', 'fetch_base <= pgc_sec[10:0];', '[map]'),
     ('lk_err',   'rd',   r'pgc_error  <= fw_go_err;', "pgc_error  <= 1'b0;", '[map]'),
     ('lk_job',   'rdh',  r'#define JOB_SRP      7u', '#define JOB_SRP      6u', '[map]'),
     ('vt_label', 'vth',  r'#define W_NRPTT   0x65u', '#define W_NRPTT   0x64u', '[map]'),
@@ -275,7 +279,8 @@ def main():
     paths = {'emu': j('dvd', 'emu.sv'), 'rd': j('dvd', 'dvd_iso_reader.sv'),
              'fwio': j('dvd', 'fw_io.sv'), 'rdh': j('dvd', 'fw', 'rd.h'),
              'wkh': j('dvd', 'fw', 'rd_walk.h'), 'lkh': j('dvd', 'fw', 'rd_look.h'),
-             'vth': j('dvd', 'fw', 'rd_vtsi.h'), 'jph': j('dvd', 'fw', 'rd_jump.h')}
+             'vth': j('dvd', 'fw', 'rd_vtsi.h'), 'jph': j('dvd', 'fw', 'rd_jump.h'),
+             'pch': j('dvd', 'fw', 'rd_pgc.h')}
     for k in paths:
         ap.add_argument('--' + k, default=paths[k])
     ap.add_argument('--red', action='store_true')

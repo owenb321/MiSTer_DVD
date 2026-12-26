@@ -4,13 +4,15 @@
  * S_WALK_CAP byte walker (phases P_ACTL, P_SUBP, P_HDR, P_CMDH, P_CMD, P_PMAP, P_CELL,
  * P_PTT) and the cell block's P_CELL arm, as of the v0.12.0 reader.
  *
- *   JOB_PGCHDR  PGC@12: audio_control[8] (16 B) and subp_control[32] (128 B) ->
+ *   the header  PGC@12: audio_control[8] (16 B) and subp_control[32] (128 B) ->
  *               pgc_ctl words; PGC@156..233 (78 B): next/prev/goup, still time, the
  *               palette, the three table offsets; the command table; the program map
- *   JOB_CELLS   the cell playback table (24 B a cell): the cell memories, cellf_*, the
+ *   the cells   the cell playback table (24 B a cell): the cell memories, cellf_*, the
  *               title span, the running elapsed time
  *   (the PTT walk, one title's PTT entries (4 B each) -> ptt_mem, is WK_PTT: rd_vtsi.h
  *   sets it up and runs it inside JOB_VTSI)
+ * The first two were jobs of their own; since job 6 they are steps of the PGC chain
+ * (rd_pgc.h, §4i), which sets each up and is told by wk_end() that it is over.
  *
  * ★ Every write is made at the byte that triggered it in the RTL, between the same two
  * sector reads. The walker emitted as it consumed bytes, and the trace sees sd_rd and
@@ -40,13 +42,11 @@
 #define W_CTL_A   0x21u   /* pgc_ctl_waddr + pgc_ctl_we: the strobe */
 #define W_NAVB    0x22u   /* {sel[10:8], byte}: next/prev/goup_pgcn hi/lo, byte by byte */
 #define W_STILL   0x23u   /* pgc_still_time */
-#define W_CPBOFF  0x24u   /* cell_pb_off16 */
 #define W_PAL_D   0x25u   /* pal_wdata (staged) */
 #define W_PAL_A   0x26u   /* pal_waddr + pal_we */
 #define W_CMDNR   0x27u   /* {cell, post, pre} */
 #define W_CMD     0x28u   /* {waddr[19:8], data}: cmd_we */
 #define W_FX      0x29u   /* {waddr[15:8], bit}: fx_we */
-#define W_LINK    0x2Au   /* {sel[16], pgcn}: link_pgcn_c (1) / _u (0) */
 #define W_PM      0x2Bu   /* {waddr[14:8], data}: pm_we */
 #define W_JCELL   0x2Cu
 #define W_CF_RBN  0x30u   /* cellf_rbn (staged) */
@@ -68,10 +68,7 @@
 /* read-only inputs (the window's 11'h000 + k) */
 #define RD_R(k)   (*(volatile uint32_t *)(0x20002000u + 4u * (k)))
 #define R_WANT    0x08u
-#define R_PGCSEC  0x09u
-#define R_PGCOFF  0x0Au
-#define R_MISC    0x0Bu   /* {dom[31:30], use_jcell[24], jpgn[23:16], nr_pgm[15:8], nr_cells} */
-#define R_CPBOFF  0x0Cu
+#define R_MISC    0x0Bu   /* {dom[31:30], use_jcell[24], jpgn[23:16]} */
 
 #define DOM_FP    0u
 
@@ -160,33 +157,14 @@ static inline __attribute__((always_inline)) void wk_at(walk_t *k, uint32_t off)
     k->off = sum & 0x7FFu;
 }
 
-FW_XMEM static void wk_init(rd_t *r)
-{
-    walk_t *k = &r->k;
-    uint32_t misc = RD_R(R_MISC);
-    k->pbs = RD_PBSEC;
-    k->i = 0; k->i8 = 0;
-    k->pgc_sec = RD_R(R_PGCSEC);
-    k->pgc_off = RD_R(R_PGCOFF) & 0x7FFu;
-    k->dom = misc >> 30;
-    k->use_jcell = (misc >> 24) & 1u;
-    k->jpgn = (misc >> 16) & 0xFFu;
-    k->nr_pgm = (misc >> 8) & 0xFFu;
-    k->nr_cells = misc & 0xFFu;
-    if (r->job == JOB_PGCHDR) {
-        k->ph = WK_ACTL; k->left = 16; wk_at(k, 12);
-    } else {                                    /* JOB_CELLS */
-        k->ph = WK_CELL; k->left = (k->nr_cells * 24u) & 0x1FFFu;
-        k->bi = 0; k->wi = 0;
-        wk_at(k, RD_R(R_CPBOFF) & 0xFFFFu);
-    }
-}
-
 #define WK_MOVED 1      /* the cursor moved: the rest of this word is not the walk's */
-#define WK_GO    2      /* the job ended */
+#define WK_GO    2      /* the walk ended */
 #define WK_NEWPH 4      /* a new phase starts at the next byte: reload k->i / k->left */
 
-/* after the header (or the command table): the program map, or the GO */
+/* the header walk is over: the PGC chain decides (rd_pgc.h, PC_CHK) */
+static inline __attribute__((always_inline)) void wk_end(rd_t *r) { r->pc = PC_CHK; }
+
+/* after the header (or the command table): the program map, or the end */
 FW_XMEM static int wk_pmap_or_go(rd_t *r)
 {
     walk_t *k = &r->k;
@@ -194,7 +172,7 @@ FW_XMEM static int wk_pmap_or_go(rd_t *r)
         k->ph = WK_PMAP; k->i = 0; k->left = k->nr_pgm; wk_at(k, k->pmap_off);
         return WK_MOVED;
     }
-    RD_GO = GO_NEXT; r->live = 0;
+    wk_end(r);
     return WK_GO;
 }
 
@@ -205,7 +183,7 @@ static inline __attribute__((always_inline)) void wk_cmd7(walk_t *k, uint32_t i,
 {
     uint32_t c = (i >> 3) & 1023u;
     if (c < k->pre && b0 == 0x20u && (b1 & 15u) == 4u)
-        RD_W(W_LINK) = (((b1 >> 4) & 7u) ? 0x10000u : 0u) | (b6 & 0x7Fu) << 8 | v;
+        k->link[((b1 >> 4) & 7u) != 0] = (uint16_t)((b6 & 0x7Fu) << 8 | v);
     if (c >= k->cc_first && ((c - k->cc_first) & 1023u) < 255u)
         RD_W(W_FX) = (((c & 0xFFu) - (k->cc_first & 0xFFu) + 1u) & 0xFFu) << 8
                    | cmd_fixed(b0, b1, v);
@@ -291,6 +269,9 @@ static inline __attribute__((always_inline)) int wk_byte(rd_t *r, uint32_t ph, u
         } else k->p1 = v;
         if (last) { k->ph = WK_SUBP; k->i = 0; k->left = 128; return WK_NEWPH; }
         return 0;
+    /* ★ subp_control is walked in EVERY domain (issues #60/#61): two PAL 16:9 discs map a
+     * menu's logical stream 0 to a non-zero substream per display mode (0x80010200), so a
+     * title-only walk left their menus with no highlight (docs/track_selection.md) */
     case WK_SUBP:                                   /* 32 x u32 -> pgc_ctl 0..31 */
         k->rb.b[(i & 3u) ^ 3u] = (uint8_t)v;
         if ((i & 3u) == 3u) { RD_W(W_CTL_D) = k->rb.w[0]; RD_W(W_CTL_A) = i >> 2; }
@@ -306,7 +287,7 @@ static inline __attribute__((always_inline)) int wk_byte(rd_t *r, uint32_t ph, u
         } else if (i == 73u) k->cmd_off = k->rb.w[18] >> 16;
         else if (i == 75u) k->pmap_off = k->rb.w[18] & 0xFFFFu;
         else if (i == 77u) {
-            RD_W(W_CPBOFF) = k->rb.w[19] >> 16;
+            k->cpb = k->rb.w[19] >> 16;
             if (k->cmd_off != 0) {
                 k->ph = WK_CMDH; k->i = 0; k->left = 8; wk_at(k, k->cmd_off);
                 return WK_MOVED;
@@ -346,7 +327,7 @@ static inline __attribute__((always_inline)) int wk_byte(rd_t *r, uint32_t ph, u
         if (k->use_jcell && k->jpgn != 0 && v != 0 &&
             (i + 1u == k->jpgn || (k->jpgn == 0xFFu && last)))
             RD_W(W_JCELL) = (v - 1u) & 0xFFu;
-        if (last) { RD_GO = GO_NEXT; r->live = 0; return WK_GO; }
+        if (last) { wk_end(r); return WK_GO; }
         return 0;
     /* The cell record (24 B): category@0, still@2, cmd_nr@3, playback_time@4..7 (BCD
      * dvd_time with rate|frames), first_sector@8, last_vobu_start@16, last_sector@20.
@@ -388,7 +369,7 @@ static inline __attribute__((always_inline)) int wk_byte(rd_t *r, uint32_t ph, u
         if (bi == 6u) k->pb = bcd_secs(k->rb.b[4 ^ 3], k->rb.b[5 ^ 3], v);
         else if (bi == 11u) wk_cell11(k);
         else if (bi == 23u) wk_cell23(k, last);
-        if (last) { RD_GO = GO_NEXT; r->live = 0; return WK_GO; }
+        if (last) { RD_GO = GO_PLAY; r->live = 0; return WK_GO; }
         return 0;
     }
     case WK_PTT:                                    /* {pgcn hi, lo, -, pgn} */
@@ -465,7 +446,7 @@ FW_XMEM static int wk_hdr_rec(rd_t *r)
         for (j = 2; j < 18u; j++) { RD_W(W_PAL_D) = k->rb.w[j]; RD_W(W_PAL_A) = j - 2u; }
     k->cmd_off = k->rb.h[37];                       /* @228 */
     k->pmap_off = k->rb.h[36];                      /* @230 */
-    RD_W(W_CPBOFF) = k->rb.h[39];                   /* @232 */
+    k->cpb = k->rb.h[39];                          /* @232 */
     if (k->cmd_off != 0) {
         k->ph = WK_CMDH; k->i = 0; k->i8 = 0; k->left = 8; wk_at(k, k->cmd_off);
         return 0;
@@ -477,7 +458,7 @@ FW_XMEM static int wk_hdr_rec(rd_t *r)
 }
 
 /* The program map whole when it lies inside the resident sector: it is the walk's last
- * phase, so this always ends the job. */
+ * phase, so this always ends the header walk. */
 FW_XMEM static int wk_pmap_rec(rd_t *r)
 {
     walk_t *k = &r->k;
@@ -489,7 +470,7 @@ FW_XMEM static int wk_pmap_rec(rd_t *r)
             (i + 1u == k->jpgn || (k->jpgn == 0xFFu && n == 1u)))
             RD_W(W_JCELL) = (v - 1u) & 0xFFu;
     }
-    RD_GO = GO_NEXT; r->live = 0;
+    wk_end(r);
     return 1;
 }
 
@@ -509,7 +490,7 @@ FW_XHOT static int wk_cell_rec(rd_t *r)
     k->pb = bcd_secs(b[4 ^ 3], b[5 ^ 3], b[6 ^ 3]);
     wk_cell11(k);
     wk_cell23(k, last);
-    if (last) { RD_GO = GO_NEXT; r->live = 0; return 1; }
+    if (last) { RD_GO = GO_PLAY; r->live = 0; return 1; }
     off += 24u; if (off == 2048u) { off = 0; k->sec++; }
     k->off = off; k->i += 24u; k->i8 += 24u * 256u; k->left -= 24u;
     return 0;

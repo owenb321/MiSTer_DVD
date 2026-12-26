@@ -145,13 +145,14 @@ module iso_reader_atmos_tb;
         end
     end
 
-    // probe: latch PGC13's parsed nr_cells at the cell-check state (23), where it
-    // is stable. 1 = correct 1-cell menu still; 0 = the shadow-wrap mis-read that
-    // sent PGC13 down the wrong (0-cell stub) path -> best_vts=52.
+    // probe: PGC13's parsed nr_cells, off the firmware's W_HDR write ({pgc_off, nr_cells,
+    // nr_pgm}, docs/firmware_model.md §4i). 1 = correct 1-cell menu still; 0 = the
+    // shadow-wrap mis-read that sent PGC13 down the wrong (0-cell stub) path -> best_vts=52.
     reg probe_on = 0;
     reg [7:0] pgc13_ncells = 8'hFF;
-    always @(posedge clk) if (probe_on && dut.state == 6'd23 && dut.cur_pgcn == 8'd13)
-        pgc13_ncells <= dut.nr_cells;
+    always @(posedge clk) if (probe_on && dut.rw_stb && dut.rw_we && !dut.rw_ack && dut.fw_own &&
+                              dut.rw_addr[13:2] == 12'hC81 && dut.cur_pgcn == 8'd13)
+        pgc13_ncells <= dut.rw_wdata[15:8];
 
     integer n_loaded = 0, n_error = 0;
     integer l0 = 0;
@@ -212,17 +213,13 @@ module iso_reader_atmos_tb;
         jump_domain = 2'd2 /*DOM_VTSM*/; jump_vts = 8'd1; jump_pgcn = 8'd13;
         jump_ttn = 7'd0; jump_entry = 4'd0; jump_cell = 8'd0; jump_pgn = 8'd0; jump_ptt = 10'd0;
         jump_pulse = 1; @(posedge clk); jump_pulse = 0;
-        // wait until it parses PGC13's header (nr_cells settles) or errors. The
-        // reader then loops in the cell-load states (no menu VOB served here);
-        // the decisive checks are: no pgc_error, cur_pgcn=13, and nr_cells=1 (a
-        // 1-cell menu still, NOT a mis-read 0-cell stub that took the wrong path).
-        // wait until PGC13's nr_cells is latched at the cell-check state, or error
-        // Tied to progress, not to a cycle count: the phase ends when PGC13's
-        // nr_cells latches, on an error, or once a PGC has loaded and the reader is
-        // parked in S_DONE (the lookup's length is the reader's business: it runs as
-        // firmware since docs/firmware_model.md §4f). The cycle bound is a hang guard.
+        // Tied to progress, not to a cycle count: the phase ends on an error, or once a PGC
+        // has loaded and the reader is parked in S_DONE (no menu VOB is served here). The
+        // decisive checks are: no pgc_error, cur_pgcn=13, and nr_cells=1 (a 1-cell menu
+        // still, NOT a mis-read 0-cell stub that took the wrong path). The cycle bound is a
+        // hang guard.
         t = 0; l0 = n_loaded;
-        while (n_error == e0 && pgc13_ncells == 8'hFF && t < 2000000 &&
+        while (n_error == e0 && t < 2000000 &&
                !(n_loaded != l0 && dut.state == 6'd11)) begin
             @(posedge clk); t = t + 1;
         end

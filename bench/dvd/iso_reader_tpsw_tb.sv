@@ -122,17 +122,26 @@ module iso_reader_tpsw_tb;
         endcase
     end
 
-    // probe: latch PGC1's parsed command counts at the cell-check state (32).
+    // The PGC's header fields are the firmware's (docs/firmware_model.md §4i): read them off
+    // its W_HDR write, {pgc_off, nr_cells, nr_pgm}. The header walk is over at the job's next
+    // cell write (0x430) or its GO (0x003): what S_PGC_CELLCHK used to mark.
+    wire        fww     = dut.rw_stb && dut.rw_we && !dut.rw_ack && dut.rw_addr[13] && dut.fw_own;
+    wire        chk_evt = fww && (dut.rw_addr[12:2] == 11'h430 || dut.rw_addr[12:2] == 11'h003);
+    reg  [7:0]  hdr_ncells = 8'hFF;
+    reg  [10:0] hdr_off    = 11'h7FF;
+    always @(posedge clk) if (fww && dut.rw_addr[12:2] == 11'h481)
+        {hdr_off, hdr_ncells} <= dut.rw_wdata[26:8];
+    // probe: latch PGC1's parsed command counts at the end of its header walk.
     reg        probe_on = 0;
     reg [7:0]  seen_npre = 8'hFF, seen_ncells = 8'hFF, seen_pgcoff = 8'hFF;
     reg [10:0] seen_off = 11'h7FF;
     reg        seen = 0;
     always @(posedge clk)
-        if (probe_on && dut.state == 6'd32 && dut.cur_pgcn == 8'd1 && !seen) begin
+        if (probe_on && chk_evt && dut.cur_pgcn == 8'd1 && !seen) begin
             seen <= 1'b1;
             seen_npre   <= cmd_nr_pre;
-            seen_ncells <= dut.nr_cells;
-            seen_off    <= dut.pgc_off;
+            seen_ncells <= hdr_ncells;
+            seen_off    <= hdr_off;
         end
 
     integer errors = 0, t, e0;
