@@ -8,7 +8,7 @@ bench/dvd/reader_fwbox.sv, which wires fw_io's window to the reader's rw_* port 
 Whether emu.sv makes the same connections, turns the window on, and routes the reader's
 fw_bad to telemetry is a set of connections in a file with no bench. And the window's map
 lives twice: in the reader's case labels and in dvd/fw/rd.h's (and rd_walk.h's) addresses
-and codes, which the RTL never sees. Docs: docs/firmware_model.md 4d-4g.
+and codes, which the RTL never sees. Docs: docs/firmware_model.md 4d-4h.
 
 What is checked:
   [win]   fw_io_inst has RW_EN(1); its rw_stb/rw_we/rw_addr/rw_wdata/rw_ack/rw_rdata and
@@ -23,8 +23,8 @@ What is checked:
           Job 3 (rd_look.h, the PGC lookup): each W_*/R_*, the three job codes and six GO
           codes, each GO landing where the RTL's lookup exited, and GO_DONE_ERR's pgc_error
           pulse decoded into the cycle the reader enters S_DONE. Job 4 (rd_vtsi.h, the title
-          chain): each W_*/R_*, its job code, and that S_VTSI, S_UT_HDR and S_SRP_FETCH open
-          the jobs they are named for
+          chain): each W_*/R_*, its job code, and that S_VTSI, S_JMP and S_SRP_FETCH open
+          the jobs they are named for. Job 5 (rd_jump.h, a jump's IFO hops): the same
 Exit 0 = wired; 1 = named failures. --red mutates copies and requires each to fail
 exactly its arm.
 """
@@ -70,9 +70,18 @@ W_TARGET = {
     'W_TTN': "{ptt_res_tt,cur_ttn}<={rw_wdata[8],rw_wdata[6:0]};nr_ptt<=11'd0;",
     'W_NRPTT': 'nr_ptt<=rw_wdata[10:0]', 'W_PTTRES': "want_ttn<=7'd0;jptt_l<=11'd0;",
     'W_JPGN': 'jpgn_l<=rw_wdata[7:0]',
+    # job 5 (rd_jump.h)
+    'W_RMASK': 'vmg_rmask<=rw_wdata[7:0]',
+    'W_FPNONE': "beginfp_none<=1'b1;dom<=DOM_VMGM;menu_base_blk<=vmgm_vob_lba;"
+                "menu_blocks<=vmgm_vob_blk;want_pgcn<=(jpgcn_l!=16'd0)?jpgcn_l:16'd1;"
+                "want_entry<=4'd0;use_jcell<=(jcell_l!=8'd0);end",
+    'W_UTLBA': 'jmp_ut_lba<=rw_wdata', 'W_MENUAR': '{menu_ar_wide,menu_ar_df}<=rw_wdata[2:0]',
+    'W_JTT': "want_ttn<=rw_wdata[14:8];target_vtsn<=rw_wdata[7:0];play_vtsn<=rw_wdata[7:0];"
+             "want_pgcn<=16'd0;",
 }
 # rd_walk.h R_* (a label k: RD_R(k) reads the reader's 11'h000 + k) -> what it must return
-R_TARGET = {'R_JPTT': "{jhint_l,20'd0,jptt_l}",   # job 4 (rd_vtsi.h)
+R_TARGET = {'R_JPTT': "{jhint_l,8'd0,jttn_l,5'd0,jptt_l}",   # job 4 (rd_vtsi.h)
+            'R_VMGI': 'vmgi_lba', 'R_JIFO': 'jmp_ifo_lba',   # job 5 (rd_jump.h)
             'R_WANT': 'want_pgcn', 'R_PGCSEC': 'pgc_sec', 'R_PGCOFF': 'pgc_off',
             'R_MISC': "{dom,5'd0,use_jcell,jpgn_l,cmd_nr_pgm,nr_cells}",
             'R_CPBOFF': 'cell_pb_off16',
@@ -85,14 +94,15 @@ R_TARGET = {'R_JPTT': "{jhint_l,20'd0,jptt_l}",   # job 4 (rd_vtsi.h)
 GO_LAND = {'JOB_PGCHDR': '{JOB_PGCHDR,GO_NEXT}:state<=S_PGC_CELLCHK',
            'JOB_CELLS': '{JOB_CELLS,GO_NEXT}:state<=S_PGC_DONE',
            # job 3: every job of the three exits the same ways (firmware_model.md 4f)
-           'GO_DONE': '{JOB_UT,GO_DONE},{JOB_VTSI,GO_DONE},{JOB_SRP,GO_DONE}:state<=S_DONE',
-           'GO_DONE_ERR': '{JOB_UT,GO_DONE_ERR},{JOB_VTSI,GO_DONE_ERR},{JOB_SRP,GO_DONE_ERR}:'
+           'GO_DONE': '{JOB_JUMP,GO_DONE},{JOB_VTSI,GO_DONE},{JOB_SRP,GO_DONE}:state<=S_DONE',
+           'GO_DONE_ERR': '{JOB_JUMP,GO_DONE_ERR},{JOB_VTSI,GO_DONE_ERR},{JOB_SRP,GO_DONE_ERR}:'
                           'state<=S_DONE',
-           'GO_DONE_TOK': '{JOB_UT,GO_DONE_TOK},{JOB_VTSI,GO_DONE_TOK},{JOB_SRP,GO_DONE_TOK}:'
+           'GO_DONE_TOK': '{JOB_JUMP,GO_DONE_TOK},{JOB_VTSI,GO_DONE_TOK},{JOB_SRP,GO_DONE_TOK}:'
                           "beginvmgm_title_ok<=1'b1;state<=S_DONE;end",
-           'GO_FINAL2': '{JOB_UT,GO_FINAL2},{JOB_VTSI,GO_FINAL2},{JOB_SRP,GO_FINAL2}:'
+           'GO_FINAL2': '{JOB_JUMP,GO_FINAL2},{JOB_VTSI,GO_FINAL2},{JOB_SRP,GO_FINAL2}:'
                         'state<=S_FINAL2',
-           'GO_HDR': '{JOB_UT,GO_HDR},{JOB_VTSI,GO_HDR},{JOB_SRP,GO_HDR}:'
+           'GO_SELECT': "{JOB_JUMP,GO_SELECT}:beginsel_i<=7'd0;sel_ret<=1'b0;lat_ret<=S_SELECT;state<=S_LAT;end",
+           'GO_HDR': '{JOB_JUMP,GO_HDR},{JOB_VTSI,GO_HDR},{JOB_SRP,GO_HDR}:'
                      'beginfetch_base<=pgc_off;fetch_ret<=S_PGC_HDR;'}
 # rd.h register -> (reader label, what that label's arm must contain)
 REG_TARGET = {'RD_JOB': (0x000, 'fw_seq'), 'RD_CLAIM': (0x001, 'fw_wseq<='),
@@ -136,7 +146,7 @@ def check(p):
     emu = strip_comments(open(p['emu']).read())
     rd = strip_comments(open(p['rd']).read())
     fio = strip_comments(open(p['fwio']).read())
-    rdh = open(p['rdh']).read() + open(p['wkh']).read() + open(p['lkh']).read() + open(p['vth']).read()
+    rdh = open(p['rdh']).read() + open(p['wkh']).read() + open(p['lkh']).read() + open(p['vth']).read() + open(p['jph']).read()
     d = cdefs(rdh)
 
     fios, rds = instances(emu, 'fw_io'), instances(emu, 'dvd_iso_reader')
@@ -206,13 +216,13 @@ def check(p):
     if ('pgc_error<=fw_go_err;' not in rdw or
             not re.search(r'wirefw_go_err=[^;]*rw_addr\[12:2\]==11\'h003[^;]*rw_wdata\[7:0\]==GO_DONE_ERR', rdw)):
         fails.append('[map] GO_DONE_ERR does not pulse pgc_error with the GO (fw_go_err)')
-    for st, job in (('S_VTSI', 'JOB_VTSI'), ('S_UT_HDR', 'JOB_UT'), ('S_SRP_FETCH', 'JOB_SRP')):
+    for st, job in (('S_VTSI', 'JOB_VTSI'), ('S_JMP', 'JOB_JUMP'), ('S_SRP_FETCH', 'JOB_SRP')):
         if f"{st}:beginfw_job<={job};fw_on<=1'b1;fw_seq<=fw_seq+8'd1;state<=S_FW;end" not in rdw:
             fails.append(f'[map] {st} does not open {job}')
     for n in ['JOB_MOUNT', 'GO_FINALIZE', 'GO_FLAT', 'GO_ERROR',
               'JOB_PGCHDR', 'JOB_CELLS', 'GO_NEXT',
-              'JOB_UT', 'JOB_VTSI', 'JOB_SRP', 'GO_DONE', 'GO_DONE_ERR', 'GO_DONE_TOK',
-              'GO_FINAL2', 'GO_HDR']:
+              'JOB_JUMP', 'JOB_VTSI', 'JOB_SRP', 'GO_DONE', 'GO_DONE_ERR', 'GO_DONE_TOK',
+              'GO_FINAL2', 'GO_HDR', 'GO_SELECT']:
         m = re.search(n + r"\s*=\s*8'd(\d+)", rd)
         if not m or int(m.group(1)) != d.get(n):
             fails.append(f'[map] {n}: reader {m and m.group(1)}, rd.h {d.get(n)}')
@@ -250,7 +260,11 @@ RED = [  # (name, file key, regex, replacement, arm that must fail)
     ('lk_job',   'rdh',  r'#define JOB_SRP      7u', '#define JOB_SRP      6u', '[map]'),
     ('vt_label', 'vth',  r'#define W_NRPTT   0x65u', '#define W_NRPTT   0x64u', '[map]'),
     ('vt_ttn',   'rd',   r'nr_ptt <= 11\'d0; end', 'end', '[map]'),
-    ('vt_hint',  'rd',   r"\{jhint_l, 20'd0, jptt_l\}", "{21'd0, jptt_l}", '[map]'),
+    ('vt_hint',  'rd',   r"\{jhint_l, 8'd0, jttn_l, 5'd0, jptt_l\}", "{9'd0, jttn_l, 5'd0, jptt_l}", '[map]'),
+    ('jp_label', 'jph',  r'#define W_MENUAR  0x73u', '#define W_MENUAR  0x72u', '[map]'),
+    ('jp_fpnone','rd',   r"dom           <= DOM_VMGM;\n(?= {33}menu_base_blk)", "", '[map]'),
+    ('jp_select','rd',   r"sel_ret <= 1'b0;\n(?= {37}lat_ret)", "sel_ret <= 1'b1;\n", '[map]'),
+    ('jp_ifo',   'jph',  r'#define R_JIFO    0x07u', '#define R_JIFO    0x06u', '[map]'),
     ('vt_open',  'rd',   r'fw_job    <= JOB_VTSI;', 'fw_job    <= JOB_SRP;', '[map]'),
 ]
 
@@ -261,7 +275,7 @@ def main():
     paths = {'emu': j('dvd', 'emu.sv'), 'rd': j('dvd', 'dvd_iso_reader.sv'),
              'fwio': j('dvd', 'fw_io.sv'), 'rdh': j('dvd', 'fw', 'rd.h'),
              'wkh': j('dvd', 'fw', 'rd_walk.h'), 'lkh': j('dvd', 'fw', 'rd_look.h'),
-             'vth': j('dvd', 'fw', 'rd_vtsi.h')}
+             'vth': j('dvd', 'fw', 'rd_vtsi.h'), 'jph': j('dvd', 'fw', 'rd_jump.h')}
     for k in paths:
         ap.add_argument('--' + k, default=paths[k])
     ap.add_argument('--red', action='store_true')

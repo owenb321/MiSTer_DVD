@@ -10,7 +10,7 @@
  * decision; the reads are the RTL's reads, in its order.
  *
  * Entered three ways:
- *   JOB_UT     the PGCI_UT sector is resident (S_MENU_VATR / the probe's S_JMP_VMGI read it)
+ *   JOB_JUMP   a jump's hop read the PGCI_UT (rd_jump.h): LK_UT
  *   JOB_VTSI   the title chain found VTS_PGCIT and calls lk_pgcit() (rd_vtsi.h)
  *   JOB_SRP    take or scan from srp_i (S_PGC_CELLCHK, the next_pgcn advance, S_VM_WAIT's
  *              POST fall-through)
@@ -88,7 +88,7 @@ FW_XMEM static void lk_init(rd_t *r)
     l->scan = 0; l->scan_title = 0; l->dur = 0;
     l->dur_pick = (f >> 27) & 1u;
     l->ttn_pick = (f >> 26) & 1u;
-    l->ph = r->job == JOB_UT ? LK_UT : LK_SRP_RD;   /* JOB_VTSI: lk_pgcit sets it */
+    l->ph = LK_SRP_RD;                         /* JOB_VTSI, JOB_JUMP: their chain sets it */
 }
 
 #define LK_PROBE(l)   ((l)->flags >> 31)

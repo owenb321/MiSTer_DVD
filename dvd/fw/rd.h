@@ -38,10 +38,10 @@
 #define JOB_MOUNT    1u                /* the mount walk (rd_mount.h) */
 #define JOB_PGCHDR   2u                /* the PGC walker (rd_walk.h) */
 #define JOB_CELLS    3u
-#define JOB_UT       5u                /* the PGC lookup (rd_look.h): from the PGCI_UT */
-#define JOB_SRP      7u                /* ...from srp_i */
+#define JOB_SRP      7u                /* the PGC lookup (rd_look.h) from srp_i */
 #define JOB_VTSI     8u                /* the title chain (rd_vtsi.h), then the lookup */
-                                       /* (4 JOB_PTT and 6 JOB_PGCIT are retired) */
+#define JOB_JUMP     9u                /* a jump's IFO hops (rd_jump.h), then the lookup */
+                                       /* (4 JOB_PTT, 5 JOB_UT, 6 JOB_PGCIT are retired) */
 #define GO_NEXT      1u                /* a walk's one GO: where the walker handed over */
 #define GO_FINALIZE  1u
 #define GO_FLAT      2u
@@ -114,8 +114,12 @@ typedef struct {                       /* the title chain's state (rd_vtsi.h) */
                                         * table names want_pgcn */
 } vtsi_t;
 
+enum { JP_HOP, JP_TTSRP, JP_HDR };
+
 typedef struct {
     uint8_t  live, seq, job;
+    uint8_t  jp;                       /* 1 + JP_*: in rd_jump.h's hops; 0: past them */
+    uint32_t j_off;                    /* JumpTT's entry in the TT_SRPT sector */
     uint8_t  vt;                       /* the lookup is in rd_vtsi.h's chain, not its own */
     uint8_t  fx;                       /* the fetch crossed a sector end: resume it */
     uint8_t  sh;                       /* the shadow is in rb (a crossing fetch); else the
@@ -176,6 +180,7 @@ static inline __attribute__((always_inline)) uint32_t sh32(const rd_t *r, uint32
 #include "rd_walk.h"
 #include "rd_look.h"
 #include "rd_vtsi.h"
+#include "rd_jump.h"
 
 /* Once a pass: find the open job, claim it, run a slice. */
 static void rd_pass(rd_t *r)
@@ -189,8 +194,9 @@ static void rd_pass(rd_t *r)
         r->jobs++;
         if (r->job == JOB_MOUNT) mount_init(&r->m);
         else if (r->job >= JOB_PGCHDR && r->job <= JOB_CELLS && fw_xok()) wk_init(r);
-        else if ((r->job == JOB_UT || r->job == JOB_SRP) && fw_xok()) { r->vt = 0; lk_init(r); }
-        else if (r->job == JOB_VTSI) { r->vt = 1; r->v.ph = VT_ATTR; r->v.reld = 0; }
+        else if (r->job == JOB_SRP && fw_xok()) { r->vt = 0; r->jp = 0; lk_init(r); }
+        else if (r->job == JOB_JUMP) { r->vt = 0; r->jp = 1 + JP_HOP; }
+        else if (r->job == JOB_VTSI) { r->jp = 0; r->vt = 1; r->v.ph = VT_ATTR; r->v.reld = 0; }
     }
     if (j & JOB_BUSY) return;                  /* a sector read is in flight */
     r->t0 = FW_CYCLES;
@@ -211,8 +217,8 @@ static void rd_pass(rd_t *r)
         switch (r->job) {
         case JOB_MOUNT: mount_step(r); break;
         case JOB_PGCHDR: case JOB_CELLS: wk_step(r); break;
-        case JOB_UT: case JOB_SRP: case JOB_VTSI:
-            if (r->vt) vt_step(r); else lk_step(r);
+        case JOB_SRP: case JOB_VTSI: case JOB_JUMP:
+            if (r->jp) jp_step(r); else if (r->vt) vt_step(r); else lk_step(r);
             break;
         default: r->bad_go++; RD_GO = GO_ILLEGAL; r->live = 0; break;
         }

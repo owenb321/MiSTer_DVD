@@ -18,11 +18,13 @@ set -u
 cd "$(dirname "$0")/../.."
 TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
 rc=0
+OUT=$TMP; source bench/dvd/par_arms.sh
 pass()   { echo "  ok   $*"; }
 failed() { echo "  FAIL $*"; rc=1; }
 
 # $1 out, $2 player_regs.sv, $3 dvd_vm.sv, $4 dvd_iso_reader.sv, $5 bench
-iv() { iverilog -g2012 -I rtl/mpeg2 -I dvd -o "$1" "$2" "$3" "$4" dvd/bcd_time_add.sv "$5" > "$1.log" 2>&1; }
+IVDEFS=()
+iv() { iverilog -g2012 ${IVDEFS[@]+"${IVDEFS[@]}"} -I rtl/mpeg2 -I dvd -o "$1" "$2" "$3" "$4" dvd/bcd_time_add.sv "$5" > "$1.log" 2>&1; }
 PR=dvd/player_regs.sv; VM=dvd/dvd_vm.sv; RD=dvd/dvd_iso_reader.sv
 
 # run every bench against the given sources; $1 label prefix, $2 pr, $3 vm, $4 rd
@@ -56,13 +58,20 @@ if [ "${1:-}" != "--red" ]; then
 fi
 
 echo "== RED (each mutation must be caught by its own arm)"
-# $1 label, $2 which file (pr|vm|rd), $3 sed expr, $4 expected FAIL text
+# $1 label, $2 which file (pr|vm|rd, or a dvd/fw file: a firmware mutant), $3 sed expr, $4 expected FAIL text
 mutate() {
     local src dst p=$PR v=$VM r=$RD
-    case "$2" in pr) src=$PR;; vm) src=$VM;; rd) src=$RD;; esac
-    dst="$TMP/$1.sv"
-    sed "$3" "$src" > "$dst"
-    if cmp -s "$src" "$dst"; then failed "$1: the mutation did not apply (anchor moved)"; return; fi
+    case "$2" in pr) src=$PR;; vm) src=$VM;; rd) src=$RD;; *.h) src="";; esac
+    if [ -z "$src" ]; then
+        local out
+        out=$(bench/dvd/fw_mut.sh ".sim/player_regs/$1.fw" "$2" "$3") \
+            || { failed "$1: firmware mutant not built"; return; }
+        mapfile -t IVDEFS <<< "$out"
+    else
+        dst="$TMP/$1.sv"
+        sed "$3" "$src" > "$dst"
+        if cmp -s "$src" "$dst"; then failed "$1: the mutation did not apply (anchor moved)"; return; fi
+    fi
     case "$2" in pr) p=$dst;; vm) v=$dst;; rd) r=$dst;; esac
     run_all "$1" "$p" "$v" "$r" > "$TMP/$1.all"
     if grep -q "COMPILE-FAIL" "$TMP/$1.all"; then failed "$1: mutant did not compile"; grep -A2 COMPILE "$TMP/$1.all" | head -3; return; fi
@@ -70,17 +79,18 @@ mutate() {
     else failed "$1: not caught by \"$4\""; grep -E "FAIL" "$TMP/$1.all" | head -3; fi
 }
 # SPRM20: bit n SET = region n+1 PROHIBITED; read the sense the other way round
-mutate R1-mask-sense pr 's/if (!rmask\[r\]) sprm20/if (rmask[r]) sprm20/' "FAIL [P1]"
+par mutate R1-mask-sense pr 's/if (!rmask\[r\]) sprm20/if (rmask[r]) sprm20/' "FAIL [P1]"
 # SPRM14: Crop and Letterbox swapped
-mutate R2-crop-letterbox pr "s/2'd3:                  sprm14 = 16'h0100;/2'd2:                  sprm14 = 16'h0100;/" "FAIL [P2]"
+par mutate R2-crop-letterbox pr "s/2'd3:                  sprm14 = 16'h0100;/2'd2:                  sprm14 = 16'h0100;/" "FAIL [P2]"
 # SPRM15: DTS claimed only when the codebooks loaded, forgetting Passthru
-mutate R3-dts-no-pass pr 's/(pass_mode | dts_ok)/(dts_ok)/' "FAIL [P3]"
+par mutate R3-dts-no-pass pr 's/(pass_mode | dts_ok)/(dts_ok)/' "FAIL [P3]"
 # the VM still answers the old constant
-mutate R4-vm-constant vm "s/5'd20: in_data = cfg_sprm20;/5'd20: in_data = 16'h0001;/" "FAIL: S26"
+par mutate R4-vm-constant vm "s/5'd20: in_data = cfg_sprm20;/5'd20: in_data = 16'h0001;/" "FAIL: S26"
 # the reader captures the wrong byte of vmg_category
-mutate R5-wrong-byte rd 's/vmg_rmask  <= rbuf\[3\];/vmg_rmask  <= rbuf[2];/' "FAIL: T1: vmg_rmask"
+par mutate R5-wrong-byte rd_jump.h 's/RD_PBU(35) \& 0xFFu/RD_PBU(34) \& 0xFFu/' "FAIL: T1: vmg_rmask"
 # a remount keeps the previous disc's mask
-mutate R6-no-remount-clear rd "s|vmg_rmask  <= 8'h00;           // a new disc|;                              // a new disc|" "FAIL: T10: vmg_rmask not cleared"
+par mutate R6-no-remount-clear rd "s|vmg_rmask  <= 8'h00;           // a new disc|;                              // a new disc|" "FAIL: T10: vmg_rmask not cleared"
+join
 
 echo "== RED: the emu seam"
 if python3 tools/check_player_regs_wiring.py --red > "$TMP/r.out" 2>&1; then sed 's/^/  /' "$TMP/r.out"

@@ -39,6 +39,7 @@ cd "$(dirname "$0")/../.."
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 rc=0
+FWDEFS=(); OUT=$TMP; source bench/dvd/par_arms.sh
 
 pass()   { echo "  ok   $1"; }
 failed() { echo "  FAIL $1"; rc=1; }
@@ -55,7 +56,7 @@ run_wire() {  # $1 = emu.sv to check, $2 = label
     python3 tools/check_menu_panscan_wiring.py "$1" > "$TMP/w_$2.out" 2>&1
 }
 run_reader() {  # $1 = dvd_iso_reader.sv, $2 = label
-    iverilog -g2012 -I rtl/mpeg2 -y dvd -Y .sv -o "$TMP/r_$2" "$1" bench/dvd/iso_reader_menu_tb.sv \
+    iverilog -g2012 ${FWDEFS[@]+"${FWDEFS[@]}"} -I rtl/mpeg2 -y dvd -Y .sv -o "$TMP/r_$2" "$1" bench/dvd/iso_reader_menu_tb.sv \
         > "$TMP/r_$2.log" 2>&1 \
         || { echo "  FAIL compile failed ($2)"; grep -i error "$TMP/r_$2.log" | head; rc=1; return 2; }
     vvp -n "$TMP/r_$2" > "$TMP/r_$2.out" 2>&1
@@ -93,9 +94,13 @@ emu_red M5 's@| (analog_want_lb   & menu_lb_to_crop));@| analog_want_lb);@'     
 emu_red M6 's@wire       disp_hcrop_en    = analog_crop;@wire       disp_hcrop_en    = analog_crop \& ~menu_active;@' 'disp_hcrop_en'
 emu_red M7 's@assign analog_crop      = aa_live \& ~sif_det_s2 \&@assign analog_crop      = interlaced_eff \& ~sif_det_s2 \&@' 'disagrees with the model'
 
-reader_red() {  # $1 = label, $2 = sed program, $3 = the ERR the bench must print
-    mut dvd/dvd_iso_reader.sv "$2" "$TMP/$1.sv" || return
-    if run_reader "$TMP/$1.sv" "$1"; then
+reader_red() {  # $1 = label, $2 = sed program on dvd/fw/rd_jump.h (the capture is firmware
+                # since phase 3 job 5), $3 = the ERR the bench must print
+    local out
+    out=$(bench/dvd/fw_mut.sh ".sim/menu_panscan/$1.fw" rd_jump.h "$2") \
+        || { failed "$1: firmware mutant not built"; return; }
+    mapfile -t FWDEFS <<< "$out"
+    if run_reader dvd/dvd_iso_reader.sv "$1"; then
         failed "$1 -- iso_reader_menu_tb PASSED a mutated reader"
     elif grep -q -- "$3" "$TMP/r_$1.out"; then
         pass "$1 caught (ERR $3)"
@@ -104,8 +109,9 @@ reader_red() {  # $1 = label, $2 = sed program, $3 = the ERR the bench must prin
     fi
 }
 
-reader_red R1 's@menu_ar_df   <= rbuf\[0\]\[1:0\];@menu_ar_df   <= rbuf[0][3:2];@'                  'T2 menu_ar_df'
-reader_red R2 's@menu_ar_df   <= rbuf\[0\]\[1:0\];@menu_ar_df   <= {rbuf[0][0], rbuf[0][1]};@'      'T2 menu_ar_df'
+par reader_red R1 's@ | (a \& 3u);@ | ((a >> 2) \& 3u);@'                    'T2 menu_ar_df'
+par reader_red R2 's@ | (a \& 3u);@ | ((a \& 1u) << 1) | ((a >> 1) \& 1u);@' 'T2 menu_ar_df'
+join
 
 [ $rc -eq 0 ] && echo "run_menu_panscan: PASS (green + red)" || echo "run_menu_panscan: FAIL"
 exit $rc

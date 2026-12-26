@@ -20,7 +20,7 @@
 //      (VTS_PTT_SRPT) is then reloaded (issue #132). The OSD Debug "Title VTS"
 //      picker overrides the VTS (title_sel -> S_SELECT). With Disc Menus On nothing is
 //      picked here: the DVD-VM boots the First Play PGC and every later title is
-//      a VM jump, whose JumpTT is resolved through the VMGI TT_SRPT (S_TT_RES).
+//      a VM jump, whose JumpTT is resolved through the VMGI TT_SRPT (JOB_JUMP).
 //      (A TT_SRPT "title 1" pick at mount was retired because title 1 is a logo
 //      or warning stub on many discs; its unreachable states went on 2026-09-10.)
 //      IFO fields are BIG-ENDIAN; offsets are cross-checked against libdvdread
@@ -808,7 +808,7 @@ reg [31:0] vmgi_lba;      // ISO LBA of VIDEO_TS.IFO (the VMGI)
 reg        vmgi_found;    // VIDEO_TS.IFO record seen during the VIDEO_TS walk
 assign dvd_video = vmgi_found;
 // The disc has no First Play PGC (VMGI@0x84 == 0): First Play runs VMGM PGCs, as
-// libdvdnav's set_FP_PGC does (S_JMP_VMGI). Set by the first such jump, cleared at
+// libdvdnav's set_FP_PGC does (rd_jump.h). Set by the first such jump, cleared at
 // mount; while set, a First Play target counts as a menu domain (keep_vbuf /
 // jump_cross), since what plays is a VMGM PGC from VIDEO_TS.VOB.
 reg        fp_none;
@@ -1405,12 +1405,13 @@ localparam JOB_PGCHDR = 8'd2;         // PGC@12..233, commands, program map -> S
 localparam JOB_CELLS  = 8'd3;         // the cell playback table -> S_PGC_DONE
 localparam GO_NEXT = 8'd1;
 // Job 3, the PGC lookup (docs/firmware_model.md §4f; dvd/fw/rd_look.h): opened by the
-// three states every caller enters. JOB_UT runs on into the PGCIT and the SRP loop.
-localparam JOB_UT     = 8'd5;         // S_UT_HDR: the PGCI_UT sector is resident
+// states its callers enter; JOB_VTSI and JOB_JUMP run on into it.
+localparam JOB_JUMP   = 8'd9;         // S_JMP: a jump's IFO hops (§4h; rd_jump.h), then the lookup
 localparam JOB_VTSI   = 8'd8;         // S_VTSI: the title chain (§4g; rd_vtsi.h), then the lookup
 localparam JOB_SRP    = 8'd7;         // S_SRP_FETCH: take or scan from srp_i
 localparam GO_DONE = 8'd1, GO_DONE_ERR = 8'd2, GO_DONE_TOK = 8'd3, GO_FINAL2 = 8'd4,
-           GO_HDR = 8'd6;            // jobs 4 and 6 and code 5 are retired (§4g)
+           GO_HDR = 8'd6,            // jobs 4-6 and code 5 are retired (§4g, §4h)
+           GO_SELECT = 8'd7;
 reg [31:0] fw_cstart;                 // JOB_CELLS staging: cell_start_mem's value
 reg [31:0] fw_clv;                    // JOB_CELLS staging: cell_lv_mem's value
 reg [31:0] fw_cmeta;                  // JOB_CELLS staging: cell_meta_mem[31:0]
@@ -1667,15 +1668,14 @@ localparam S_EXT_LOAD     = 6'd28;   // 1-cycle wait: ext_start_q/ext_blocks_q r
 localparam S_PGC_CELLCHK  = 6'd32;   // after hdr/cmd walk: cells valid? / 0-cell follow
 // Phase-2 menu domain (appended)
 localparam S_STILL        = 6'd33;   // menu still: hold until a jump/seek
-localparam S_JMP_VMGI     = 6'd34;   // parse VMGI@132 (FP) / @200 (VMGM PGCI_UT ptr)
-localparam S_JMP_VTSM     = 6'd35;   // parse VTSI@208 (VTSM PGCI_UT ptr)
-localparam S_UT_HDR       = 6'd36;   // PGCI_UT: nr_of_lus + LU[0].lang_start_byte
+localparam S_JMP          = 6'd34;   // a jump's IFO sector 0 is resident: open JOB_JUMP
+
 // 6'd57 free (S_LU_EVAL: firmware since phase 3 job 3)
 //   // Phase 4: LU[lu_i] language-match walk
 // Phase-4 DVD-VM (appended)
 localparam S_VM_WAIT      = 6'd37;   // cell-cmd / PGC-end: await the VM verdict
-localparam S_TT_RES       = 6'd38;   // JumpTT: TT_SRPT ptr -> read the entry
-localparam S_TT_RES2      = 6'd39;   // JumpTT: entry -> {vts, vts_ttn} -> scan
+
+
 // VTS_PTT_SRPT resolve (vts_ttn -> pgcn/pgn), so JumpVTS_TT / JumpTT land on
 // the RIGHT title PGC instead of the entry-scan heuristic's SRP[0] (= the main
 // feature). This is what made Matrix's special-feature buttons all play the
@@ -1684,7 +1684,6 @@ localparam S_TT_RES2      = 6'd39;   // JumpTT: entry -> {vts, vts_ttn} -> scan
 
 localparam S_RBN_SCAN     = 6'd44;   // sub-cell scrub: find the cell containing seek_rbn_l
 localparam S_ANGLE_SCAN   = 6'd46;   // Phase 9: count the angle-block cells (block_type==1)
-localparam S_MENU_VATR    = 6'd43;   // capture menu aspect (V_ATR@0x100) then read the PGCI_UT
 
 localparam S_VTSI         = 6'd48;   // the title's VTSI_MAT is resident: open JOB_VTSI
 // Scrub NAV-align (VOBU snap): before the containing-cell scan, walk forward from
@@ -1702,13 +1701,13 @@ localparam S_NAV_VOB      = 6'd62;   // NAV pack found: check its vobu_vob_idn
 // S_WAV_HDR took 6'd59 before the rebase; the angle work (PR #101) had claimed
 // 59/60/62 meanwhile, so it moves to the one code still free in the 6-bit space.
 localparam S_WAV_HDR      = 6'd63;   // RIFF/WAVE chunk walk (fmt/data) over sector 0
-localparam S_VMG_CAT      = 6'd14;   // capture VMGI vmg_category (region mask, byte 0x23)
+
 
 reg [5:0]  state;
 reg [5:0]  fetch_ret;   // state to enter after S_FETCH
 reg [5:0]  lat_ret;     // state to enter after the S_LAT one-cycle wait
 reg [10:0] fetch_base;  // parse_buf offset the shadow starts at
-reg [10:0] vmgcat_base; // the fetch S_VMG_CAT resumes after the region-mask capture (132 FP / 200 VMGM)
+
 reg [5:0]  fi;          // fetch byte counter
 reg        fi_cap_v;
 reg [5:0]  fi_cap;
@@ -1925,7 +1924,7 @@ wire       fw_pb_ok = fw_own && (state == S_FW);   // the window owns the read p
 wire       fw_go_err = rw_stb && !rw_ack && rw_addr[13] && rw_we && fw_own &&
                        rw_addr[12:2] == 11'h003 && state == S_FW &&
                        rw_wdata[7:0] == GO_DONE_ERR &&
-                       (fw_job == JOB_UT || fw_job == JOB_SRP || fw_job == JOB_VTSI);
+                       (fw_job == JOB_JUMP || fw_job == JOB_SRP || fw_job == JOB_VTSI);
 wire [10:0] pb_raddr = (state == S_FW)       ? rw_addr[12:2] + {9'd0, rw_ph[1:0]} :   // window
                        // SECTOR-CROSSING SHADOW FETCH: while wrapped, the shadow
                        // reads the NEXT resident sector at (fb_fi-2048); otherwise
@@ -2597,7 +2596,6 @@ always @(posedge clk or negedge rst_n) begin
         menu_ar_df   <= 2'd0;             // both permitted = no override
         title_ar_wide<= 1'b0;             // default 4:3 until a title V_ATR is read
         vmg_rmask    <= 8'h00;            // every region allowed (region 1) until read
-        vmgcat_base  <= 11'd0;
         use_jcell    <= 1'b0;
         want_pgcn    <= 16'd1;
         want_entry   <= 4'd0;
@@ -2716,7 +2714,9 @@ always @(posedge clk or negedge rst_n) begin
                     11'h00B: rw_rdata <= {dom, 5'd0, use_jcell, jpgn_l, cmd_nr_pgm, nr_cells};
                     11'h00C: rw_rdata <= {16'd0, cell_pb_off16};
                     // job 4's (§4g), then job 3's inputs (firmware_model.md §4f)
-                    11'h005: rw_rdata <= {jhint_l, 20'd0, jptt_l};
+                    11'h005: rw_rdata <= {jhint_l, 8'd0, jttn_l, 5'd0, jptt_l};
+                    11'h006: rw_rdata <= vmgi_lba;                          // job 5's (§4h)
+                    11'h007: rw_rdata <= jmp_ifo_lba;
                     11'h00D: rw_rdata <= {probe, vm_mode, menu_dom, ptt_res_tt, dur_pick,
                                           ttn_pick, 6'd0, want_entry, 1'b0,
                                           want_ttn, 1'b0, cur_ttn};
@@ -2749,28 +2749,34 @@ always @(posedge clk or negedge rst_n) begin
                                  {JOB_PGCHDR, GO_NEXT}:    state <= S_PGC_CELLCHK;
                                  {JOB_CELLS, GO_NEXT}:     state <= S_PGC_DONE;
                                  // job 3: every job of the three has the same exits
-                                 {JOB_UT, GO_DONE}, {JOB_VTSI, GO_DONE}, {JOB_SRP, GO_DONE}:
+                                 {JOB_JUMP, GO_DONE}, {JOB_VTSI, GO_DONE}, {JOB_SRP, GO_DONE}:
                                      state <= S_DONE;
-                                 {JOB_UT, GO_DONE_ERR}, {JOB_VTSI, GO_DONE_ERR},
+                                 {JOB_JUMP, GO_DONE_ERR}, {JOB_VTSI, GO_DONE_ERR},
                                  {JOB_SRP, GO_DONE_ERR}:
                                      state <= S_DONE;     // + pgc_error (fw_go_err, below)
-                                 {JOB_UT, GO_DONE_TOK}, {JOB_VTSI, GO_DONE_TOK},
+                                 {JOB_JUMP, GO_DONE_TOK}, {JOB_VTSI, GO_DONE_TOK},
                                  {JOB_SRP, GO_DONE_TOK}: begin
                                      vmgm_title_ok <= 1'b1;
                                      state         <= S_DONE;
                                  end
-                                 {JOB_UT, GO_FINAL2}, {JOB_VTSI, GO_FINAL2},
+                                 {JOB_JUMP, GO_FINAL2}, {JOB_VTSI, GO_FINAL2},
                                  {JOB_SRP, GO_FINAL2}:
                                      state <= S_FINAL2;
                                  // The exit whose next state reads the shadow: the
                                  // firmware has READ the sector, the pump fetches it (a
                                  // crossing included) as S_SECREAD -> S_FETCH did.
-                                 {JOB_UT, GO_HDR}, {JOB_VTSI, GO_HDR}, {JOB_SRP, GO_HDR}: begin
+                                 {JOB_JUMP, GO_HDR}, {JOB_VTSI, GO_HDR}, {JOB_SRP, GO_HDR}: begin
                                      fetch_base <= pgc_off;
                                      fetch_ret  <= S_PGC_HDR;
                                      fi <= 6'd0; fi_cap_v <= 1'b0; fetch_xw <= 1'b0;
                                      pb_skip <= 1'b0;
                                      state      <= S_FETCH;
+                                 end
+                                 {JOB_JUMP, GO_SELECT}: begin   // JumpTT: the title's VTS
+                                     sel_i   <= 7'd0;
+                                     sel_ret <= 1'b0;
+                                     lat_ret <= S_SELECT;
+                                     state   <= S_LAT;
                                  end
                                  default: begin state <= S_ERROR; fw_bad <= 1'b1; end
                                  endcase
@@ -2869,6 +2875,25 @@ always @(posedge clk or negedge rst_n) begin
                     11'h465: nr_ptt <= rw_wdata[10:0];
                     11'h466: begin want_ttn <= 7'd0; jptt_l <= 11'd0; end  // resolve consumed
                     11'h467: jpgn_l <= rw_wdata[7:0];
+                    // JOB_JUMP (firmware_model.md §4h)
+                    11'h470: vmg_rmask <= rw_wdata[7:0];
+                    11'h471: begin            // no First Play PGC: this jump is a VMGM one
+                                 fp_none       <= 1'b1;
+                                 dom           <= DOM_VMGM;
+                                 menu_base_blk <= vmgm_vob_lba;
+                                 menu_blocks   <= vmgm_vob_blk;
+                                 want_pgcn     <= (jpgcn_l != 16'd0) ? jpgcn_l : 16'd1;
+                                 want_entry    <= 4'd0;
+                                 use_jcell     <= (jcell_l != 8'd0);
+                             end
+                    11'h472: jmp_ut_lba <= rw_wdata;
+                    11'h473: {menu_ar_wide, menu_ar_df} <= rw_wdata[2:0];
+                    11'h474: begin
+                                 want_ttn    <= rw_wdata[14:8];
+                                 target_vtsn <= rw_wdata[7:0];
+                                 play_vtsn   <= rw_wdata[7:0];
+                                 want_pgcn   <= 16'd0;      // title-entry scan
+                             end
                     default: ;
                     endcase
                 end
@@ -3258,6 +3283,11 @@ always @(posedge clk or negedge rst_n) begin
         if (start) begin
             state      <= S_INIT;
             fw_on      <= 1'b0;            // a new mount aborts an open firmware job
+            // ...and the read it had in flight, whose fetch options must not survive it:
+            // a stale pb_skip skipped the new disc's byte-0 fetch, and S_CHK_RAW judged
+            // it on the OLD disc's rbuf (iso_reader_remount_tb).
+            pb_skip      <= 1'b0;
+            fetch_cross  <= 1'b0;
             tm_v       <= 1'b0;            // a new disc: no cached time map
             vmg_rmask  <= 8'h00;           // a new disc: its region mask is read afresh
             sd_rd      <= 1'b0;
@@ -3339,6 +3369,8 @@ always @(posedge clk or negedge rst_n) begin
             seek_pending <= 1'b0;       // a jump outranks a pending seek
             hdr_chk      <= HC_NONE;    // a pre-empted gated read never completes
             hdr_try      <= 1'b0;
+            pb_skip      <= 1'b0;
+            fetch_cross  <= 1'b0;
             still_pend   <= 1'b0;
             still_timed  <= 1'b0;
             still_act    <= 1'b0;
@@ -3375,11 +3407,9 @@ always @(posedge clk or negedge rst_n) begin
                 if (vmgi_found) begin
                     sec_base <= vmgi_lba;
                     sec_off  <= 32'd0;
-                    // Capture the region mask first (S_VMG_CAT, from the same
-                    // resident sector), then the @132 FP pointer as before.
-                    fetch_base  <= 11'd32;
-                    vmgcat_base <= 11'd132;
-                    fetch_ret   <= S_VMG_CAT;
+                    // JOB_JUMP: the region mask, then the @132 FP pointer.
+                    pb_skip     <= 1'b1;
+                    fetch_ret   <= S_JMP;
                     hdr_chk     <= HC_VMG;      // VMGI sector 0: header gate
                     state      <= S_SECREAD;
                 end else begin
@@ -3405,12 +3435,11 @@ always @(posedge clk or negedge rst_n) begin
                     use_jcell     <= (jcell_l != 8'd0);   // breadcrumb return cell
                     sec_base <= vmgi_lba;
                     sec_off  <= 32'd0;
-                    // Region mask first (S_VMG_CAT), then the @200 PGCI_UT pointer:
+                    // JOB_JUMP: the region mask first, then the @200 PGCI_UT pointer:
                     // a disc whose boot reaches the VMGM without a First Play PGC
                     // still gets its mask before any menu command runs.
-                    fetch_base  <= 11'd32;
-                    vmgcat_base <= 11'd200;
-                    fetch_ret   <= S_VMG_CAT;
+                    pb_skip     <= 1'b1;
+                    fetch_ret   <= S_JMP;
                     hdr_chk     <= HC_VMG;      // VMGI sector 0: header gate
                     state      <= S_SECREAD;
                 end else begin
@@ -3435,15 +3464,15 @@ always @(posedge clk or negedge rst_n) begin
                 // (sel_* overwritten on purpose), then the normal PGC path.
                 // Phase-4: jttn_l != 0 selects the PGC by TITLE-entry scan
                 // (want_pgcn = 0); jvts_l == 0 with a ttn = JumpTT -> resolve
-                // the VTS through the VMG TT_SRPT first (S_TT_RES).
+                // the VTS through the VMG TT_SRPT first (JOB_JUMP).
                 want_entry  <= 4'd0;
                 use_jcell   <= 1'b1;
                 if (jttn_l != 7'd0 && jvts_l == 8'd0) begin
                     if (vmgi_found) begin
                         sec_base <= vmgi_lba;
                         sec_off  <= 32'd0;
-                        fetch_base <= 11'd196;      // VMGI.tt_srpt ptr
-                        fetch_ret  <= S_TT_RES;
+                        pb_skip    <= 1'b1;
+                        fetch_ret  <= S_JMP;        // JOB_JUMP: TT_SRPT -> the VTS
                         hdr_chk    <= HC_VMG;       // VMGI sector 0: header gate
                         state      <= S_SECREAD;
                     end else begin
@@ -3477,6 +3506,8 @@ always @(posedge clk or negedge rst_n) begin
             strm_done    <= 1'b0;
             hdr_chk      <= HC_NONE;    // a pre-empted gated read never completes
             hdr_try      <= 1'b0;
+            pb_skip      <= 1'b0;
+            fetch_cross  <= 1'b0;
             still_pend   <= 1'b0;
             still_timed  <= 1'b0;
             still_act    <= 1'b0;
@@ -3832,7 +3863,7 @@ always @(posedge clk or negedge rst_n) begin
                 // starts. So it is decided here, once per mount, and emu.sv drops
                 // the key when vmgm_title_ok is 0. dom stays DOM_TT throughout (so
                 // menu_active does not rise); the walk's `probe` arms are in
-                // S_JMP_VMGI and the lookup, and S_DONE finishes it.
+                // JOB_JUMP and the lookup, and S_DONE finishes it.
                 // Cost: the VMGI sector 0, the PGCI_UT and the PGCIT (often one
                 // sector) read before First Play.
                 if (vm_mode && vmgi_found) begin
@@ -3841,9 +3872,8 @@ always @(posedge clk or negedge rst_n) begin
                     want_entry  <= 4'd2;           // VMGM entry 2 = Title
                     sec_base    <= vmgi_lba;
                     sec_off     <= 32'd0;
-                    fetch_base  <= 11'd32;         // region mask first, as the jump does
-                    vmgcat_base <= 11'd200;        // then VMGI@200 = VMGM_PGCI_UT
-                    fetch_ret   <= S_VMG_CAT;
+                    pb_skip     <= 1'b1;           // JOB_JUMP reads parse_buf
+                    fetch_ret   <= S_JMP;
                     hdr_chk     <= HC_VMG;         // VMGI sector 0: header gate
                     state       <= S_SECREAD;
                 end else if (vm_mode) begin
@@ -3924,8 +3954,8 @@ always @(posedge clk or negedge rst_n) begin
                             menu_blocks   <= gq_mnu_blk;   // 0 if no VTSM VOB
                             sec_base <= gq_ifo_lba;
                             sec_off  <= 32'd0;
-                            fetch_base <= 11'd208;     // VTSI_MAT.vtsm_pgci_ut @208
-                            fetch_ret  <= S_JMP_VTSM;
+                            pb_skip    <= 1'b1;
+                            fetch_ret  <= S_JMP;       // JOB_JUMP: vtsm_pgci_ut
                             hdr_chk    <= HC_MNU;      // VTSI sector 0: header gate
                             state      <= S_SECREAD;
                         end else begin
@@ -5360,157 +5390,14 @@ always @(posedge clk or negedge rst_n) begin
             end
 
             // ------------------------------------------------------------
-            // Phase-4 JumpTT resolve: the VMGI@196 shadow holds the TT_SRPT
-            // sector ptr; read the requested TT_SRP entry (12 B each from
-            // @8; entries for <= 99 titles sit inside one sector) and take
-            // {title_set_nr@+6, vts_ttn@+7} into the normal TT group scan.
-            S_TT_RES: begin
-                if (tt_srpt_ptr == 32'd0 || tt_srpt_ptr > 32'd65535 ||
-                    jttn_l == 7'd0) begin
-                    pgc_error <= 1'b1;
-                    state     <= S_DONE;
-                end else begin
-                    sec_base <= vmgi_lba;
-                    sec_off  <= tt_srpt_ptr;
-                    // entry offset = 8 + 12*(ttn-1) = 12*ttn - 4 = 4t + 8t - 4
-                    fetch_base <= {2'd0, jttn_l, 2'b00} + {1'd0, jttn_l, 3'b000}
-                                  - 11'd4;
-                    fetch_ret  <= S_TT_RES2;
-                    state      <= S_SECREAD;
-                end
-            end
-
-            S_TT_RES2: begin
-                // rbuf@0 = TT_SRP[ttn-1]: title_set_nr @+6, vts_ttn @+7
-                if (rbuf[6] == 8'd0 || rbuf[6] > 8'd99 || rbuf[7] == 8'd0) begin
-                    pgc_error <= 1'b1;
-                    state     <= S_DONE;
-                end else begin
-                    want_ttn    <= rbuf[7][6:0];
-                    target_vtsn <= rbuf[6];
-                    play_vtsn   <= rbuf[6];
-                    want_pgcn   <= 16'd0;      // title-entry scan
-                    sel_i       <= 7'd0;
-                    sel_ret     <= 1'b0;
-                    state       <= S_LAT;
-                    lat_ret     <= S_SELECT;
-                end
-            end
-
-            // ------------------------------------------------------------
-            // VM-jump IFO hops (Phase 2). S_JMP_VMGI parses the VMGI field the
-            // jump fetched: FP -> @132 = First Play PGC BYTE offset; VMGM ->
-            // @200 = VMGM_PGCI_UT sector ptr. S_JMP_VTSM parses VTSI@208
-            // (VTSM_PGCI_UT sector ptr). S_UT_HDR reads the PGCI_UT header +
-            // LU[0] and positions the menu PGCIT.
-            S_JMP_VMGI: begin
-                if (dom == DOM_FP && vts_pgcit_ptr == 32'd0) begin
-                    // DVD-FORK FIX (2026-10-08): no First Play PGC. libdvdnav's
-                    // set_FP_PGC then plays VMGM PGC 1 in the First Play domain, and
-                    // a link from it (FP-domain LinkPGCN n) resolves through the same
-                    // VMGM PGCIT: get_PGCIT treats First Play as the VMGM. So re-run
-                    // this jump as a VMGM one, at the jump's PGCN (0 -> 1), re-fetching
-                    // @200 from the resident VMGI_MAT sector. The VM keeps its own
-                    // domain (vm_dom = FP); the reader plays a VMGM PGC. If @200 is
-                    // 0 as well, the second pass errors as before. Was: pgc_error,
-                    // and the VM's FB_FP fallback booted the auto title (2 library
-                    // discs, docs/nav_engine.md 5a).
-                    fp_none       <= 1'b1;
-                    dom           <= DOM_VMGM;
-                    menu_base_blk <= vmgm_vob_lba;
-                    menu_blocks   <= vmgm_vob_blk;
-                    want_pgcn     <= (jpgcn_l != 16'd0) ? jpgcn_l : 16'd1;
-                    want_entry    <= 4'd0;
-                    use_jcell     <= (jcell_l != 8'd0);
-                    fetch_base    <= 11'd200;
-                    fetch_ret     <= S_JMP_VMGI;
-                    fi            <= 6'd0;
-                    fi_cap_v      <= 1'b0;
-                    state         <= S_FETCH;          // parse_buf still holds VMGI_MAT
-                end else if (vts_pgcit_ptr == 32'd0 || vts_pgcit_ptr > 32'd1048575) begin
-                    if (!probe) pgc_error <= 1'b1;     // probe: no PGCI_UT = no Title menu
-                    state     <= S_DONE;
-                end else if (probe) begin
-                    // Title-entry probe: straight to the PGCI_UT. S_MENU_VATR is
-                    // skipped because it writes the menu aspect outputs.
-                    jmp_ut_lba <= vmgi_lba + vts_pgcit_ptr;
-                    sec_base   <= vmgi_lba + vts_pgcit_ptr;
-                    sec_off    <= 32'd0;
-                    fetch_base <= 11'd0;
-                    fetch_ret  <= S_UT_HDR;
-                    state      <= S_SECREAD;
-                end else if (dom == DOM_FP) begin
-                    // FP PGC: byte offset rel. to the VMGI start
-                    cur_pgcn   <= 8'd0;
-                    link_pgcn_u <= 16'd0;
-                    link_pgcn_c <= 16'd0;
-                    ld_pgc     <= 1'b1;   // pgc_sec <= this read's sector (loaded next cycle)
-                    pgc_off    <= vts_pgcit_ptr[10:0];
-                    sec_base <= vmgi_lba;
-                    sec_off  <= (vts_pgcit_ptr[20:0] >> 11);
-                    fetch_base <= vts_pgcit_ptr[10:0];
-                    fetch_ret  <= S_PGC_HDR;
-                    state      <= S_SECREAD;
-                end else begin
-                    // VMGM menu: latch the UT target, then capture VMGM_V_ATR
-                    // @0x100 from the resident VMGI_MAT sector (S_MENU_VATR).
-                    jmp_ut_lba <= vmgi_lba + vts_pgcit_ptr;
-                    fetch_base <= 11'd256;             // VMGM_V_ATR @0x100 (high byte)
-                    fetch_ret  <= S_MENU_VATR;
-                    fi         <= 6'd0;
-                    fi_cap_v   <= 1'b0;
-                    state      <= S_FETCH;             // parse_buf still holds VMGI_MAT
-                end
-            end
-
-            S_JMP_VTSM: begin
-                if (vts_pgcit_ptr == 32'd0 || vts_pgcit_ptr > 32'd1048575) begin
-                    pgc_error <= 1'b1;     // no VTSM menu -> emu falls back to VMGM
-                    state     <= S_DONE;
-                end else begin
-                    // Latch the UT target (uses the current @208 rbuf), then grab
-                    // the VTSM aspect from @0x100 of the still-resident VTSI_MAT
-                    // sector (S_MENU_VATR issues the deferred UT read).
-                    jmp_ut_lba <= jmp_ifo_lba + vts_pgcit_ptr;
-                    fetch_base <= 11'd256;             // VTSM_V_ATR @0x100 (high byte)
-                    fetch_ret  <= S_MENU_VATR;
-                    fi         <= 6'd0;
-                    fi_cap_v   <= 1'b0;
-                    state      <= S_FETCH;             // parse_buf still holds VTSI_MAT
-                end
-            end
-
-            // Region-mask capture (feature/player-regs): rbuf holds VMGI bytes
-            // 32..76, so rbuf[3] is vmg_category byte 0x23. Then re-arm the
-            // original @132 / @200 fetch from the SAME resident sector (no new read).
-            S_VMG_CAT: begin
-                vmg_rmask  <= rbuf[3];
-                fetch_base <= vmgcat_base;
-                fetch_ret  <= S_JMP_VMGI;
-                fi         <= 6'd0;
-                fi_cap_v   <= 1'b0;
-                state      <= S_FETCH;
-            end
-
-            // Menu aspect capture: rbuf[0] = V_ATR@0x100 high byte. The display
-            // aspect ratio is bits 11:10 of the BE u16 (both set = 3 = 16:9),
-            // i.e. 0x0C in the high byte. Then issue the (deferred) PGCI_UT read.
-            S_MENU_VATR: begin
-                menu_ar_wide <= (rbuf[0] & 8'h0C) == 8'h0C;
-                menu_ar_df   <= rbuf[0][1:0];    // permitted_df (bit0 no-LB, bit1 no-P&S)
-                sec_base <= jmp_ut_lba;
-                sec_off  <= 32'd0;
-                fetch_base <= 11'd0;
-                fetch_ret  <= S_UT_HDR;
-                state      <= S_SECREAD;
-            end
-
-            // The PGCI_UT and its language units are firmware since phase 3 job 3
-            // (JOB_UT, docs/firmware_model.md §4f): nr_of_lus, the LU_LANG_PREF match
-            // (libdvdnav's get_MENU_PGCIT rule, LU[0] on no match), then the PGCIT and
-            // its SRP loop in the same job.
-            S_UT_HDR: begin                        // the UT sector is resident
-                fw_job    <= JOB_UT;
+            // A jump's IFO hops are firmware since phase 3 job 5 (docs/firmware_model.md
+            // §4h, dvd/fw/rd_jump.h): with the VMGI's (or a VTSM jump's VTSI's) sector 0
+            // resident, {probe, dom} says which hop it is -- the region mask, the First
+            // Play PGC, the VMGM/VTSM PGCI_UT with the menu's aspect, or JumpTT's TT_SRPT
+            // entry -- and it runs on into the lookup. Opened after the read, because the
+            // IFO header gate may move the IFO's LBA to its .BUP as that read completes.
+            S_JMP: begin
+                fw_job    <= JOB_JUMP;
                 fw_on     <= 1'b1;
                 fw_seq    <= fw_seq + 8'd1;
                 state     <= S_FW;

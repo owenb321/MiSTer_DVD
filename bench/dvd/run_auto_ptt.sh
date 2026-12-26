@@ -31,21 +31,7 @@ RED=0; [ "${1:-}" = "--red" ] && RED=1
 RTL="dvd/dvd_iso_reader.sv"
 OUT=".sim/auto_ptt"; mkdir -p "$OUT"
 fail=0
-# Arms are independent (own binary, own log), so they run side by side, JOBS at a time, and
-# report in order: `par <cmd...>` starts one, `join` waits, prints and collects failures.
-JOBS=${JOBS:-6}; parn=0
-par() {
-    while [ "$(jobs -rp | wc -l)" -ge "$JOBS" ]; do wait -n; done
-    parn=$((parn+1)); rm -f "$OUT/res.$parn.ok"
-    ( fail=0; "$@"; [ $fail -eq 0 ] && : > "$OUT/res.$parn.ok" ) > "$OUT/res.$parn" 2>&1 &
-}
-join() {
-    wait
-    for ((k=1; k<=parn; k++)); do
-        cat "$OUT/res.$k"; [ -f "$OUT/res.$k.ok" ] || fail=1
-    done
-    parn=0
-}
+source bench/dvd/par_arms.sh
 
 # run <name> <pass-string> <rtl> <tb>
 run() {

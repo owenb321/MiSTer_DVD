@@ -13,7 +13,7 @@
  */
 
 /* inputs */
-#define R_JPTT    0x05u   /* {jhint_l[31], jptt_l[10:0]} */
+#define R_JPTT    0x05u   /* {jhint_l[31], jttn_l[22:16], jptt_l[10:0]} */
 /* writes (labels 0x460 + k) */
 #define W_VATR    0x60u   /* title_ar_wide */
 #define W_NTRK    0x61u   /* {subpicture[8], count[5:0]} */
