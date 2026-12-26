@@ -1,3 +1,4 @@
+`include "bench/dvd/reader_fw_mods.svh"   // the CPU box behind reader_fw.svh
 // iso_reader_stilloff_tb.sv - user STILL OFF (UOP18, audit item 5).
 //
 // A still_off pulse while the reader is parked in S_STILL runs the action the
@@ -79,7 +80,9 @@ module iso_reader_stilloff_tb;
     reg         vm_adv = 0;
     reg         still_off = 0;
 
+    `include "bench/dvd/reader_fw.svh"   // the player CPU: the reader's parse jobs (phase 3)
     dvd_iso_reader #(.SEC_DIV(SEC)) dut (
+        `READER_FW_PORTS
         .trick_en(1'b0), .trick_tier(2'd0), .trick_rev(1'b0), .trick_go(1'b0),   // trick play off (a new input floats Z)
         .cc_btns(1'b0),   // issue #176 hold off: a new input floats Z unless tied
         .agl_vm(4'd0), .agl_vm_en(1'b0), .vm_pre_done(1'b0),

@@ -1,3 +1,4 @@
+`include "bench/dvd/reader_fw_mods.svh"   // the CPU box behind reader_fw.svh
 // iso_reader_subpctl_tb.sv - verify dvd_iso_reader parses the PGC stream
 // control tables and streams them out on the shared pgc_ctl_we/waddr/wdata bus
 // at PGC load:
@@ -87,7 +88,9 @@ module iso_reader_subpctl_tb;
         if (pgc_ctl_valid) dom_tt_at_valid <= pgc_dom_tt;
     end
 
+    `include "bench/dvd/reader_fw.svh"   // the player CPU: the reader's parse jobs (phase 3)
     dvd_iso_reader dut (
+        `READER_FW_PORTS
         .trick_en(1'b0), .trick_tier(2'd0), .trick_rev(1'b0), .trick_go(1'b0),   // trick play off (a new input floats Z)
         .cc_btns(1'b0),   // issue #176 hold off: a new input floats Z unless tied
         .clk(clk), .rst_n(rst_n), .start(start), .file_size(file_size),

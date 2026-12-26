@@ -1,3 +1,4 @@
+`include "bench/dvd/reader_fw_mods.svh"   // the CPU box behind reader_fw.svh
 // iso_reader_branch_tb.sv - a raw-RBN SEEK into a SEAMLESS-BRANCH interleaved
 // block must land on the branch being played, not on whichever branch's ILVU the
 // target happened to fall in.  (issue #49)
@@ -108,7 +109,9 @@ module iso_reader_branch_tb;
         end
     end
 
+    `include "bench/dvd/reader_fw.svh"   // the player CPU: the reader's parse jobs (phase 3)
     dvd_iso_reader #(.NAV_CAP(NAVCAP)) dut (
+        `READER_FW_PORTS
         .trick_en(1'b0), .trick_tier(2'd0), .trick_rev(1'b0), .trick_go(1'b0),   // trick play off (a new input floats Z)
         .cc_btns(1'b0),   // issue #176 hold off: a new input floats Z unless tied
         .clk(clk), .rst_n(rst_n), .start(start), .file_size(file_size),
@@ -433,8 +436,12 @@ module iso_reader_branch_tb;
 
         if (tgt >= 0) begin
             // Let the mount settle and streaming begin, then scrub -- the same
-            // shape a real gesture has.
-            repeat (40000) @(posedge clk);
+            // shape a real gesture has. At a STREAM position (8784 bytes is where
+            // the old fixed 40000-cycle wait landed), not a cycle count: fixed cycle counts assumed the mount walk's length, which is the reader's business (it runs as firmware since docs/firmware_model.md §4d).
+            begin : settle_wait
+                integer tw; tw = 0;
+                while (cap_n < 8784 && tw < 4000000) begin @(negedge clk); tw = tw + 1; end
+            end
             cap_n = 0; n_a1 = 0; n_bb = 0; n_b5 = 0; n_c7 = 0; n_ee = 0; n_dd = 0;
             n_reads = 0;
             @(negedge clk); seek_rbn <= tgt; seek_rbn_pulse <= 1'b1;

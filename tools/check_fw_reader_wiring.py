@@ -1,0 +1,205 @@
+#!/usr/bin/env python3
+"""check_fw_reader_wiring.py -- the firmware's reader window is wired as its benches assume.
+
+WHY THIS IS A SCRIPT AND NOT A BENCH
+------------------------------------
+The reader benches run the player CPU beside dvd_iso_reader.sv through
+bench/dvd/reader_fwbox.sv, which wires fw_io's window to the reader's rw_* port itself.
+Whether emu.sv makes the same connections, turns the window on, and routes the reader's
+fw_bad to telemetry is a set of connections in a file with no bench. And the window's map
+lives twice: in the reader's case labels and in dvd/fw/rd.h's addresses and codes, which
+the RTL never sees. Docs: docs/firmware_model.md 4d.
+
+What is checked:
+  [win]   fw_io_inst has RW_EN(1); its rw_stb/rw_we/rw_addr/rw_wdata/rw_ack/rw_rdata and
+          dvd_iso_reader_inst's same-named ports are the same nets; fw_io decodes the window
+          at 0x2000_0000 (io_addr[31:14]), where rd.h puts RD_PBU and its registers
+  [fault] dvd_iso_reader_inst's fw_bad drives a net that fw_fault ORs in
+  [map]   rd.h's register addresses land on the reader's case labels that do what rd.h
+          says (JOB, CLAIM, READ, GO, PBSEC, and each W_* write onto its register); JOB's
+          bit layout; JOB_MOUNT and the GO codes equal the reader's localparams
+Exit 0 = wired; 1 = named failures. --red mutates copies and requires each to fail
+exactly its arm.
+"""
+import argparse, os, re, sys, tempfile
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, 'tools'))
+from check_hl_btnn_wiring import strip_comments  # noqa: E402
+from check_fw_io_wiring import instances, conn  # noqa: E402
+
+RW = ['rw_stb', 'rw_we', 'rw_addr', 'rw_wdata', 'rw_ack', 'rw_rdata']
+# rd.h W_* -> the register its reader case label must write
+W_TARGET = {
+    'W_ISO': 'iso_mode<=', 'W_VMGI': 'vmgi_lba<=', 'W_VMGM_LBA': 'vmgm_vob_lba<=',
+    'W_VMGM_BLK': 'vmgm_vob_blk<=', 'W_VMGI_BUP': 'vmgi_bup_lba<=',
+    'W_EXT_HI': 'ext_w_data[63:32]<=', 'W_EXT_LO': 'ext_w_data[31:0]<=',
+    'W_EXT_ADDR': 'ext_w_addr<=', 'W_ALLN': 'all_n<=', 'W_GRP': '{grp_vts,grp_base,grp_cnt}<=',
+    'W_GRP_IFO': 'grp_ifo_lba<=', 'W_GRP_MNU': 'grp_mnu_lba<=', 'W_GRP_MBLK': 'grp_mnu_blk<=',
+    'W_GRP_BUP': 'grp_bup_lba<=', 'W_GMEM': 'gmem[', 'W_GCNT': 'grp_count<=',
+    'W_BEST': '{best_vtsn,best_base,best_cnt}<=', 'W_BEST_IFO': 'best_ifo_lba<=',
+    'W_BEST_BUP': 'best_bup_lba<=', 'W_BEST_MBLK': 'best_mnu_blk<=', 'W_BEST_MVTS': 'best_mnu_vts<=',
+}
+# rd.h register -> (reader label, what that label's arm must contain)
+REG_TARGET = {'RD_JOB': (0x000, 'fw_seq'), 'RD_CLAIM': (0x001, 'fw_wseq<='),
+              'RD_READ': (0x002, 'state<=S_SECREAD'), 'RD_GO': (0x003, "fw_on<=1'b0"),
+              'RD_PBSEC': (0x004, 'pb_sec')}
+
+
+def cdefs(src):
+    """#define NAME value (numbers, and (*(volatile ...)0x...u) addresses) -> int"""
+    out = {}
+    for m in re.finditer(r'(?m)^#define\s+(\w+)(?:\([^)]*\))?\s+(.*)$', src):
+        v = re.sub(r'/\*.*?\*/', '', m.group(2))
+        n = re.search(r'0x([0-9a-fA-F]+)u?|\b(\d+)u\b', v)
+        if n:
+            out[m.group(1)] = int(n.group(1), 16) if n.group(1) else int(n.group(2))
+    return out
+
+
+def case_arms(src):
+    """the reader window's `case (rw_addr[12:2])` labels -> arm text (whitespace removed),
+    over every such case statement (the read and the write one)"""
+    arms = {}
+    for m in re.finditer(r'case\s*\(\s*rw_addr\[12:2\]\s*\)', src):
+        body = src[m.end():src.index('endcase', m.end())]
+        # nested case blocks (GO's) end before ours: take the outer text up to its endcase
+        depth, i = 1, m.end()
+        while depth:
+            k = re.search(r'\bcase\s*\(|\bendcase\b', src[i:])
+            depth += 1 if k.group(0).startswith('case') else -1
+            i += k.end()
+        body = src[m.end():i]
+        parts = re.split(r"\n\s*11'h([0-9A-Fa-f]{3})\s*:", body)
+        for lab, arm in zip(parts[1::2], parts[2::2]):
+            arms.setdefault(int(lab, 16), '')
+            arms[int(lab, 16)] += re.sub(r'\s+', '', arm)
+    return arms
+
+
+def check(p):
+    fails = []
+    emu = strip_comments(open(p['emu']).read())
+    rd = strip_comments(open(p['rd']).read())
+    fio = strip_comments(open(p['fwio']).read())
+    rdh = open(p['rdh']).read()
+    d = cdefs(rdh)
+
+    fios, rds = instances(emu, 'fw_io'), instances(emu, 'dvd_iso_reader')
+    if len(fios) != 1 or len(rds) != 1:
+        return [f'[win] expected one fw_io and one dvd_iso_reader in emu.sv ({len(fios)}, {len(rds)})']
+    (fp, fb), (_, rb) = fios[0], rds[0]
+    if conn(fp, 'RW_EN') != '1':
+        fails.append(f"[win] fw_io_inst RW_EN is {conn(fp, 'RW_EN')}, not 1: the window reads 0 + IO_ERR")
+    for port in RW:
+        a, b = conn(fb, port), conn(rb, port)
+        if not a or not b or a != b or not re.fullmatch(r'\w+', a):
+            fails.append(f'[win] .{port}: fw_io_inst ({a}) and dvd_iso_reader_inst ({b}) are not one net')
+    m = re.search(r"io_addr\[31:14\]\s*==\s*18'h([0-9a-fA-F_]+)", fio)
+    base = int(m.group(1).replace('_', ''), 16) << 14 if m else None
+    if base != 0x20000000:
+        fails.append(f'[win] fw_io decodes the window at {base and hex(base)}, not 0x2000_0000')
+    if d.get('RD_PBU') != 0x20000000:
+        fails.append(f"[win] rd.h RD_PBU at {d.get('RD_PBU') and hex(d.get('RD_PBU'))}, not the window base")
+
+    bad = conn(rb, 'fw_bad')
+    fm = re.search(r'assign\s+fw_fault\s*=\s*([^;]+);', emu)
+    terms = [t.strip() for t in fm.group(1).split('|')] if fm else []
+    if not bad or not re.fullmatch(r'\w+', bad) or bad not in terms:
+        fails.append(f'[fault] the reader\'s fw_bad ({bad}) is not a term of fw_fault ({terms})')
+
+    arms = case_arms(rd)
+    # CLAIM is decoded by an `if` ahead of the owned writes' case (it must work unowned)
+    mc = re.search(r"rw_addr\[12:2\]\s*==\s*11'h([0-9A-Fa-f]{3})\s*\)\s*fw_wseq\s*<=", rd)
+    if mc:
+        arms.setdefault(int(mc.group(1), 16), '')
+        arms[int(mc.group(1), 16)] += 'fw_wseq<='
+    for name, (lab, want) in REG_TARGET.items():
+        a = d.get(name)
+        if a is None or (a - 0x20002000) // 4 != lab or a & 3:
+            fails.append(f'[map] rd.h {name} = {a and hex(a)} is not the reader label {lab:#05x}')
+        elif want not in arms.get(lab, ''):
+            fails.append(f"[map] the reader's label {lab:#05x} ({name}) does not do {want}")
+    wbase = d.get('RD_W')
+    if wbase != 0x20003000:
+        fails.append(f'[map] rd.h RD_W base {wbase and hex(wbase)} is not 0x2000_3000 (label 0x400)')
+    for name, want in W_TARGET.items():
+        k = d.get(name)
+        if k is None:
+            fails.append(f'[map] rd.h has no {name}')
+        elif want not in arms.get(0x400 + k, ''):
+            fails.append(f"[map] rd.h {name} = {k:#x}: the reader's label {0x400 + k:#05x} does not write {want}")
+    if "{fw_on,fw_on&&(state!=S_FW),14'd0,fw_seq,fw_job}" not in arms.get(0x000, ''):
+        fails.append('[map] JOB is not {on, busy, 14\'d0, seq, job}')
+    if d.get('JOB_ON') != 1 << 31 or d.get('JOB_BUSY') != 1 << 30:
+        fails.append('[map] rd.h JOB_ON / JOB_BUSY are not bits 31 / 30')
+    for n in ['JOB_MOUNT', 'GO_FINALIZE', 'GO_FLAT', 'GO_ERROR']:
+        m = re.search(n + r"\s*=\s*8'd(\d+)", rd)
+        if not m or int(m.group(1)) != d.get(n):
+            fails.append(f'[map] {n}: reader {m and m.group(1)}, rd.h {d.get(n)}')
+    return fails
+
+
+RED = [  # (name, file key, regex, replacement, arm that must fail)
+    ('rw_en',    'emu',  r'\.NDAT\(3\), \.RW_EN\(1\)\) fw_io_inst', '.NDAT(3), .RW_EN(0)) fw_io_inst', '[win]'),
+    ('rw_ack',   'emu',  r'\.rw_ack         \(fw_rw_ack\)', '.rw_ack         (fw_rw_stb)', '[win]'),
+    ('decode',   'fwio', r"io_addr\[31:14\] == 18'h0_8000", "io_addr[31:14] == 18'h0_8001", '[win]'),
+    ('f_term',   'emu',  r' \| rd_fw_bad;', ';', '[fault]'),
+    ('f_drv',    'emu',  r'\.fw_bad         \(rd_fw_bad\)', '.fw_bad         ()', '[fault]'),
+    ('w_swap',   'rdh',  r'#define W_VMGM_LBA   0x02u', '#define W_VMGM_LBA   0x03u', '[map]'),
+    ('go_code',  'rdh',  r'#define GO_FLAT      2u', '#define GO_FLAT      3u', '[map]'),
+    ('reg_addr', 'rdh',  r'RD_READ      \(\*\(volatile uint32_t \*\)0x20002008u\)',
+                         'RD_READ      (*(volatile uint32_t *)0x2000200Cu)', '[map]'),
+    ('job_bits', 'rd',   r'\{fw_on, fw_on && \(state != S_FW\), 14\'d0,',
+                         "{fw_on && (state != S_FW), fw_on, 14'd0,", '[map]'),
+    ('claim',    'rd',   r"rw_addr\[12:2\] == 11'h001\)", "rw_addr[12:2] == 11'h005)", '[map]'),
+    ('rd_label', 'rd',   r"11'h40A: grp_ifo_lba <= rw_wdata;", "11'h40A: grp_mnu_lba <= rw_wdata;", '[map]'),
+]
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    j = lambda *a: os.path.join(ROOT, *a)
+    paths = {'emu': j('dvd', 'emu.sv'), 'rd': j('dvd', 'dvd_iso_reader.sv'),
+             'fwio': j('dvd', 'fw_io.sv'), 'rdh': j('dvd', 'fw', 'rd.h')}
+    for k in paths:
+        ap.add_argument('--' + k, default=paths[k])
+    ap.add_argument('--red', action='store_true')
+    a = ap.parse_args()
+    paths = {k: getattr(a, k) for k in paths}
+    if not a.red:
+        fails = check(paths)
+        for f in fails:
+            print('  ' + f)
+        print('RESULT: PASS' if not fails else f'RESULT: FAIL ({len(fails)})')
+        return 1 if fails else 0
+    bad = 0
+    if check(paths):
+        print('  red: the unmutated tree fails; fix that first')
+        return 1
+    with tempfile.TemporaryDirectory() as td:
+        for name, key, rx, rep, arm in RED:
+            src = open(paths[key]).read()
+            new, n = re.subn(rx, lambda _m: rep, src, count=1)
+            if n != 1:
+                print(f'  red {name}: mutation matched nothing')
+                bad = 1
+                continue
+            mp = dict(paths)
+            mp[key] = os.path.join(td, name + os.path.basename(paths[key]))
+            open(mp[key], 'w').write(new)
+            fails = check(mp)
+            arms = sorted({f.split(']')[0] + ']' for f in fails})
+            if arms == [arm]:
+                print(f'  red {name}: fails {arm} as expected')
+            else:
+                print(f'  red {name}: fails {arms}, expected [{arm}]')
+                for f in fails[:3]:
+                    print('      ' + f)
+                bad = 1
+    print('RESULT: PASS (red)' if not bad else 'RESULT: FAIL (red)')
+    return bad
+
+
+if __name__ == '__main__':
+    sys.exit(main())

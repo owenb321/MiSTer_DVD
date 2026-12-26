@@ -1,3 +1,4 @@
+`include "bench/dvd/reader_fw_mods.svh"   // the CPU box behind reader_fw.svh
 `timescale 1ns/1ps
 //
 // mode_realign_chain_tb.sv — THE PROOF for issue #42, measured in the delivered bytes.
@@ -101,7 +102,9 @@ module mode_realign_chain_tb;
     // NAV_CAP(8): a small VOBU-align probe budget so TEST7 can exhaust it on this
     // 40-sector title (TEST8 exercises the title-end clamp before the budget runs).
     wire cell_seamless;   // reader's authored seamless_play level -> flush_ctl
+    `include "bench/dvd/reader_fw.svh"   // the player CPU: the reader's parse jobs (phase 3)
     dvd_iso_reader #(.NAV_CAP(8)) dut (
+        `READER_FW_PORTS
         .trick_en(1'b0), .trick_tier(2'd0), .trick_rev(1'b0), .trick_go(1'b0),   // trick play off (a new input floats Z)
         .cc_btns(1'b0),   // issue #176 hold off: a new input floats Z unless tied
         // new reader inputs tied off: a floating input is X, and X on

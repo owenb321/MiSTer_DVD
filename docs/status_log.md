@@ -216,8 +216,19 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
 - **XMEM fit and HIL done (2026-12-26):** timing-clean, 41,024 ALMs (+99), 548 M10K (+0);
   on .149 A-B runs from DDR3 identically to the control, T2's DTS plays (−33 dBFS,
   `dts_sum` unchanged), word 26 [5] = 0 (§4c).
-- **Next concrete step:** phase 3 proper: the firmware↔pump contract for the reader's parse
-  states, then the parse groups into C, cold code in XMEM.
+- **Phase 3 job 1, the mount walk (2026-12-25, sim):** the contract is `firmware_model.md`
+  §4d: a job/claim/read/go protocol over a 16 KiB window (parse_buf as unaligned words), with
+  every write dropped unless the job is owned and any protocol slip raising `fw_bad`, which
+  joins word 26 [5]. `S_CHK_VD0/VD1`, `S_WALK_ROOT/VTS` and the group close are now
+  `dvd/fw/rd_mount.h` (XMEM). Every reader bench runs the player image beside the reader.
+  All 53 `run_reader_regress.sh` arms are verdict-equal and untimed trace-equivalent to
+  `d0599750` (new `--untimed`, `tools/reader_trace_cmp.py --selftest`). Nine bench timing
+  assumptions were fixed in both trees, and none was a reader difference (§4d "Job 1
+  result"). Gates: `check_fw_reader_wiring.py --red` (11 mutations). ⏳ fit, HIL.
+  ⚠ `MAXEXT` = 100 title VOBs is below the spec maximum (891). It is unchanged by the port
+  and is a decision for the maintainer.
+- **Next concrete step:** the fit and HIL for job 1, then job 2 (the PGC parse group), the
+  menu lookups and TMAP.
 
 ---
 

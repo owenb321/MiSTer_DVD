@@ -1,3 +1,4 @@
+`include "bench/dvd/reader_fw_mods.svh"   // the CPU box behind reader_fw.svh
 // iso_reader_cmdhold_tb.sv - a title cell command waits for the displayed cell end
 // while buttons are up (issue #176, docs/dvd_nav.md "A cell command with buttons up").
 //
@@ -127,7 +128,9 @@ module iso_reader_cmdhold_tb;
     wire        vm_pre_done_w;
     wire [10:0] ptt_cur_w;
 
+    `include "bench/dvd/reader_fw.svh"   // the player CPU: the reader's parse jobs (phase 3)
     dvd_iso_reader #(.SEC_DIV(1000), .DRAIN_WD(DRAIN_WD_TB)) dut (
+        `READER_FW_PORTS
         .trick_en(1'b0), .trick_tier(2'd0), .trick_rev(1'b0), .trick_go(1'b0),   // trick play off (a new input floats Z)
         .cc_btns(cc_btns),
         .ptt_upd(ptt_upd_w), .ptt_cur(ptt_cur_w),

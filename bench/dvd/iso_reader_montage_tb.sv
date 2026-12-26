@@ -1,3 +1,4 @@
+`include "bench/dvd/reader_fw_mods.svh"   // the CPU box behind reader_fw.svh
 // iso_reader_montage_tb.sv - END-TO-END repro of the MiB root-menu MONTAGE loop:
 // dvd_iso_reader + dvd_vm over a synthetic disc whose menu PGC has the MiB shape
 // (cell0 -> cell1 LinkPGN 3 -> cell2 LinkTopPG loop -> cell3 still255, program map
@@ -104,7 +105,9 @@ module iso_reader_montage_tb;
     // SPRM7: the reader's part of the playing cell -> the VM (as emu.sv wires it)
     wire        ptt_upd_w;
     wire [10:0] ptt_cur_w;
+    `include "bench/dvd/reader_fw.svh"   // the player CPU: the reader's parse jobs (phase 3)
     dvd_iso_reader dut (
+        `READER_FW_PORTS
         .trick_en(1'b0), .trick_tier(2'd0), .trick_rev(1'b0), .trick_go(1'b0),   // trick play off (a new input floats Z)
         .cc_btns(1'b0),   // issue #176 hold off: a new input floats Z unless tied
         .ptt_upd(ptt_upd_w), .ptt_cur(ptt_cur_w),

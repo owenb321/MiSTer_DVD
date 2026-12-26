@@ -1,0 +1,86 @@
+// reader_fwbox.sv -- the player CPU for the reader benches (docs/firmware_model.md 4d).
+//
+// Since phase 3 the reader's parse states are firmware jobs: a bench of dvd_iso_reader.sv
+// needs the CPU in the loop, running the REAL player image (dvd/fw/player.hex, its cold
+// half dvd/fw/player.xhex through the XMEM line model), on fw_io configured as emu.sv has
+// it (RW_EN=1, the same slot counts). Every other input is idle: no events, no edges, and
+// IN_SYS reads "XMEM verified". Included by bench/dvd/reader_fw.svh.
+//
+// ★ The one liberty: the CPU's clock runs only while a job is open, plus a tail after it
+// closes (so the pass that sent GO finishes) and the first cycles after power-up (so the
+// image boots). Icarus simulates VexRiscv at ~18k cycles/s and a reader bench runs up to
+// ~8 M cycles; with the CPU always clocked the reader gates would take hours. A job does
+// not care when it is noticed, and the gate never stops a clock edge in the middle of a
+// bus access: it changes on the falling edge only.
+//
+// Never silent: an IO_ERR (the firmware touched an unmapped address) or the reader's
+// fw_bad (a job protocol violation) ends the bench with $fatal.
+`ifndef FW_XHEX_DEF
+  `define FW_XHEX_DEF "dvd/fw/player.xhex"
+`endif
+module reader_fwbox #(
+    parameter FW_HEX = "dvd/fw/player.hex",
+    parameter BOOT   = 20000,       // cycles clocked after power-up: crt0 and the first passes
+    parameter TAIL   = 4096         // cycles clocked after a job closes
+) (
+    input             bclk,
+    input             rst_n,
+    output            rw_stb,
+    output            rw_we,
+    output     [13:2] rw_addr,
+    output     [31:0] rw_wdata,
+    input             rw_ack,
+    input      [31:0] rw_rdata,
+    input             fw_open,
+    input             fw_bad
+);
+    integer tail = BOOT;
+    reg     run  = 1'b1;
+    always @(negedge bclk) begin
+        if (fw_open === 1'b1)  tail <= TAIL;
+        else if (tail != 0)    tail <= tail - 1;
+        run <= (fw_open === 1'b1) || tail != 0;
+    end
+    wire clk = bclk & run;           // fw_xmem_bm.svh clocks on `clk`
+
+    reg  [1:0] rs = 2'b00;           // emu.sv's fw_rst: a 2-FF copy of reset_n
+    always @(posedge clk) rs <= {rs[0], rst_n};
+    wire rst = ~rs[1];
+
+    wire [31:0] io_addr, io_wdata, io_rdata;
+    wire  [3:0] io_sel;
+    wire        io_we, io_stb, io_ack, io_err;
+    `include "bench/dvd/fw_xmem_bm.svh"
+    fw_cpu_sys #(.FW_HEX(FW_HEX)) cpu (.clk(clk), .reset(rst), .io_addr(io_addr),
+        .io_wdata(io_wdata), .io_sel(io_sel), .io_we(io_we), .io_stb(io_stb),
+        .io_ack(io_ack), .io_rdata(io_rdata), .irq(32'd0),
+        .x_stb(x_stb), .x_addr(x_addr), .x_ack(x_ack), .x_data(x_data));
+    fw_io #(.NIN(29), .NOUT(22), .NEV(15), .NPULSE(14), .NCAP(2), .NEVS(4), .NDAT(3),
+            .RW_EN(1)) io (
+        .clk(clk), .rst(rst),
+        .io_addr(io_addr), .io_wdata(io_wdata), .io_sel(io_sel), .io_we(io_we),
+        .io_stb(io_stb), .io_ack(io_ack), .io_rdata(io_rdata),
+        .in_flat({{28{32'd0}}, 32'd1}),          // IN_SYS [0] SYS_XOK = 1, the rest idle
+        .out_flat(), .ev_pulse(15'd0), .pulse_out(), .cap_in(2'd0), .ev_dat(96'd0),
+        .io_err(io_err),
+        .rw_stb(rw_stb), .rw_we(rw_we), .rw_addr(rw_addr), .rw_wdata(rw_wdata),
+        .rw_ack(rw_ack), .rw_rdata(rw_rdata));
+
+`ifdef RFW_DEBUG
+    // +define+RFW_DEBUG: every window access (non-parse_buf), and IO accesses that err
+    always @(posedge bclk) if (rw_stb && rw_ack && rw_addr[13])
+        $display("%t rfw %s %h %h", $time, rw_we ? "W" : "R", {rw_addr, 2'b00},
+                 rw_we ? rw_wdata : rw_rdata);
+    integer n_pb = 0, n_reg = 0, n_run = 0, n_open = 0;
+    always @(posedge bclk) begin
+        if (run) n_run = n_run + 1;
+        if (fw_open === 1'b1) n_open = n_open + 1;
+        if (rw_stb && rw_ack) begin if (rw_addr[13]) n_reg = n_reg + 1; else n_pb = n_pb + 1; end
+    end
+    final $display("rfw: %0d pb reads, %0d reg accesses, %0d cycles open, %0d clocked, %0d xmem misses", n_pb, n_reg, n_open, n_run, xm_miss);
+`endif
+    always @(posedge bclk) begin
+        if (io_err === 1'b1) $fatal(1, "reader_fwbox: the firmware raised IO_ERR");
+        if (fw_bad === 1'b1) $fatal(1, "reader_fwbox: the reader raised fw_bad (job protocol)");
+    end
+endmodule

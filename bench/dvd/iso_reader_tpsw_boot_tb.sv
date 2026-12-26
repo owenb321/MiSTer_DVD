@@ -1,3 +1,4 @@
+`include "bench/dvd/reader_fw_mods.svh"   // the CPU box behind reader_fw.svh
 // iso_reader_tpsw_boot_tb.sv - reader-side check of the TP_SW BOOT-chain menu PGCs.
 // The golden VM (tools/dvd_vm_ref.py runboot) takes the boot path FP -> JumpTT 1 ->
 // title -> CallSS_VMGM PGC 7 -> VMGM PGC7 -> LinkPGCN 2 -> VMGM PGC2 (the question
@@ -43,7 +44,9 @@ module iso_reader_tpsw_boot_tb;
     integer n_error = 0;
     always @(posedge clk) if (pgc_error) n_error = n_error + 1;
 
+    `include "bench/dvd/reader_fw.svh"   // the player CPU: the reader's parse jobs (phase 3)
     dvd_iso_reader dut (
+        `READER_FW_PORTS
         .trick_en(1'b0), .trick_tier(2'd0), .trick_rev(1'b0), .trick_go(1'b0),   // trick play off (a new input floats Z)
         .cc_btns(1'b0),   // issue #176 hold off: a new input floats Z unless tied
         // new reader inputs tied off: a floating input is X, and X on

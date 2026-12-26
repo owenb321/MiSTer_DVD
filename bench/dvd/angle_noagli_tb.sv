@@ -1,3 +1,4 @@
+`include "bench/dvd/reader_fw_mods.svh"   // the CPU box behind reader_fw.svh
 // angle_noagli_tb.sv - MULTI-ANGLE WITH NO sml_agli (dvd/dvd_iso_reader.sv).
 //
 // A multi-angle disc need NOT author the DSI sml_agli per-angle jump table.
@@ -115,7 +116,9 @@ module angle_noagli_tb;
         end
     end
 
+    `include "bench/dvd/reader_fw.svh"   // the player CPU: the reader's parse jobs (phase 3)
     dvd_iso_reader dut (
+        `READER_FW_PORTS
         .trick_en(1'b0), .trick_tier(2'd0), .trick_rev(1'b0), .trick_go(1'b0),   // trick play off (a new input floats Z)
         .cc_btns(1'b0),   // issue #176 hold off: a new input floats Z unless tied
         .clk(clk), .rst_n(rst_n), .start(start), .file_size(file_size),

@@ -1,3 +1,4 @@
+`include "bench/dvd/reader_fw_mods.svh"   // the CPU box behind reader_fw.svh
 // iso_reader_attr_tb.sv - Phase-10 track-attribute parse check for
 // dvd/dvd_iso_reader.sv (the S_ATTR sweep).
 //
@@ -52,7 +53,9 @@ module iso_reader_attr_tb;
     wire [15:0] attr_a_lang, attr_s_lang;
     wire        title_ar_wide;      // issue #81: TITLE-domain aspect from the IFO
 
+    `include "bench/dvd/reader_fw.svh"   // the player CPU: the reader's parse jobs (phase 3)
     dvd_iso_reader dut (
+        `READER_FW_PORTS
         .trick_en(1'b0), .trick_tier(2'd0), .trick_rev(1'b0), .trick_go(1'b0),   // trick play off (a new input floats Z)
         .cc_btns(1'b0),   // issue #176 hold off: a new input floats Z unless tied
         // new reader inputs tied off: a floating input is X, and X on

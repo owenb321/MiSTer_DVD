@@ -14,7 +14,7 @@
 //      .vhd core), so all navigation lives here in fabric.
 //
 //      MAIN-FEATURE SELECTION (Auto, Disc Menus Off): the VTS whose title VOBs
-//      _1.._N are the largest in total (S_WALK_VTS / S_FINALIZE), then, inside
+//      _1.._N are the largest in total (the firmware's mount job, docs/firmware_model.md §4d), then, inside
 //      it, the PGC with the longest playback_time (the dur_scan pass through
 //      S_PGC_HDR, bounded by DUR_SCAN_MAX), whose title's chapter table
 //      (VTS_PTT_SRPT) is then reloaded (issue #132). The OSD Debug "Title VTS"
@@ -90,6 +90,18 @@ module dvd_iso_reader #(
 ) (
     input             clk,
     input             rst_n,
+
+    // Firmware window (docs/firmware_model.md §4d): the player CPU's view of the
+    // reader, through fw_io's external window (CPU bytes 0x2000_0000..0x2000_3FFF).
+    // One access at a time, held until rw_ack. Its parse jobs run in S_FW.
+    input             rw_stb,
+    input             rw_we,
+    input      [13:2] rw_addr,
+    input      [31:0] rw_wdata,
+    output reg        rw_ack,
+    output reg [31:0] rw_rdata,
+    output            fw_open,      // a firmware job is open (benches gate the CPU clock on it)
+    output reg        fw_bad,       // sticky: a job protocol violation (telemetry word 26 [5])
 
     // Control
     input             start,        // pulse: begin from a freshly mounted image
@@ -754,12 +766,13 @@ reg [6:0]  all_n;
 
 reg [6:0]  best_base;
 reg [6:0]  best_cnt;
-reg [31:0] best_total;
 
+// The group being written to gmem: staged by the firmware's mount job (§4d),
+// then committed by its strobe. (The open-group tracking itself, grp_total /
+// grp_valid and best_total, is a firmware variable since phase 3.)
 reg [6:0]  grp_base;
-reg [31:0] grp_total;
+reg [6:0]  grp_cnt;
 reg [7:0]  grp_vts;
-reg        grp_valid;
 
 // =========================================================================
 // Per-VTS group table (for IFO title selection). One entry per title-VOB
@@ -780,26 +793,17 @@ reg [GMEM_W-1:0] gmem [0:MAXGRP-1];   // {vts, base, cnt, ifo_lba, menu_lba, men
 reg [GMEM_W-1:0] gmem_q;              // registered read of gmem[sel_i]
 reg [6:0]  grp_count;   // widened for MAXGRP=100
 
-// Per-VTS VTS_xx_0.IFO (VTSI) LBA capture. The _0.IFO name-sorts just before the
-// group's title VOBs, so we latch it "pending" and commit it to the open group.
-// Same scheme for VTS_xx_0.VOB (the VTS menu VOB, name-sorts after _0.IFO).
-reg [31:0] pending_ifo_lba;  // last-seen VTS_xx_0.IFO LBA
-reg [7:0]  pending_ifo_vts;  // its VTS number
-reg [31:0] pending_mnu_lba;  // last-seen VTS_xx_0.VOB LBA (menu VOB)
-reg [31:0] pending_mnu_blk;  // its length in 2048-sectors
-reg [7:0]  pending_mnu_vts;  // its VTS number
-reg [31:0] grp_ifo_lba;      // current open group's VTSI LBA
-reg [31:0] grp_mnu_lba;      // current open group's menu VOB LBA (0 = none)
-reg [31:0] grp_mnu_blk;      // current open group's menu VOB 2048-sectors
+// The staged group's VTSI LBA, menu VOB extent and (below) BUP LBA. The pending
+// VTS_xx_0.IFO/.VOB/.BUP records they come from are firmware variables (§4d).
+reg [31:0] grp_ifo_lba;      // staged group's VTSI LBA
+reg [31:0] grp_mnu_lba;      // staged group's menu VOB LBA (0 = none)
+reg [31:0] grp_mnu_blk;      // staged group's menu VOB 2048-sectors
 reg [31:0] best_ifo_lba;     // VTSI LBA of the largest-VTS group (fallback)
 reg [7:0]  best_vtsn;        // VTS number of the largest-VTS group
 reg [31:0] best_mnu_blk;     // largest menu VOB seen (2048-sectors)
 reg [7:0]  best_mnu_vts;     // its VTS number (0 = none)
 reg [31:0] sel_ifo_lba;      // VTSI LBA of the IFO-selected group
 // VTS_xx_0.BUP (VTSI backup) LBAs, alongside each *_ifo_lba above (0 = no BUP).
-// The BUP name-sorts before its IFO, so it is held pending exactly the same way.
-reg [31:0] pending_bup_lba;
-reg [7:0]  pending_bup_vts;
 reg [31:0] grp_bup_lba;
 reg [31:0] best_bup_lba;
 reg [31:0] sel_bup_lba;
@@ -1430,6 +1434,22 @@ reg [10:0] walk_off;                  // byte offset within walk_sec
 reg [12:0] walk_left;                 // bytes remaining in the phase
 reg [12:0] walk_idx;                  // byte index within the phase
 reg [31:0] pb_sec;                    // sector currently resident in parse_buf
+
+// -------------------------------------------------------------------------
+// Firmware jobs (docs/firmware_model.md §4d). A parse that moved to the player
+// CPU opens a job: the reader sits in S_FW and the firmware drives it through
+// the window (rw_*). fw_seq numbers the jobs; the firmware CLAIMs the one it is
+// working on, and every write is dropped unless it owns the open job, so a pass
+// still busy with a job that a new mount aborted cannot write into the next.
+localparam JOB_MOUNT = 8'd1;          // the mount walk (dvd/fw/rd_mount.h)
+localparam GO_FINALIZE = 8'd1, GO_FLAT = 8'd2, GO_ERROR = 8'd3;
+reg        fw_on;                     // a job is open
+reg  [7:0] fw_job;                    // its code
+reg  [7:0] fw_seq;                    // its number (wraps)
+reg  [7:0] fw_wseq;                   // the number the firmware claimed
+reg  [2:0] rw_ph;                     // parse_buf window word read: bytes addressed so far
+wire       fw_own   = fw_on && (fw_wseq == fw_seq);
+assign     fw_open  = fw_on;
 reg [23:0] wacc;                      // rolling byte accumulator (u16/u32 assembly)
 reg [15:0] nr_pre16, nr_post16, nr_cellc16;  // raw command counts
 reg [15:0] prog_map_off16;            // PGC program_map_offset @230 (0 = none)
@@ -1668,10 +1688,8 @@ localparam S_IDLE      = 6'd0;
 localparam S_INIT      = 6'd1;
 localparam S_SECREAD   = 6'd2;   // gather one 2048 sector (one sd block) -> parse_buf
 localparam S_FETCH     = 6'd3;   // copy parse_buf[fetch_base .. +45] -> rbuf
-localparam S_CHK_VD0   = 6'd4;   // rbuf@0: CD001 + PVD type check
-localparam S_CHK_VD1   = 6'd5;   // rbuf@156: PVD root-dir record
-localparam S_WALK_ROOT = 6'd6;   // rbuf@p: find VIDEO_TS
-localparam S_WALK_VTS  = 6'd7;   // rbuf@p: enumerate VTS_xx_y.VOB, pick largest
+localparam S_FW        = 6'd4;   // a firmware job is open (docs/firmware_model.md §4d)
+// 5, 6, 7: free (S_CHK_VD1 / S_WALK_ROOT / S_WALK_VTS, the mount walk, now firmware job 1)
 localparam S_FINALIZE  = 6'd8;
 localparam S_FINAL2    = 6'd9;
 localparam S_STREAM    = 6'd10;
@@ -1841,13 +1859,10 @@ wire       jump_go = jump_pending && ~blk_inflight &&
                      (state == S_STREAM || state == S_DONE ||
                       state == S_STILL  || state == S_VM_WAIT);
 reg        sd_ack_d;
-reg [31:0] vd_lba;      // volume-descriptor scan cursor
 
 reg        iso_mode;
 reg        iso_error;
 
-reg [31:0] dir_lba;     // 2048-LBA of the current directory sector
-reg [31:0] dir_remain;  // bytes remaining in the whole directory
 reg [11:0] p;           // byte offset of the current record within the sector
 
 reg [6:0]  strm_idx;    // current extent (absolute)
@@ -1988,7 +2003,9 @@ wire [11:0] ls_pos   = (ls_phase == 11'd0) ? 12'd0
 wire [11:0] fb_fi      = {1'b0, fetch_base} + {6'b0, fi};
 wire [11:0] fb_fi_sub  = fb_fi - 12'd2048;   // wrapped offset (fb_fi in 2048..2092)
 wire [10:0] fb_fi_wrap = fb_fi_sub[10:0];
-wire [10:0] pb_raddr = (state == S_WALK_RD)  ? walk_off  :
+wire       fw_pb_ok = fw_own && (state == S_FW);   // the window owns the read port
+wire [10:0] pb_raddr = (state == S_FW)       ? rw_addr[12:2] + {9'd0, rw_ph[1:0]} :   // window
+                       (state == S_WALK_RD)  ? walk_off  :
                        (state == S_ATTR_RD)  ? attr_addr :
                        // SECTOR-CROSSING SHADOW FETCH: while wrapped, the shadow
                        // reads the NEXT resident sector at (fb_fi-2048); otherwise
@@ -2038,10 +2055,6 @@ wire [31:0] gq_bup_lba = gmem_q[31:0];
 // -------------------------------------------------------------------------
 // Field taps - all read the 45-byte shadow (cheap async), NOT parse_buf
 // -------------------------------------------------------------------------
-wire        cd001 = (rbuf[1]=="C") && (rbuf[2]=="D") && (rbuf[3]=="0") &&
-                    (rbuf[4]=="0") && (rbuf[5]=="1");
-wire [7:0]  vd_type = rbuf[0];
-
 // Raw MODE2/2352 image signature at file byte 0 (shadow of block 0): the
 // 12-byte CD sector sync 00 FF*10 00 + mode byte 2 @15. Block-aligned, so the
 // probe is free; a DVD ISO has zeros at LBA 0 and can never false-fire.
@@ -2064,41 +2077,8 @@ wire riff_wave = (rbuf[0]=="R") && (rbuf[1]=="I") && (rbuf[2]=="F") &&
                  (rbuf[3]=="F") && (rbuf[8]=="W") && (rbuf[9]=="A") &&
                  (rbuf[10]=="V") && (rbuf[11]=="E");
 
-// directory record (rbuf shadow starts at the record) - also used for the PVD
-// root record when the shadow is fetched at offset 156
-wire [7:0]  rec_len_b   = rbuf[0];
-wire [31:0] rec_extlba  = {rbuf[5], rbuf[4], rbuf[3], rbuf[2]};
-wire [31:0] rec_datalen = {rbuf[13],rbuf[12],rbuf[11],rbuf[10]};
-wire [7:0]  rec_flags   = rbuf[25];
-wire [7:0]  rec_namelen = rbuf[32];
-wire        is_dir      = rec_flags[1];
-
-wire [11:0] sec_bytes   = (dir_remain > 32'd2048) ? 12'd2048 : dir_remain[11:0];
-wire        rec_ok      = (rec_len_b != 8'd0) &&
-                          ((p + rec_len_b) <= sec_bytes) &&
-                          ((p + 12'd33)    <= sec_bytes);
-
-wire name_is_videots =
-      (rec_namelen==8'd8) && is_dir &&
-      rbuf[33]=="V" && rbuf[34]=="I" && rbuf[35]=="D" && rbuf[36]=="E" &&
-      rbuf[37]=="O" && rbuf[38]=="_" && rbuf[39]=="T" && rbuf[40]=="S";
-
-// VIDEO_TS.IFO (the VMGI) file record - latched to find the TT_SRPT.
-// "VIDEO_TS.IFO" = rbuf[33..44]; .BUP differs at [42..44] so this is exact
-// (and VIDEO_TS.BUP, the VMGI backup, is matched on its own below).
-wire name_is_vmgi_pfx =
-      !is_dir &&
-      rbuf[33]=="V" && rbuf[34]=="I" && rbuf[35]=="D" && rbuf[36]=="E" &&
-      rbuf[37]=="O" && rbuf[38]=="_" && rbuf[39]=="T" && rbuf[40]=="S" &&
-      rbuf[41]==".";
-wire name_is_vmgi_ifo =
-      name_is_vmgi_pfx && rbuf[42]=="I" && rbuf[43]=="F" && rbuf[44]=="O";
-// VIDEO_TS.VOB = VMGM_VOBS, the VMG menu VOB (Phase-2 disc menus).
-wire name_is_vmgm_vob =
-      name_is_vmgi_pfx && rbuf[42]=="V" && rbuf[43]=="O" && rbuf[44]=="B";
-// VIDEO_TS.BUP = the VMGI backup (audit 8: the IFO header gate's fallback).
-wire name_is_vmgi_bup =
-      name_is_vmgi_pfx && rbuf[42]=="B" && rbuf[43]=="U" && rbuf[44]=="P";
+// (The ISO9660 directory-record and VIDEO_TS name decode moved to the firmware's
+// mount job with the walk: dvd/fw/rd_mount.h, docs/firmware_model.md §4d.)
 
 // NAV-pack (NV_PCK / VOBU-first pack) signature, checked in the sector's
 // shadow (rbuf @fetch_base=0): pack start 00 00 01 BA @0 (every PS
@@ -2176,29 +2156,6 @@ wire        tm_qd_ge    = (tm_qd_try >= {2'd0, tm_tmu});
 wire [8:0]  tm_qd_sub   = tm_qd_try[8:0] - {1'b0, tm_tmu};
 wire [8:0]  tm_qd_rem   = tm_qd_try[8:0];
 
-wire pfx_vts = rbuf[33]=="V" && rbuf[34]=="T" && rbuf[35]=="S" && rbuf[36]=="_";
-wire sfx_vob = rbuf[41]=="." && rbuf[42]=="V" && rbuf[43]=="O" && rbuf[44]=="B";
-wire        is_vts_vob = (rec_namelen>=8'd12) && !is_dir && pfx_vts && sfx_vob;
-
-// VTS_xx_0.IFO (the per-title VTSI) file record - latched per VTS to find its PGC.
-// "VTS_01_0.IFO" occupies rbuf[33..44] (12 chars) exactly within the shadow.
-wire name_is_vts_ifo =
-      (rec_namelen>=8'd12) && !is_dir && pfx_vts &&
-      rbuf[39]=="_" && rbuf[40]=="0" && rbuf[41]=="." &&
-      rbuf[42]=="I" && rbuf[43]=="F" && rbuf[44]=="O";
-// VTS_xx_0.BUP, the VTSI backup (audit 8). Same shape as the IFO matcher.
-wire name_is_vts_bup =
-      (rec_namelen>=8'd12) && !is_dir && pfx_vts &&
-      rbuf[39]=="_" && rbuf[40]=="0" && rbuf[41]=="." &&
-      rbuf[42]=="B" && rbuf[43]=="U" && rbuf[44]=="P";
-wire [7:0]  vts_num    = (rbuf[37]-8'h30)*8'd10 + (rbuf[38]-8'h30);
-wire [7:0]  part_num   = rbuf[40]-8'h30;
-
-wire [31:0] rec_startblk = rec_extlba;                        // 2048-sector LBA
-wire [31:0] rec_blocks   = (rec_datalen + 32'd2047) >> 11;    // ceil(bytes/2048)
-
-wire [31:0] root_lba = rec_extlba;   // when shadow fetched at PVD offset 156
-wire [31:0] root_len = rec_datalen;
 
 // =========================================================================
 // parse_buf write (during navigation sector reads)
@@ -2743,6 +2700,14 @@ always @(posedge clk or negedge rst_n) begin
         fi_save      <= 6'd0;
         iso_mode     <= 1'b0;
         iso_error    <= 1'b0;
+        fw_on        <= 1'b0;
+        fw_job       <= 8'd0;
+        fw_seq       <= 8'd0;
+        fw_wseq      <= 8'd0;
+        rw_ph        <= 3'd0;
+        rw_ack       <= 1'b0;
+        rw_rdata     <= 32'd0;
+        fw_bad       <= 1'b0;
         // ⚠ The CD/raw siblings belong here too, and their ABSENCE was a real
         // defect (2026-09-12): they were cleared ONLY by `start`, which issue
         // #48 gates on a non-zero img_size -- and an EJECT arrives as a
@@ -2757,8 +2722,6 @@ always @(posedge clk or negedge rst_n) begin
         all_n        <= 7'd0;
         best_base    <= 7'd0;
         best_cnt     <= 7'd0;
-        best_total   <= 32'd0;
-        grp_valid    <= 1'b0;
         fi_cap_v     <= 1'b0;
         grp_count    <= 7'd0;
         vmgi_found   <= 1'b0;
@@ -2771,7 +2734,6 @@ always @(posedge clk or negedge rst_n) begin
         sel_bup_lba  <= 32'd0;
         grp_bup_lba  <= 32'd0;
         vmgi_bup_lba <= 32'd0;
-        pending_bup_vts <= 8'hFF;
         hdr_chk      <= HC_NONE;
         hdr_try      <= 1'b0;
         ifo_bup_vmg  <= 1'b0;
@@ -2788,8 +2750,6 @@ always @(posedge clk or negedge rst_n) begin
         subp_ntracks  <= 6'd8;   // no IFO (linear file): 8, the pre-32 default
         grp_mnu_lba  <= 32'd0;
         grp_mnu_blk  <= 32'd0;
-        pending_ifo_vts <= 8'hFF;
-        pending_mnu_vts <= 8'hFF;
         vmgm_vob_lba <= 32'd0;
         vmgm_vob_blk <= 32'd0;
         best_vtsn    <= 8'd0;
@@ -3010,6 +2970,97 @@ always @(posedge clk or negedge rst_n) begin
         pm_we    <= 1'b0;
         ptt_we   <= 1'b0;
         ext_w_en <= 1'b0;                   // one-cycle write strobe (see ext_mem)
+
+        // ---- Firmware window (docs/firmware_model.md §4d) ----------------
+        // Above the state case, so the S_FW arm can be empty; `start` (below)
+        // still closes a job, because it is later in this block. A parse_buf
+        // read takes two cycles (the sync read); everything else one.
+        rw_ack <= 1'b0;
+        if (rw_stb && !rw_ack) begin
+            if (!rw_addr[13]) begin
+                // 0x2000_0000 + 4i (i < 2048): parse_buf[i..i+3] (wrapping at 2048),
+                // byte i in [7:0]: an UNALIGNED word, so a shadow fetch at any offset
+                // is one load per 4 bytes. Four sync reads back to back: pb_raddr =
+                // i + rw_ph, and each cycle captures the byte addressed the one before.
+                rw_ph <= rw_ph + 3'd1;
+                case (rw_ph)
+                3'd1: rw_rdata[7:0]   <= pb_rdata;
+                3'd2: rw_rdata[15:8]  <= pb_rdata;
+                3'd3: rw_rdata[23:16] <= pb_rdata;
+                default: ;
+                endcase
+                if (rw_ph == 3'd4) begin
+                    rw_ph    <= 3'd0;
+                    rw_ack   <= 1'b1;
+                    rw_rdata <= fw_pb_ok ? {pb_rdata, rw_rdata[23:0]} : 32'd0;
+                    // Owned but a READ in flight: the read port is the pump's, a
+                    // protocol violation. (Not owned = the job was aborted or a new
+                    // one is not claimed yet: a stale slice's read, legal, reads 0.)
+                    if (fw_own && state != S_FW) fw_bad <= 1'b1;
+                end
+            end else begin
+                rw_ack   <= 1'b1;
+                rw_rdata <= 32'd0;
+                if (!rw_we) begin
+                    case (rw_addr[12:2])
+                    11'h000: rw_rdata <= {fw_on, fw_on && (state != S_FW), 14'd0,
+                                          fw_seq, fw_job};                  // JOB
+                    11'h004: rw_rdata <= pb_sec;                            // PBSEC
+                    default: ;
+                    endcase
+                end else if (rw_addr[12:2] == 11'h001)
+                    fw_wseq <= rw_wdata[7:0];                               // CLAIM
+                else if (fw_own) begin
+                    case (rw_addr[12:2])
+                    11'h002: if (state == S_FW) begin                       // READ
+                                 sec_base  <= rw_wdata;
+                                 sec_off   <= 32'd0;
+                                 pb_skip   <= 1'b1;   // S_FETCH exits straight to fetch_ret
+                                 fetch_ret <= S_FW;
+                                 state     <= S_SECREAD;
+                             end else
+                                 fw_bad <= 1'b1;      // a read while one is in flight
+                    11'h003: if (state == S_FW) begin                       // GO
+                                 fw_on <= 1'b0;
+                                 case ({fw_job, rw_wdata[7:0]})
+                                 {JOB_MOUNT, GO_FINALIZE}: state <= S_FINALIZE;
+                                 {JOB_MOUNT, GO_FLAT}:     state <= S_FLAT_INIT;
+                                 {JOB_MOUNT, GO_ERROR}:    state <= S_ERROR;
+                                 default: begin state <= S_ERROR; fw_bad <= 1'b1; end
+                                 endcase
+                             end else
+                                 fw_bad <= 1'b1;
+                    // JOB_MOUNT's register writes (0x2000_3000 + 4k)
+                    11'h400: begin iso_mode <= rw_wdata[0]; iso_error <= rw_wdata[1]; end
+                    11'h401: begin vmgi_lba <= rw_wdata; vmgi_found <= 1'b1; end
+                    11'h402: vmgm_vob_lba <= rw_wdata;
+                    11'h403: vmgm_vob_blk <= rw_wdata;
+                    11'h404: vmgi_bup_lba <= rw_wdata;
+                    11'h405: ext_w_data[63:32] <= rw_wdata;     // extent start
+                    11'h406: ext_w_data[31:0]  <= rw_wdata;     // extent blocks
+                    11'h407: begin ext_w_addr <= rw_wdata[6:0]; ext_w_en <= 1'b1; end
+                    11'h408: all_n <= rw_wdata[6:0];
+                    11'h409: {grp_vts, grp_base, grp_cnt} <=
+                                 {rw_wdata[23:16], rw_wdata[14:8], rw_wdata[6:0]};
+                    11'h40A: grp_ifo_lba <= rw_wdata;
+                    11'h40B: grp_mnu_lba <= rw_wdata;
+                    11'h40C: grp_mnu_blk <= rw_wdata;
+                    11'h40D: grp_bup_lba <= rw_wdata;
+                    11'h40E: gmem[rw_wdata[6:0]] <= {grp_vts, grp_base, grp_cnt,
+                                                     grp_ifo_lba, grp_mnu_lba,
+                                                     grp_mnu_blk, grp_bup_lba};
+                    11'h40F: grp_count <= rw_wdata[6:0];
+                    11'h410: {best_vtsn, best_base, best_cnt} <=
+                                 {rw_wdata[23:16], rw_wdata[14:8], rw_wdata[6:0]};
+                    11'h411: best_ifo_lba <= rw_wdata;
+                    11'h412: best_bup_lba <= rw_wdata;
+                    11'h413: best_mnu_blk <= rw_wdata;
+                    11'h414: best_mnu_vts <= rw_wdata[7:0];
+                    default: ;
+                    endcase
+                end
+            end
+        end
         jump_ack <= 1'b0;
         pgc_loaded <= 1'b0;
         pgc_error  <= 1'b0;
@@ -3395,6 +3446,7 @@ always @(posedge clk or negedge rst_n) begin
 
         if (start) begin
             state      <= S_INIT;
+            fw_on      <= 1'b0;            // a new mount aborts an open firmware job
             tm_v       <= 1'b0;            // a new disc: no cached time map
             vmg_rmask  <= 8'h00;           // a new disc: its region mask is read afresh
             sd_rd      <= 1'b0;
@@ -3415,8 +3467,6 @@ always @(posedge clk or negedge rst_n) begin
             all_n      <= 7'd0;
             best_base  <= 7'd0;
             best_cnt   <= 7'd0;
-            best_total <= 32'd0;
-            grp_valid  <= 1'b0;
             grp_vts    <= 8'hFF;
             grp_count  <= 7'd0;
             vmgi_found <= 1'b0;
@@ -3429,7 +3479,6 @@ always @(posedge clk or negedge rst_n) begin
             sel_bup_lba     <= 32'd0;
             grp_bup_lba     <= 32'd0;
             vmgi_bup_lba    <= 32'd0;
-            pending_bup_vts <= 8'hFF;
             hdr_chk         <= HC_NONE;
             hdr_try         <= 1'b0;
             ifo_bup_vmg     <= 1'b0;   // sticky per mount (telemetry word 14)
@@ -3440,8 +3489,6 @@ always @(posedge clk or negedge rst_n) begin
             vmgm_title_ok   <= 1'b0;
             grp_mnu_lba     <= 32'd0;
             grp_mnu_blk     <= 32'd0;
-            pending_ifo_vts <= 8'hFF;
-            pending_mnu_vts <= 8'hFF;
             vmgm_vob_lba    <= 32'd0;
             vmgm_vob_blk    <= 32'd0;
             best_vtsn       <= 8'd0;
@@ -3753,7 +3800,6 @@ always @(posedge clk or negedge rst_n) begin
                     // probing entirely, but a tiny .wav is legal, so they probe
                     // block 0 too and S_CHK_RAW takes the flat fallback for them
                     // instead of reading a nonexistent LBA 16.
-                    vd_lba    <= 32'd16;
                     sec_base <= 32'd0;
                     sec_off  <= 32'd0;
                     fetch_base<= 11'd0;
@@ -3777,7 +3823,7 @@ always @(posedge clk or negedge rst_n) begin
                 end else if (riff_wave) begin
                     // RIFF/WAVE -> chunk-walk sector 0 (already resident in
                     // parse_buf from the byte-0 probe). Direct S_FETCH entry
-                    // needs fi/fi_cap_v cleared (the S_CHK_VD0 precedent).
+                    // needs fi/fi_cap_v cleared.
                     wav_off    <= 12'd12;
                     fetch_base <= 11'd12;
                     fetch_ret  <= S_WAV_HDR;
@@ -3788,11 +3834,13 @@ always @(posedge clk or negedge rst_n) begin
                     // Too small for ISO9660 -> flat-file fallback
                     state     <= S_FLAT_INIT;             // shared whole-file extent setup
                 end else begin
-                    sec_base <= 32'd16;
-                    sec_off  <= 32'd0;
-                    fetch_base<= 11'd0;      // CD001 / type at sector start
-                    fetch_ret <= S_CHK_VD0;
-                    state     <= S_SECREAD;
+                    // ISO9660 candidate: the firmware's mount job reads the
+                    // volume descriptors from LBA 16 and walks to VIDEO_TS
+                    // (docs/firmware_model.md §4d, dvd/fw/rd_mount.h).
+                    fw_job <= JOB_MOUNT;
+                    fw_on  <= 1'b1;
+                    fw_seq <= fw_seq + 8'd1;
+                    state  <= S_FW;
                 end
             end
 
@@ -3931,179 +3979,14 @@ always @(posedge clk or negedge rst_n) begin
             end
 
             // ------------------------------------------------------------
-            // CD001 + PVD type
-            S_CHK_VD0: begin
-                if (!cd001) begin
-                    // Not ISO9660 -> flat-file fallback (whole file linear)
-                    state     <= S_FLAT_INIT;             // shared whole-file extent setup
-                end else if (vd_type == 8'd1) begin
-                    // PVD present in parse_buf; shadow its root record @156
-                    iso_mode   <= 1'b1;
-                    fetch_base <= 11'd156;
-                    fetch_ret  <= S_CHK_VD1;
-                    fi         <= 6'd0;
-                    fi_cap_v   <= 1'b0;
-                    state      <= S_FETCH;
-                end else if (vd_type == 8'd255 || vd_lba >= 32'd32) begin
-                    iso_mode  <= 1'b1;
-                    iso_error <= 1'b1;
-                    state     <= S_ERROR;
-                end else begin
-                    vd_lba    <= vd_lba + 32'd1;
-                    sec_base <= vd_lba;
-                    sec_off  <= 32'd1;
-                    fetch_base<= 11'd0;
-                    fetch_ret <= S_CHK_VD0;
-                    state     <= S_SECREAD;
-                end
-            end
-
-            // ------------------------------------------------------------
-            // PVD root directory record -> start walking the root directory
-            S_CHK_VD1: begin
-                dir_lba    <= root_lba;
-                dir_remain <= root_len;
-                sec_base <= root_lba;
-                sec_off  <= 32'd0;
-                p          <= 12'd0;
-                fetch_base <= 11'd0;
-                fetch_ret  <= S_WALK_ROOT;
-                state      <= S_SECREAD;
-            end
-
-            // ------------------------------------------------------------
-            // Root directory: find the VIDEO_TS subdirectory
-            S_WALK_ROOT: begin
-                if (rec_ok) begin
-                    if (name_is_videots) begin
-                        dir_lba    <= rec_extlba;
-                        dir_remain <= rec_datalen;
-                        sec_base <= rec_extlba;
-                        sec_off  <= 32'd0;
-                        p          <= 12'd0;
-                        fetch_base <= 11'd0;
-                        fetch_ret  <= S_WALK_VTS;
-                        state      <= S_SECREAD;
-                    end else begin
-                        p          <= p + rec_len_b;
-                        fetch_base <= (p + rec_len_b);
-                        fetch_ret  <= S_WALK_ROOT;
-                        fi         <= 6'd0;
-                        fi_cap_v   <= 1'b0;
-                        state      <= S_FETCH;
-                    end
-                end else begin
-                    if (dir_remain > 32'd2048) begin
-                        dir_remain <= dir_remain - 32'd2048;
-                        dir_lba    <= dir_lba + 32'd1;
-                        sec_base <= dir_lba;
-                        sec_off  <= 32'd1;
-                        p          <= 12'd0;
-                        fetch_base <= 11'd0;
-                        fetch_ret  <= S_WALK_ROOT;
-                        state      <= S_SECREAD;
-                    end else begin
-                        iso_error <= 1'b1;   // VIDEO_TS not found
-                        state     <= S_ERROR;
-                    end
-                end
-            end
-
-            // ------------------------------------------------------------
-            // VIDEO_TS: enumerate title VOBs, accumulate the largest VTS group
-            S_WALK_VTS: begin
-                if (rec_ok) begin
-                    // Latch the VMGI (VIDEO_TS.IFO) LBA for later TT_SRPT parse.
-                    if (name_is_vmgi_ifo) begin
-                        vmgi_lba   <= rec_extlba;
-                        vmgi_found <= 1'b1;
-                    end
-                    // VIDEO_TS.VOB = VMGM_VOBS (the VMG menu VOB) - Phase 2.
-                    if (name_is_vmgm_vob) begin
-                        vmgm_vob_lba <= rec_extlba;
-                        vmgm_vob_blk <= rec_blocks;
-                    end
-                    // VIDEO_TS.BUP: the VMGI backup the header gate falls back to.
-                    if (name_is_vmgi_bup)
-                        vmgi_bup_lba <= rec_extlba;
-                    // Latch a VTS_xx_0.IFO (VTSI) LBA; it name-sorts just before
-                    // its group's title VOBs, so hold it "pending" until the group
-                    // opens (below) and commit it to that group. Same for
-                    // VTS_xx_0.VOB (the VTS menu VOB, sorts after _0.IFO).
-                    if (name_is_vts_ifo) begin
-                        pending_ifo_lba <= rec_extlba;
-                        pending_ifo_vts <= vts_num;
-                    end
-                    // VTS_xx_0.BUP sorts just before its _0.IFO: same pending slot.
-                    if (name_is_vts_bup) begin
-                        pending_bup_lba <= rec_extlba;
-                        pending_bup_vts <= vts_num;
-                    end
-                    if (is_vts_vob && part_num==8'd0) begin
-                        pending_mnu_lba <= rec_extlba;
-                        pending_mnu_blk <= rec_blocks;
-                        pending_mnu_vts <= vts_num;
-                    end
-                    if (is_vts_vob && part_num>=8'd1 && part_num<=8'd9 && all_n<MAXEXT) begin
-                        if (vts_num != grp_vts) begin
-                            if (grp_valid && grp_total > best_total) begin
-                                best_total   <= grp_total;
-                                best_base    <= grp_base;
-                                best_cnt     <= all_n - grp_base;
-                                best_ifo_lba <= grp_ifo_lba;
-                                best_bup_lba <= grp_bup_lba;
-                                best_vtsn    <= grp_vts;
-                            end
-                            // Record the closing group in the selection table
-                            // (nonblocking -> reads the pre-reassignment grp_* regs).
-                            if (grp_valid && grp_count < MAXGRP) begin
-                                gmem[grp_count] <= {grp_vts, grp_base,
-                                                    (all_n - grp_base), grp_ifo_lba,
-                                                    grp_mnu_lba, grp_mnu_blk,
-                                                    grp_bup_lba};
-                                grp_count       <= grp_count + 7'd1;
-                            end
-                            if (grp_valid && grp_mnu_blk > best_mnu_blk) begin
-                                best_mnu_blk <= grp_mnu_blk;   // largest menu VOB -> fallback
-                                best_mnu_vts <= grp_vts;
-                            end
-                            grp_base  <= all_n;
-                            grp_total <= rec_datalen;
-                            grp_vts   <= vts_num;
-                            grp_valid <= 1'b1;
-                            // Commit the pending VTSI / menu-VOB records to this group.
-                            grp_ifo_lba <= (pending_ifo_vts == vts_num) ? pending_ifo_lba : 32'd0;
-                            grp_bup_lba <= (pending_bup_vts == vts_num) ? pending_bup_lba : 32'd0;
-                            grp_mnu_lba <= (pending_mnu_vts == vts_num) ? pending_mnu_lba : 32'd0;
-                            grp_mnu_blk <= (pending_mnu_vts == vts_num) ? pending_mnu_blk : 32'd0;
-                        end else begin
-                            grp_total <= grp_total + rec_datalen;
-                        end
-                        ext_w_en <= 1'b1; ext_w_addr <= all_n;
-                        ext_w_data <= {rec_startblk, rec_blocks};
-                        all_n          <= all_n + 7'd1;
-                    end
-                    p          <= p + rec_len_b;
-                    fetch_base <= (p + rec_len_b);
-                    fetch_ret  <= S_WALK_VTS;
-                    fi         <= 6'd0;
-                    fi_cap_v   <= 1'b0;
-                    state      <= S_FETCH;
-                end else begin
-                    if (dir_remain > 32'd2048) begin
-                        dir_remain <= dir_remain - 32'd2048;
-                        dir_lba    <= dir_lba + 32'd1;
-                        sec_base <= dir_lba;
-                        sec_off  <= 32'd1;
-                        p          <= 12'd0;
-                        fetch_base <= 11'd0;
-                        fetch_ret  <= S_WALK_VTS;
-                        state      <= S_SECREAD;
-                    end else begin
-                        state <= S_FINALIZE;
-                    end
-                end
-            end
+            // A firmware job is open (docs/firmware_model.md §4d). The reader
+            // does nothing here: the firmware window (above the state case)
+            // serves parse_buf reads, takes the job's register writes, issues
+            // its sector reads through S_SECREAD (which return here) and ends
+            // the job with GO. Job 1 (JOB_MOUNT) is the mount walk that was
+            // S_CHK_VD0 / S_CHK_VD1 / S_WALK_ROOT / S_WALK_VTS and the group
+            // close at the top of S_FINALIZE (dvd/fw/rd_mount.h).
+            S_FW: ;
 
             // ------------------------------------------------------------
             S_FINALIZE: begin
@@ -4112,26 +3995,8 @@ always @(posedge clk or negedge rst_n) begin
                 // The VM boots on nav_ready's rise, so the probe runs before First
                 // Play and nothing it touches is live yet.
                 nav_ready <= !(vm_mode && vmgi_found);
-                if (grp_valid && grp_total > best_total) begin
-                    best_total   <= grp_total;
-                    best_base    <= grp_base;
-                    best_cnt     <= all_n - grp_base;
-                    best_ifo_lba <= grp_ifo_lba;
-                    best_bup_lba <= grp_bup_lba;
-                    best_vtsn    <= grp_vts;
-                end
-                // Record the final open group in the selection table.
-                if (grp_valid && grp_count < MAXGRP) begin
-                    gmem[grp_count] <= {grp_vts, grp_base,
-                                        (all_n - grp_base), grp_ifo_lba,
-                                        grp_mnu_lba, grp_mnu_blk,
-                                        grp_bup_lba};
-                    grp_count       <= grp_count + 7'd1;
-                end
-                if (grp_valid && grp_mnu_blk > best_mnu_blk) begin
-                    best_mnu_blk <= grp_mnu_blk;
-                    best_mnu_vts <= grp_vts;
-                end
+                // (The last open group was closed by the firmware's mount job,
+                // which then sent GO_FINALIZE: docs/firmware_model.md §4d.)
                 // Title selection:
                 //   - OSD manual "DVD Title" (title_sel != 0) -> play VTS # N
                 //     (reuses the S_SELECT group scan with target = title_sel).

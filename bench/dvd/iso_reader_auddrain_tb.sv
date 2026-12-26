@@ -1,3 +1,4 @@
+`include "bench/dvd/reader_fw_mods.svh"   // the CPU box behind reader_fw.svh
 // iso_reader_auddrain_tb.sv - a NATURAL title transition must not discard audio
 // the cell still has to PRESENT (Scooby-Doo 2, "Shaggy's commentary is cut
 // off", 2026-09-18; dvd/aud_drain.sv, docs/dvd_nav.md).
@@ -112,7 +113,9 @@ module iso_reader_auddrain_tb;
     // SPRM7: the reader's part of the playing cell -> the VM (as emu.sv wires it)
     wire        ptt_upd_w;
     wire [10:0] ptt_cur_w;
+    `include "bench/dvd/reader_fw.svh"   // the player CPU: the reader's parse jobs (phase 3)
     dvd_iso_reader #(.DRAIN_WD(DRAIN_WD_TB)) dut (
+        `READER_FW_PORTS
         .trick_en(1'b0), .trick_tier(2'd0), .trick_rev(1'b0), .trick_go(1'b0),   // trick play off (a new input floats Z)
         .cc_btns(1'b0),   // issue #176 hold off: a new input floats Z unless tied
         .ptt_upd(ptt_upd_w), .ptt_cur(ptt_cur_w),

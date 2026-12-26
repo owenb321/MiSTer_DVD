@@ -1,3 +1,4 @@
+`include "bench/dvd/reader_fw_mods.svh"   // the CPU box behind reader_fw.svh
 // iso_reader_atmos_tb.sv - real-data JumpTT resolution check for the Atmosfear
 // game disc (ATMOSFEAR_NTSC.ISO, 75 VTS). Reproduces the wrong-title bug in sim:
 // after the player-setup the disc's VM issues `JumpTT 66` (VTS 66 = the 49:00
@@ -46,7 +47,9 @@ module iso_reader_atmos_tb;
     wire        pgc_loaded, pgc_error;
     localparam DOM_TT = 2'd3, DOM_VMGM = 2'd1;
 
+    `include "bench/dvd/reader_fw.svh"   // the player CPU: the reader's parse jobs (phase 3)
     dvd_iso_reader dut (
+        `READER_FW_PORTS
         .trick_en(1'b0), .trick_tier(2'd0), .trick_rev(1'b0), .trick_go(1'b0),   // trick play off (a new input floats Z)
         .cc_btns(1'b0),   // issue #176 hold off: a new input floats Z unless tied
         // new reader inputs tied off: a floating input is X, and X on

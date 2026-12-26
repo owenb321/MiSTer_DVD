@@ -1,3 +1,4 @@
+`include "bench/dvd/reader_fw_mods.svh"   // the CPU box behind reader_fw.svh
 // iso_reader_vmgm_tb.sv - command-only VMGM dispatcher with NO VMGM VOB
 // (Phase-4 round 3). This is the Matrix special-features mechanism: the disc
 // has NO VIDEO_TS.VOB (VMGM_VOBS absent) but DOES use VMGM PGCs as 0-cell
@@ -54,7 +55,9 @@ module iso_reader_vmgm_tb;
     wire [10:0] cmd_waddr;
     wire [7:0]  cmd_wdata, cmd_nr_pre;
 
+    `include "bench/dvd/reader_fw.svh"   // the player CPU: the reader's parse jobs (phase 3)
     dvd_iso_reader dut (
+        `READER_FW_PORTS
         .trick_en(1'b0), .trick_tier(2'd0), .trick_rev(1'b0), .trick_go(1'b0),   // trick play off (a new input floats Z)
         .cc_btns(1'b0),   // issue #176 hold off: a new input floats Z unless tied
         // new reader inputs tied off: a floating input is X, and X on

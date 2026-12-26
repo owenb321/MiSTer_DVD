@@ -1,3 +1,4 @@
+`include "bench/dvd/reader_fw_mods.svh"   // the CPU box behind reader_fw.svh
 // iso_reader_autoptt_tb.sv - Disc Menus Off: the chapter table must belong to
 // the PGC Auto actually plays (issue #132).
 //
@@ -68,7 +69,9 @@ module iso_reader_autoptt_tb;
     wire [6:0]  res_ttn_w;
     wire        seek_ack, jump_ack;
 
+    `include "bench/dvd/reader_fw.svh"   // the player CPU: the reader's parse jobs (phase 3)
     dvd_iso_reader dut (
+        `READER_FW_PORTS
         .trick_en(1'b0), .trick_tier(2'd0), .trick_rev(1'b0), .trick_go(1'b0),   // trick play off (a new input floats Z)
         .cc_btns(1'b0),   // issue #176 hold off: a new input floats Z unless tied
         .clk(clk), .rst_n(rst_n), .start(start), .file_size(file_size),
@@ -257,7 +260,10 @@ module iso_reader_autoptt_tb;
             repeat (5) @(negedge clk); rst_n = 1; repeat (5) @(negedge clk);
             start = 1; @(negedge clk); start = 0;
             t = 0;
-            while (cap_n == 0 && t < 3000000) begin @(posedge clk); t = t + 1; end
+            while (cap_n == 0 && t < 3000000) begin @(negedge clk); t = t + 1; end
+            // Polled on NEGEDGE: cap_n is updated by a posedge always block, and a
+            // posedge poll races it, so busy below landed a cycle apart with
+            // simulator process order.
             busy = 1;                          // pin the fetch cursor in the cell
             repeat (40) @(negedge clk);
         end
@@ -345,7 +351,7 @@ module iso_reader_autoptt_tb;
         begin : e_arm
             integer t;
             t = 0;
-            while (cur_pgm_w !== 8'd3 && t < 3000000) begin @(posedge clk); t = t + 1; end
+            while (cur_pgm_w !== 8'd3 && t < 3000000) begin @(negedge clk); t = t + 1; end
             if (cur_pgm_w !== 8'd3) begin
                 $display("FAIL E0: cur_pgm=%0d at mount, expected 3", cur_pgm_w);
                 errors = errors + 1;
@@ -355,7 +361,7 @@ module iso_reader_autoptt_tb;
             @(negedge clk); chap_dir = 1'b0; chap_mag = 5'd1; chap_pulse = 1;
             @(negedge clk); chap_pulse = 0;
             t = 0;
-            while (!saw_jump_ack && !saw_seek_ack && t < 3000000) begin @(posedge clk); t = t + 1; end
+            while (!saw_jump_ack && !saw_seek_ack && t < 3000000) begin @(negedge clk); t = t + 1; end
             if (!saw_jump_ack) begin
                 $display("FAIL E: prev ch3->ch2 did not resolve as a cross-PGC jump (seek=%0d)",
                          saw_seek_ack);
@@ -363,7 +369,7 @@ module iso_reader_autoptt_tb;
             end
             busy = 0;
             t = 0;
-            while (!post_jump_v && t < 3000000) begin @(posedge clk); t = t + 1; end
+            while (!post_jump_v && t < 3000000) begin @(negedge clk); t = t + 1; end
             if (post_jump_byte !== 8'hB1) begin
                 $display("FAIL E: prev ch3->ch2 streamed %02x, expected B1 ({pgc1,pg2})",
                          post_jump_byte);

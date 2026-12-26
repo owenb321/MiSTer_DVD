@@ -1,3 +1,4 @@
+`include "bench/dvd/reader_fw_mods.svh"   // the CPU box behind reader_fw.svh
 // iso_reader_angle_tb.sv - MULTI-ANGLE (Phase 9) test for dvd/dvd_iso_reader.sv.
 //
 // A multi-angle segment is an interleaved block: the PGC holds one CELL per
@@ -105,7 +106,9 @@ module iso_reader_angle_tb;
         end
     end
 
+    `include "bench/dvd/reader_fw.svh"   // the player CPU: the reader's parse jobs (phase 3)
     dvd_iso_reader dut (
+        `READER_FW_PORTS
         .trick_en(1'b0), .trick_tier(2'd0), .trick_rev(1'b0), .trick_go(1'b0),   // trick play off (a new input floats Z)
         .cc_btns(1'b0),   // issue #176 hold off: a new input floats Z unless tied
         .clk(clk), .rst_n(rst_n), .start(start), .file_size(file_size),
@@ -357,6 +360,18 @@ module iso_reader_angle_tb;
     endtask
 
     // Wait until at least n bytes captured, or the reader parks in S_DONE/idle.
+    // Let the settling play run to its end: streaming has begun and then gone
+    // quiet. NOT a fixed cycle count -- the mount walk's length is the reader's
+    // business (it runs as firmware since the fw-model refactor, docs/firmware_model.md
+    // §4d), and a fixed settle that lands mid-mount scrubs a reader still mounting.
+    task settle_play;
+        integer q, last; begin
+            q = 0; while (cap_n == 0 && q < 3000000) begin @(posedge clk); q = q + 1; end
+            q = 0; last = cap_n;
+            while (q < 4000) begin @(posedge clk); if (cap_n != last) begin last = cap_n; q = 0; end else q = q + 1; end
+        end
+    endtask
+
     task run_until_done(input integer maxb);
         integer tt; begin
             tt = 0;
@@ -453,8 +468,8 @@ module iso_reader_angle_tb;
         rst_n = 0; repeat (4) @(posedge clk); rst_n = 1; @(posedge clk);
         cap_n = 0; n_a1 = 0; n_a2 = 0; n_b1 = 0; n_b2 = 0; n_cc = 0; max_ac = 0;
         @(posedge clk); start = 1; @(posedge clk); start = 0;
-        // let the mount settle and streaming begin, then scrub
-        repeat (40000) @(posedge clk);
+        // let the mount settle and the settling play finish, then scrub
+        settle_play;
         cap_n = 0; n_a1 = 0; n_a2 = 0; n_b1 = 0; n_b2 = 0; n_cc = 0; max_ac = 0;
         @(negedge clk); seek_rbn <= 32'd6; seek_rbn_pulse <= 1'b1;
         @(negedge clk); seek_rbn_pulse <= 1'b0;
@@ -493,7 +508,7 @@ module iso_reader_angle_tb;
         rst_n = 0; repeat (4) @(posedge clk); rst_n = 1; @(posedge clk);
         cap_n = 0; n_a1 = 0; n_a2 = 0; n_b1 = 0; n_b2 = 0; n_cc = 0; max_ac = 0;
         @(posedge clk); start = 1; @(posedge clk); start = 0;
-        repeat (40000) @(posedge clk);
+        settle_play;
         cap_n = 0; n_a1 = 0; n_a2 = 0; n_b1 = 0; n_b2 = 0; n_cc = 0; max_ac = 0;
         @(negedge clk); seek_rbn <= 32'd2; seek_rbn_pulse <= 1'b1;
         @(negedge clk); seek_rbn_pulse <= 1'b0;

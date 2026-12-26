@@ -175,7 +175,8 @@ static void telem_read()
 		// dts_dynf / drc_capped are sticky flags (issue #189): a DTS frame set DYNF (its
 		// range coefficient is not applied), a Night DRC gain was capped; fw_io_err is the
 		// player firmware's fault bit (emu.sv fw_fault: its sticky IO_ERR, an XMEM image
-		// that failed its checksum, or ram2_arb's owner-FIFO overflow; the key kept its name),
+		// that failed its checksum, ram2_arb's owner-FIFO overflow, or the reader's job
+		// protocol fault; the key kept its name),
 		// smap_ovr seek_map's sticky lost-write flag (dvd/seek_map.sv: never expected),
 		// toc_err the track table's sticky flag (dvd/fw/toc.h: a skip dropped because the
 		// table changed under it, or a table refused for entries out of order)

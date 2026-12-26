@@ -999,8 +999,122 @@ track plays at −33.2 dBFS RMS (−32 when DTS was first verified), the AC-3 tr
 telemetry `dts_copied 1, dts_ok 1, dts_sum 6e6f7b8d` (the codebook checksum unchanged beside
 the new master), `fw_io_err 0`, 0 refused, 0 lates / drops.
 
-⏳ Next: the reader's parse states (phase 3 proper), cold code in XMEM, starting with the
-written firmware↔pump contract (§3's rule).
+⏳ Next: the reader's parse states (phase 3 proper), cold code in XMEM, against the contract
+in §4d.
+
+### 4d. Phase 3: the firmware↔reader contract (written before any code, §3's rule)
+
+The reader's parse states move to C as **jobs**. The reader keeps the sector pump (`S_SECREAD`,
+the IFO header gate, `S_STREAM`, the extents, the junctions) and every register a later state
+reads. The firmware takes the decisions a parse arm made, and writes their results back into
+those registers. This section is the contract both sides are written and gated against.
+
+**The job handoff.** A state that used to start a parse now enters **`S_FW`** with a job code
+(`fw_job`), opens the job (`fw_on`) and increments an 8-bit job sequence number (`fw_seq`). The
+reader does nothing in `S_FW`. It waits for the firmware, which polls `JOB` once per loop pass:
+
+- `CLAIM(seq)` makes the firmware the job's owner (`fw_wseq <= seq`). **Every write is dropped
+  unless `fw_on & fw_wseq == fw_seq`.** A `start` (a new mount or eject) or reset closes the job
+  and the next job gets a new number. So a firmware pass that was still working on an aborted
+  job cannot write into its successor, however late its writes land.
+- `READ(lba)` (only in `S_FW`): the reader reads one whole sector through the unchanged
+  `S_SECREAD` (`sec_base = lba`, `sec_off = 0`, `pb_skip`, `fetch_ret = S_FW`) and returns to
+  `S_FW` with the sector resident in `parse_buf`. `JOB.busy` is high until then. The firmware
+  yields while busy: a sector wait is never a polling loop inside one pass (§5).
+- `GO(code)` closes the job and moves the reader to the state the code names. Each job has a
+  short list of legal codes. **Any other code goes to `S_ERROR` and sets `fw_bad`, a term of
+  telemetry word 26 [5] (`fw_fault`).** It is never silent.
+- Register writes (only while the job is owned) set the reader registers the job owns. The list
+  for each job is below. `ext_mem` and `gmem` are written through staged words and a strobe
+  with an index, which is the same single write port each memory has today (`ext_mem`'s note:
+  one write site, or Quartus 17 stops inferring the M10K).
+
+**The window** (CPU bytes `0x2000_0000`–`0x2000_3FFF`, word accesses only; served by `fw_io` as
+an external window with a variable-latency ack, so the reader answers in its own time):
+
+| Address | R/W | |
+|---|---|---|
+| `0x2000_0000 + 4i`, i < 2048 | R | `parse_buf[i..i+3]` (wrapping at 2048), byte i in bits [7:0]: an unaligned word, so a shadow fetch at any offset is one load per 4 bytes. Valid only while the job is owned and the reader is in `S_FW`, where the read port is otherwise idle: four sync reads back to back, 5 cycles. Otherwise it reads 0; while the job is owned but a read is in flight, it also sets `fw_bad` (a stale slice of an aborted job reads 0 legally) |
+| `0x2000_2000` `JOB` | R | `{on, busy, 14'd0, seq[7:0], job[7:0]}` |
+| `0x2000_2004` `CLAIM` | W | the job sequence number being claimed |
+| `0x2000_2008` `READ` | W | an LBA (owned, in `S_FW`) |
+| `0x2000_200C` `GO` | W | the next-state code (owned) |
+| `0x2000_2010` `PBSEC` | R | the sector resident in `parse_buf` (`pb_sec`) |
+| `0x2000_2020 + 4k` | R | the job's inputs (`total_blocks`, `{title_sel, vm_mode}`) |
+| `0x2000_3000 + 4k` | W | the job's register writes |
+
+**Who flushes.** No job touches the stream. Flushes, the seek/jump pipeline and the junctions
+stay in logic, and a job is only entered from a state that is already past them (the mount
+probe today; for later jobs, a jump's parse after `jump_go` has cut the stream). The firmware
+never sees a flush in the middle of a job. A `start` aborts the job, and the seq rule above
+handles the race.
+
+**Exactness.** The firmware reproduces the reader's sector reads exactly: the same LBAs in the
+same order, including the reads that the reader's 45-byte shadow fetch (`S_FETCH`) makes when it
+runs past a sector's end (`fetch_cross`: the shadow refills `parse_buf` with `pb_sec + 1`, and
+later fetches read the new sector). The C fetch helper mirrors that rule byte for byte, quirks
+included. The reads are on the reader's output ports, so the trace gate below sees them.
+
+**Pass budget.** A job step returns before `CYCLES` has advanced by its slice (8,100 cycles, 300 µs),
+so one pass still fits `fw_pass.svh`'s budget. A directory sector of ~60 records takes several
+passes. Job code is `FW_XMEM` (it runs at mount and on a jump, never per sector). Without the
+image (`!fw_xok()`), a job goes straight to its error code (the mount: `iso_error`), and
+`fw_fault` is already set.
+
+**Verification.** The old reader stays as the oracle: `run_reader_regress.sh`'s 53 arms, the
+`main` baseline traces, and every per-feature gate. The CPU cannot be cycle-identical to the
+FSM, so the trace comparison becomes **untimed** (`tools/reader_trace_cmp.py`). The sequence of
+whole-vector output states must match, time stamps dropped. One relaxation is allowed: a
+transition that the RTL made in one cycle may arrive as several partial steps, provided each
+intermediate state holds every bit at either its old or its new value. Reordered transitions,
+a missing or extra value on any port, and a different sector read all still fail. The reader
+benches run the real player image on the CPU in the loop (`bench/dvd/reader_fw.svh`). Its clock
+runs only while a job is open, because Icarus simulates VexRiscv at ~18k cycles/s and a reader
+bench runs up to ~8 M cycles. That gating is the bench's only liberty. Each reader bench
+includes `bench/dvd/reader_fw_mods.svh` (the module definitions, ending in `` `resetall `` so
+VexRiscv's `` `timescale `` reaches nothing) on its first line and `bench/dvd/reader_fw.svh`
+before the reader, with repo-root paths, so the 26 per-feature runners
+that compile reader benches needed no edit.
+
+**Job 1 result (2026-12-25).** All 53 arms: every verdict matches the `d0599750` baseline and
+every trace is untimed-equivalent. The mount walk takes ~95k CPU cycles on `iso_reader_real`'s
+image (~3.5 ms at 27 MHz). The RTL walk took a few thousand, which is invisible next to a
+disc's spin-up but not to a bench. Nine arms first differed, and every one was the bench, not
+the reader. Both trees were fixed the same way, and the fixes are bench-only:
+- **A fixed cycle count that assumed the mount's length** (`iso_reader_angle` D/G,
+  `iso_reader_branch`, `iso_reader_mount` [2], `iso_reader_cluedo_menu`'s first settle). The
+  angle bench scrubbed a reader that was still mounting, which made 3 real-looking FAILs. These
+  waits now trigger on stream progress (bytes, served reads, the first PGC load), at the point
+  where the old count landed.
+- **A posedge poll that races a posedge `always` block** (`iso_reader_autoptt`'s `cap_n`,
+  `iso_reader_mount` [3]'s `sd_ack`). The stimulus after the poll moved a cycle with the
+  simulator's process order, which the CPU box's extra processes changed. These now poll on
+  the negedge.
+
+Speed lessons from getting the walk from ~10× the budget down to this, all from VexRiscv_Lite's
+costs: read the window a word at a time (unaligned, 5 cycles), never byte by byte; compare
+names a word at a time; no shifts or multiplies in a loop (1 bit per cycle, ~34 cycles); and
+`always_inline` the small helpers that XMEM code calls, because a TCM helper and its XMEM
+caller can collide in the direct-mapped I-cache.
+
+**Job 1: the mount walk** (`JOB_MOUNT`, from `S_CHK_RAW`'s ISO branch; replaces `S_CHK_VD0`,
+`S_CHK_VD1`, `S_WALK_ROOT`, `S_WALK_VTS` and the group close at the top of `S_FINALIZE`):
+
+- Reads volume descriptors 16..32, the PVD's root record at 156, the root directory for
+  `VIDEO_TS`, and `VIDEO_TS` itself. The LBAs are exactly the RTL's.
+- Writes `iso_mode`/`iso_error`; `vmgi_lba` + `vmgi_found`, `vmgm_vob_lba/blk`, `vmgi_bup_lba`;
+  each extent (`ext_mem[all_n]`) and `all_n`; each closed group (`gmem[grp_count]`) and
+  `grp_count`; `best_base/cnt/ifo_lba/bup_lba/vtsn`, `best_mnu_blk/vts`. The writes are made at
+  the record where the RTL made them, so the output trace sees the same values in the same order.
+  `best_total`, the open group (`grp_*`), the pending VTSI/BUP/menu records, `dir_*` and `vd_lba`
+  become firmware variables, and the reader loses them.
+- `GO`: `FINALIZE` (the rest of `S_FINALIZE`: `nav_ready`, the title-entry probe, the title
+  pick), `FLAT` (not ISO9660: `S_FLAT_INIT`), `ERROR` (`S_ERROR`).
+- ⚠ Known gap, unchanged by the port: `ext_mem` holds 100 title VOBs (`MAXEXT`), and a VOB past
+  the 100th is skipped silently. The table's comment says that covers the spec maximum, but it
+  confuses 99 VTS with up to 891 title VOBs. Recorded in "Design to the DVD spec maximum" terms:
+  the fix (a firmware-side table or a wider M10K, and a visible flag) is a decision for after
+  the port, not hidden inside it.
 
 ## 5. Firmware structure and responsiveness
 

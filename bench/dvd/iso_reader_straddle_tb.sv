@@ -1,3 +1,4 @@
+`include "bench/dvd/reader_fw_mods.svh"   // the CPU box behind reader_fw.svh
 // iso_reader_straddle_tb.sv - sector-straddle regression for dvd/dvd_iso_reader.sv.
 //
 // The reader parses IFO structures from a SINGLE 2048-byte parse_buf. Multi-byte
@@ -66,7 +67,9 @@ module iso_reader_straddle_tb;
         if (pgc_loaded) n_pgc_loaded = n_pgc_loaded + 1;
     end
 
+    `include "bench/dvd/reader_fw.svh"   // the player CPU: the reader's parse jobs (phase 3)
     dvd_iso_reader dut (
+        `READER_FW_PORTS
         .trick_en(1'b0), .trick_tier(2'd0), .trick_rev(1'b0), .trick_go(1'b0),   // trick play off (a new input floats Z)
         .cc_btns(1'b0),   // issue #176 hold off: a new input floats Z unless tied
         // new reader inputs tied off: a floating input is X, and X on

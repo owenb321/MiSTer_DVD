@@ -1,3 +1,4 @@
+`include "bench/dvd/reader_fw_mods.svh"   // the CPU box behind reader_fw.svh
 // cdda_audio_tb.sv - end-to-end WAV/CD-DA audio path test:
 //   dvd_iso_reader (WAV probe + payload stream) -> dvd_audio_decode cdda port
 //   (lpcm_unpack, le byte order, 44.1/48 kHz NCO) -> audio_l/r pairs,
@@ -61,7 +62,9 @@ module cdda_audio_tb;
     integer meta_fs, meta_doff, meta_npairs;
 
     // ---------------- DUT 1: reader ----------------
+    `include "bench/dvd/reader_fw.svh"   // the player CPU: the reader's parse jobs (phase 3)
     dvd_iso_reader rdr (
+        `READER_FW_PORTS
         .trick_en(1'b0), .trick_tier(2'd0), .trick_rev(1'b0), .trick_go(1'b0),   // trick play off (a new input floats Z)
         .cc_btns(1'b0),   // issue #176 hold off: a new input floats Z unless tied
         .clk(clk), .rst_n(rst_n), .start(start), .file_size(file_size), .title_sel(7'd0), .vbuf_empty(1'b0), 

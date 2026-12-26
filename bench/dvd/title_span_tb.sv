@@ -1,3 +1,4 @@
+`include "bench/dvd/reader_fw_mods.svh"   // the CPU box behind reader_fw.svh
 // title_span_tb.sv - the title RBN span across the reader/scrub_ctrl SEAM.
 //
 // ★ WHY THIS IS AN INTEGRATION BENCH AND NOT A READER ARM.
@@ -123,7 +124,9 @@ module title_span_tb;
         if (sk_pulse) issued_rbn <= sk_rbn;
     end
 
+    `include "bench/dvd/reader_fw.svh"   // the player CPU: the reader's parse jobs (phase 3)
     dvd_iso_reader dut (
+        `READER_FW_PORTS
         .trick_en(1'b0), .trick_tier(2'd0), .trick_rev(1'b0), .trick_go(1'b0),   // trick play off (a new input floats Z)
         .cc_btns(1'b0),   // issue #176 hold off: a new input floats Z unless tied
         // new reader inputs tied off: a floating input is X, and X on

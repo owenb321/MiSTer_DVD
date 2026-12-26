@@ -342,6 +342,13 @@ wire  [1:0] disp_vscale_ratio;   // disp_vscale: 0 = 3/4, 1 = 5/6, 2 = 5/8; assi
 wire        ovs_gen, ovs_ok, ovs_ok_h, ovs_ok_v, ovs_bad;
 wire        fw_io_err;        // the player firmware's sticky IO_ERR (fw_io_inst), word 26 [5]
 wire        fw_fault;         // ... OR the XMEM image failed its sum OR ram2_arb overflowed (fw_xmem block)
+                              // OR the reader saw a firmware job protocol violation (rd_fw_bad)
+// The reader window (docs/firmware_model.md 4d): fw_io_inst's 0x2000_0000 range, passed to
+// dvd_iso_reader_inst's rw_* port, where the reader's parse jobs run.
+wire        fw_rw_stb, fw_rw_we, fw_rw_ack;
+wire [13:2] fw_rw_addr;
+wire [31:0] fw_rw_wdata, fw_rw_rdata;
+wire        rd_fw_bad;        // the reader's sticky job protocol violation (word 26 [5])
 wire        smap_ovr;         // seek_map: a program-map write lost (sticky), word 26 [6]
 wire        toc_err;          // the track table (dvd/fw/toc.h): a skip dropped or a table
                               // refused (sticky, the firmware's), word 26 [7]
@@ -4049,6 +4056,15 @@ wire        iso_mode_w;
 dvd_iso_reader dvd_iso_reader_inst (
     .clk            (clk_sys),
     .rst_n          (reset_n),
+    // the firmware's parse jobs (docs/firmware_model.md 4d), through fw_io_inst's window
+    .rw_stb         (fw_rw_stb),
+    .rw_we          (fw_rw_we),
+    .rw_addr        (fw_rw_addr),
+    .rw_wdata       (fw_rw_wdata),
+    .rw_ack         (fw_rw_ack),
+    .rw_rdata       (fw_rw_rdata),
+    .fw_open        (),
+    .fw_bad         (rd_fw_bad),
 
     .start          (start_streaming | stop_restart),
     .file_size      (current_file_size),
@@ -4847,7 +4863,7 @@ fw_xmem #(.DDR_BASE(29'h0610_2000), .XBYTES(53248)) fw_xmem_inst (
     .ddr_rvalid   (xm_ddr_rvalid)
 );
 // (xok is meaningful once the copy is done: cpu_hold low)
-assign      fw_fault = fw_io_err | (~xm_cpu_hold & ~xm_xok) | ram2_own_ovr;
+assign      fw_fault = fw_io_err | (~xm_cpu_hold & ~xm_xok) | ram2_own_ovr | rd_fw_bad;
 
 audio_ring #(.BYTE_DEPTH(32768), .FRAME_DEPTH(128),
              .CB_INIT("dvd/dts/cb_host_ring.mem")) audio_ring_inst (   // D4: the VQ codebook
@@ -7593,7 +7609,7 @@ fw_cpu_sys #(.FW_HEX("dvd/fw/player.hex")) fw_cpu_inst (
     .x_data   (xm_data)
 );
 
-fw_io #(.NIN(29), .NOUT(22), .NEV(15), .NPULSE(14), .NCAP(2), .NEVS(4), .NDAT(3)) fw_io_inst (
+fw_io #(.NIN(29), .NOUT(22), .NEV(15), .NPULSE(14), .NCAP(2), .NEVS(4), .NDAT(3), .RW_EN(1)) fw_io_inst (
     .clk      (clk_sys),
     .rst      (fw_rst),
     .io_addr  (fw_io_addr),
@@ -7648,7 +7664,14 @@ fw_io #(.NIN(29), .NOUT(22), .NEV(15), .NPULSE(14), .NCAP(2), .NEVS(4), .NDAT(3)
     .ev_dat   ({lin_pos_blk, 31'd0, ps_vid_pts}),                // EV_DAT 2, 1, 0
     .pulse_out(fw_pulse),                                        // PULSE_*
     .cap_in   ({scrub_want_bwd, scrub_want_fwd}),                // CAP_BWD, CAP_FWD
-    .io_err   (fw_io_err)
+    .io_err   (fw_io_err),
+    // the reader window (0x2000_0000..0x2000_3FFF) -> dvd_iso_reader_inst's parse jobs
+    .rw_stb   (fw_rw_stb),
+    .rw_we    (fw_rw_we),
+    .rw_addr  (fw_rw_addr),
+    .rw_wdata (fw_rw_wdata),
+    .rw_ack   (fw_rw_ack),
+    .rw_rdata (fw_rw_rdata)
 );
 // OUT[3..0] (io.h OUT_BCD3..0): packed {4'd0, h, m10, m1, s10, s1, 8'h00}
 assign lin_cur_bcd_w    = fw_out_flat[31:0];

@@ -1,3 +1,4 @@
+`include "bench/dvd/reader_fw_mods.svh"   // the CPU box behind reader_fw.svh
 // ============================================================================
 // bench/dvd/iso_reader_titleprobe_tb.sv -- the mount's VMGM Title-entry probe
 // (audit 10b; docs/dvd_vm.md "Title key on a disc with no Title menu").
@@ -70,7 +71,9 @@ module iso_reader_titleprobe_tb;
 
     reg  [7:0]  img [0:IMG_BYTES-1];
 
+    `include "bench/dvd/reader_fw.svh"   // the player CPU: the reader's parse jobs (phase 3)
     dvd_iso_reader #(.NAV_CAP(1)) dut (
+        `READER_FW_PORTS
         .trick_en(1'b0), .trick_tier(2'd0), .trick_rev(1'b0), .trick_go(1'b0),   // trick play off (a new input floats Z)
         .cc_btns(1'b0),   // issue #176 hold off: a new input floats Z unless tied
         // every input driven: a floating input is X, and `!=` against X passes
