@@ -1404,6 +1404,64 @@ to move (`S_SELECT`, `S_JMP_*`, `S_TT_RES*`, `S_PTT_*`, TMAP).
   straight after a menu jump it already gets wrong (PGC13 → `cur_pgcn` 1, its long-standing
   first error). Next step: reproduce on the rig with `nav_diff`, Disc Menus on.
 
+### 4g. Phase 3 job 4: the title chain (contract, written before any code)
+
+Every title mount and title jump runs one straight chain after `S_PGC_BEGIN` has read the
+title VTS's `VTSI_MAT`: sweep the stream attributes, load the title's chapter table, resolve
+the jump's part, find the `VTS_PGCIT`, then job 3's lookup. The last link is firmware already,
+and so is the chapter table's inner walk (job 2's `JOB_PTT`), so the chain crossed the window
+four times. It becomes **one job, `JOB_VTSI` (8)**, which runs on into the lookup.
+
+**States that leave:** `S_ATTR_RD`, `S_ATTR_CAP`, `S_PTT_MAT`, `S_PTT_OFF`, `S_PTT_PGC`,
+`S_PTTLD_MAT`, `S_PTTLD_HDR`, `S_PTTLD_OFF`, `S_PTTLD_DONE`, `S_PGC_MAT`, `S_PGCIT_HDR`.
+**Jobs that leave:** `JOB_PTT` (4) and `JOB_PGCIT` (6), whose only callers were in the chain,
+and `GO_PTTLD` (5). Auto's chapter-table reload (issue #132) is now a call inside the job, from
+`JOB_SRP` as well. The retired numbers are not reused.
+
+**Entry.** `S_PGC_BEGIN` still issues the read itself, because it is an IFO sector-0 read and the
+header gate (`.BUP` fallback) belongs to the pump. The gate may move `eff_ifo_lba` to the
+`.BUP` when that read completes, so the job opens after the read (`S_VTSI`), never with it.
+
+**Reads**, exactly the RTL's, in its order, repeats included (`I` = `eff_ifo_lba`):
+
+| Step | READ | Shadow |
+|---|---|---|
+| attribute sweep | none (`VTSI_MAT` resident) | |
+| chapter table | `I + vts_ptt_srpt`; the same sector again for the offsets; then the walk's own | @0; @`4·ttn+4` |
+| resume | `I` | @200 (a part to resolve) or @204 |
+| part resolve | `I + vts_ptt_srpt`; `srpt + eff>>11` (`eff = ttu + 4·(part−1)`, 21 bits); `I` | @`4·ttn+4`; @`eff[10:0]`, may cross; @204 |
+| PGCIT | `I + vts_pgcit` | @0 |
+| reload (from the lookup) | `I`, then "chapter table" | @200 |
+
+**Decisions kept as they are:** a bad `vts_ptt_srpt` pointer (0 or > 1,048,575) publishes no
+table and sends a part resolve to the title-entry scan with `want_ttn` intact; `ttn` beyond
+`nr_of_srpts` publishes no table; a title's span is `ttu[n+1]−ttu[n]`, or `last_byte+1` for
+the last title, clamped to `PTT_CAP`; a restore's TTN hint keeps the jump's PGCN and start
+program; PGCN 0 in a part entry means PGCN 1; a reloaded table that does not name the
+winner publishes `nr_ptt = 0`.
+
+**Inputs:** `0x05` becomes `{jhint_l[31], jptt_l[10:0]}`. `0x06` and `0x07` go, and so do the
+`ptt_hit` bit of `0x0D` and the `nr_pgci_srp` half of `0x10`. The jump registers are read where the
+RTL read them, not at the claim.
+
+**Writes** (labels `0x460`+): `title_ar_wide`; a stream count (audio 1–8, subpicture 1–32,
+clamped by the firmware); one audio attribute byte (format, language high, language low: three
+writes, because the RTL made three transitions on a port); one subpicture language word;
+`{ptt_res_tt, cur_ttn}` with `nr_ptt <= 0` in the same cycle; `nr_ptt`; the resolve's
+consumption (`want_ttn <= 0`, `jptt_l <= 0`); `jpgn_l`. `W_PTT_HIT` (0x42) and `W_RELOAD`
+(0x58) go.
+
+**Registers that leave the reader:** the sweep's cursor (`attr_*`, `s_lang_hi`), `ptt_nr_srpt`,
+`ptt_last_byte`, `ptt_srpt_lba`, `ptt_reld`, `ptt_hit`, `reld_ttn`, `ld_ptt`, `ld_pit`, and
+the part-offset adder. `dur_pick`, `ttn_pick`, `ptt_res_tt` and `want_ttn` stay: pump states set them.
+
+**Exits:** the lookup's (`DONE`, `DONE_ERR`, `FINAL2`, `HDR`), unchanged. A bad `vts_pgcit`
+pointer is `FINAL2`.
+
+**Verification:** all 54 regress arms. The ones that reach this code: `attr`, `ptt`, `linkptt`,
+`autoptt`, `restore`, `chapedge`, `pgc`, `bup`, and every arm that mounts a title. Then the
+`--red` arms of `run_auto_ptt`, `run_restore_land` and the wiring check, the fit, and HIL.
+
 ## 5. Firmware structure and responsiveness
 
 Users praise how responsive the player is. Firmware adds microseconds to milliseconds (estimates:
