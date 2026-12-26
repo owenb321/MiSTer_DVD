@@ -1709,4 +1709,8 @@ set_global_assignment -name PHYSICAL_SYNTHESIS_COMBO_LOGIC OFF
 # on SEED 9; SEEDs 7 and 11 do not route; SEED 13 routes (clk_dec 83.75, MARGINAL). The
 # lin_rate port on SEED 13: 41,382 / 41,910 ALMs, clk_dec 89.67, clk_mem 94.45, timing-clean
 # (docs/firmware_model.md 4b).
-set_global_assignment -name SEED 13
+# Phase 3 job 2 (the PGC walker as firmware, eb215e4f): SEED 13 MARGINAL (clk_dec 84.37,
+# clk_mem 80.9 @100C); SEED 7 first in the sweep: clk_dec 89.75/88.99, clk_mem 98.97/102.32
+# (@100C / @-40C), 39,086 / 41,910 ALMs (93 %), 548 / 553 M10K; clock_check PASS (0 fail,
+# 0 warn). releases/DVD_fwspike_20261226_0824.rbf.
+set_global_assignment -name SEED 7
