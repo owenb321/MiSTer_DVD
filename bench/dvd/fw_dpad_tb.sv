@@ -149,9 +149,11 @@ module fw_dpad_tb;
         {26'd0, dsi_busy, 1'b0, lin_seek, dvd, menu_nav, in_t},  // 4: flags
         sm_cell_n, sm_pm_n, 7'd0, chap_prev, chap_pgm,           // 3 IN_CHAP
         32'd0, 32'd0, 32'd0};                                    // 2..0 (1, 0 unused)
+    `include "fw_xmem_bm.svh"
     fw_cpu_sys #(.FW_HEX(FW_HEX)) cpu (.clk(clk), .reset(rst), .io_addr(io_addr),
         .io_wdata(io_wdata), .io_sel(io_sel), .io_we(io_we), .io_stb(io_stb),
-        .io_ack(io_ack), .io_rdata(io_rdata), .irq(32'd0));
+        .io_ack(io_ack), .io_rdata(io_rdata), .irq(32'd0),
+        .x_stb(x_stb), .x_addr(x_addr), .x_ack(x_ack), .x_data(x_data));
     fw_io #(.NIN(29), .NOUT(22), .NEV(15), .NPULSE(14), .NCAP(2), .NEVS(4), .NDAT(3)) io (
         .clk(clk), .rst(rst),
         .io_addr(io_addr), .io_wdata(io_wdata), .io_sel(io_sel), .io_we(io_we),

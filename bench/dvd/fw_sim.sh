@@ -18,6 +18,7 @@
 #
 #   fw_sim_build <dir> <top> "<NAME=VALUE ...>" <files...>   -> <dir>/sim, <dir>/build.log
 #   fw_sim_run   <dir> <timeout-seconds> [plusargs...]       -> <dir>/sim.log
+#                (adds +XHEX=<image>.xhex, the FW_HEX image's XMEM half, for fw_xmem_bm.svh)
 #   fw_par <cmd...>              run in the background, at most FW_JOBS at once
 #   fw_par_wait                  wait for all of them
 
@@ -28,8 +29,11 @@ FW_JOBS="${FW_JOBS:-4}"
 
 fw_sim_build() {
     local d=$1 top=$2 params=$3 sim=${FW_SIM_FORCE:-$FW_SIM}; shift 3
-    mkdir -p "$d"; rm -rf "$d/obj" "$d/sim"
+    mkdir -p "$d"; rm -rf "$d/obj" "$d/sim" "$d/xhex"
     local p args=()
+    for p in $params; do case $p in FW_HEX=*)
+        p=${p#FW_HEX=}; p=${p//\\/}; p=${p//\"/}; p=${p%.hex}.xhex
+        [ -s "$p" ] && echo "$p" >"$d/xhex";; esac; done
     if [ "$sim" = verilator ]; then
         for p in $params; do args+=("-G${p}"); done
         verilator --binary --timing -j 2 -Wno-fatal -Wno-lint -Wno-style -Wno-UNOPTPUBLIC \
@@ -46,7 +50,9 @@ fw_sim_build() {
     fi
 }
 
-fw_sim_run() { local d=$1 t=$2; shift 2; timeout "$t" "$d/sim" "$@" >"$d/sim.log" 2>&1; }
+fw_sim_run() { local d=$1 t=$2 x=(); shift 2
+    [ -s "$d/xhex" ] && x=("+XHEX=$(cat "$d/xhex")")
+    timeout "$t" "$d/sim" "${x[@]}" "$@" >"$d/sim.log" 2>&1; }
 
 fw_par() {
     while [ "$(jobs -rp | wc -l)" -ge "$FW_JOBS" ]; do wait -n; done

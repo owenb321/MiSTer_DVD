@@ -158,8 +158,8 @@ none of what it taught is about deinterlacing. Three things in it change how the
 feature should be designed:
 
 - ★ **A 64-bit DDR3 port (`ram2`) was free** (ALSA compiled out, no `MISTER_FB`); since
-  2026-10-03 it carries the DTS codebooks, lightly, so a new master must SHARE it (add an
-  arbiter). ⛔ NOT ascal's `vbuf`, which is the busiest port.
+  2026-10-03 it carries the DTS codebooks, and since 2026-12-25 the firmware's cold code
+  through `dvd/ram2_arb.sv`: a new master joins that arbiter. ⛔ NOT ascal's `vbuf`, which is the busiest port.
 - ★★ **The scarce memory resource is ARBITRATION OCCUPANCY, not bandwidth.** Measured
   three ways, most sharply: the same traffic cost 2.7 dropped frames/s sharing `ram1`
   with the decoder and **exactly zero** on its own port. So when a new master hurts the

@@ -105,9 +105,11 @@ module fw_scrub_tb;
         t_end, t_start, t_last, t_first, cur_rbn,
         {27'd0, jump_dir, 1'b0, tm_title, 1'b0, in_title},
         32'd0 /* IN_CHAP: no chapter preview */, f_tgt /* prev_rbn */, 32'd0, 32'd0 /* 1, 0 unused */};
+    `include "fw_xmem_bm.svh"
     fw_cpu_sys #(.FW_HEX(FW_HEX)) cpu (.clk(clk), .reset(rst), .io_addr(io_addr),
         .io_wdata(io_wdata), .io_sel(io_sel), .io_we(io_we), .io_stb(io_stb),
-        .io_ack(io_ack), .io_rdata(io_rdata), .irq(32'd0));
+        .io_ack(io_ack), .io_rdata(io_rdata), .irq(32'd0),
+        .x_stb(x_stb), .x_addr(x_addr), .x_ack(x_ack), .x_data(x_data));
     fw_io #(.NIN(29), .NOUT(22), .NEV(15), .NPULSE(14), .NCAP(2), .NEVS(4), .NDAT(3)) io (
         .clk(clk), .rst(rst),
         .io_addr(io_addr), .io_wdata(io_wdata), .io_sel(io_sel), .io_we(io_we),

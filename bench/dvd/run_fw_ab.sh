@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # run_fw_ab.sh -- A-B repeat as player firmware (dvd/fw/ab.h) against the RTL it replaced
 # (dvd/ab_repeat.sv); docs/firmware_model.md 4b, "Eighth module".
-#   [jump] [state] [evt] [seam] [ioerr] [pass]
+#   [jump] [state] [evt] [seam] [ioerr] [pass] [xmem]
 #               bench/dvd/fw_ab_tb.sv: dvd/fw_cpu_sys.sv running dvd/fw/player_b1000.hex
 #               behind dvd/fw_io.sv, beside ab_repeat.sv on the same title script
 # Prints RESULT: PASS / FAIL. --red runs mutations (rebuilt via tools/fw_build.sh
@@ -15,7 +15,7 @@ cd "$ROOT"
 SRCS="dvd/cpu/VexRiscv_Lite.v dvd/fw_cpu_sys.sv dvd/fw_io.sv dvd/ab_repeat.sv bench/dvd/fw_ab_tb.sv"
 OUT="${FW_AB_OUT:-$ROOT/.sim/fw_ab}"
 mkdir -p "$OUT"
-ARMS="jump state evt seam ioerr pass"
+ARMS="jump state evt seam ioerr pass xmem"
 NSTEP="${NSTEP:-500}"
 NSTEP_RED="${NSTEP_RED:-500}"   # Verilator: full size
 NSTEP_X="${NSTEP_X:-20}"        # Icarus: the directed part and a few random steps
@@ -58,7 +58,7 @@ judge() { local name=$1 got=$2 want=$3
     if [ "$got" = "$want" ]; then echo "  red $name: fails [$got] as expected"
     else echo "  red $name: FAILS [$got], expected [$want]"; touch "$R/$name.bad"; fi; }
 mut_fw() { local name=$1 file=$2 expr=$3 want=$4 m="$R/$1"
-    mkdir -p "$m"; cp -r dvd/fw "$m/fw"; rm -f "$m/fw"/player_b1000.{elf,bin,hex}
+    mkdir -p "$m"; cp -r dvd/fw "$m/fw"; rm -f "$m/fw"/player_b1000.{elf,bin,hex,xbin,xhex}
     sed -i "$expr" "$m/fw/$file"
     cmp -s "dvd/fw/$file" "$m/fw/$file" && { echo "  red $name: sed matched nothing"; touch "$R/$name.bad"; return; }
     FW_DIR="$m/fw" tools/fw_build.sh player_b1000.hex >"$m/build.log" 2>&1 \
@@ -80,6 +80,11 @@ fw_par mut_fw menu_nav  player.c 's/ \&\& !(fl \& SCR_F_MENU_NAV);/;/' "jump sta
 fw_par mut_fw words     player.c 's/            if (ab.fire) { FW_OUT(OUT_DPAD_BASE) = ab.jump_base; FW_OUT(OUT_DPAD_OFF) = ab.jump_off; }/            if (0) {}/; s/^            FW_PULSE = pul;/&\n            if (ab.fire) { FW_OUT(OUT_DPAD_BASE) = ab.jump_base; FW_OUT(OUT_DPAD_OFF) = ab.jump_off; }/' "jump"
 # the state written after the strobe (the HUD reads a stale state at the evt)
 fw_par mut_fw seam      player.c 's/                     | ab.state << DPAD_O_AB;/                     ;/; s/^        if (hud != dp_hud) { FW_OUT(OUT_DPAD) = hud; dp_hud = hud; }/        hud |= ab.state << DPAD_O_AB;\n&/' "state seam"
+# XMEM (docs/firmware_model.md 4c): the xok guard dropped -- presses with the image
+# unverified are taken (into garbage, on the board); the oracle ignores them
+fw_par mut_fw noguard   ab.h     's/    if (press) { if (fw_xok()) ab_press(/    if (press) { if (1) ab_press(/' "jump state evt xmem"
+# ab_press linked into the TCM: nothing runs from the window
+fw_par mut_fw tcm       xmem.h   's/#define FW_XMEM __attribute__((noinline, cold, section(".xtext")))/#define FW_XMEM __attribute__((noinline, cold))/' "xmem"
 fw_par_wait
 ls "$R"/*.bad >/dev/null 2>&1 && bad=1
 [ $bad = 0 ] && { echo "RESULT: PASS (red)"; exit 0; } || { echo "RESULT: FAIL (red)"; exit 1; }

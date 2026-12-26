@@ -77,9 +77,11 @@ module fw_trick_tb;
         {28'd0, edge_l, allowed, held_rew, held_ff},             // 26 IN_TRICK
         {6{32'd0}},                                              // 25..20: no track table (IN_TOC_HDR 0), 25 unused
         {20{32'd0}}};                                            // 19..0: the rest idle
+    `include "fw_xmem_bm.svh"
     fw_cpu_sys #(.FW_HEX(FW_HEX)) cpu (.clk(clk), .reset(rst), .io_addr(io_addr),
         .io_wdata(io_wdata), .io_sel(io_sel), .io_we(io_we), .io_stb(io_stb),
-        .io_ack(io_ack), .io_rdata(io_rdata), .irq(32'd0));
+        .io_ack(io_ack), .io_rdata(io_rdata), .irq(32'd0),
+        .x_stb(x_stb), .x_addr(x_addr), .x_ack(x_ack), .x_data(x_data));
     fw_io #(.NIN(29), .NOUT(22), .NEV(15), .NPULSE(14), .NCAP(2), .NEVS(4), .NDAT(3)) io (
         .clk(clk), .rst(rst),
         .io_addr(io_addr), .io_wdata(io_wdata), .io_sel(io_sel), .io_we(io_we),

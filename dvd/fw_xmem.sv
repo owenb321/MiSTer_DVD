@@ -1,7 +1,7 @@
 // fw_xmem.sv -- the player CPU's code in DDR3 (docs/firmware_model.md 4c).
 //
 // The firmware's cold code (and any read-only data placed with it) is linked at the XMEM
-// window (CPU byte 0x1000_0000) and shipped as the power-up contents of a RAM that is
+// window (CPU byte 0x4000_0000) and shipped as the power-up contents of a RAM that is
 // otherwise written before it is read: spu_decode's spubuf (dts_decoder.md D4, applied
 // to code). At configuration this module
 //   pass 1  reads the host byte by byte through the host's own read port, writes the

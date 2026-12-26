@@ -4,6 +4,10 @@ CROSS   ?= riscv64-unknown-elf-
 CC       = $(CROSS)gcc
 OBJCOPY  = $(CROSS)objcopy
 OBJDUMP  = $(CROSS)objdump
+# tools/fw_build.sh passes the repository root, so a copied source dir (FW_DIR, the
+# mutation arms) still finds tools/fw_mif.py
+ROOT    ?= ../..
+FW_MIF   = python3 $(ROOT)/tools/fw_mif.py
 ARCH     = -march=rv32im -mabi=ilp32
 CFLAGS   = $(ARCH) -Os -ffreestanding -fno-builtin -nostdlib -Wall -Wextra -Werror \
            -ffunction-sections -fdata-sections -std=c11
@@ -15,12 +19,17 @@ LDFLAGS  = $(ARCH) -nostdlib -nostartfiles -Wl,--gc-sections,-T,link.ld,--build-
 # firmware. 4096 words = the 16 KiB TCM.
 TCM_IMAGE ?= player
 
-all: selftest.hex selftest.host.trace bench_pgc.hex bench_pgc.host player.hex player_b1000.hex tcm.mif test
+all: selftest.hex selftest.host.trace bench_pgc.hex bench_pgc.host bench_pgc_x.hex player.hex player_b1000.hex tcm.mif xmem.mif test
 
-tcm.mif: $(TCM_IMAGE).hex ../../tools/fw_mif.py
-	python3 ../../tools/fw_mif.py $< $@ --words 4096
+tcm.mif: $(TCM_IMAGE).hex $(ROOT)/tools/fw_mif.py
+	$(FW_MIF) $< $@ --words 4096
 
-%.elf: start.S %.c mmio.h io.h xform.h scrub.h linrate.h dpad.h seek.h trick.h toc.h ab.h link.ld
+# spubuf's power-up contents (dvd/spu_decode.sv's ram_init_file): the same image's .xtext,
+# padded to the host's 53,248 bytes, the last word balancing the sum (dvd/fw_xmem.sv)
+xmem.mif: $(TCM_IMAGE).xhex $(ROOT)/tools/fw_mif.py
+	$(FW_MIF) $< $@ --xmem
+
+%.elf: start.S %.c mmio.h io.h xform.h scrub.h linrate.h dpad.h seek.h trick.h toc.h ab.h xmem.h link.ld
 	$(CC) $(CFLAGS) -o $@ start.S $*.c $(LDFLAGS) -Wl,-Map,$*.map
 	$(OBJDUMP) -d $@ > $*.lst
 
@@ -28,14 +37,24 @@ tcm.mif: $(TCM_IMAGE).hex ../../tools/fw_mif.py
 # 1000, so a differential bench can run whole holds against dvd/scrub_ctrl.sv
 # (bench/dvd/fw_scrub_tb.sv), and trick play's by 100 (bench/dvd/fw_trick_tb.sv: at 1/1000
 # its 250 ms go would be 6,750 cycles, about one firmware pass, so go pulses would merge)
-player_b1000.elf: start.S player.c mmio.h io.h xform.h scrub.h linrate.h dpad.h seek.h trick.h toc.h ab.h link.ld
+player_b1000.elf: start.S player.c mmio.h io.h xform.h scrub.h linrate.h dpad.h seek.h trick.h toc.h ab.h xmem.h link.ld
 	$(CC) $(CFLAGS) -DSCRUB_SCALE=1000u -DTRICK_SCALE=100u -o $@ start.S player.c $(LDFLAGS) -Wl,-Map,player_b1000.map
 	$(OBJDUMP) -d $@ > player_b1000.lst
 
-# one 32-bit word per line, little-endian, for $readmemh
+# the bench image: bench_pgc with its parser in XMEM (run_fw_cpu.sh [xmem])
+bench_pgc_x.elf: start.S bench_pgc.c mmio.h xmem.h link.ld
+	$(CC) $(CFLAGS) -DPGC_XMEM -o $@ start.S bench_pgc.c $(LDFLAGS) -Wl,-Map,bench_pgc_x.map
+	$(OBJDUMP) -d $@ > bench_pgc_x.lst
+
+# one 32-bit word per line, little-endian, for $readmemh. The TCM image leaves .xtext out
+# (it sits 1 GiB up); %.xhex is .xtext alone, padded and balanced (tools/fw_mif.py --xhex)
+WORDS = python3 -c "import sys;b=open(sys.argv[1],'rb').read();b+=b'\0'*(-len(b)%4);sys.stdout.write(''.join('%08x\n'%int.from_bytes(b[i:i+4],'little') for i in range(0,len(b),4)))"
 %.hex: %.elf
-	$(OBJCOPY) -O binary $< $*.bin
-	python3 -c "import sys;b=open('$*.bin','rb').read();b+=b'\0'*(-len(b)%4);sys.stdout.write(''.join('%08x\n'%int.from_bytes(b[i:i+4],'little') for i in range(0,len(b),4)))" > $@
+	$(OBJCOPY) -O binary -R .xtext $< $*.bin
+	$(WORDS) $*.bin > $@
+	$(OBJCOPY) -O binary -j .xtext $< $*.xbin
+	$(FW_MIF) $*.xbin $*.xhex --xhex
+%.xhex: %.hex ;
 
 # the host's expected trace (native gcc; runs in the image too)
 %.host.trace: %.host
@@ -50,4 +69,4 @@ test: test_xform.c xform.h
 	gcc -O1 -std=c11 -Wall -Wextra -Werror -o test_xform test_xform.c && ./test_xform
 
 clean:
-	rm -f *.elf *.bin *.hex *.map *.lst *.host *.host.trace test_xform
+	rm -f *.elf *.bin *.xbin *.xhex *.hex *.map *.lst *.host *.host.trace test_xform

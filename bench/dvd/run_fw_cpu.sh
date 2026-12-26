@@ -13,6 +13,10 @@
 #   [sys]      dvd/fw_cpu_sys.sv (the module the core instantiates: the image in the TCM's
 #              power-up contents, MMIO on io_*), bench/dvd/fw_sys_tb.sv, with 2 io wait
 #              states: the selftest's and the spec-max parse's T/D lines == the host's
+#   [xmem]     dvd/fw/bench_pgc_x.hex: the same parse with parse_pgc/fold (and fold's
+#              constants, read as data) linked into XMEM, run in fw_sys_tb through the
+#              window (fw_xmem_bm.svh) at XLAT 10 and 40: T/D == the host's, and the run
+#              must actually miss in XMEM (the image's code is not in the TCM)
 # Prints RESULT: PASS / FAIL. --red runs mutations that must each fail EXACTLY the
 # arms listed beside them (and pass the rest).
 #
@@ -25,6 +29,7 @@ mkdir -p "$OUT"
 HEX=dvd/fw/selftest.hex
 HOST=dvd/fw/selftest.host.trace
 PGC_HEX=dvd/fw/bench_pgc.hex
+PGCX_HEX=dvd/fw/bench_pgc_x.hex PGCX_XHEX=${PGCX_XHEX:-dvd/fw/bench_pgc_x.xhex}
 PGC_BUDGET=${PGC_BUDGET:-450450}      # 16.68 ms x 27 MHz
 python3 tools/fw_ifo.py --specmax -o "$OUT/specmax.hex" >/dev/null || exit 2
 make -s -C dvd/fw bench_pgc.host CROSS=none >/dev/null 2>&1 || gcc -DFW_HOST -O1 -std=c11 -o dvd/fw/bench_pgc.host dvd/fw/bench_pgc.c
@@ -51,8 +56,8 @@ run_arms() {
     local pc; pc=$(awk '/^M 1 /{a=$3} /^M 2 /{print $3-a}' "$d/pgc.trace" 2>/dev/null)
     echo "${pc:-none}" > "$d/pgc.cycles"
     local sys=${SYS_SV:-dvd/fw_cpu_sys.sv} ok=1
-    iverilog -g2012 -o "$d/sys1" -Pfw_sys_tb.FW_HEX=\"$hex\" "$cpu" "$sys" bench/dvd/fw_sys_tb.sv 2>"$d/sys_build.log" \
-      && iverilog -g2012 -o "$d/sys2" -Pfw_sys_tb.FW_HEX=\"$PGC_HEX\" "$cpu" "$sys" bench/dvd/fw_sys_tb.sv 2>>"$d/sys_build.log" || ok=0
+    iverilog -g2012 -Ibench/dvd -o "$d/sys1" -Pfw_sys_tb.FW_HEX=\"$hex\" "$cpu" "$sys" bench/dvd/fw_sys_tb.sv 2>"$d/sys_build.log" \
+      && iverilog -g2012 -Ibench/dvd -o "$d/sys2" -Pfw_sys_tb.FW_HEX=\"$PGC_HEX\" "$cpu" "$sys" bench/dvd/fw_sys_tb.sv 2>>"$d/sys_build.log" || ok=0
     if [ $ok = 1 ]; then
         timeout 300 vvp -n "$d/sys1" +TRACE="$d/sys1.trace" +IOWAIT=2 >"$d/sys1.log" 2>&1
         timeout 300 vvp -n "$d/sys2" +TRACE="$d/sys2.trace" +IOWAIT=2 +IFO="$OUT/specmax.hex" >"$d/sys2.log" 2>&1
@@ -60,6 +65,17 @@ run_arms() {
           && grep -E '^(T|D)' "$d/sys2.trace" 2>/dev/null | cmp -s - "$d/pgc_host.trace" || ok=0
     fi
     [ $ok = 1 ] || fails="$fails sys"
+    local xok=1 l
+    iverilog -g2012 -Ibench/dvd -o "$d/sys3" -Pfw_sys_tb.FW_HEX=\"$PGCX_HEX\" "$cpu" "$sys" bench/dvd/fw_sys_tb.sv 2>>"$d/sys_build.log" || xok=0
+    for l in 10 40; do
+        [ $xok = 1 ] || break
+        timeout 300 vvp -n "$d/sys3" +TRACE="$d/x$l.trace" +IOWAIT=2 +IFO="$OUT/specmax.hex" \
+            +XHEX="$PGCX_XHEX" +XLAT=$l >"$d/x$l.log" 2>&1
+        grep -E '^(T|D)' "$d/x$l.trace" 2>/dev/null | cmp -s - "$d/pgc_host.trace" || xok=0
+        grep -qE 'DONE 00000001 after [0-9]+ cycles, [1-9][0-9]* XMEM line misses' "$d/x$l.log" || xok=0
+        awk '/^M 1 /{a=$3} /^M 2 /{print $3-a}' "$d/x$l.trace" > "$d/x$l.cycles" 2>/dev/null
+    done
+    [ $xok = 1 ] || fails="$fails xmem"
     { grep -qE '^D 00000001$' "$d/pgc.trace" \
       && cmp -s <(grep -vE '^M' "$d/pgc.trace") <(grep -vE '^M' "$d/pgc_iss.trace") \
       && cmp -s <(grep -E '^(T|D)' "$d/pgc.trace") "$d/pgc_host.trace" \
@@ -72,11 +88,12 @@ if [ "${1:-}" != "--red" ]; then
     f=$(run_arms "$OUT/green" $CPU $TB $ISS $HEX $HOST | tail -1)
     grep -h "DONE" "$OUT/green/rtl.log" | sed 's/^/  selftest: /'
     echo "  spec-max PGC parse: $(cat "$OUT/green/pgc.cycles") cycles (budget $PGC_BUDGET)"
+    echo "  the same parse from XMEM: $(cat "$OUT/green/x10.cycles" 2>/dev/null) cycles at XLAT 10, $(cat "$OUT/green/x40.cycles" 2>/dev/null) at XLAT 40 ($(grep -o '[0-9]* XMEM line misses' "$OUT/green/x10.log"))"
     # code size against the 16 KiB TCM: the on-chip-first decision (firmware_model.md 4a)
     for h in dvd/fw/*.hex; do
         echo "  image $(basename "$h" .hex): $(( $(grep -c . "$h") * 4 )) bytes of 16384"
     done
-    for a in rtl_iss rtl_host ackwait iss pgc sys; do
+    for a in rtl_iss rtl_host ackwait iss pgc sys xmem; do
         case " $f " in *" $a "*) echo "[$a] FAIL";; *) echo "[$a] PASS";; esac
     done
     [ -z "$f" ] && { echo "RESULT: PASS"; exit 0; } || { echo "RESULT: FAIL"; exit 1; }
@@ -117,17 +134,30 @@ mut_env() { local name=$1 want=$2; local m="$R/$name"; mkdir -p "$m"
 mut_env budget_1 "pgc"
 # the IFO window returns the wrong word: only the parse benchmark reads it
 mut tb_ifo       tb   's/d_miso <= ifo\[d_adr\[13:0\]\];/d_miso <= ifo[d_adr[13:0] ^ 14'"'"'d1];/' "pgc"
-# the subsystem's TCM drops byte lane 2 on stores: only [sys] runs that module
+# the subsystem's TCM drops byte lane 2 on stores: only [sys] and [xmem] run that module
 mut_sys() { local name=$1 expr=$2 want=$3; local m="$R/$name"; mkdir -p "$m"
     sed "$expr" dvd/fw_cpu_sys.sv > "$m/sys.sv"
     local got; got=$(SYS_SV="$m/sys.sv" run_arms "$m/run" $CPU $TB $ISS $HEX $HOST | tail -1)
     if [ "$got" = "$want" ]; then echo "  red $name: fails [$got] as expected"
     else echo "  red $name: FAILS [$got], expected [$want]"; bad=1; fi; }
-mut_sys sys_lane2 's/if (d_sel\[2\]) tcm\[t_a\]\[2\] <= d_mosi\[23:16\];//' "sys"
+mut_sys sys_lane2 's/if (d_sel\[2\]) tcm\[t_a\]\[2\] <= d_mosi\[23:16\];//' "sys xmem"
 # the arbiter grants the instruction bus over a data access: the data bus never gets
 # the RAM while a refill is pending (wrong data or a hang)
-mut_sys sys_grant 's/wire       g_d   = d_req; /wire       g_d   = d_req \& ~i_req;/' "sys"
+mut_sys sys_grant 's/wire       g_d   = d_req; /wire       g_d   = d_req \& ~i_req;/' "sys xmem"
 # the io port acks with the TCM's data instead of io_rdata: only the IFO reads see it
-mut_sys sys_iomux 's/assign d_miso = d_tack ? d_tdata : io_rdata;/assign d_miso = d_tdata;/' "sys"
+mut_sys sys_iomux 's/assign d_miso = d_tack ? d_tdata : x_dack ? x_data : io_rdata;/assign d_miso = d_tack ? d_tdata : x_dack ? x_data : d_tdata;/' "sys xmem"
+# XMEM: a refill's word from the TCM's read instead of the window
+mut_sys sys_ximux 's/assign i_miso = x_iack ? x_data : q;/assign i_miso = q;/' "xmem"
+# XMEM: a data read in the window answered with the io port's word (fold's constants)
+mut_sys sys_xdmux 's/assign d_miso = d_tack ? d_tdata : x_dack ? x_data : io_rdata;/assign d_miso = d_tack ? d_tdata : io_rdata;/' "xmem"
+# XMEM: the window decoded one word off
+mut_sys sys_xaddr 's/x_own_d <= 1'"'"'b0; x_a <= i_adr\[13:0\];/x_own_d <= 1'"'"'b0; x_a <= i_adr[13:0] + 14'"'"'d1;/' "xmem"
+# the XMEM image differs from the build (one word of parse_pgc)
+mut_x() { local name=$1 expr=$2 want=$3; local m="$R/$name"; mkdir -p "$m"
+    sed "$expr" $PGCX_XHEX > "$m/x.xhex"
+    local got; got=$(PGCX_XHEX="$m/x.xhex" run_arms "$m/run" $CPU $TB $ISS $HEX $HOST | tail -1)
+    if [ "$got" = "$want" ]; then echo "  red $name: fails [$got] as expected"
+    else echo "  red $name: FAILS [$got], expected [$want]"; bad=1; fi; }
+mut_x x_word '20s/^\(.\)\(.......\)$/\2\1/' "xmem"
 mut tb_ackdata   tb   's/i_miso <= (i_adr < WORDS) ? mem\[i_adr\] : 32.hxxxxxxxx;/i_miso <= (ackwait > 0) ? mem[i_adr + 1] : mem[i_adr];/' "ackwait"
 [ $bad = 0 ] && { echo "RESULT: PASS (red)"; exit 0; } || { echo "RESULT: FAIL (red)"; exit 1; }

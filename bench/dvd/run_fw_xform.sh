@@ -34,7 +34,8 @@ run_arms() {
     else fails="$fails io"; fi
     gcc -O1 -std=c11 -Wall -o "$d/test_xform" "$fw/test_xform.c" 2>"$d/host_build.log" \
       && timeout 60 "$d/test_xform" >"$d/host.log" 2>&1 || fails="$fails host"
-    if iverilog -g2012 -o "$d/xf" -Pfw_xform_tb.FW_HEX=\"$fw/player.hex\" dvd/cpu/VexRiscv_Lite.v \
+    rm -f "$d/xf" "$d/xf.log"   # a failed build must not leave the last run's PASS behind
+    if iverilog -g2012 -Ibench/dvd -o "$d/xf" -Pfw_xform_tb.FW_HEX=\"$fw/player.hex\" dvd/cpu/VexRiscv_Lite.v \
             dvd/fw_cpu_sys.sv "$io" dvd/secs_bcd.sv dvd/seek_map.sv bench/dvd/fw_xform_tb.sv 2>"$d/xf_build.log"; then
         timeout 600 vvp -n "$d/xf" >"$d/xf.log" 2>&1
         grep -q '^fw_xform_tb: PASS' "$d/xf.log" || {

@@ -122,9 +122,11 @@ module fw_toc_tb;
         jmp_base_q, lin_ctl, 32'd0, 32'd0,                       // 13..10 (12 IN_LIN_CTL)
         32'd0, 32'd0, 32'd0, 32'd0, 32'd0, 32'd0,                // 9..4: not in a title (7 IN_T_LAST 0)
         32'd0, bar, 32'd0, 32'd0};                               // 3..0 (2 IN_PREV_RBN)
+    `include "fw_xmem_bm.svh"
     fw_cpu_sys #(.FW_HEX(FW_HEX)) cpu (.clk(clk), .reset(rst), .io_addr(io_addr),
         .io_wdata(io_wdata), .io_sel(io_sel), .io_we(io_we), .io_stb(io_stb),
-        .io_ack(io_ack), .io_rdata(io_rdata), .irq(32'd0));
+        .io_ack(io_ack), .io_rdata(io_rdata), .irq(32'd0),
+        .x_stb(x_stb), .x_addr(x_addr), .x_ack(x_ack), .x_data(x_data));
     fw_io #(.NIN(29), .NOUT(22), .NEV(15), .NPULSE(14), .NCAP(2), .NEVS(4), .NDAT(3)) io (
         .clk(clk), .rst(rst),
         .io_addr(io_addr), .io_wdata(io_wdata), .io_sel(io_sel), .io_we(io_we),

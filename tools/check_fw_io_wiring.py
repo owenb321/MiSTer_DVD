@@ -10,7 +10,8 @@ bench), and the slot numbers live in a C header the RTL never sees. A slot swapp
 either side is a clock that shows the wrong time; a bench sees none of it.
 
 What is checked (docs/firmware_model.md phase 2):
-  [cpu]   one fw_cpu_sys and one fw_io, both on clk_sys and the same synchronous reset;
+  [cpu]   one fw_cpu_sys and one fw_io, both on clk_sys and the same synchronous reset
+          (the CPU's ORed with xm_cpu_hold, fw_xmem's: tools/check_fw_xmem_wiring.py);
           every io_* port of the CPU is the same net as fw_io's; no irq yet (32'd0)
   [map]   fw_io's NIN/NOUT/NEV/NPULSE/NCAP equal io.h's; each io.h IN_/OUT_ slot is the
           signal SLOTS below names, read out of fw_io's in_flat concatenation and the
@@ -18,7 +19,8 @@ What is checked (docs/firmware_model.md phase 2):
   [image] the TCM's ram_init_file is the .mif DVD.qsf names, the Makefile builds it from
           the image emu.sv hands the simulation (FW_HEX), and DVD.qsf compiles the CPU,
           fw_cpu_sys and fw_io
-  [err]   fw_io's io_err reaches telemetry word 26 bit 5 (never silent)
+  [err]   fw_io's io_err reaches telemetry word 26 bit 5 (never silent), directly or as a
+          term of `assign fw_fault = ... | ...` (which also carries the XMEM faults)
   [retired] secs_bcd, scrub_ctrl, lin_rate, dpad_seek, seek_time, trick_ctrl, cdda_toc and
           ab_repeat are no longer instantiated in emu.sv
   The seek preview (dvd/fw/seek.h): IN_CHAP's chapter fields and seek_map's counts,
@@ -82,6 +84,7 @@ from check_hl_btnn_wiring import strip_comments  # noqa: E402
 # io.h slot name -> the concatenation elements emu.sv must put in it (whitespace-free,
 # most significant first). IN_SCR_FLAGS is built from io.h's SCR_F_* bits instead.
 SLOTS_IN = {
+    'IN_SYS': ["31'd0", 'xm_xok'],
     'IN_PREV_RBN': ['bar_tgt_rbn_w'],
     'IN_CHAP': ['smap_cell_n', 'smap_pm_n', "7'd0", 'chap_disp_act&~toc_nav_on', 'hud_cur_ch'],
     'IN_CUR_RBN': ['scrub_cur_rbn'],
@@ -107,8 +110,7 @@ SLOTS_IN = {
 }
 # IN slots no port uses (io.h's RESERVED RANGES, returned): tied to 0
 RESERVED_IN = {25: 'unused (cdda_toc returned it)',
-               1: 'unused (IN_TOT_BLK: the firmware forms it, fw_io trim)',
-               0: 'unused (IN_LIN_BLK: the firmware forms it, fw_io trim)'}
+               1: 'unused (IN_TOT_BLK: the firmware forms it, fw_io trim)'}
 # EV_DAT 2: the track-relative position, latched in hardware with the PTS (the one place
 # the core still forms it), with toc_store's gated bounds
 LIN_POS = 'toc_nav_on?(lin_blk_w-cdda_cur_start_w):lin_blk_w'
@@ -308,7 +310,7 @@ def check(emu_p, ioh_p, qsf_p, sys_p, make_p, toc_p, pc_p, th_p):
     # [cpu]
     if conn(cb, 'clk') != 'clk_sys' or conn(ib, 'clk') != 'clk_sys':
         fails.append(f'[cpu] clocks: fw_cpu_sys .clk({conn(cb, "clk")}), fw_io .clk({conn(ib, "clk")}), want clk_sys')
-    if conn(cb, 'reset') is None or conn(cb, 'reset') != conn(ib, 'rst'):
+    if conn(cb, 'reset') is None or conn(cb, 'reset') != f"{conn(ib, 'rst')}|xm_cpu_hold":
         fails.append(f'[cpu] resets differ: fw_cpu_sys .reset({conn(cb, "reset")}), fw_io .rst({conn(ib, "rst")})')
     for p in IO_PORTS:
         if conn(cb, p) is None or conn(cb, p) != conn(ib, p):
@@ -634,6 +636,10 @@ def check(emu_p, ioh_p, qsf_p, sys_p, make_p, toc_p, pc_p, th_p):
     err = conn(ib, 'io_err')
     tel = instances(emu, 'dvd_telem')
     flags = split_concat(conn(tel[0][1], 'dts_flags') or '') if len(tel) == 1 else None
+    ff = re.search(r'\bassign\s+fw_fault\s*=\s*([^;]*);', emu)
+    if err and flags is not None and err not in flags and 'fw_fault' in flags and ff \
+            and err in [x.strip() for x in ff.group(1).split('|')]:
+        err = 'fw_fault'          # fw_io_err reaches bit 5 as a term of fw_fault
     if not err or err in ("1'b0", "1'b1") or flags is None:
         fails.append(f'[err] fw_io .io_err({err}) or dvd_telem .dts_flags not found')
     else:
@@ -700,8 +706,11 @@ RED = [  # (name, file key, regex, replacement, arm that must fail)
     ('dp_reader', 'emu', r'wire \[31:0\] hud_time_live =', 'wire [31:0] dsi_dbg = dsi_tbl_rdata;\nwire [31:0] hud_time_live =', '[map]'),
     ('bus',      'emu',  r'\.io_we    \(fw_io_we\),\n    \.io_stb   \(fw_io_stb\),\n    \.io_ack   \(fw_io_ack\),\n    \.io_rdata \(fw_io_rdata\),\n    \.irq', '.io_we (fw_io_stb),\n    .io_stb (fw_io_stb),\n    .io_ack (fw_io_ack),\n    .io_rdata (fw_io_rdata),\n    .irq', '[cpu]'),
     ('reset',    'emu',  r'\.rst      \(fw_rst\)', '.rst      (~reset_n)', '[cpu]'),
-    ('err_bit',  'emu',  r"toc_err, smap_ovr, fw_io_err, drc_capped_w", "toc_err, fw_io_err, smap_ovr, drc_capped_w", '[err]'),
-    ('ovr_bit',  'emu',  r"toc_err, smap_ovr, fw_io_err,", "smap_ovr, toc_err, fw_io_err,", '[err]'),
+    ('err_bit',  'emu',  r"toc_err, smap_ovr, fw_fault, drc_capped_w", "toc_err, fw_fault, smap_ovr, drc_capped_w", '[err]'),
+    ('ovr_bit',  'emu',  r"toc_err, smap_ovr, fw_fault,", "smap_ovr, toc_err, fw_fault,", '[err]'),
+    ('err_term', 'emu',  r"assign      fw_fault = fw_io_err \| ", "assign      fw_fault = ", '[err]'),
+    ('sys_slot', 'emu',  r"31'd0, xm_xok\}\)", "31'd0, xm_cpu_hold})", '[map]'),
+    ('cpu_hold', 'emu',  r"\.reset    \(fw_rst \| xm_cpu_hold\)", ".reset    (fw_rst)", '[cpu]'),
     ('image',    'make', r'TCM_IMAGE \?= player', 'TCM_IMAGE ?= selftest', '[image]'),
     ('qsf',      'qsf',  r'(?m)^set_global_assignment -name SYSTEMVERILOG_FILE dvd/fw_io\.sv\n', '', '[image]'),
     ('retired',  'emu',  r'// LINEAR-MODE RATE \+ CLOCK', 'scrub_ctrl x (.clk(clk_sys));\n// LINEAR-MODE RATE + CLOCK', '[retired]'),

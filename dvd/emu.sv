@@ -341,6 +341,7 @@ wire  [1:0] disp_vscale_ratio;   // disp_vscale: 0 = 3/4, 1 = 5/6, 2 = 5/8; assi
 // Analog Aspect resolve), declared here because the decoder instance reads them first.
 wire        ovs_gen, ovs_ok, ovs_ok_h, ovs_ok_v, ovs_bad;
 wire        fw_io_err;        // the player firmware's sticky IO_ERR (fw_io_inst), word 26 [5]
+wire        fw_fault;         // ... OR the XMEM image failed its sum OR ram2_arb overflowed (fw_xmem block)
 wire        smap_ovr;         // seek_map: a program-map write lost (sticky), word 26 [6]
 wire        toc_err;          // the track table (dvd/fw/toc.h): a skip dropped or a table
                               // refused (sticky, the firmware's), word 26 [7]
@@ -1426,7 +1427,7 @@ dvd_telem dvd_telem_inst (
     // [15:13] overscan (docs/overscan.md): ovs_geom refused the geometry, disp_vscale's
     // sticky f_late (a line start found its weight divider busy) and q_ovf (a third scan
     // pair pending). All three "cannot happen"; visible rather than silent.
-    .dts_flags    ({ovs_bad, vs_flags_sys, eng_last_err_w, toc_err, smap_ovr, fw_io_err, drc_capped_w, dts_dynf_w, dts_active_w,
+    .dts_flags    ({ovs_bad, vs_flags_sys, eng_last_err_w, toc_err, smap_ovr, fw_fault, drc_capped_w, dts_dynf_w, dts_active_w,
                     cb_tables_ok, ~cb_busy}),
     .cb_sum       (cb_sum_seen),
     .eng_frames   (eng_frames_w),
@@ -4765,6 +4766,41 @@ dts_cb_mem dts_cb_mem_inst (
     .cb_addr      (dts_cb_addr),
     .cb_valid     (dts_cb_valid),
     .cb_data      (dts_cb_data),
+    .ddr_addr     (cb_ddr_addr),          // ram2 master A (ram2_arb below)
+    .ddr_burstcnt (cb_ddr_burstcnt),
+    .ddr_read     (cb_ddr_read),
+    .ddr_write    (cb_ddr_write),
+    .ddr_wdata    (cb_ddr_wdata),
+    .ddr_be       (cb_ddr_be),
+    .ddr_busy     (cb_ddr_busy),
+    .ddr_rdata    (cb_ddr_rdata),
+    .ddr_rvalid   (cb_ddr_rvalid)
+);
+
+// ---- The player firmware's cold code in DDR3 (docs/firmware_model.md 4c). The image
+// (dvd/fw/xmem.mif) is the power-up contents of spu_decode's spubuf; fw_xmem copies it
+// ONCE per configuration through spubuf's own read port to ram2 byte 0x30810000 (after the
+// codebooks' 64 KB: the retired HPS audio ring's region), checks its sum, zeroes spubuf,
+// then serves the CPU's XMEM window from a line buffer. The CPU is held in reset until
+// the copy is done (~6 ms), spu_decode until the scrub is. ram2 now has two masters:
+// ram2_arb, round robin, responses routed in order. Never silent: a failed sum (xm_xok
+// low) or an owner-FIFO overflow joins fw_io_err in telemetry word 26 [5] (fw_fault), and
+// the firmware reads xm_xok (IN_SYS) before it calls into the window.
+wire [28:0] cb_ddr_addr, xm_ddr_addr;
+wire  [7:0] cb_ddr_burstcnt, cb_ddr_be, xm_ddr_burstcnt, xm_ddr_be;
+wire        cb_ddr_read, cb_ddr_write, cb_ddr_busy, cb_ddr_rvalid;
+wire        xm_ddr_read, xm_ddr_write, xm_ddr_busy, xm_ddr_rvalid;
+wire [63:0] cb_ddr_wdata, cb_ddr_rdata, xm_ddr_wdata, xm_ddr_rdata;
+wire        ram2_own_ovr;
+ram2_arb ram2_arb_inst (
+    .clk          (clk_sys),
+    .rst_n        (reset_n),
+    .a_addr       (cb_ddr_addr),     .a_burstcnt (cb_ddr_burstcnt), .a_read (cb_ddr_read),
+    .a_write      (cb_ddr_write),    .a_wdata    (cb_ddr_wdata),    .a_be   (cb_ddr_be),
+    .a_busy       (cb_ddr_busy),     .a_rdata    (cb_ddr_rdata),    .a_rvalid (cb_ddr_rvalid),
+    .b_addr       (xm_ddr_addr),     .b_burstcnt (xm_ddr_burstcnt), .b_read (xm_ddr_read),
+    .b_write      (xm_ddr_write),    .b_wdata    (xm_ddr_wdata),    .b_be   (xm_ddr_be),
+    .b_busy       (xm_ddr_busy),     .b_rdata    (xm_ddr_rdata),    .b_rvalid (xm_ddr_rvalid),
     .ddr_addr     (DDRAM2_ADDR),
     .ddr_burstcnt (DDRAM2_BURSTCNT),
     .ddr_read     (DDRAM2_RD),
@@ -4773,9 +4809,45 @@ dts_cb_mem dts_cb_mem_inst (
     .ddr_be       (DDRAM2_BE),
     .ddr_busy     (DDRAM2_BUSY),
     .ddr_rdata    (DDRAM2_DOUT),
-    .ddr_rvalid   (DDRAM2_DOUT_READY)
+    .ddr_rvalid   (DDRAM2_DOUT_READY),
+    .own_ovr      (ram2_own_ovr)
 );
 assign DDRAM2_CLK = clk_sys;
+
+wire        xm_h_own, xm_h_we, xm_cpu_hold, xm_xok;
+wire [15:0] xm_h_raddr, xm_h_waddr;
+wire  [7:0] xm_h_q;
+wire [31:0] xm_sum;                       // what the copy summed (not in telemetry: full)
+wire        xm_stb, xm_ack;
+wire [15:2] xm_addr;
+wire [31:0] xm_data;
+fw_xmem #(.DDR_BASE(29'h0610_2000), .XBYTES(53248)) fw_xmem_inst (
+    .clk          (clk_sys),
+    .rst_n        (reset_n),
+    .h_own        (xm_h_own),
+    .h_raddr      (xm_h_raddr),
+    .h_q          (xm_h_q),
+    .h_we         (xm_h_we),
+    .h_waddr      (xm_h_waddr),
+    .cpu_hold     (xm_cpu_hold),
+    .xok          (xm_xok),
+    .sum          (xm_sum),
+    .c_stb        (xm_stb),
+    .c_addr       (xm_addr),
+    .c_ack        (xm_ack),
+    .c_data       (xm_data),
+    .ddr_addr     (xm_ddr_addr),
+    .ddr_burstcnt (xm_ddr_burstcnt),
+    .ddr_read     (xm_ddr_read),
+    .ddr_write    (xm_ddr_write),
+    .ddr_wdata    (xm_ddr_wdata),
+    .ddr_be       (xm_ddr_be),
+    .ddr_busy     (xm_ddr_busy),
+    .ddr_rdata    (xm_ddr_rdata),
+    .ddr_rvalid   (xm_ddr_rvalid)
+);
+// (xok is meaningful once the copy is done: cpu_hold low)
+assign      fw_fault = fw_io_err | (~xm_cpu_hold & ~xm_xok) | ram2_own_ovr;
 
 audio_ring #(.BYTE_DEPTH(32768), .FRAME_DEPTH(128),
              .CB_INIT("dvd/dts/cb_host_ring.mem")) audio_ring_inst (   // D4: the VQ codebook
@@ -6896,6 +6968,11 @@ sub_anchor sub_anchor_i (
 );
 spu_decode spu_decode_inst (
     .clk        (clk_sys),
+    .h_own      (xm_h_own),               // spubuf hosts the firmware's XMEM image (fw_xmem)
+    .h_raddr    (xm_h_raddr),
+    .h_q        (xm_h_q),
+    .h_we       (xm_h_we),
+    .h_waddr    (xm_h_waddr),
     .new_cell   (sp_new_cell),            // opens the menu re-send guard across a PTS restart
     .newcell_load (sp_newcell_load),
     .rst_n      (pipe_rst_n),
@@ -7501,7 +7578,7 @@ always @(posedge clk_sys or negedge reset_n)
 
 fw_cpu_sys #(.FW_HEX("dvd/fw/player.hex")) fw_cpu_inst (
     .clk      (clk_sys),
-    .reset    (fw_rst),
+    .reset    (fw_rst | xm_cpu_hold),     // held until the XMEM image is in DDR3
     .io_addr  (fw_io_addr),
     .io_wdata (fw_io_wdata),
     .io_sel   (fw_io_sel),
@@ -7509,7 +7586,11 @@ fw_cpu_sys #(.FW_HEX("dvd/fw/player.hex")) fw_cpu_inst (
     .io_stb   (fw_io_stb),
     .io_ack   (fw_io_ack),
     .io_rdata (fw_io_rdata),
-    .irq      (32'd0)
+    .irq      (32'd0),
+    .x_stb    (xm_stb),
+    .x_addr   (xm_addr),
+    .x_ack    (xm_ack),
+    .x_data   (xm_data)
 );
 
 fw_io #(.NIN(29), .NOUT(22), .NEV(15), .NPULSE(14), .NCAP(2), .NEVS(4), .NDAT(3)) fw_io_inst (
@@ -7556,7 +7637,7 @@ fw_io #(.NIN(29), .NOUT(22), .NEV(15), .NPULSE(14), .NCAP(2), .NEVS(4), .NDAT(3)
                 chap_disp_act & ~toc_nav_on, hud_cur_ch,
                 bar_tgt_rbn_w,                                   //  2 IN_PREV_RBN (raw)
                 32'd0,                                           //  1 unused (IN_TOT_BLK, formed in firmware)
-                32'd0}),                                         //  0 unused (IN_LIN_BLK, formed in firmware)
+                31'd0, xm_xok}),                                 //  0 IN_SYS: [0] the XMEM image verified
     .out_flat (fw_out_flat),
     // EV_TRK_BRK, EV_AB_CXL, EV_AB, EV_TOC_SKIP, EV_DN, EV_UP, EV_LF, EV_RT, EV_CANCEL, EV_DSI,
     // EV_JUMP, EV_SEC, EV_FLUSH, EV_MOUNT, EV_PTS (the last four stamped). ⚠ rst is

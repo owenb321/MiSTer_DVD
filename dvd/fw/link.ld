@@ -1,6 +1,9 @@
-/* link.ld -- the spike's single TCM at 0, 16 KiB. */
+/* link.ld -- the TCM at 0 (16 KiB), and XMEM at 0x4000_0000: cold code in DDR3
+ * (dvd/fw/xmem.h, docs/firmware_model.md 4c). XMEM is 53,248 bytes (spubuf, its host) less
+ * the last word, which tools/fw_mif.py fills to balance the image's sum to 0xF1A5C0DE. */
 ENTRY(_start)
-MEMORY { TCM (rwx) : ORIGIN = 0x00000000, LENGTH = 16K }
+MEMORY { TCM (rwx) : ORIGIN = 0x00000000, LENGTH = 16K
+         XMEM (rx) : ORIGIN = 0x40000000, LENGTH = 53244 }
 SECTIONS {
     /* Cold code (FW_COLD: .text.unlikely*) first, then the hot code in one contiguous run:
      * the I-cache is 4 KiB, direct-mapped, and the main loop's lines must not alias each
@@ -9,6 +12,7 @@ SECTIONS {
     .text : { KEEP(*(.text.start)) *(.text.unlikely .text.unlikely.*)
               *(.text.startup .text.startup.*) *(.text .text.*)
               *(.rodata*) *(.srodata*) *(.rovol*) } > TCM
+    .xtext : { *(.xtext .xtext.*) } > XMEM
     .data : { *(.data*) *(.sdata*) } > TCM
     .bss  : { __bss_start = .; *(.bss*) *(.sbss*) *(COMMON) . = ALIGN(4); __bss_end = .; } > TCM
     __stack_top = ORIGIN(TCM) + LENGTH(TCM);

@@ -950,10 +950,44 @@ Built because §4a's condition was met (above). The pieces, each with its own be
   copy, including a read posted from reset), `read` (I-cache-like refills and scattered reads),
   `dts` (A's traffic stays correct throughout); 10 mutations.
 
-⏳ Next: `spu_decode`'s host ports and its `ram_init_file`, the XMEM window in `fw_cpu_sys`
-(CPU byte `0x1000_0000`), the linker's `.xtext` section and `xmem.mif` with its balancing
-word, the `emu.sv` wiring and its checker, a `run_fw_cpu.sh` arm executing from the window,
-and a pilot (one cold function moved), then the DTS regression, a fit and HIL.
+- **A core reset does not reach f2sdram**, so nothing already out on `ram2` may be cleared by
+  one: `ram2_arb`'s grant hold and owner FIFO, and `fw_xmem`'s pending command and line fill,
+  have power-up values only (a mid-copy reset in the bench lost a DTS read's owner). `fw_xmem`'s
+  passes take a synchronised reset. Bench mode 5 resets during fills and stalled commands,
+  and a `[cmd]` arm holds B's command still under busy across them.
+- **The host** (`spu_decode`): `h_own` gives the copier spubuf's read port and a zeroing write
+  port, and holds the decode FSM in reset; spubuf's `ram_init_file` is `dvd/fw/xmem.mif`. The
+  xmem bench runs once more with the real `spu_decode` as host (`-DSPU_HOST`), its decoder fed
+  garbage while it is owned.
+- **The CPU's window** (`fw_cpu_sys`): byte `0x4000_0000`, 64 KiB (`0x1000_0000` is the spike
+  images' MMIO). Instruction refills and data reads share one outstanding request into
+  `fw_xmem`'s port, data first, owner held to its ack; a write there is acked and dropped.
+- **Toolchain** (`dvd/fw/xmem.h`, `link.ld`, `tools/fw_mif.py --xhex/--xmem`): `FW_XMEM` puts a
+  function in `.xtext`, linked at the window (53,244 bytes: the host less the balancing word).
+  objcopy splits each ELF into the TCM `.hex` and the `.xtext` image; `fw_mif.py` pads it,
+  appends the word that balances the sum, and writes `xmem.mif` byte-wide with zero runs
+  compressed (144 bytes). TCM↔XMEM calls are auipc+jalr. The benches get the image's XMEM half
+  automatically (`fw_sim.sh` passes `+XHEX` for the bench's `FW_HEX`) through a behavioural
+  line model (`bench/dvd/fw_xmem_bm.svh`, 10-cycle miss latency).
+- **Measured** (`run_fw_cpu.sh` [xmem]: `bench_pgc` with `parse_pgc`/`fold` and fold's constants
+  in XMEM, on the spec-maximum PGC, in the same subsystem bench): **220,468 cycles from DDR3
+  against 234,678 from the TCM**, 45 line misses (the 1.4 KB of code, once each); 221,308 at a
+  40-cycle miss latency. Cold code from DDR3 is *faster* here: the single-port TCM made
+  instruction refills queue behind data, and the window takes them off it.
+- **The pilot:** A-B's `ab_press` (116 bytes) runs from DDR3, called only while `fw_xok()`
+  (IN_SYS [0] = `fw_xmem.xok`). `fw_ab_tb` [xmem]: the window really misses, and with xok low a
+  press does nothing (the oracle's press is masked too, so [state]/[evt] hold it to that).
+- **Never silent:** telemetry is full (32 words, word 26 all assigned), so word 26 [5] became
+  "firmware fault": `fw_io_err | (copied & ~xok) | ram2_arb.own_ovr` (`fw_fault` in emu.sv; the
+  Main's JSON key stays `fw_io_err`). The sum itself is not exported.
+- **Wiring:** `tools/check_fw_xmem_wiring.py --red` (16 mutations): the arbiter's two masters and
+  the pins, the host ports, the CPU hold and window, the constants that live in four languages
+  (window, host size, magic, DDR3 region clear of the codebooks), and the fault's terms.
+  `check_dts_wiring.py` follows dts_cb_mem to the pins through master A.
+
+⏳ Next: fit (the map report's spubuf `INIT_FILE` line, `ram2_arb`/`fw_xmem` by entity), HIL
+(DTS plays on T2 with `dts_ok` 1, the A-B script, word 26 [5] = 0), then the reader's parse
+states.
 
 ## 5. Firmware structure and responsiveness
 

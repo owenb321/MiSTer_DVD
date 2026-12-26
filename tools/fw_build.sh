@@ -13,11 +13,11 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 FW_DIR="$(cd "${FW_DIR:-$ROOT/dvd/fw}" && pwd)"
 if [ "${FW_NATIVE:-0}" = "1" ]; then
-    exec make -C "$FW_DIR" "$@"
+    exec make -C "$FW_DIR" ROOT="$ROOT" "$@"
 fi
 TAG="mister-dvd-fw:$(sha256sum "$ROOT/tools/fw/Dockerfile" | cut -c1-12)"
 if ! docker image inspect "$TAG" >/dev/null 2>&1; then
     docker build -q -t "$TAG" "$ROOT/tools/fw" >/dev/null
 fi
 exec docker run --rm -u "$(id -u):$(id -g)" -v "$ROOT:$ROOT" -w "$ROOT" "$TAG" \
-    make -C "$FW_DIR" "$@"
+    make -C "$FW_DIR" ROOT="$ROOT" "$@"

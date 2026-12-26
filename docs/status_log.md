@@ -20,7 +20,7 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
 
 ---
 
-## Firmware model: plan, phase 0, phase 1, phase 2 under way (2026-12-23/24; local branches)
+## Firmware model: plan, phases 0–2, phase 3 under way (2026-12-23/25; local branches)
 
 - **What:** a plan to move the control plane (the reader's parse states, the VM, `nav_pci`'s
   decisions, the transport math, telemetry) onto an RV32IM soft CPU running C, with the decoders
@@ -198,9 +198,24 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
   is ~5.3 KB against the 4 KiB I-cache.
 - **Phase 2 is complete** (all eight transport blocks of §3 are firmware). Net against v0.12.0:
   41,337 → 40,925 ALMs (−412) with the CPU and `fw_io` (~1,530) paid; 528 → 548 M10K.
-- **Next concrete step:** §7's stop rule: the phase-2 numbers and the projection for phases
-  3–5 go to the maintainer before phase 3 (the reader's parse states) starts. ⚠ 5 M10K free
-  against the ≥ 20 floor, and phase 3–4 code will not fit the 16 KB TCM.
+- **Stop rule passed (maintainer, 2026-12-25): phase 3 starts with the DDR3 code path.**
+  On-chip-first's own condition is met (§4a: ~30 KB of phase 3–4 code vs 5 free M10K).
+- **Phase 3 step 1, XMEM (§4c), built:** `dvd/ram2_arb.sv` (DTS + firmware on `ram2`),
+  `dvd/fw_xmem.sv` (the cold image out of `spu_decode`'s spubuf power-up contents into DDR3
+  at byte `0x30810000`, checksum to `0xF1A5C0DE`, host scrubbed, the CPU held until copied,
+  window reads from a streaming line), the CPU's window at `0x4000_0000`, `.xtext` /
+  `xmem.mif` in the toolchain, the emu wiring, and the pilot (A-B's `ab_press` runs from DDR3
+  behind `fw_xok()`). Gates: `run_fw_xmem.sh --red` (6 modes + the real spu_decode host, 14
+  mutations), `run_ram2_arb.sh --red`, `run_fw_cpu.sh` [xmem], `run_fw_ab.sh` [xmem],
+  `check_fw_xmem_wiring.py --red` (16). Telemetry word 26 [5] now means "firmware fault":
+  `fw_io_err`, the image's sum failed, or the arbiter's owner FIFO overflowed. Found on the
+  way: the host read has two edges of latency (the first copier shifted every byte), and a
+  core reset must not clear in-flight `ram2` state (it lost a DTS read's owner in the bench).
+  Measured: the spec-maximum PGC parse is ~6 % faster from DDR3 (220k vs 235k cycles; the
+  single-port TCM's fetch contention outweighs 45 cold misses).
+- **Next concrete step:** fit + HIL of XMEM (DTS on T2 by `dts_ok`, the A-B script, the
+  telemetry fault bit 0), then phase 3 proper: the reader's parse states into C, cold code in
+  XMEM.
 
 ---
 
