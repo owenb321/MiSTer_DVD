@@ -985,9 +985,22 @@ Built because §4a's condition was met (above). The pieces, each with its own be
   (window, host size, magic, DDR3 region clear of the codebooks), and the fault's terms.
   `check_dts_wiring.py` follows dts_cb_mem to the pins through master A.
 
-⏳ Next: fit (the map report's spubuf `INIT_FILE` line, `ram2_arb`/`fw_xmem` by entity), HIL
-(DTS plays on T2 with `dts_ok` 1, the A-B script, word 26 [5] = 0), then the reader's parse
-states.
+**Fit** (`DVD_fwspike_20261226_0104`, SEED 13): timing-clean (clk_dec 90.78 / 92.42 MHz,
+clk_mem 98.44 / 99.5; `clock_check` PASS), **41,024 ALMs (+99 against the A-B build), 548 M10K
+(+0)**, 86 DSP. By entity `fw_xmem` 226.8 ALMs (its line buffer is in registers: an MLAB would
+take most of that back), `ram2_arb` 59.4. The map report infers spubuf as one 53,248 × 8
+simple-dual-port M10K group with `INIT_FILE dvd/fw/xmem.mif`.
+
+**HIL** (.149, the branch's Main `MiSTer_DVDcss_hil_6063dff8`, which exports word 26 [5] as
+`fw_io_err`): the A-B script on Black Hawk Down runs identically to the control (A SET → ON →
+a 12 s loop, Clear plays on, Next Chapter cancels), so the copy, the checksum and the window
+work in silicon, with `ab_press` fetched from DDR3. *Ultimate T2* through `audio_check`: the DTS
+track plays at −33.2 dBFS RMS (−32 when DTS was first verified), the AC-3 tracks audible;
+telemetry `dts_copied 1, dts_ok 1, dts_sum 6e6f7b8d` (the codebook checksum unchanged beside
+the new master), `fw_io_err 0`, 0 refused, 0 lates / drops.
+
+⏳ Next: the reader's parse states (phase 3 proper), cold code in XMEM, starting with the
+written firmware↔pump contract (§3's rule).
 
 ## 5. Firmware structure and responsiveness
 

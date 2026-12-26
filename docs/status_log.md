@@ -213,9 +213,11 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
   core reset must not clear in-flight `ram2` state (it lost a DTS read's owner in the bench).
   Measured: the spec-maximum PGC parse is ~6 % faster from DDR3 (220k vs 235k cycles; the
   single-port TCM's fetch contention outweighs 45 cold misses).
-- **Next concrete step:** fit + HIL of XMEM (DTS on T2 by `dts_ok`, the A-B script, the
-  telemetry fault bit 0), then phase 3 proper: the reader's parse states into C, cold code in
-  XMEM.
+- **XMEM fit and HIL done (2026-12-26):** timing-clean, 41,024 ALMs (+99), 548 M10K (+0);
+  on .149 A-B runs from DDR3 identically to the control, T2's DTS plays (−33 dBFS,
+  `dts_sum` unchanged), word 26 [5] = 0 (§4c).
+- **Next concrete step:** phase 3 proper: the firmware↔pump contract for the reader's parse
+  states, then the parse groups into C, cold code in XMEM.
 
 ---
 
