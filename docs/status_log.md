@@ -240,9 +240,14 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
   port 54.5 ms; the RTL ~0.8 ms), a small PGC's header in 0.19 ms (`firmware_model.md` §4e
   "Job 2 result": shifts, whole records, the I-cache, the slice).
   Gates: `check_fw_reader_wiring.py --red` (18 mutations).
-- **Next concrete step:** job 2's fit (ALM by entity) and HIL A/B against v0.12.0 (`parse`
-  after a button, Menu's hop chain, angles, a seamless branch, chapter skips, the seven
-  mounts); then the SRP/menu lookups and TMAP.
+  Fit SEED 7 (SEED 13 marginal), timing-clean, `clock_check` PASS; `dvd_iso_reader` 4,409 ALMs
+  (−461). HIL on .149: seven mounts identical to job 1; `fw_bench` same-day A/B (job 1
+  control, a fresh v0.12.0 set) on Castle, I, Robot and AVP: every `parse` row inside
+  v0.12.0's spread; `hil_suite` quick tier vs job 1: 14 checks, 0 regressions. ★ v0.12.0
+  against itself fails the one-frame gate on `pic1` (20–140 ms between sets): the floor must
+  be pooled before the merge gate (`firmware_model.md` §4e "Job 2 fit and HIL").
+- **Next concrete step:** the SRP/menu lookups and TMAP (phase 3's remaining jobs); a pooled
+  noise floor in `fw_bench compare` before the merge gate.
 
 ---
 

@@ -1236,9 +1236,38 @@ seamless-branch disc, chapter skips).
      300 µs slice (2,642 XMEM misses at 8,100 cycles; 1,069 at 27,000, which would give
      19.5 ms; 612 unbounded). The slice is unchanged: it is the documented pass budget, and
      a longer one is the maintainer's call if the HIL gate wants it.
-- ⏳ **The gate:** the spec-maximum case is over a frame (25.7 ms), but the gate is measured on
-  discs. The measures that carry this job are `parse` after a button (4–9 ms today) and Menu's
-  ~10-hop chain (85–98 ms). Both go to the HIL A/B against v0.12.0.
+- **The gate:** the spec-maximum case is over a frame (25.7 ms), but the gate is measured on
+  discs, below.
+
+**Job 2 fit and HIL (2026-12-26).** SEED 13 came in MARGINAL (clk_dec 84.37, clk_mem 80.9);
+SEED 7, the sweep's first, is timing-clean: clk_dec 89.75/88.99, clk_mem 98.97/102.32
+(@100C / @-40C), `clock_check` PASS (0 fail, 0 warn). 39,086 / 41,910 ALMs (93 %) on SEED 7,
+548 M10K. By entity `dvd_iso_reader` is 4,409 ALMs (4,870 after job 1, 5,072 in v0.12.0):
+−461 for the walker; `fw_io` 610, `fw_xmem` 191, the CPU 907, all flat. The device total
+moves ±2k between seeds (40,683 on SEED 13 for the same netlist), so the per-entity figure
+is the one to compare. `releases/DVD_fwspike_20261226_0824.rbf`.
+
+HIL on .149:
+
+- **Seven mounts** (the job 1 script, DVD ×3, DVD-VR, SVCD `.cue`, a flat `.vob`, a `.wav`):
+  identical to the job 1 build's run, rates, lates, flags and screenshots.
+- **Latency, `fw_bench`, same day:** the job 1 build (control), then job 2, on Castle in the
+  Sky (angles), I, Robot and AVP (seamless branch), plus a fresh v0.12.0 set on Castle. Every
+  `parse` row, the firmware's share, is inside v0.12.0's own spread: Castle's first Menu
+  (~10 hops) 190.8 / 195.6 ms p50/max against 183.8 / 190.9 (control 192.0 max), Menu again
+  6.4 against 5.7, the button jump 10.7 / 44.8 against 39.8 / 44.4, the mount 60.3 against
+  58.0; I, Robot's Menu chain 74.0 / 101.7 against the control's 84.1 / 98.1; AVP's mount
+  254.6 against 258.8. One 214 ms first-Menu rep in 25 did not recur in a further 10.
+- ★ **The gate's floor needs pooling.** v0.12.0 scored against itself fails the one-frame
+  gate on 12–19 rows per disc: `pic1` moves 20–140 ms between two baseline sets, and Castle's
+  button `parse` has a ~42 ms mode (6 of 9 reps today) that the first baseline's 4 reps never
+  hit. With one floor set of 5–10 reps, `fw_bench compare` flags `pic1` rows in both
+  directions on probes the change does not touch (time seeks, chapter skips). ⏳ Before the
+  merge gate is run for real: a pooled floor (three or more v0.12.0 sets per disc, the
+  threshold from their max pairwise spread) in `fw_bench compare`, and 10+ reps per set.
+- **`hil_suite` quick tier** against the job 1 build: 14 checks, 0 regressions (Dragon's Lair
+  2 and 20th, Mad Dog ×2, Thayer's Quest, Time Traveler, The Weakest Link; no picture-dead
+  gaps on either arm).
 
 ## 5. Firmware structure and responsiveness
 
