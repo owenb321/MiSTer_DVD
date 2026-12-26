@@ -1121,7 +1121,10 @@ the firmware fault bit at 0.
   the 100th is skipped silently. The table's comment says that covers the spec maximum, but it
   confuses 99 VTS with up to 891 title VOBs. Recorded in "Design to the DVD spec maximum" terms:
   the fix (a firmware-side table or a wider M10K, and a visible flag) is a decision for after
-  the port, not hidden inside it.
+  the port, not hidden inside it. **Decided (maintainer, 2026-12-26): plan for the spec maximum (891
+  title VOBs), not a priority.** It is scheduled after the phase 3 jobs. Since the mount walk is
+  firmware now, the likely shape is a firmware-side extent table in XMEM-backed DDR3 with the
+  pump fed one extent at a time, and a telemetry flag if a disc ever exceeds even that.
 
 ## 5. Firmware structure and responsiveness
 

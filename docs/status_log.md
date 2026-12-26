@@ -230,7 +230,7 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
   Terminator 3, a DVD-VR image, an SVCD `.cue`, a flat `.vob`, a `.wav`): the same mode,
   flags and raster on every one, 0 lates or drops, `fw_io_err` (word 26 [5]) 0, DTS image intact.
   ⚠ `MAXEXT` = 100 title VOBs is below the spec maximum (891). It is unchanged by the port
-  and is a decision for the maintainer.
+  Decided 2026-12-26: plan for the spec maximum, not a priority (after the phase 3 jobs).
 - **Next concrete step:** job 2, the walker's three walks (PGC header, cell table, chapter
   table; `firmware_model.md` §4e), then the SRP/menu lookups and TMAP.
 
