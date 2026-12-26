@@ -232,16 +232,23 @@ module iso_reader_cluedo_menu_tb;
     // wait until no pgc_loaded for `quiet` cycles or timeout
     task settle(input integer quiet, input integer timeout);
         integer q, t;
+        reg jmp_pend;
         begin
-            q = 0; t = 0;
+            q = 0; t = 0; jmp_pend = 0;
             // The quiet count starts at the first PGC load, not at t=0: the mount
             // walk is silent and its length is the reader's business (it runs as
             // firmware since docs/firmware_model.md §4d).
             while (loads == 0 && t < timeout) begin @(posedge clk); t = t + 1; end
+            // A jump in flight (jump_ack -> pgc_loaded/pgc_error) is progress,
+            // not quiet: the parse's length is the reader's business (it runs as
+            // firmware since docs/firmware_model.md §4f), so the window counts
+            // only while no jump is pending.
             while (q < quiet && t < timeout) begin
                 @(posedge clk);
                 t = t + 1;
-                if (pgc_loaded) q = 0; else q = q + 1;
+                if (jump_ack) jmp_pend = 1;
+                if (pgc_loaded || pgc_error) jmp_pend = 0;
+                if (pgc_loaded || jmp_pend) q = 0; else q = q + 1;
             end
         end
     endtask

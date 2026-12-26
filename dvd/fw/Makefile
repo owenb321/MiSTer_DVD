@@ -29,7 +29,7 @@ tcm.mif: $(TCM_IMAGE).hex $(ROOT)/tools/fw_mif.py
 xmem.mif: $(TCM_IMAGE).xhex $(ROOT)/tools/fw_mif.py
 	$(FW_MIF) $< $@ --xmem
 
-%.elf: start.S %.c mmio.h io.h xform.h scrub.h linrate.h dpad.h seek.h trick.h toc.h ab.h rd.h rd_mount.h rd_walk.h xmem.h link.ld
+%.elf: start.S %.c mmio.h io.h xform.h scrub.h linrate.h dpad.h seek.h trick.h toc.h ab.h rd.h rd_mount.h rd_walk.h rd_look.h xmem.h link.ld
 	$(CC) $(CFLAGS) -o $@ start.S $*.c $(LDFLAGS) -Wl,-Map,$*.map
 	$(OBJDUMP) -d $@ > $*.lst
 
@@ -37,7 +37,7 @@ xmem.mif: $(TCM_IMAGE).xhex $(ROOT)/tools/fw_mif.py
 # 1000, so a differential bench can run whole holds against dvd/scrub_ctrl.sv
 # (bench/dvd/fw_scrub_tb.sv), and trick play's by 100 (bench/dvd/fw_trick_tb.sv: at 1/1000
 # its 250 ms go would be 6,750 cycles, about one firmware pass, so go pulses would merge)
-player_b1000.elf: start.S player.c mmio.h io.h xform.h scrub.h linrate.h dpad.h seek.h trick.h toc.h ab.h rd.h rd_mount.h rd_walk.h xmem.h link.ld
+player_b1000.elf: start.S player.c mmio.h io.h xform.h scrub.h linrate.h dpad.h seek.h trick.h toc.h ab.h rd.h rd_mount.h rd_walk.h rd_look.h xmem.h link.ld
 	$(CC) $(CFLAGS) -DSCRUB_SCALE=1000u -DTRICK_SCALE=100u -o $@ start.S player.c $(LDFLAGS) -Wl,-Map,player_b1000.map
 	$(OBJDUMP) -d $@ > player_b1000.lst
 

@@ -94,29 +94,50 @@ if [ $RED -eq 1 ]; then
             echo "  FAIL $name: failed [$got], expected [$want]"; fail=1
         fi
     }
+    # mutatefw <name> <expected arms> <a dvd/fw file> <sed expression>: a decision that
+    # moved to the firmware (phase 3 job 3, dvd/fw/rd_look.h), built by bench/dvd/fw_mut.sh
+    mutatefw() {
+        local name=$1 want=$2 file=$3 expr=$4 out defs
+        if ! out=$(bench/dvd/fw_mut.sh "$OUT/$name.fw" "$file" "$expr"); then
+            echo "  FAIL $name: firmware mutant not built (stale anchor or build error)"; fail=1; return
+        fi
+        mapfile -t defs <<< "$out"
+        if ! iverilog -g2012 "${defs[@]}" -y dvd -Y .sv -o "$OUT/$name" "$RD" "$TB" 2>"$OUT/$name.build"; then
+            echo "  FAIL $name (build)"; sed 's/^/      /' "$OUT/$name.build" | head; fail=1; return
+        fi
+        timeout 900 vvp -n "$OUT/$name" > "$OUT/$name.log" 2>&1
+        local got
+        got=$(grep -oE "^FAIL [A-I][23]?[: ]" "$OUT/$name.log" | awk '{print $2}' | sed 's/:$//' \
+              | sort -u | tr '\n' ' ' | sed 's/ $//')
+        if [ "$got" = "$want" ]; then
+            echo "  ok   $name -> fails [$got]"
+        else
+            echo "  FAIL $name: failed [$got], expected [$want]"; fail=1
+        fi
+    }
     ALLVM="A B C C2 C3 D D2 F H"
     mutate T1_no_ok_latch "A D2 F H" \
         's/vmgm_title_ok <= 1.b1;\n(\s*)state         <= S_DONE;/vmgm_title_ok <= 1\x27b0;\n$1state         <= S_DONE;/'
-    mutate T2_miss_is_ok "B D" \
-        's/state <= S_DONE;               \/\/ no Title entry/begin vmgm_title_ok <= 1\x27b1; state <= S_DONE; end/'
+    mutatefw T2_miss_is_ok "B D" rd_look.h \
+        's/lk_go(r, GO_DONE);                     \/\* no Title entry \*\//lk_go(r, GO_DONE_TOK);/'
     mutate T3a_err_noput "C" \
         's/if \(!probe\) pgc_error <= 1.b1;     \/\/ probe: no PGCI_UT/pgc_error <= 1\x27b1;     \/\//'
-    mutate T3b_err_badut "C2" \
-        's/if \(!probe\) pgc_error <= 1.b1;     \/\/ probe: bad UT/pgc_error <= 1\x27b1;     \/\//'
-    mutate T3c_err_nr0 "C3" \
-        's/(if \(dom != DOM_TT \|\| probe\) begin[^\n]*\n\s*)if \(!probe\) pgc_error <= 1.b1;/${1}pgc_error <= 1\x27b1;/'
-    mutate T3d_nr0_final2 "C3" \
-        's/if \(dom != DOM_TT \|\| probe\) begin/if (dom != DOM_TT) begin/'
+    mutatefw T3b_err_badut "C2" rd_look.h \
+        's/lk_go(r, LK_PROBE(\&r->l) ? GO_DONE : GO_DONE_ERR);/lk_go(r, GO_DONE_ERR);/'
+    mutatefw T3c_err_nr0 "C3" rd_look.h \
+        's/lk_go(r, LK_PROBE(l) ? GO_DONE : GO_DONE_ERR);/lk_go(r, GO_DONE_ERR);/'
+    mutatefw T3d_nr0_final2 "C3" rd_look.h \
+        's/if (l->dom != DOM_TT || LK_PROBE(l))/if (l->dom != DOM_TT)/'
     mutate T4_vatr_in_probe "A B C2 C3 D D2 F H" \
         's/end else if \(probe\) begin(\n\s*\/\/ Title-entry probe: straight to the PGCI_UT)/end else if (1\x27b0) begin$1/'
     mutate T5_nav_early "A B C C2 C3 D D2 F G H" \
         's/nav_ready <= !\(vm_mode && vmgi_found\);/nav_ready <= 1\x27b1;/'
-    mutate T6_no_lu_walk "D D2" \
-        's/end else if \(ut_nr_lus == 16.d1\) begin/end else if (ut_nr_lus == 16\x27d1 || probe) begin/'
+    mutatefw T6_no_lu_walk "D D2" rd_look.h \
+        's/if (nlu == 1u) { lk_pit_at(r, lu0); return; }/if (nlu == 1u || LK_PROBE(\&r->l)) { lk_pit_at(r, lu0); return; }/'
     mutate T7_probe_always "E" \
         's/if \(vm_mode && vmgi_found\) begin(\n\s*probe)/if (vmgi_found) begin$1/'
-    mutate T8_malformed_not_ok "H" \
-        's/if \(srp_entry_id\[7\] && srp_entry_id\[3:0\] == want_entry\) begin(\n\s*vmgm_title_ok)/if (srp_entry_id[7] \&\& srp_entry_id[3:0] == want_entry \&\& srp_pgc_start[31:21] == 11\x27d0) begin$1/'
+    mutatefw T8_malformed_not_ok "H" rd_look.h \
+        's/if ((e \& 0x80u) \&\& (e \& 15u) == LK_ENTRY(l)) { lk_go(r, GO_DONE_TOK)/if ((e \& 0x80u) \&\& (e \& 15u) == LK_ENTRY(l) \&\& (st >> 21) == 0) { lk_go(r, GO_DONE_TOK)/'
     mutate T9_dom_vmgm "$ALLVM" \
         's/(\n(\s*)probe       <= 1.b1;)/$1\n$2dom         <= DOM_VMGM;/'
     mutate T10_bup_skip "F" \
@@ -130,8 +151,8 @@ if [ $RED -eq 1 ]; then
         's/assign dvd_video = vmgi_found;/assign dvd_video = vmgi_found \&\& vm_mode;/'
     mutate T15_dvdvideo_stuck "I" \
         's/assign dvd_video = vmgi_found;/assign dvd_video = 1\x27b1;/'
-    mutate T13_jump_fallback "G" \
-        's/(scan_mode  <= 1.b0;            \/\/ no entry match -> SRP\[0\]\n\s*scan_title <= 1.b0;\n\s*)srp_i      <= 16.d0;/${1}srp_i      <= 16\x27d1;/'
+    mutatefw T13_jump_fallback "G" rd_look.h \
+        's/else { l->scan = 0; l->scan_title = 0; l->srp_i = 0; }/else { l->scan = 0; l->scan_title = 0; l->srp_i = 1; }/'
 fi
 
 if [ $fail -eq 0 ]; then

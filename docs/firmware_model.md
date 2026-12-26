@@ -1020,7 +1020,9 @@ reader does nothing in `S_FW`. It waits for the firmware, which polls `JOB` once
 - `READ(lba)` (only in `S_FW`): the reader reads one whole sector through the unchanged
   `S_SECREAD` (`sec_base = lba`, `sec_off = 0`, `pb_skip`, `fetch_ret = S_FW`) and returns to
   `S_FW` with the sector resident in `parse_buf`. `JOB.busy` is high until then. The firmware
-  yields while busy: a sector wait is never a polling loop inside one pass (§5).
+  waits for it inside the pass's slice and yields when the slice is spent (amended
+  2026-12-26, §4f: yielding at every READ cost a main-loop pass per sector). What the
+  other modules wait is still bounded by `RD_SLICE`, whether the job computes or waits.
 - `GO(code)` closes the job and moves the reader to the state the code names. Each job has a
   short list of legal codes. **Any other code goes to `S_ERROR` and sets `fw_bad`, a term of
   telemetry word 26 [5] (`fw_fault`).** It is never silent.
@@ -1279,6 +1281,109 @@ HIL on .149:
   2 and 20th, Mad Dog ×2, Thayer's Quest, Time Traveler, The Weakest Link; no picture-dead
   gaps on either arm).
 
+### 4f. Phase 3 job 3: the PGC lookup (contract, written before any code)
+
+Every PGC the reader plays is found the same way: a PGCIT (a title's `VTS_PGCIT`, or a menu
+language unit's), then an SRP (taken by number, or scanned for an entry), then the PGC header
+sector. Menu jumps reach the PGCIT through the PGCI_UT and its language units. Auto's
+longest-PGC scan (`dur_scan`) and the chapter-table reload (`dur_pick`/`ttn_pick`) run inside
+the same loop. These states move: `S_UT_HDR`, `S_LU_EVAL`, `S_PGCIT_HDR`'s decision,
+`S_SRP_FETCH`'s read, `S_SRP_EVAL`, and `S_PGC_HDR`'s `dur_scan` arm.
+
+**The seam is the three states every caller already enters**, so no caller changes:
+
+| Job | Opened where the RTL entered | It starts with |
+|---|---|---|
+| 5 `JOB_UT` | `S_UT_HDR` (after the PGCI_UT read: `S_MENU_VATR`, the probe's `S_JMP_VMGI`) | the UT sector resident; header and LU list read from `parse_buf` (offset ≤ 800, never crosses) |
+| 6 `JOB_PGCIT` | `S_PGCIT_HDR` (after `S_PGC_MAT`'s read) | `nr_pgci_srp` from the shadow, as an input (the shadow may have crossed a sector end) |
+| 7 `JOB_SRP` | `S_SRP_FETCH` (six callers: `S_PGC_CELLCHK` ×2, the stream's `next_pgcn` advance, `S_VM_WAIT`'s POST fall-through, `S_PTTLD_DONE`'s return) | `srp_i`, `want_pgcn`, `scan_mode = 0` |
+
+`JOB_UT` runs on into the PGCIT and the SRP loop, and `JOB_PGCIT` into the SRP loop, inside
+the same job. `scan_mode`/`scan_title` become firmware locals. Every outside entry clears
+them except `S_PTTLD_DONE`'s, and that one re-evaluates the SRP the scan had just matched,
+which a take with `scan_mode = 0` decides identically.
+
+**Reads.** The firmware issues each sector read the RTL issued: one READ per SRP (the pump has
+no resident-sector skip), one per PGCIT (`jmp_ut_lba + start>>11`), one per `dur_scan` header.
+Shadow fetches at an offset within 45 bytes of a sector end make the crossing read of
+`pb_sec + 1` through `rd_fetch`, exactly as `S_FETCH` did. The LU walk re-shadows the resident
+sector and reads nothing.
+
+**Exits.** Each exit that the RTL followed with a shadow fetch for the next state hands that
+fetch back to the pump, so the next state finds `rbuf` filled, including a crossing:
+
+| GO | Reader does | Replaces |
+|---|---|---|
+| `DONE` | `S_DONE` | probe miss, the probe's end |
+| `DONE_ERR` | `pgc_error <= 1`, `S_DONE` (same cycle, as the RTL: emu consumes the pulse) | a menu-domain failure |
+| `DONE_TOK` | `vmgm_title_ok <= 1`, `S_DONE` | the probe's Title-entry hit |
+| `FINAL2` | `S_FINAL2` | the title-domain linear fallbacks |
+| `PTTLD` | `fetch_base <= 200`, `S_FETCH` → `S_PTTLD_MAT` (the firmware has READ `eff_ifo_lba`) | the chapter-table reload |
+| `HDR` | `fetch_base <= pgc_off`, `S_FETCH` → `S_PGC_HDR` (the firmware has READ `pgc_sec`) | the take, which opens `JOB_PGCHDR` as before |
+
+**Inputs** (window reads `0x2000_2034`+): `{probe, vm_mode, menu_dom, ptt_res_tt, dur_pick,
+ttn_pick, ptt_hit, want_entry, want_ttn, cur_ttn}`, `{nr_srp_l, srp_i}`, `pit_sec`,
+`{nr_pgci_srp, pit_off}`, `eff_ifo_lba`, `jmp_ut_lba`, `lu_lang_pref`; `dom` and `want_pgcn`
+from job 2's words.
+
+**Writes** (labels `0x450`+), each where the RTL made it:
+- the take, once per take (each `dur_scan` header too, because `cur_pgcn_o` is a port):
+  `cur_pgcn`, `link_pgcn_u`/`_c` ← 0 (job 2's label), `pgc_sec`, `pgc_off`;
+- `pit_sec`, `pit_off` (the UT path), `nr_srp_l`, `srp_i`, `want_pgcn` (`dur_scan`'s winner,
+  the probe's and the scan's final cursor);
+- the reload: `ptt_reld <= 1`, `ptt_hit <= 0`, `reld_ttn`; and `dur_pick`, `ttn_pick` ← 0 at
+  every exit where the RTL cleared them.
+
+`srp_i`, `nr_srp_l`, `pit_*` and `pgc_*` stay reader registers, because the next `JOB_SRP`
+and `JOB_PGCHDR` read them back as inputs. `dur_scan`, `dur_best_*`, `lu_*`, `scan_*`, the SRP
+and LU address adders and the BCD seconds converter (`bcd_secs_w`, whose six constant
+multipliers served only `dur_scan`) leave the reader. The firmware uses rd_walk.h's
+`bcd_secs`, clamped at 35,999 as the RTL clamped.
+
+**Bounds kept as they are:** `DUR_SCAN_MAX` = 128 PGCs (Auto's heuristic, not a spec
+structure; a PGCIT can hold more, and the scan stops there as the RTL did); 99 LUs; `srp_i`
+16 bits; `pgc_start` < 2 MB (else the malformed exit).
+
+**Verification:** the same as jobs 1–2. All 54 `run_reader_regress.sh` arms equivalent to the
+job 2 tree. The arms that reach this code: `iso_reader_lu` (language units),
+`iso_reader_pgc`/`autoptt` (`dur_scan`, the reload, the OZ path), `title_probe` (the probe),
+`vm`/`menudrain`/`menu_*` (menu jumps, `next_pgcn`, POST fall-through), `sprm67` (First Play
+with no FP PGC). Then a mutation arm per new label and GO, the feature runners, the fit, and
+HIL.
+
+**What the first regress run found (2026-12-26).** Two arms failed, and both were the
+firmware's speed against a bench's fixed window. Neither was a wrong result:
+
+- **A READ cost a whole main-loop pass.** `iso_reader_atmos`'s menu jump scans 84 SRPs
+  (want_pgcn 0, a scan for the entry), one sector READ each. The FSM took 185k cycles. The
+  firmware took 418k: a step that issued a READ returned, and the next step ran only on the
+  next main-loop pass, after ~2.5k cycles of the other modules' work. Fixed in `rd_pass`
+  (`dvd/fw/rd.h`). After a step returns with a READ in flight, the pass spins on `JOB_BUSY`
+  until the sector is in or the slice (`RD_SLICE`, 300 µs) is spent. The slice still bounds
+  what the other modules wait, so §4d's contract holds. 418k → 266k. The rest is the sim's
+  fast sector model, ~2.1k cycles a read, plus ~570 cycles of firmware per SRP. On hardware a
+  sector read takes far longer, so the firmware's share is smaller there. Placing the loop in
+  `.xtext.hot` (`FW_XHOT`) made it slower (303k), so it stays `FW_XMEM`. The change speeds up
+  every reader job (mount, walker, lookup).
+- **Two benches had fixed-cycle phases** (the race rule in `hw_budget_and_lessons.md` §4).
+  `iso_reader_cluedo_menu`'s `settle()` counted 80,000 quiet cycles from the last PGC load, and
+  a jump chain's lookup can take longer than that between two loads. It now holds the count
+  while a jump is in flight (`jump_ack` → `pgc_loaded`/`pgc_error`). `iso_reader_atmos`'s
+  menu phase waited a flat 200,000 cycles, and the FSM finished in 185k. It now ends when PGC13
+  latches, on an error, or once a PGC has loaded and the reader is parked in `S_DONE`.
+  `iso_reader_zerocell` ended a flat 300,000 cycles into a looping menu stream, so the faster
+  firmware cut its trace one byte later ("one trace ends first"). Its last stage now runs 48
+  sectors of the loop cell, sampled at the negedge, and the run ends there. All three benches
+  changed identically in the baseline tree too, and the RTL's verdicts there are unchanged.
+  Result: all 54 arms untimed-equivalent to `d0599750`.
+- ⏳ **A pre-existing lead the atmos fix uncovered.** Its JumpSS VMGM PGC2 check read
+  `n_loaded == 0`, which counted from the start of the run, so the menu phase's load had
+  always satisfied it. Counted from the jump, the RTL baseline (d0599750, the FSM) pulses
+  `pgc_error` on that jump. Job 3 does the same, and the trace is equivalent. Whether
+  Atmosfear's real JumpSS chain fails on hardware is not known: the bench issues the jump
+  straight after a menu jump it already gets wrong (PGC13 → `cur_pgcn` 1, its long-standing
+  first error). Next step: reproduce on the rig with `nav_diff`, Disc Menus on.
+
 ## 5. Firmware structure and responsiveness
 
 Users praise how responsive the player is. Firmware adds microseconds to milliseconds (estimates:
@@ -1288,8 +1393,9 @@ risks are design mistakes, so these are rules:
 
 - **One serial CPU:** hardware latches inputs (edge registers plus an IRQ), and the main loop
   services them at the top of every pass, with bounded work per pass.
-- **Long parses are resumable state machines** that yield on every sector wait.
-- **No sleeps, settle delays or polling loops.**
+- **Long parses are resumable state machines.** A sector wait spins only inside the job's
+  slice (`RD_SLICE`, §4d), and the job yields once the slice is spent.
+- **No sleeps or settle delays, and no polling loop that is not bounded by a slice.**
 - **A cycle budget per handler**, checked in the ISS: highlight move, worst-case command list, a
   jump's parse, a seek's arithmetic. Hot handlers must not depend on DDR3 cache misses.
 

@@ -246,8 +246,22 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
   v0.12.0's spread; `hil_suite` quick tier vs job 1: 14 checks, 0 regressions. ★ v0.12.0
   against itself fails the one-frame gate on `pic1` (20–140 ms between sets): the floor must
   be pooled before the merge gate (`firmware_model.md` §4e "Job 2 fit and HIL").
-- **Next concrete step:** the SRP/menu lookups and TMAP (phase 3's remaining jobs); a pooled
-  noise floor in `fw_bench compare` before the merge gate.
+- **Phase 3 job 3, the PGC lookup (2026-12-26, sim):** `S_UT_HDR`/`S_LU_EVAL`,
+  `S_PGCIT_HDR`'s decision, the SRP read and eval, and `S_PGC_HDR`'s `dur_scan` arm are now
+  `dvd/fw/rd_look.h`: three jobs (`JOB_UT`, `JOB_PGCIT`, `JOB_SRP`), six GO codes, ten labels
+  (`firmware_model.md` §4f). All 54 arms untimed-equivalent to `d0599750`. The first run found
+  a READ costing a whole main-loop pass (an 84-SRP menu scan: 418k cycles against the FSM's
+  185k). `rd_pass` now waits for a sector inside the slice (266k), an amendment to §4d/§5.
+  Three benches had fixed-cycle windows (cluedo, atmos, zerocell), and they are now tied to
+  progress in both trees. ⏳ Lead: counted properly, atmos's JumpSS VMGM PGC2 pulses
+  `pgc_error` on the FSM too (pre-existing). Gates: `check_fw_reader_wiring.py --red`
+  (24 mutations); `run_auto_ptt`, `run_sprm67`, `run_title_probe` `--red` with firmware
+  mutations (`bench/dvd/fw_mut.sh`). Fit and HIL pending.
+- **Pooled noise floor (2026-12-26):** `fw_bench compare --floor A --floor B` measures the
+  spread across every base set.
+- **Next concrete step:** job 3's fit and HIL A/B against the job 2 build; then the remaining
+  phase 3 jobs (`S_SELECT`, `S_JMP_*`, `S_MENU_VATR`, `S_VMG_CAT`, `S_TT_RES*`, `S_PTT_*`,
+  `S_ATTR`, TMAP).
 
 ---
 

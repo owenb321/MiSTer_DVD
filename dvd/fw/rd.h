@@ -39,6 +39,9 @@
 #define JOB_PGCHDR   2u                /* the PGC walker's three walks (rd_walk.h) */
 #define JOB_CELLS    3u
 #define JOB_PTT      4u
+#define JOB_UT       5u                /* the PGC lookup (rd_look.h): from the PGCI_UT */
+#define JOB_PGCIT    6u                /* ...from a resident PGCIT */
+#define JOB_SRP      7u                /* ...from srp_i */
 #define GO_NEXT      1u                /* a walk's one GO: where the walker handed over */
 #define GO_FINALIZE  1u
 #define GO_FLAT      2u
@@ -98,6 +101,12 @@ typedef struct {                       /* the walks' state (rd_walk.h) */
                                        * b[i ^ 3]: an aligned BE u32 is w[], a BE u16 h[] */
 } walk_t;
 
+typedef struct {                       /* the PGC lookup's state (rd_look.h) */
+    uint32_t flags, dom, want, srp_i, nr, pit_sec, pit_off, pgc_sec, pgc_off;
+    uint32_t best_secs, best_pgcn;
+    uint8_t  ph, go, scan, scan_title, dur, dur_pick, ttn_pick;
+} look_t;
+
 typedef struct {
     uint8_t  live, seq, job;
     uint8_t  fx;                       /* the fetch crossed a sector end: resume it */
@@ -110,6 +119,7 @@ typedef struct {
     uint32_t jobs, bad_go;             /* counters: jobs taken, jobs refused */
     mount_t  m;
     walk_t   k;
+    look_t   l;
 } rd_t;
 
 /* The reader's 45-byte shadow fetch at r->fb, exactly as S_FETCH does it, quirks
@@ -155,6 +165,7 @@ static inline __attribute__((always_inline)) uint32_t sh32(const rd_t *r, uint32
 
 #include "rd_mount.h"
 #include "rd_walk.h"
+#include "rd_look.h"
 
 /* Once a pass: find the open job, claim it, run a slice. */
 static void rd_pass(rd_t *r)
@@ -168,6 +179,7 @@ static void rd_pass(rd_t *r)
         r->jobs++;
         if (r->job == JOB_MOUNT) mount_init(&r->m);
         else if (r->job >= JOB_PGCHDR && r->job <= JOB_PTT && fw_xok()) wk_init(r);
+        else if (r->job >= JOB_UT && r->job <= JOB_SRP && fw_xok()) lk_init(r);
     }
     if (j & JOB_BUSY) return;                  /* a sector read is in flight */
     r->t0 = FW_CYCLES;
@@ -178,9 +190,21 @@ static void rd_pass(rd_t *r)
         r->live = 0;
         return;
     }
-    switch (r->job) {
-    case JOB_MOUNT: mount_step(r); break;
-    case JOB_PGCHDR: case JOB_CELLS: case JOB_PTT: wk_step(r); break;
-    default: r->bad_go++; RD_GO = GO_ILLEGAL; r->live = 0; break;
+    /* ★ A READ waits inside the slice: a step that issued one returns, and the pass
+     * spins on JOB_BUSY until the sector is in or the slice is spent. Yielding at every
+     * READ cost a whole main-loop pass (~2.5k cycles, the other modules' work) per
+     * sector: a menu PGCIT scan of 84 SRPs took 418k cycles against the FSM's 185k
+     * (iso_reader_atmos, 2026-12-26). The slice still bounds what the other modules
+     * wait (docs/firmware_model.md 4d). */
+    for (;;) {
+        switch (r->job) {
+        case JOB_MOUNT: mount_step(r); break;
+        case JOB_PGCHDR: case JOB_CELLS: case JOB_PTT: wk_step(r); break;
+        case JOB_UT: case JOB_PGCIT: case JOB_SRP: lk_step(r); break;
+        default: r->bad_go++; RD_GO = GO_ILLEGAL; r->live = 0; break;
+        }
+        if (!r->live) return;
+        while ((RD_JOB & JOB_BUSY) && FW_CYCLES - r->t0 <= RD_SLICE) ;
+        if ((RD_JOB & JOB_BUSY) || FW_CYCLES - r->t0 > RD_SLICE) return;
     }
 }

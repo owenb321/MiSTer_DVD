@@ -154,6 +154,7 @@ module iso_reader_atmos_tb;
         pgc13_ncells <= dut.nr_cells;
 
     integer n_loaded = 0, n_error = 0;
+    integer l0 = 0;
     always @(posedge clk) begin
         if (pgc_loaded) n_loaded <= n_loaded + 1;
         if (pgc_error)  n_error  <= n_error + 1;
@@ -216,8 +217,13 @@ module iso_reader_atmos_tb;
         // the decisive checks are: no pgc_error, cur_pgcn=13, and nr_cells=1 (a
         // 1-cell menu still, NOT a mis-read 0-cell stub that took the wrong path).
         // wait until PGC13's nr_cells is latched at the cell-check state, or error
-        t = 0;
-        while (n_error == e0 && pgc13_ncells == 8'hFF && t < 200000) begin
+        // Tied to progress, not to a cycle count: the phase ends when PGC13's
+        // nr_cells latches, on an error, or once a PGC has loaded and the reader is
+        // parked in S_DONE (the lookup's length is the reader's business: it runs as
+        // firmware since docs/firmware_model.md §4f). The cycle bound is a hang guard.
+        t = 0; l0 = n_loaded;
+        while (n_error == e0 && pgc13_ncells == 8'hFF && t < 2000000 &&
+               !(n_loaded != l0 && dut.state == 6'd11)) begin
             @(posedge clk); t = t + 1;
         end
         probe_on = 0;
@@ -243,13 +249,14 @@ module iso_reader_atmos_tb;
         jump_entry = 4'd0; jump_cell = 8'd0; jump_pgn = 8'd0; jump_ptt = 10'd0;
         jump_pulse = 1; @(posedge clk); jump_pulse = 0;
         // wait for pgc_loaded (menu PGC parsed -> VM would run its PRE) or pgc_error
-        t = 0;
-        while (n_loaded == 0 && n_error == e0 && t < 200000) begin @(posedge clk); t = t + 1; end
+        // counted from this jump: n_loaded already holds the MENU phase's load
+        t = 0; l0 = n_loaded;
+        while (n_loaded == l0 && n_error == e0 && t < 2000000) begin @(posedge clk); t = t + 1; end
         $display("JUMPSS RESULT: n_loaded=%0d n_error(delta)=%0d state=%0d (t=%0d)",
-                 n_loaded, n_error - e0, dut.state, t);
+                 n_loaded - l0, n_error - e0, dut.state, t);
         if (n_error != e0) begin errors=errors+1;
             $display("  ERR JumpSS VMGM PGC2 pulsed pgc_error -> VM would fall back to auto-title=best_vts=%0d (THE BUG)", dut.best_vtsn); end
-        else if (n_loaded == 0) begin errors=errors+1;
+        else if (n_loaded == l0) begin errors=errors+1;
             $display("  ERR JumpSS VMGM PGC2 never loaded (state=%0d)", dut.state); end
         else $display("  OK JumpSS VMGM PGC2 loaded cleanly (VM would run its jump table -> JumpTT 66)");
         repeat (30) @(posedge clk);

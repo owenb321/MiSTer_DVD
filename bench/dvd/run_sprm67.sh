@@ -24,7 +24,8 @@ pass()   { echo "  ok   $*"; }
 failed() { echo "  FAIL $*"; rc=1; }
 
 # $1 out, $2 reader source, $3 bench
-ivr() { iverilog -g2012 -y dvd -Y .sv -o "$1" "$2" "$3" > "$1.log" 2>&1; }
+ivr() { iverilog -g2012 ${IVDEFS[@]+"${IVDEFS[@]}"} -y dvd -Y .sv -o "$1" "$2" "$3" > "$1.log" 2>&1; }
+IVDEFS=()
 ivv() { iverilog -g2012 -Y .sv -Y .v -y dvd -I dvd -I bench/dvd -o "$1" bench/dvd/dvd_vm_tb.sv > "$1.log" 2>&1; }
 
 echo "== GREEN"
@@ -59,6 +60,22 @@ if [ "${1:-}" = "--red" ]; then
             pass "$1 -> $(grep -m1 "FAIL" "$TMP/m_$1.out")"
         else failed "$1: arm $3 did not fail"; grep -E "FAIL|PASS" "$TMP/m_$1.out" | head -8; fi
     }
+    # $1 label, $2 bench, $3 arm, $4 a dvd/fw file, $5 sed on it: a decision that moved to
+    # the firmware (phase 3, docs/firmware_model.md §4f), built by bench/dvd/fw_mut.sh (its
+    # directory must be inside the repository, so not $TMP)
+    mutfw() {
+        local out
+        if ! out=$(bench/dvd/fw_mut.sh ".sim/sprm67_fw/$1" "$4" "$5"); then
+            failed "$1: firmware mutant not built (stale anchor or build error)"; return; fi
+        mapfile -t IVDEFS <<< "$out"
+        if ! ivr "$TMP/m_$1" dvd/dvd_iso_reader.sv "bench/dvd/$2.sv"; then
+            IVDEFS=(); failed "$1: does not compile"; head -3 "$TMP/m_$1.log"; return; fi
+        IVDEFS=()
+        timeout 900 vvp "$TMP/m_$1" > "$TMP/m_$1.out" 2>&1
+        if grep -q "^FAIL.*$3\|FAIL $3" "$TMP/m_$1.out"; then
+            pass "$1 -> $(grep -m1 "FAIL" "$TMP/m_$1.out")"
+        else failed "$1: arm $3 did not fail"; grep -E "FAIL|PASS" "$TMP/m_$1.out" | head -8; fi
+    }
     # no reroute: First Play with no FP PGC errors (the old behaviour)
     mut R1-no-reroute iso_reader_fpnone_tb "A:" \
         "s/                if (dom == DOM_FP \&\& vts_pgcit_ptr == 32'd0) begin/                if (1'b0) begin/"
@@ -72,8 +89,8 @@ if [ "${1:-}" = "--red" ]; then
     mut R4-no-ttn-pick iso_reader_fpnone_tb "C:" \
         "s/                    ttn_pick    <= (jttn_l == 7'd0);    \/\/ no title named: find its owner/                    ttn_pick    <= 1'b0;/"
     # the owner reload ignores title 1's table naming the PGC
-    mut R5-pick-ignores-hit iso_reader_fpnone_tb "D:" \
-        "s/                             (ttn_pick \&\& !ptt_hit \&\& srp_entry_id/                             (ttn_pick \&\& srp_entry_id/"
+    mutfw R5-pick-ignores-hit iso_reader_fpnone_tb "D:" rd_look.h \
+        "s/(l->ttn_pick \&\& !LK_PTTHIT(l) \&\& t != 0/(l->ttn_pick \&\& t != 0/"
     # SPRM7 published on a miss (as 0 + 1)
     mut R6-publish-miss iso_reader_fpnone_tb "E:" \
         "s/                    ptt_upd <= g_found;/                    ptt_upd <= 1'b1;/"
