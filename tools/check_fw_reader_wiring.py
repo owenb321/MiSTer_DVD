@@ -7,8 +7,8 @@ The reader benches run the player CPU beside dvd_iso_reader.sv through
 bench/dvd/reader_fwbox.sv, which wires fw_io's window to the reader's rw_* port itself.
 Whether emu.sv makes the same connections, turns the window on, and routes the reader's
 fw_bad to telemetry is a set of connections in a file with no bench. And the window's map
-lives twice: in the reader's case labels and in dvd/fw/rd.h's addresses and codes, which
-the RTL never sees. Docs: docs/firmware_model.md 4d.
+lives twice: in the reader's case labels and in dvd/fw/rd.h's (and rd_walk.h's) addresses
+and codes, which the RTL never sees. Docs: docs/firmware_model.md 4d, 4e.
 
 What is checked:
   [win]   fw_io_inst has RW_EN(1); its rw_stb/rw_we/rw_addr/rw_wdata/rw_ack/rw_rdata and
@@ -17,7 +17,9 @@ What is checked:
   [fault] dvd_iso_reader_inst's fw_bad drives a net that fw_fault ORs in
   [map]   rd.h's register addresses land on the reader's case labels that do what rd.h
           says (JOB, CLAIM, READ, GO, PBSEC, and each W_* write onto its register); JOB's
-          bit layout; JOB_MOUNT and the GO codes equal the reader's localparams
+          bit layout; JOB_MOUNT and the GO codes equal the reader's localparams. Job 2
+          (rd_walk.h): each W_* onto its register, each R_* input read from its register,
+          the three walk job codes, and each walk's GO landing where the walker handed over
 Exit 0 = wired; 1 = named failures. --red mutates copies and requires each to fail
 exactly its arm.
 """
@@ -39,7 +41,27 @@ W_TARGET = {
     'W_GRP_BUP': 'grp_bup_lba<=', 'W_GMEM': 'gmem[', 'W_GCNT': 'grp_count<=',
     'W_BEST': '{best_vtsn,best_base,best_cnt}<=', 'W_BEST_IFO': 'best_ifo_lba<=',
     'W_BEST_BUP': 'best_bup_lba<=', 'W_BEST_MBLK': 'best_mnu_blk<=', 'W_BEST_MVTS': 'best_mnu_vts<=',
+    # job 2 (rd_walk.h)
+    'W_CTL_D': 'pgc_ctl_wdata<=rw_wdata', 'W_CTL_A': "pgc_ctl_we<=1'b1", 'W_NAVB': 'next_pgcn[15:8]<=',
+    'W_STILL': 'pgc_still_time<=', 'W_CPBOFF': 'cell_pb_off16<=', 'W_PAL_D': 'pal_wdata<=',
+    'W_PAL_A': "pal_we<=1'b1", 'W_CMDNR': '{cmd_nr_cell,cmd_nr_post,cmd_nr_pre}<=',
+    'W_CMD': "cmd_we<=1'b1", 'W_FX': "fx_we<=1'b1", 'W_LINK': 'link_pgcn_c<=', 'W_PM': "pm_we<=1'b1",
+    'W_JCELL': 'jcell_l<=', 'W_CF_RBN': 'cellf_rbn<=', 'W_CF_ST': 'fw_cstart<=',
+    'W_CF_SECS': 'cellf_secs<=', 'W_RUNSECS': 'run_secs<=', 'W_TFIRST': 'title_first_rbn<=',
+    'W_TSTART': 'title_start_rbn<=', 'W_CF_GO': "cellf_we<=1'b1", 'W_CL_LAST': 'cellf_last<=',
+    'W_TLAST': 'title_last_rbn<=', 'W_TEND': 'title_end_rbn<=', 'W_CL_LV': 'fw_clv<=',
+    'W_CL_META': 'fw_cmeta<=', 'W_CL_GO': "cellf_lwe<=1'b1", 'W_PTT_A': 'ptt_waddr<=',
+    'W_PTT_D': "ptt_we<=1'b1", 'W_PTT_HIT': 'ptt_hit<=',
 }
+# rd_walk.h R_* (a label k: RD_R(k) reads the reader's 11'h000 + k) -> what it must return
+R_TARGET = {'R_PTTLBA': 'ptt_srpt_lba', 'R_TTU0': 'tt_srpt_ptr', 'R_NRPTT': 'nr_ptt',
+            'R_WANT': 'want_pgcn', 'R_PGCSEC': 'pgc_sec', 'R_PGCOFF': 'pgc_off',
+            'R_MISC': "{dom,5'd0,use_jcell,jpgn_l,cmd_nr_pgm,nr_cells}",
+            'R_CPBOFF': 'cell_pb_off16'}
+# each walk's GO, inside GO's case: the state the byte walker handed over to
+GO_LAND = {'JOB_PGCHDR': '{JOB_PGCHDR,GO_NEXT}:state<=S_PGC_CELLCHK',
+           'JOB_CELLS': '{JOB_CELLS,GO_NEXT}:state<=S_PGC_DONE',
+           'JOB_PTT': '{JOB_PTT,GO_NEXT}:state<=S_PTTLD_DONE'}
 # rd.h register -> (reader label, what that label's arm must contain)
 REG_TARGET = {'RD_JOB': (0x000, 'fw_seq'), 'RD_CLAIM': (0x001, 'fw_wseq<='),
               'RD_READ': (0x002, 'state<=S_SECREAD'), 'RD_GO': (0x003, "fw_on<=1'b0"),
@@ -82,7 +104,7 @@ def check(p):
     emu = strip_comments(open(p['emu']).read())
     rd = strip_comments(open(p['rd']).read())
     fio = strip_comments(open(p['fwio']).read())
-    rdh = open(p['rdh']).read()
+    rdh = open(p['rdh']).read() + open(p['wkh']).read()
     d = cdefs(rdh)
 
     fios, rds = instances(emu, 'fw_io'), instances(emu, 'dvd_iso_reader')
@@ -133,7 +155,21 @@ def check(p):
         fails.append('[map] JOB is not {on, busy, 14\'d0, seq, job}')
     if d.get('JOB_ON') != 1 << 31 or d.get('JOB_BUSY') != 1 << 30:
         fails.append('[map] rd.h JOB_ON / JOB_BUSY are not bits 31 / 30')
-    for n in ['JOB_MOUNT', 'GO_FINALIZE', 'GO_FLAT', 'GO_ERROR']:
+    if d.get('RD_R') != 0x20002000:
+        fails.append(f"[map] rd_walk.h RD_R base {d.get('RD_R') and hex(d.get('RD_R'))} is not 0x2000_2000")
+    for name, want in R_TARGET.items():
+        k = d.get(name)
+        if k is None:
+            fails.append(f'[map] rd_walk.h has no {name}')
+        elif want not in arms.get(k, ''):
+            fails.append(f"[map] rd_walk.h {name} = {k:#x}: the reader's label {k:#05x} does not return {want}")
+    if 'if(rw_wdata[17])cell_count<=nr_cells' not in arms.get(0x400 + d.get('W_CL_GO', 0), ''):
+        fails.append("[map] the last cell's strobe (W_CL_GO [17]) does not set cell_count")
+    for job, want in GO_LAND.items():
+        if want not in arms.get(0x003, ''):
+            fails.append(f'[map] GO does not land {job} where the walker handed over ({want})')
+    for n in ['JOB_MOUNT', 'GO_FINALIZE', 'GO_FLAT', 'GO_ERROR',
+              'JOB_PGCHDR', 'JOB_CELLS', 'JOB_PTT', 'GO_NEXT']:
         m = re.search(n + r"\s*=\s*8'd(\d+)", rd)
         if not m or int(m.group(1)) != d.get(n):
             fails.append(f'[map] {n}: reader {m and m.group(1)}, rd.h {d.get(n)}')
@@ -154,6 +190,15 @@ RED = [  # (name, file key, regex, replacement, arm that must fail)
                          "{fw_on && (state != S_FW), fw_on, 14'd0,", '[map]'),
     ('claim',    'rd',   r"rw_addr\[12:2\] == 11'h001\)", "rw_addr[12:2] == 11'h005)", '[map]'),
     ('rd_label', 'rd',   r"11'h40A: grp_ifo_lba <= rw_wdata;", "11'h40A: grp_mnu_lba <= rw_wdata;", '[map]'),
+    ('wk_label', 'wkh',  r'#define W_CMD     0x28u', '#define W_CMD     0x2Bu', '[map]'),
+    ('wk_cell',  'rd',   r"11'h437: cellf_last      <= rw_wdata;", "11'h437: cellf_rbn       <= rw_wdata;", '[map]'),
+    ('wk_rreg',  'wkh',  r'#define R_PGCSEC  0x09u', '#define R_PGCSEC  0x0Au', '[map]'),
+    ('wk_misc',  'rd',   r"\{dom, 5'd0, use_jcell, jpgn_l, cmd_nr_pgm, nr_cells\}",
+                         "{dom, 5'd0, use_jcell, jpgn_l, nr_cells, cmd_nr_pgm}", '[map]'),
+    ('wk_ccnt',  'rd',   r"11'h43C: if \(rw_wdata\[17\]\) cell_count", "11'h43C: if (rw_wdata[16]) cell_count", '[map]'),
+    ('wk_job',   'rdh',  r'#define JOB_CELLS    3u', '#define JOB_CELLS    4u', '[map]'),
+    ('wk_go',    'rd',   r'\{JOB_PTT, GO_NEXT\}:       state <= S_PTTLD_DONE;',
+                         '{JOB_PTT, GO_NEXT}:       state <= S_PGC_DONE;', '[map]'),
 ]
 
 
@@ -161,7 +206,8 @@ def main():
     ap = argparse.ArgumentParser()
     j = lambda *a: os.path.join(ROOT, *a)
     paths = {'emu': j('dvd', 'emu.sv'), 'rd': j('dvd', 'dvd_iso_reader.sv'),
-             'fwio': j('dvd', 'fw_io.sv'), 'rdh': j('dvd', 'fw', 'rd.h')}
+             'fwio': j('dvd', 'fw_io.sv'), 'rdh': j('dvd', 'fw', 'rd.h'),
+             'wkh': j('dvd', 'fw', 'rd_walk.h')}
     for k in paths:
         ap.add_argument('--' + k, default=paths[k])
     ap.add_argument('--red', action='store_true')

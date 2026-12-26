@@ -20,7 +20,7 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
 
 ---
 
-## Firmware model: plan, phases 0–2, phase 3 under way (2026-12-23/25; local branches)
+## Firmware model: plan, phases 0–2, phase 3 under way (2026-12-23/26; local branches)
 
 - **What:** a plan to move the control plane (the reader's parse states, the VM, `nav_pci`'s
   decisions, the transport math, telemetry) onto an RV32IM soft CPU running C, with the decoders
@@ -229,10 +229,20 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
   window), 548 M10K (+0). HIL A/B against the XMEM build, seven mounts (T2, The Matrix,
   Terminator 3, a DVD-VR image, an SVCD `.cue`, a flat `.vob`, a `.wav`): the same mode,
   flags and raster on every one, 0 lates or drops, `fw_io_err` (word 26 [5]) 0, DTS image intact.
-  ⚠ `MAXEXT` = 100 title VOBs is below the spec maximum (891). It is unchanged by the port
+  ⚠ `MAXEXT` = 100 title VOBs is below the spec maximum (891). It is unchanged by the port.
   Decided 2026-12-26: plan for the spec maximum, not a priority (after the phase 3 jobs).
-- **Next concrete step:** job 2, the walker's three walks (PGC header, cell table, chapter
-  table; `firmware_model.md` §4e), then the SRP/menu lookups and TMAP.
+- **Phase 3 job 2, the PGC walker (2026-12-26, sim):** `S_WALK_RD`/`S_WALK_CAP`, the cell
+  block's capture and their arithmetic (BCD prefix sum, still heuristic, frame round-up,
+  FIXED commands) are now `dvd/fw/rd_walk.h`: three jobs (`JOB_PGCHDR`, `JOB_CELLS`,
+  `JOB_PTT`) on job 1's window, 29 write labels. All 53 arms equivalent to `d0599750`, plus a
+  54th, `iso_reader_pgcmax` (255 cells, 511 commands, tables across five sector ends) against
+  the RTL walker. The dead walker logic is pruned. A spec-maximum PGC walks in 25.7 ms (first
+  port 54.5 ms; the RTL ~0.8 ms), a small PGC's header in 0.19 ms (`firmware_model.md` §4e
+  "Job 2 result": shifts, whole records, the I-cache, the slice).
+  Gates: `check_fw_reader_wiring.py --red` (18 mutations).
+- **Next concrete step:** job 2's fit (ALM by entity) and HIL A/B against v0.12.0 (`parse`
+  after a button, Menu's hop chain, angles, a seamless branch, chapter skips, the seven
+  mounts); then the SRP/menu lookups and TMAP.
 
 ---
 

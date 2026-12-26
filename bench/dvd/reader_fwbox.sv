@@ -77,7 +77,23 @@ module reader_fwbox #(
         if (fw_open === 1'b1) n_open = n_open + 1;
         if (rw_stb && rw_ack) begin if (rw_addr[13]) n_reg = n_reg + 1; else n_pb = n_pb + 1; end
     end
+    integer j_t0 = 0, j_n = 0; reg j_was = 0;
+    always @(posedge bclk) begin
+        j_was <= (fw_open === 1'b1);
+        if (fw_open === 1'b1 && !j_was) j_t0 = n_open;
+        if (fw_open !== 1'b1 && j_was) begin
+            j_n = j_n + 1;
+            $display("%t rfw job %0d: open %0d cycles", $time, j_n, n_open - j_t0);
+        end
+    end
     final $display("rfw: %0d pb reads, %0d reg accesses, %0d cycles open, %0d clocked, %0d xmem misses", n_pb, n_reg, n_open, n_run, xm_miss);
+`endif
+`ifdef RFW_PROF
+    // +define+RFW_PROF: the retiring PC each clocked cycle while a job is open, one hex
+    // word a line, to rfw_prof.txt (attribute it through dvd/fw/player.lst)
+    integer prof_fd;
+    initial prof_fd = $fopen("rfw_prof.txt", "w");
+    always @(posedge bclk) if (run && fw_open === 1'b1) $fdisplay(prof_fd, "%h", cpu.cpu.lastStagePc);
 `endif
     always @(posedge bclk) begin
         if (io_err === 1'b1) $fatal(1, "reader_fwbox: the firmware raised IO_ERR");

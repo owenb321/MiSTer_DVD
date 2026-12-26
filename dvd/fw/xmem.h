@@ -16,3 +16,7 @@
  */
 #pragma once
 #define FW_XMEM __attribute__((noinline, cold, section(".xtext")))
+/* FW_XHOT: XMEM code that runs in a tight loop (the PGC walk's records, rd_walk.h). Linked
+ * first and contiguous (link.ld), so the set cannot alias itself in the direct-mapped
+ * I-cache: one DDR3 fill per line per slice, not one per call. */
+#define FW_XHOT __attribute__((noinline, section(".xtext.hot")))

@@ -464,8 +464,9 @@ module iso_reader_montage_tb;
         integer t;
     begin
         t = 0;
+        // NEGEDGE: cap_n is a blocking count in a posedge block (a posedge poll races it)
         while (cap_n < target && t < 4000000) begin
-            @(posedge clk);
+            @(negedge clk);
             t = t + 1;
         end
         if (cap_n < target) fail("wait_bytes timeout");

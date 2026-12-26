@@ -88,7 +88,14 @@ FW_XMEM static void mount_vts_rec(rd_t *r)
     int vob = namelen >= 12 && !dir && pfx_vts && n2 == C4('.','V','O','B');
     int zero = namelen >= 12 && !dir && pfx_vts && (n1 & 0xFFFF0000u) == C4(0,0,'_','0') && dot41;
     uint32_t d1 = (uint8_t)((n1 & 0xFFu) - 0x30), d2 = (uint8_t)(sh8(r, 38) - 0x30);
-    uint32_t vts = ((d1 << 3) + (d1 << 1) + d2) & 0xFFu;            /* x10 without a mul */
+    /* x10 without a mul: -Os folds (d1 << 3) + (d1 << 1) back into a mul (shorter, and
+     * ~34 cycles on MulDivIterative against 4 on the shifter), so an empty asm hides
+     * the intermediate from it. Found by a PC profile, 2026-12-26. */
+    uint32_t d1x2 = d1 << 1, d1x8;
+    __asm__("" : "+r"(d1x2));
+    d1x8 = d1x2 << 2;
+    __asm__("" : "+r"(d1x8));                  /* else (t << 2) + t becomes a mul by 5 */
+    uint32_t vts = (d1x8 + d1x2 + d2) & 0xFFu;
     uint32_t part = (uint8_t)(sh8(r, 40) - 0x30);
 
     if (vmgi_pfx && ext == C4(0,'I','F','O')) RD_W(W_VMGI) = extlba;

@@ -862,7 +862,8 @@ reg [31:0] cell_start_mem [0:MAXCELL-1];  // Phase 11: BCD start time (prefix su
 reg [32:0] cell_meta_mem  [0:MAXCELL-1];  // {heur, pb_secs[15:0]@4-7, still_time@2,
                                           //  cell_cmd_nr@3}. pb_secs = authored
                                           // playback time (C_PBTM) in binary seconds,
-                                          // the FRAME field rounded in (pb_dur_w:
+                                          // the FRAME field rounded in (pb_dur() in
+                                          // dvd/fw/rd_walk.h:
                                           // "1 s + 24 f" = 1.96 s stores as 2, not 1),
                                           // clamped at the SPEC MAX 9:59:59 = 35,999 s
                                           // (spec-hardening Phase 6; was 255) - the
@@ -1192,7 +1193,6 @@ reg [9:0]  ptt_waddr;
 reg [23:0] ptt_wdata;
 reg [10:0] nr_ptt;                    // chapter count of the current title (0 = none)
 reg [6:0]  cur_ttn;                   // vts_ttn of the loaded title (for the PTT map)
-reg [15:0] ptt_pgcn_c;                // P_PTT: captured pgcn (u16) of the entry
 // PTT-load bookkeeping (VTS_PTT_SRPT header + TTU span)
 reg [15:0] ptt_nr_srpt;              // nr_of_srpts of the VTS_PTT_SRPT
 reg [31:0] ptt_last_byte;            // last_byte @4
@@ -1233,7 +1233,6 @@ reg [15:0] nr_srp_l;                  // nr of SRPs in the active PGCIT
 reg [31:0] pgc_sec;                   // abs LBA of the sector holding the PGC start
 reg [10:0] pgc_off;                   // byte offset of the PGC within pgc_sec
 reg [7:0]  nr_cells;                  // nr_of_cells from the PGC header
-reg [15:0] cmd_tbl_off;               // PGC command_tbl_offset @228 (0 = none)
 reg [15:0] cell_pb_off16;             // PGC cell_playback_offset @232
 reg [15:0] cur_pgcn;                  // PGCN (1-based) of the loaded PGC (0 = FP)
 
@@ -1389,7 +1388,7 @@ reg        still_act;
 // authored duration has displayed - never a spurious hold.
 //
 // The authored duration read here (cell_dur_w) is the FRAME-ROUNDED C_PBTM
-// (see pb_dur_w at the cell-meta write): before that rounding a "1 s + 24 f"
+// (pb_dur() in dvd/fw/rd_walk.h, JOB_CELLS): before that rounding a "1 s + 24 f"
 // = 1.96 s screen stored as 1 s, and 1 < RESID_MIN meant it got NO hold at
 // all - the Weakest Link answer-reveal / money-banked flash (2026-08-25).
 // RESID_MIN stays at 2 deliberately: with the rounding in place a genuine
@@ -1413,26 +1412,8 @@ reg [15:0] link_pgcn_u, link_pgcn_c;
 wire [15:0] link_tgt_w = (link_pgcn_u != 16'd0) ? link_pgcn_u : link_pgcn_c;
 reg [1:0]  follow_cnt;
 
-// Sector-crossing byte WALKER. One engine walks parse_buf a byte per 2 cycles
-// (S_WALK_RD sets the address, S_WALK_CAP consumes pb_rdata) across sector
-// boundaries: whenever walk_sec is not the sector resident in parse_buf
-// (pb_sec), S_WALK_RD detours through S_SECREAD (with a skipped rbuf fetch)
-// and resumes. Replaces the Phase-1 single-sector palette window (which had
-// to SKIP straddling PGCs -- Matrix/T2 menu PGCITs straddle routinely) and
-// the per-field cell reads. Phases walk, in order: the PGC header window
-// @156..233 (next/prev/goup/mode/still + palette@164 + cmd/prog/cell table
-// offsets), the command table (counts + all commands -> cmd_we stream), and
-// the cell playback table (-> cell BRAMs, still/cmd_nr meta included).
-localparam [2:0] P_HDR = 3'd0, P_CMDH = 3'd1, P_CMD = 3'd2, P_CELL = 3'd3,
-                 P_PMAP = 3'd4,      // Phase-4: program-map stream -> dvd_vm
-                 P_SUBP = 3'd5,      // subp_control[32] @ PGC+0x1C -> pgc_ctl_we
-                 P_PTT  = 3'd6,      // Phase-6: VTS_PTT_SRPT TTU -> ptt_mem
-                 P_ACTL = 3'd7;      // audio_control[8] @ PGC+0x0C -> pgc_ctl_we
-reg [2:0]  wphase;
-reg [31:0] walk_sec;                  // sector being walked
-reg [10:0] walk_off;                  // byte offset within walk_sec
-reg [12:0] walk_left;                 // bytes remaining in the phase
-reg [12:0] walk_idx;                  // byte index within the phase
+// The sector-crossing byte walker (S_WALK_RD / S_WALK_CAP, phases P_ACTL..P_PTT) is
+// firmware since phase 3 job 2: dvd/fw/rd_walk.h, docs/firmware_model.md §4e.
 reg [31:0] pb_sec;                    // sector currently resident in parse_buf
 
 // -------------------------------------------------------------------------
@@ -1443,6 +1424,15 @@ reg [31:0] pb_sec;                    // sector currently resident in parse_buf
 // still busy with a job that a new mount aborted cannot write into the next.
 localparam JOB_MOUNT = 8'd1;          // the mount walk (dvd/fw/rd_mount.h)
 localparam GO_FINALIZE = 8'd1, GO_FLAT = 8'd2, GO_ERROR = 8'd3;
+// Job 2's three walks (docs/firmware_model.md §4e; dvd/fw/rd_walk.h). Each ends with
+// GO_NEXT (1): the state the byte walker used to hand over to.
+localparam JOB_PGCHDR = 8'd2;         // PGC@12..233, commands, program map -> S_PGC_CELLCHK
+localparam JOB_CELLS  = 8'd3;         // the cell playback table -> S_PGC_DONE
+localparam JOB_PTT    = 8'd4;         // one title's PTT table -> S_PTTLD_DONE
+localparam GO_NEXT = 8'd1;
+reg [31:0] fw_cstart;                 // JOB_CELLS staging: cell_start_mem's value
+reg [31:0] fw_clv;                    // JOB_CELLS staging: cell_lv_mem's value
+reg [31:0] fw_cmeta;                  // JOB_CELLS staging: cell_meta_mem[31:0]
 reg        fw_on;                     // a job is open
 reg  [7:0] fw_job;                    // its code
 reg  [7:0] fw_seq;                    // its number (wraps)
@@ -1450,13 +1440,9 @@ reg  [7:0] fw_wseq;                   // the number the firmware claimed
 reg  [2:0] rw_ph;                     // parse_buf window word read: bytes addressed so far
 wire       fw_own   = fw_on && (fw_wseq == fw_seq);
 assign     fw_open  = fw_on;
-reg [23:0] wacc;                      // rolling byte accumulator (u16/u32 assembly)
-reg [15:0] nr_pre16, nr_post16, nr_cellc16;  // raw command counts
-reg [15:0] prog_map_off16;            // PGC program_map_offset @230 (0 = none)
+// an owned register write this cycle (the cell block decodes its own labels from it)
+wire       fw_cwr   = rw_stb && !rw_ack && rw_we && rw_addr[13] && fw_own;
 reg [7:0]  pgc_still_time;            // PGC still_time @163 (arms the PGC-end still)
-// The header walk continues into the program map (P_PMAP) when the PGC has one
-// and it can matter; FP PGCs carry commands only.
-wire       pmap_go_w = (prog_map_off16 != 16'd0) && (cmd_nr_pgm != 8'd0) && (dom != DOM_FP);
 // Phase-4 VM-wait context (S_VM_WAIT)
 reg        vmw_pgc;                   // 1 = waiting on POST (else a cell cmd)
 reg        vmw_last;                  // the waited cell was the PGC's last
@@ -1487,7 +1473,6 @@ reg [23:0] vmw_tmr;                   // verdict watchdog (~0.62 s)
 reg        fx_we;
 reg  [7:0] fx_waddr;                  // the 1-based cell command number
 reg        fx_wdata;
-reg  [9:0] cc_first;                  // nr_pre + nr_post: command index of cell command 1
 reg        fx_mem [0:255];
 reg        fx_rd;                     // the playing cell's command is fixed
 integer    fx_i;
@@ -1637,29 +1622,6 @@ always @(posedge clk) begin
     else if (tail_wait || nat_jump_wait || nat_seek_wait)
         drain_tmr <= drain_tmr + 31'd1;
 end
-reg [4:0]  cell_bi;                   // byte index within the current 24 B cell entry
-reg [7:0]  cell_wi;                   // cell entry being written
-reg [7:0]  cm_still_c, cm_cmd_c;      // captured meta for the cell being written
-reg [7:0]  cm_cat_c;                  // captured cell category byte@0 (Phase 9)
-// libdvdnav still heuristic (vm.c get_current_position 561-596): a menu/ad/
-// copyright STILL is often authored with cell still_time@2 == 0 and signalled
-// only by a cell whose playback_time exceeds its content duration. Capture the
-// extra fields to reconstruct the effective hold at parse time.
-reg [31:0] lv_c;                      // cell last_vobu_start_sector @16 (RBN)
-reg [15:0] pb_c;                      // playback_time in seconds, clamped to the
-                                      // C_PBTM spec max 9:59:59 = 35,999 (Phase 6)
-reg [7:0]  cmd_b0, cmd_b1, cmd_b6;    // command bytes 0/1/6 (LinkPGCN detect)
-// The FIXED predicate (see fx_mem), evaluated with byte 7 on pb_rdata.
-wire       cmd_fixed_w = (cmd_b1[6:4] == 3'd0) &&
-                         ((cmd_b0[7:5] == 3'd0) ||
-                          ((cmd_b0[7:5] == 3'd1) &&
-                           (cmd_b0[4] ||
-                            cmd_b1[3:0] == 4'd0 || cmd_b1[3:0] == 4'd4 ||
-                            cmd_b1[3:0] == 4'd5 || cmd_b1[3:0] == 4'd6 ||
-                            cmd_b1[3:0] == 4'd7 ||
-                            (cmd_b1[3:0] == 4'd1 &&
-                             pb_rdata[4:0] != 5'd2  && pb_rdata[4:0] != 5'd6 &&
-                             pb_rdata[4:0] != 5'd13 && pb_rdata[4:0] != 5'd16))));
 reg        pb_skip;                   // next S_SECREAD completion skips the rbuf fetch
 
 // Cell-streaming position (concatenated title-VOB 2048-sector domain = the DVD
@@ -1712,14 +1674,14 @@ localparam S_PGCIT_HDR    = 6'd19;   // nr_of_pgci_srp -> pick/scan an SRP
 localparam S_PGC_HDR      = 6'd20;   // nr_of_cells -> start the P_HDR walk
 localparam S_SRP_FETCH    = 6'd21;   // read SRP[srp_i] (entry_id + pgc_start_byte)
 localparam S_SRP_EVAL     = 6'd22;   // entry match / take -> position the PGC
-localparam S_WALK_RD      = 6'd23;   // walker: address parse_buf (or refill sector)
+// 6'd23 free (was S_WALK_RD, firmware since phase 3 job 2)
 localparam S_PGC_DONE     = 6'd24;   // set up cell-mode streaming
 localparam S_CELL_LOAD    = 6'd25;   // BRAM read latency #1 (cf_rd/cl_rd for cell_raddr)
 localparam S_CELL_LOAD2   = 6'd26;   // BRAM read latency #2 -> compute seek target
 localparam S_CELL_SEEK    = 6'd27;   // map a cell's first_sector to an extent + offset
 // Phase-0 ALM reclaim: sync-read wait states for the ext_mem / gmem M10K ports.
 localparam S_EXT_LOAD     = 6'd28;   // 1-cycle wait: ext_start_q/ext_blocks_q refresh, -> S_STREAM
-localparam S_WALK_CAP     = 6'd31;   // walker: consume one byte (phase dispatch)
+// 6'd31 free (was S_WALK_CAP)
 localparam S_PGC_CELLCHK  = 6'd32;   // after hdr/cmd walk: cells valid? / 0-cell follow
 // Phase-2 menu domain (appended)
 localparam S_STILL        = 6'd33;   // menu still: hold until a jump/seek
@@ -1939,26 +1901,6 @@ wire [31:0] sd_base_w = cell_mode ? (menu_dom ? menu_base_blk : (ext_start_q - s
                                   : ext_start_q;
 wire [31:0] sd_off_w  = cell_mode ? play_blk : strm_blk;
 
-// ---- PGC-window walk address (area pass 2026-09-10) ----------------------------
-// Seven walk starts computed `pgc_sec + ((pgc_off + OFF) >> 11)` and
-// `(pgc_off + OFF) & 0x7FF` each with their own 17-bit and 32-bit adders, OFF
-// being one of six offsets. Quartus muxes results across FSM states, never
-// the operators, so this was seven adder pairs. The offset is a function of
-// the state / walker phase the site sits in, so select it once and share the
-// pair. Every site latches the wires in the same cycle it used to compute the
-// expression, from the same registers, so the values are identical (the two
-// 12-bit-wide originals cannot exceed 2^12 either: pgc_off < 2048 and
-// OFF <= 156).
-wire [15:0] pgc_woff   = (state == S_PGC_HDR)     ? 16'd12 :
-                         (state == S_PGC_CELLCHK) ? cell_pb_off16 :
-                         (wphase == P_SUBP)       ? 16'd156 :    // ACTL+SUBP walk done -> header
-                         (wphase == P_HDR)        ? ((cmd_tbl_off != 16'd0) ? cmd_tbl_off
-                                                                            : prog_map_off16) :
-                                                    prog_map_off16;      // P_CMDH / P_CMD
-wire [16:0] pgc_wsum   = {6'b0, pgc_off} + {1'b0, pgc_woff};
-wire [31:0] walk_sec_w = pgc_sec + {15'b0, pgc_wsum[16:11]};
-wire [10:0] walk_off_w = pgc_wsum[10:0];
-
 // Data payload window, computed in 35-bit arithmetic and CLAMPED TO EOF, then
 // truncated to a whole L/R pair. Both guards are load-bearing:
 //   * a STREAMING writer emits cksize = 0xFFFFFFFF (the length is not known
@@ -1995,8 +1937,8 @@ wire [11:0] ls_pos   = (ls_phase == 11'd0) ? 12'd0
                                            : (12'd2352 - {1'b0, ls_phase});
 
 // parse_buf read address (combinational; 1-cycle latency to pb_rdata). The
-// walker addresses parse_buf directly at walk_off during S_WALK_RD; every
-// other state goes through the rbuf shadow fetch.
+// firmware window (S_FW) and S_ATTR_RD address it directly; every other state
+// goes through the rbuf shadow fetch.
 // Shadow byte index (may run past 2047 into the next sector; the fetch refills
 // parse_buf and sets fetch_xw so the wrapped bytes read the correct next-sector
 // offset). fb_fi is 12-bit (max fetch_base 2047 + fi 45 = 2092).
@@ -2005,7 +1947,6 @@ wire [11:0] fb_fi_sub  = fb_fi - 12'd2048;   // wrapped offset (fb_fi in 2048..2
 wire [10:0] fb_fi_wrap = fb_fi_sub[10:0];
 wire       fw_pb_ok = fw_own && (state == S_FW);   // the window owns the read port
 wire [10:0] pb_raddr = (state == S_FW)       ? rw_addr[12:2] + {9'd0, rw_ph[1:0]} :   // window
-                       (state == S_WALK_RD)  ? walk_off  :
                        (state == S_ATTR_RD)  ? attr_addr :
                        // SECTOR-CROSSING SHADOW FETCH: while wrapped, the shadow
                        // reads the NEXT resident sector at (fb_fi-2048); otherwise
@@ -2369,111 +2310,23 @@ wire        tk_in   = tk_ok || tk_land;
 wire [31:0] tk_dst  = tk_ok ? tk_tgt : tk_bnd;
 
 // =========================================================================
-// cell list write (from the P_CELL walker: first_sector completes at entry
-// byte 11, last_sector + meta at byte 23) - dedicated blocks so the arrays
-// map to M10K, not async register files.
+// cell list write. JOB_CELLS (dvd/fw/rd_walk.h) computes every value: the prefix
+// sum, the angle-block siblings, the still heuristic and the frame rounding, whose
+// rationale moved there with it. Dedicated blocks so the arrays map to M10K.
 // =========================================================================
-// libdvdnav still heuristic, evaluated as cell byte 23 (last_sector) lands.
-// cellf_rbn/lv_c/pb_c were captured earlier in the same 24 B record.
-// ★ A MULTI-ANGLE BLOCK OCCUPIES ONE SLOT ON THE TIMELINE, NOT N.
-// cm_cat_c is this cell's category byte, captured at record byte 0 and so
-// already valid at byte 11 where the prefix sum is written. A SIBLING angle cell
-// (block_type==1 with block_mode 2 IN or 3 LAST) is an ALTERNATIVE rendering of
-// the same span of film as the block's first cell -- the viewer sees one of
-// them, never both -- so it must inherit that cell's start time and add NOTHING
-// to the running total.
-// MEASURED on "Grave of the Fireflies" (VTS_01 PGC1, 13 back-to-back 2-angle
-// pairs = the whole film): summing every cell ran the elapsed readout to
-// 2:58:45 on a 1:30:03 title, and because a block's two cells OVERLAP in RBN
-// (chapter 1 is cell 0 at 0..339620 and cell 1 at 457..340206), seek_time's
-// nearest-at-or-below rule picked the SIBLING for any target past sector 457 and
-// published its start -- 8:00, chapter 1's own length. That is the field report
-// "+8 minutes when seeking during the beginning chapter", to the second.
-// Giving the siblings the same start makes that pick HARMLESS instead of wrong,
-// which is why seek_time itself needs no change.
-// (`dvd_iso_reader.sv` has carried "multi-angle blocks over-count -- documented
-// limitation" since Phase 11; this is that limitation removed.)
-wire       cw_sibling  = (cm_cat_c[5:4] == 2'd1) && (cm_cat_c[7:6] >= 2'd2);
-wire       cw_blk_first= (cm_cat_c[5:4] == 2'd1) && (cm_cat_c[7:6] == 2'd1);
-wire [31:0] cell_last_w = {wacc, pb_rdata};                 // last_sector @20
-wire [31:0] cell_sz_w   = cell_last_w - cellf_rbn;          // content size (sectors);
-                                                            // cellf_rbn = first_sector @8
-wire        heur_hit_w  = (cell_last_w == lv_c) && (cell_sz_w < 32'd1024) &&
-                          (pb_c != 16'd0) && (cell_sz_w <= (32'd30 * {16'd0, pb_c}));
-// The heuristic still byte clamps at 254 (255 would alias the INDEFINITE
-// hold - a latent bug while pb_c capped at 255); the stored heur flag lets
-// the timed-still load use the full 16-bit duration instead.
-wire [7:0]  eff_still_w = (cm_still_c != 8'd0) ? cm_still_c
-                          : (heur_hit_w ? ((pb_c > 16'd254) ? 8'd254 : pb_c[7:0])
-                                        : 8'd0);
-wire        heur_flag_w = (cm_still_c == 8'd0) && heur_hit_w;
-// Phase 11: per-cell start-time PREFIX SUM. pt_c captures this cell's full
-// playback_time (@4..7, BCD dvd_time incl. the rate|frames byte); run_eltm
-// carries the sum of all PRIOR cells' durations (rate-aware frame carry via
-// bcd_time_add, so truncation can't accumulate). Self-initializing: cell 0
-// stores 0 and seeds run_eltm, so no extra reset state in the walk.
-reg  [31:0] pt_c;                     // this cell's playback_time (BCD)
-// ONE BCD hh:mm:ss -> seconds converter, clamped at the C_PBTM spec maximum
-// 9:59:59 = 35,999 s (reachable only by garbage BCD digits). It serves the two
-// places a playback_time becomes seconds, which never run at once: Auto's
-// longest-PGC scan (dur_scan, S_PGC_HDR, the PGC header's @4..6 in rbuf) and each
-// cell record of the P_CELL walk (@4/@5 already latched in pt_c, @6 in pb_rdata
-// on the cell_bi == 6 cycle). Until feature/reader-slim each had its own
-// multiplier tree; the old P_CELL form, (hh_hi*10 + hh_lo)*3600 + ..., is exactly
-// this sum, because its 8-bit intermediates (<= 165) never overflowed.
-wire [7:0]  bcd_hh      = dur_scan ? rbuf[4] : pt_c[31:24];
-wire [7:0]  bcd_mm      = dur_scan ? rbuf[5] : pt_c[23:16];
-wire [7:0]  bcd_ss      = dur_scan ? rbuf[6] : pb_rdata;
+// BCD hh:mm:ss -> seconds, clamped at the C_PBTM spec maximum 9:59:59 = 35,999 s
+// (reachable only by garbage BCD digits): Auto's longest-PGC scan (dur_scan,
+// S_PGC_HDR, the PGC header's @4..6 in rbuf). The cell walk's twin is bcd_secs()
+// in dvd/fw/rd_walk.h.
+wire [7:0]  bcd_hh      = rbuf[4];
+wire [7:0]  bcd_mm      = rbuf[5];
+wire [7:0]  bcd_ss      = rbuf[6];
 wire [19:0] bcd_secs_w  = ({16'd0, bcd_hh[7:4]} * 20'd36000) + ({16'd0, bcd_hh[3:0]} * 20'd3600) +
                           ({16'd0, bcd_mm[7:4]} * 20'd600)   + ({16'd0, bcd_mm[3:0]} * 20'd60)   +
                           ({16'd0, bcd_ss[7:4]} * 20'd10)    +  {16'd0, bcd_ss[3:0]};
 wire [15:0] bcd_secs_cl = (bcd_secs_w > 20'd35999) ? 16'd35999 : bcd_secs_w[15:0];
-reg  [31:0] run_eltm;                 // running duration sum (BCD)
-// The START of the angle block currently being walked, latched at its
-// block-FIRST cell. A sibling must publish THIS, not the running total: the
-// total has already advanced past the block-first cell's own duration by the
-// time the sibling's record is written, so publishing it hands the sibling the
-// start of the NEXT block.
-// ⚠ That was the first cut of this fix, and it produced a preview clock frozen
-// at exactly one chapter's length: seek_time picks the sibling (nearest
-// at-or-below), read its start as the next block's, and then interpolated
-// between two identical values -- "shows 0:08:00 ... and does not increase
-// while the seek increases". The TOTAL was right the whole time, which is why a
-// bench that only checked title_secs_o passed. See iso_reader_angle_tb TEST F.
-reg  [31:0] blk_eltm;                 // block-first cell's start (BCD)
-reg  [15:0] blk_secs;                 // block-first cell's start (binary seconds)
-wire [31:0] run_sum_w;
-bcd_time_add run_eltm_add (.a(run_eltm), .b(pt_c), .sum(run_sum_w));
-// Binary twin of run_eltm, in seconds, saturating at the same 9:59:59 the BCD
-// readout caps at. Updated in lockstep at cell byte 11 so the two can never
-// disagree about which cells they have counted.
-reg  [15:0] run_secs;                 // (run_secs_n / title_secs_o live just
-                                      //  below pb_dur_w, which they depend on)
-// ---- AUTHORED DURATION: ROUND THE C_PBTM FRAME FIELD (2026-08-25) ---------
-// C_PBTM is a BCD dvd_time {hh, mm, ss, rate|frames}; pb_c above keeps only
-// hh:mm:ss because that is what libdvdnav's still HEURISTIC uses (vm.c
-// get_current_position - keep pb_c truncated so detection stays in lockstep
-// with tools/iso_nav_check.py). The HOLD, though, must serve the cell's REAL
-// authored length, and interactive discs author their short screens as
-// "N seconds + (fps-1) frames" = N+1 seconds minus one frame:
-//
-//   Weakest Link (PAL, 25 fps): the correct/wrong answer reveal and the
-//   "money banked" screen are single I-frame cells with pbtime = 1 s + 24 f
-//   = 1.96 s. Truncating to 1 s put the residual (1 s) UNDER RESID_MIN, so
-//   no hold was served at all and the screen flashed by in ~0.2 s - while
-//   the 17 s + 23 f question cell held fine. See docs/disc_sweep.md
-//   "Round-7" and docs/dvd_nav.md "Authored cell duration".
-//
-// So the STORED duration rounds the frame field to the nearest second (the
-// hold countdown is 1 Hz - docs record the +-0.5 s quantisation). Rate bits:
-// 2'b01 = 25 fps, 2'b11 = 30 fps (dvd/bcd_time_add.sv); anything else is
-// malformed and takes the 30 fps threshold (rounds up less eagerly).
-wire [5:0]  pb_frames_w = {2'b0, pt_c[5:4]} * 6'd10 + {2'b0, pt_c[3:0]};
-wire        pb_rndup_w  = (pt_c[7:6] == 2'b01) ? (pb_frames_w >= 6'd13)
-                                               : (pb_frames_w >= 6'd15);
-wire [15:0] pb_dur_w    = (pb_c >= 16'd35999) ? 16'd35999      // spec-max clamp
-                                              : (pb_c + {15'd0, pb_rndup_w});
-wire [16:0] run_secs_n  = {1'b0, run_secs} + {1'b0, pb_dur_w};
+// Elapsed title seconds after the cells walked so far (firmware, label 433).
+reg  [15:0] run_secs;
 assign      title_secs_o = run_secs;
 always @(posedge clk)
     if (!rst_n) begin
@@ -2482,11 +2335,7 @@ always @(posedge clk)
         title_last_rbn  <= 32'd0;
         title_start_rbn <= 32'd0;
         title_end_rbn   <= 32'd0;
-        pt_c            <= 32'd0;
-        run_eltm        <= 32'd0;
         run_secs        <= 16'd0;
-        blk_eltm        <= 32'd0;
-        blk_secs        <= 16'd0;
         cellf_secs      <= 16'd0;
         cellf_lwe       <= 1'b0;
         cellf_last      <= 32'd0;
@@ -2508,115 +2357,39 @@ always @(posedge clk)
             title_end_rbn   <= (total_blocks == 32'd0) ? 32'd0
                                                        : (total_blocks - 32'd1);
         end
-        if (state==S_WALK_CAP && wphase==P_CELL) begin
-        if (cell_bi == 5'd4) pt_c[31:24] <= pb_rdata;   // playback_time hh
-        if (cell_bi == 5'd5) pt_c[23:16] <= pb_rdata;   // mm
-        if (cell_bi == 5'd6) pt_c[15:8]  <= pb_rdata;   // ss
-        if (cell_bi == 5'd7) pt_c[7:0]   <= pb_rdata;   // rate | frames
-        if (cell_bi == 5'd11) begin
-            cell_first_mem[cell_wi] <= {wacc, pb_rdata};
-            // title_first = the MINIMUM first_sector = the envelope's low edge.
-            // title_start = the FIRST PROGRAM's first_sector = where a rewind past
-            // the beginning should land. ⚠ These were ONE value until 2026-09-13
-            // and the single value is wrong for one class of disc whichever way it
-            // is chosen: as cell[0] it collapses the span on a PGC whose first
-            // program sits at the top of the disc (every seek then clamps to it =
-            // "back to the beginning"), and as the minimum it drops a backward
-            // underflow into a trailing cell parked at RBN 0 (= "jump to the end").
-            // Splitting them is what serves both. docs/dvd_nav.md 2f.
-            if (cell_wi == 8'd0 || {wacc, pb_rdata} < title_first_rbn)
-                title_first_rbn <= {wacc, pb_rdata};
-            if (cell_wi == 8'd0) title_start_rbn <= {wacc, pb_rdata};
-            // start time = sum of the cells before this one (pt_c complete @7)
-            // A sibling angle cell shares the block's slot: it publishes the
-            // BLOCK-FIRST cell's start (blk_*, not the running total, which has
-            // already moved past it) and the running sum does not advance,
-            // because its duration is the block-first cell's and was counted
-            // once already.
-            cell_start_mem[cell_wi] <= (cell_wi == 8'd0) ? 32'd0
-                                     : cw_sibling ? blk_eltm : run_eltm;
-            // latched from the same expression the block-first cell publishes,
-            // so a stale run_* from the previous PGC can never leak in at cell 0
-            if (cw_blk_first) begin
-                blk_eltm <= (cell_wi == 8'd0) ? 32'd0   : run_eltm;
-                blk_secs <= (cell_wi == 8'd0) ? 16'd0   : run_secs;
+        // JOB_CELLS (firmware_model.md §4e): what the walker's P_CELL bytes 11 and 23
+        // did, as window writes. The firmware computes every value (BCD sums, the still
+        // heuristic, the title span); this block owns the cell memories, so their
+        // strobes land here. A value the RTL changed with its strobe is staged into the
+        // port register first, then the strobe: one RTL step, split.
+        if (fw_cwr) begin
+            case (rw_addr[12:2])
+            11'h430: cellf_rbn       <= rw_wdata;
+            11'h432: cellf_secs      <= rw_wdata[15:0];
+            11'h433: run_secs        <= rw_wdata[15:0];         // = title_secs_o
+            11'h434: title_first_rbn <= rw_wdata;
+            11'h435: title_start_rbn <= rw_wdata;
+            11'h436: begin                                       // byte 11's strobe
+                cell_first_mem[rw_wdata[7:0]] <= cellf_rbn;
+                cell_start_mem[rw_wdata[7:0]] <= fw_cstart;
+                cellf_idx <= rw_wdata[7:0];
+                cellf_we  <= 1'b1;
             end
-            run_eltm                <= (cell_wi == 8'd0) ? pt_c
-                                     : (cw_sibling ? run_eltm : run_sum_w);
-            run_secs                <= (cell_wi == 8'd0) ? pb_dur_w
-                                     : cw_sibling ? run_secs
-                                     : ((run_secs_n > 17'd35999) ? 16'd35999
-                                                                 : run_secs_n[15:0]);
-            // stretch: stream the first_sector to seek_bar's shadow map, and the
-            // start time to dvd/seek_time.sv's
-            cellf_we   <= 1'b1;
-            cellf_idx  <= cell_wi;
-            cellf_rbn  <= {wacc, pb_rdata};
-            cellf_secs <= (cell_wi == 8'd0) ? 16'd0
-                        : cw_sibling ? blk_secs : run_secs;
-        end
-        if (cell_bi == 5'd23) begin
-            cell_last_mem[cell_wi] <= {wacc, pb_rdata};
-            cell_lv_mem[cell_wi]   <= lv_c;   // captured at byte 19 (@16) of this record
-            // same cell_wi as the byte-11 cellf_we above (the index advances
-            // only after the 24-byte record), so the two strobes pair up.
-            cellf_lwe  <= 1'b1;
-            cellf_last <= {wacc, pb_rdata};
-            // title_last = the MAXIMUM last_sector over THIS PGC's cells.
-            // ★ PROGRAM ORDER IS NOT PHYSICAL ORDER. This used to take the
-            // last-WRITTEN cell, on the stated assumption that "cells are
-            // captured in order". MEASURED over 958 library ISOs: 45 publish
-            // last <= first and 6 more publish a short span (51 = 5.3 %). The
-            // dominant shape is first = k, last = k-1, because the LAST PROGRAM
-            // cell sits physically at the FRONT of the VOBS -- A_MILLION_WAYS_
-            // TO_DIE_IN_THE_WEST VTS_07 PGCN 1 runs RBN 4..3,359,267 over cells
-            // 0..20 and then ends on a 4-sector cell at RBN 0..3, so it
-            // published first=4 last=3. Downstream that is scrub_ctrl's `span`
-            // collapsing to 1 and its `target` clamping EVERY seek (forward AND
-            // backward, since the playhead is always above it) to title_last_rbn
-            // -> S_RBN_SCAN resolves that to the last program cell = "any seek
-            // jumps to the end of the movie"; and seek_bar's `dv_delta`
-            // saturating = a solid bar with no chapter notches.
-            // ★ STRUCTURAL, not merely better: max(last) >= cell[0].last >=
-            //   cell[0].first = title_first_rbn, so a degenerate span is now
-            //   IMPOSSIBLE BY CONSTRUCTION for any PGC with a well-formed cell 0.
-            // ★ The cell-0 seed re-arms the max PER PGC and is load-bearing, not
-            //   defensive: cell_wi is zeroed only at S_PGC_CELLCHK, immediately
-            //   before every walk, and NOTHING else clears this register between
-            //   PGCs or across a re-mount (the start re-init does not touch it).
-            //   Without the seed a feature title's span leaks into the menu PGC
-            //   the user returns to (arm F) -- and on the FIRST walk the LINEAR
-            //   branch above has already published total_blocks-1, so a bare max()
-            //   would keep the whole IMAGE's last block and the forward clamp
-            //   would stop clamping at all (arm D). Both measured.
-            // ⚠ Accepted, bounded: the max now lets ANY malformed cell record
-            //   inflate the span, where before only a malformed LAST cell could.
-            //   The cell tables hold all 255 cells nr_of_cells can name, and
-            //   S_CELL_SEEK already skips cf_rd > cl_rd cells.
-            if (cell_wi == 8'd0 || cell_last_w > title_last_rbn)
-                title_last_rbn <= cell_last_w;
-            // title_end = the LAST PROGRAM's last_sector -- i.e. exactly what
-            // title_last used to be. Kept as its own output rather than deleted:
-            // it is the right answer to "where does winding past the end land",
-            // which is a different question from "how wide is the title".
-            title_end_rbn <= cell_last_w;
-            // Store the EFFECTIVE hold (explicit still_time OR the heuristic),
-            // so downstream sees a nonzero still for authored menu/ad/copyright
-            // stills that carry still_time==0.
-            // pb_dur_w (not pb_c): the frame-rounded authored duration - the
-            // hold must serve the cell's real length, while the heuristic
-            // DETECTION above stays on the truncated libdvdnav value.
-            cell_meta_mem[cell_wi] <= {heur_flag_w, pb_dur_w, eff_still_w, cm_cmd_c};
-            cell_cat_mem [cell_wi] <= cm_cat_c;      // Phase 9 angle-block flags
-        end
+            11'h437: cellf_last      <= rw_wdata;
+            11'h438: title_last_rbn  <= rw_wdata;
+            11'h439: title_end_rbn   <= rw_wdata;
+            11'h43C: begin                                       // byte 23's strobe
+                cell_last_mem[rw_wdata[7:0]] <= cellf_last;
+                cell_lv_mem  [rw_wdata[7:0]] <= fw_clv;
+                cell_meta_mem[rw_wdata[7:0]] <= {rw_wdata[16], fw_cmeta};
+                cell_cat_mem [rw_wdata[7:0]] <= rw_wdata[15:8];
+                cellf_lwe <= 1'b1;
+            end
+            default: ;
+            endcase
         end
     end
 
-// =========================================================================
-// 1 Hz tick for TIMED STILLS. Runs only while parked on a finite still
-// (S_STILL && still_timed); reset otherwise so each hold starts from a full
-// second. clk_sys = 27 MHz.
-// =========================================================================
 always @(posedge clk)
     if (!rst_n) begin
         sec_pre  <= 25'd0;
@@ -2673,7 +2446,7 @@ always @(posedge clk)
 // this cell, same as the existing still branch). dur_resid is only meaningful
 // under dur_hold's cell_secs < dur guard.
 wire [15:0] cell_dur_w  = cm_rd[31:16];              // authored secs, frames rounded in
-                                                     // (pb_dur_w; spec-max clamp)
+                                                     // (pb_dur(), rd_walk.h; spec-max clamp)
 wire [15:0] dur_resid_w = cell_dur_w - cell_secs;    // unspent authored seconds
 wire        dur_hold_w  = vm_mode && !menu_dom &&
                           !angle_active && !seamless_active && !cell_partial &&
@@ -2861,7 +2634,6 @@ always @(posedge clk or negedge rst_n) begin
         pgc_ctl_wdata <= 32'd0;
         pgc_ctl_valid <= 1'b0;
         pgc_dom_tt    <= 1'b0;
-        wacc         <= 24'd0;
         jump_pending <= 1'b0;
         jump_ack     <= 1'b0;
         keep_vbuf    <= 1'b0;
@@ -2872,7 +2644,6 @@ always @(posedge clk or negedge rst_n) begin
         fx_we        <= 1'b0;
         fx_waddr     <= 8'd0;
         fx_wdata     <= 1'b0;
-        cc_first     <= 10'd0;
         ext_w_en     <= 1'b0;
         still_timed  <= 1'b0;
         still_secs   <= 16'd0;
@@ -2926,10 +2697,8 @@ always @(posedge clk or negedge rst_n) begin
         nr_ptt       <= 11'd0;
         cur_ttn      <= 7'd0;
         ptt_res_tt   <= 1'b0;
-        ptt_pgcn_c   <= 16'd0;
         ptt_nr_srpt  <= 16'd0;
         ptt_last_byte<= 32'd0;
-        prog_map_off16 <= 16'd0;
         follow_cnt   <= 2'd0;
         link_pgcn_u  <= 16'd0;
         link_pgcn_c  <= 16'd0;
@@ -3006,6 +2775,15 @@ always @(posedge clk or negedge rst_n) begin
                     11'h000: rw_rdata <= {fw_on, fw_on && (state != S_FW), 14'd0,
                                           fw_seq, fw_job};                  // JOB
                     11'h004: rw_rdata <= pb_sec;                            // PBSEC
+                    // job 2's inputs (firmware_model.md §4e)
+                    11'h005: rw_rdata <= ptt_srpt_lba;
+                    11'h006: rw_rdata <= tt_srpt_ptr;                       // ttu0
+                    11'h007: rw_rdata <= {21'd0, nr_ptt};
+                    11'h008: rw_rdata <= {16'd0, want_pgcn};
+                    11'h009: rw_rdata <= pgc_sec;
+                    11'h00A: rw_rdata <= {21'd0, pgc_off};
+                    11'h00B: rw_rdata <= {dom, 5'd0, use_jcell, jpgn_l, cmd_nr_pgm, nr_cells};
+                    11'h00C: rw_rdata <= {16'd0, cell_pb_off16};
                     default: ;
                     endcase
                 end else if (rw_addr[12:2] == 11'h001)
@@ -3026,6 +2804,9 @@ always @(posedge clk or negedge rst_n) begin
                                  {JOB_MOUNT, GO_FINALIZE}: state <= S_FINALIZE;
                                  {JOB_MOUNT, GO_FLAT}:     state <= S_FLAT_INIT;
                                  {JOB_MOUNT, GO_ERROR}:    state <= S_ERROR;
+                                 {JOB_PGCHDR, GO_NEXT}:    state <= S_PGC_CELLCHK;
+                                 {JOB_CELLS, GO_NEXT}:     state <= S_PGC_DONE;
+                                 {JOB_PTT, GO_NEXT}:       state <= S_PTTLD_DONE;
                                  default: begin state <= S_ERROR; fw_bad <= 1'b1; end
                                  endcase
                              end else
@@ -3056,6 +2837,48 @@ always @(posedge clk or negedge rst_n) begin
                     11'h412: best_bup_lba <= rw_wdata;
                     11'h413: best_mnu_blk <= rw_wdata;
                     11'h414: best_mnu_vts <= rw_wdata[7:0];
+                    // JOB_PGCHDR (firmware_model.md §4e). A strobe is one write: address,
+                    // data and *_we land together and *_we drops next cycle (the default
+                    // above), as the walker's S_WALK_CAP did. A 32-bit word plus an
+                    // address does not fit one write: its data is staged first.
+                    11'h420: pgc_ctl_wdata <= rw_wdata;                     // stage
+                    11'h421: begin pgc_ctl_waddr <= rw_wdata[5:0]; pgc_ctl_we <= 1'b1; end
+                    11'h422: case (rw_wdata[10:8])                          // byte by byte,
+                             3'd0: next_pgcn[15:8] <= rw_wdata[7:0];        // as the walk did
+                             3'd1: next_pgcn[7:0]  <= rw_wdata[7:0];
+                             3'd2: prev_pgcn[15:8] <= rw_wdata[7:0];
+                             3'd3: prev_pgcn[7:0]  <= rw_wdata[7:0];
+                             3'd4: goup_pgcn[15:8] <= rw_wdata[7:0];
+                             3'd5: goup_pgcn[7:0]  <= rw_wdata[7:0];
+                             default: ;
+                             endcase
+                    11'h423: pgc_still_time <= rw_wdata[7:0];
+                    11'h424: cell_pb_off16  <= rw_wdata[15:0];
+                    11'h425: pal_wdata <= rw_wdata;                         // stage
+                    11'h426: begin pal_waddr <= rw_wdata[3:0]; pal_we <= 1'b1; end
+                    11'h427: {cmd_nr_cell, cmd_nr_post, cmd_nr_pre} <= rw_wdata[23:0];
+                    11'h428: begin cmd_waddr <= rw_wdata[19:8]; cmd_wdata <= rw_wdata[7:0];
+                                   cmd_we <= 1'b1; end
+                    11'h429: begin fx_waddr <= rw_wdata[15:8]; fx_wdata <= rw_wdata[0];
+                                   fx_we <= 1'b1; end
+                    11'h42A: if (rw_wdata[16]) link_pgcn_c <= rw_wdata[15:0];
+                             else              link_pgcn_u <= rw_wdata[15:0];
+                    11'h42B: begin pm_waddr <= rw_wdata[14:8]; pm_wdata <= rw_wdata[7:0];
+                                   pm_we <= 1'b1; end
+                    11'h42C: jcell_l <= rw_wdata[7:0];
+                    // JOB_CELLS' staging (its strobes are in the cell block, which owns
+                    // the cell memories)
+                    11'h431: fw_cstart <= rw_wdata;
+                    11'h43A: fw_clv    <= rw_wdata;
+                    11'h43B: fw_cmeta  <= rw_wdata;
+                    // the LAST cell's byte-23 strobe (its cell-block half writes the
+                    // memories): cell_count lands with it, in the same cycle as the
+                    // walker's last byte set it beside cellf_lwe
+                    11'h43C: if (rw_wdata[17]) cell_count <= nr_cells;
+                    // JOB_PTT
+                    11'h440: ptt_waddr <= rw_wdata[9:0];                    // stage
+                    11'h441: begin ptt_wdata <= rw_wdata[23:0]; ptt_we <= 1'b1; end
+                    11'h442: ptt_hit <= 1'b1;
                     default: ;
                     endcase
                 end
@@ -4405,12 +4228,13 @@ always @(posedge clk or negedge rst_n) begin
                     state  <= S_PTTLD_DONE;
                 end else begin
                     nr_ptt    <= cnt_c;
-                    walk_sec  <= ptt_srpt_lba + (ttu0[20:0] >> 11);
-                    walk_off  <= ttu0[10:0];
-                    walk_left <= {cnt_c, 2'b00};        // 4 * cnt_c bytes
-                    walk_idx  <= 13'd0;
-                    wphase    <= P_PTT;
-                    state     <= S_WALK_RD;
+                    // JOB_PTT walks the cnt_c entries at ptt_srpt_lba + ttu0
+                    // (firmware_model.md §4e): it reads ptt_srpt_lba, tt_srpt_ptr
+                    // (= ttu0, the rbuf shadow is untouched until the GO) and nr_ptt.
+                    fw_job    <= JOB_PTT;
+                    fw_on     <= 1'b1;
+                    fw_seq    <= fw_seq + 8'd1;
+                    state     <= S_FW;
                 end
             end
 
@@ -4688,9 +4512,7 @@ always @(posedge clk or negedge rst_n) begin
                     next_pgcn <= 16'd0;
                     prev_pgcn <= 16'd0;
                     goup_pgcn <= 16'd0;
-                    cmd_tbl_off    <= 16'd0;
                     cell_pb_off16  <= 16'd0;
-                    prog_map_off16 <= 16'd0;
                     // EVERY domain walks audio_control[8] (PGC@0x0C, 16 B) ->
                     // pgc_ctl_we addr 16..23, then rolls straight into
                     // subp_control[16] (PGC@0x1C, 64 B) -> addr 0..15. The two
@@ -4709,282 +4531,18 @@ always @(posedge clk or negedge rst_n) begin
                     // gates aud_switch on it so the streaming words can't glitch
                     // a track resync).
                     pgc_ctl_valid <= 1'b0;
-                    walk_sec  <= walk_sec_w;              // pgc + 12 (shared adder, see pgc_woff)
-                    walk_off  <= walk_off_w;
-                    walk_left <= 13'd16;               // 8 streams x 2 bytes
-                    walk_idx  <= 13'd0;
-                    wphase    <= P_ACTL;
-                    state     <= S_WALK_RD;
+                    // JOB_PGCHDR walks PGC@12..233, the command table and the program
+                    // map (firmware_model.md §4e) and hands over to S_PGC_CELLCHK.
+                    fw_job    <= JOB_PGCHDR;
+                    fw_on     <= 1'b1;
+                    fw_seq    <= fw_seq + 8'd1;
+                    state     <= S_FW;
                 end
             end
 
-            // ------------------------------------------------------------
-            // Sector-crossing byte walker: S_WALK_RD addresses parse_buf (or
-            // refills it when the walk moved past the resident sector - the
-            // rbuf fetch is skipped via fi=FETCH_N), S_WALK_CAP consumes the
-            // byte and dispatches per phase. 2 cycles/byte + ~ms per sector
-            // refill; all parse-time, nowhere near the streaming path.
-            S_WALK_RD: begin
-                if (walk_sec != pb_sec) begin
-                    sec_base <= walk_sec;
-                    sec_off  <= 32'd0;
-                    pb_skip    <= 1'b1;                // skip the rbuf fetch
-                    fi_cap_v   <= 1'b0;
-                    fetch_ret  <= S_WALK_RD;
-                    state      <= S_SECREAD;
-                end else
-                    state <= S_WALK_CAP;               // pb_rdata <= parse_buf[walk_off]
-            end
+            // (The sector-crossing byte walker, S_WALK_RD / S_WALK_CAP, is firmware
+            // since phase 3 job 2: JOB_PGCHDR, JOB_CELLS, JOB_PTT, dvd/fw/rd_walk.h.)
 
-            S_WALK_CAP: begin
-                wacc <= {wacc[15:0], pb_rdata};
-                if (walk_off == 11'd2047) begin
-                    walk_off <= 11'd0;
-                    walk_sec <= walk_sec + 32'd1;
-                end else
-                    walk_off <= walk_off + 11'd1;
-                walk_idx  <= walk_idx + 13'd1;
-                walk_left <= walk_left - 13'd1;
-                state     <= S_WALK_RD;                // default: next byte
-
-                case (wphase)
-                // ----- audio_control[8]: PGC bytes 0x0C..0x1B (idx 0..15) -----
-                // Emit one u16 per stream (BE, wdata[15:0]) at addr 16..23.
-                // Title -> roll into P_SUBP (contiguous, no re-seek);
-                // menu/FP -> the @156 header window.
-                P_ACTL: begin
-                    if (walk_idx[0]) begin
-                        pgc_ctl_we    <= 1'b1;
-                        pgc_ctl_waddr <= {3'b100, walk_idx[3:1]}; // 32 + stream 0..7
-                        pgc_ctl_wdata <= {16'd0, wacc[7:0], pb_rdata};
-                    end
-                    if (walk_left == 13'd1) begin
-                        // DVD-FORK FIX (issues #60/#61): EVERY domain now rolls
-                        // into P_SUBP. subp_control is CONTIGUOUS with
-                        // audio_control, so walk_off/walk_sec continue naturally
-                        // into 0x1C and no domain needs a re-seek here (P_SUBP's
-                        // own tail does the @156 hop that the menu path used to
-                        // do itself). pgc_ctl_valid rises at the END of P_SUBP
-                        // now - see the we/waddr==15 clause.
-                        walk_left <= 13'd128;          // all 32 streams x 4 bytes (spec max)
-                        walk_idx  <= 13'd0;
-                        wphase    <= P_SUBP;
-                    end
-                end
-
-                // ----- subp_control[32]: PGC bytes 0x1C..0x9B (idx 0..127) -----
-                // Emit one 32-bit word per stream (BE), then walk the @156 header.
-                P_SUBP: begin
-                    if (walk_idx[1:0] == 2'd3) begin
-                        pgc_ctl_we    <= 1'b1;
-                        pgc_ctl_waddr <= {1'b0, walk_idx[6:2]};   // stream 0..31
-                        pgc_ctl_wdata <= {wacc, pb_rdata};
-                    end
-                    if (walk_left == 13'd1) begin
-                        // subp_control done -> the @156 PGC header window (P_HDR).
-                        walk_sec  <= walk_sec_w;          // pgc + 156 (shared adder)
-                        walk_off  <= walk_off_w;
-                        walk_left <= 13'd78;
-                        walk_idx  <= 13'd0;
-                        wphase    <= P_HDR;
-                    end
-                end
-
-                // ----- PGC header window: bytes 156..233 (idx 0..77) -----
-                P_HDR: begin
-                    case (walk_idx)
-                    // DVD-FORK FIX: capture the FULL u16 (the high byte was dropped,
-                    // clamping next/prev/goup PGCN to 255 - same defect class as the
-                    // LinkPGCN truncation; see docs/disc_sweep.md).
-                    13'd0:  next_pgcn[15:8] <= pb_rdata;  // @156 (high byte of u16)
-                    13'd1:  next_pgcn[7:0]  <= pb_rdata;  // @157
-                    13'd2:  prev_pgcn[15:8] <= pb_rdata;  // @158
-                    13'd3:  prev_pgcn[7:0]  <= pb_rdata;  // @159
-                    13'd4:  goup_pgcn[15:8] <= pb_rdata;  // @160
-                    13'd5:  goup_pgcn[7:0]  <= pb_rdata;  // @161
-                    13'd7:  pgc_still_time <= pb_rdata;   // @163 (mode@162 ignored)
-                    13'd73: cmd_tbl_off    <= {wacc[7:0], pb_rdata};   // @228-229
-                    13'd75: prog_map_off16 <= {wacc[7:0], pb_rdata};   // @230-231
-                    13'd77: cell_pb_off16  <= {wacc[7:0], pb_rdata};   // @232-233
-                    default: ;
-                    endcase
-                    // palette @164..227 = idx 8..71: emit an entry per 4 bytes.
-                    // FP PGCs skip the emit (their palette is not a title's).
-                    if (walk_idx >= 13'd8 && walk_idx <= 13'd71 &&
-                        walk_idx[1:0] == 2'd3 && dom != DOM_FP) begin
-                        pal_we    <= 1'b1;
-                        pal_waddr <= walk_idx[5:2] - 4'd2;   // (idx-8)/4
-                        pal_wdata <= {wacc, pb_rdata};
-                    end
-                    if (walk_left == 13'd1) begin
-                        // header done -> command table (if any) -> program map
-                        // (if any) -> cell check. cell_pb_off16 is being written
-                        // THIS cycle; later states read the registered value.
-                        if (cmd_tbl_off != 16'd0) begin
-                            walk_sec  <= walk_sec_w;      // pgc + cmd_tbl_off (shared adder)
-                            walk_off  <= walk_off_w;
-                            walk_left <= 13'd8;        // counts@0-5 + last_byte@6-7
-                            walk_idx  <= 13'd0;
-                            wphase    <= P_CMDH;
-                        end else begin
-                            cmd_nr_pre  <= 8'd0;
-                            cmd_nr_post <= 8'd0;
-                            cmd_nr_cell <= 8'd0;
-                            if (pmap_go_w) begin
-                                walk_sec  <= walk_sec_w;  // pgc + prog_map_off (shared adder)
-                                walk_off  <= walk_off_w;
-                                walk_left <= {5'd0, cmd_nr_pgm};
-                                walk_idx  <= 13'd0;
-                                wphase    <= P_PMAP;
-                            end else
-                                state <= S_PGC_CELLCHK;
-                        end
-                    end
-                end
-
-                // ----- command table header: nr_pre@0, nr_post@2, nr_cell@4 -----
-                P_CMDH: begin
-                    case (walk_idx)
-                    13'd1: nr_pre16   <= {wacc[7:0], pb_rdata};
-                    13'd3: nr_post16  <= {wacc[7:0], pb_rdata};
-                    13'd5: nr_cellc16 <= {wacc[7:0], pb_rdata};
-                    default: ;
-                    endcase
-                    if (walk_left == 13'd1) begin
-                        // export clamped counts; stream total*8 bytes (<= 2040)
-                        cmd_nr_pre  <= (nr_pre16   > 16'd255) ? 8'd255 : nr_pre16[7:0];
-                        cmd_nr_post <= (nr_post16  > 16'd255) ? 8'd255 : nr_post16[7:0];
-                        cmd_nr_cell <= (nr_cellc16 > 16'd255) ? 8'd255 : nr_cellc16[7:0];
-                        cc_first    <= nr_pre16[9:0] + nr_post16[9:0];
-                        if (nr_pre16 + nr_post16 + nr_cellc16 == 16'd0 ||
-                            nr_pre16 + nr_post16 + nr_cellc16 > 16'd511) begin
-                            // empty or absurd -> skip to the program map / cells
-                            if (pmap_go_w) begin
-                                walk_sec  <= walk_sec_w;  // pgc + prog_map_off (shared adder)
-                                walk_off  <= walk_off_w;
-                                walk_left <= {5'd0, cmd_nr_pgm};
-                                walk_idx  <= 13'd0;
-                                wphase    <= P_PMAP;
-                            end else
-                                state <= S_PGC_CELLCHK;
-                        end else begin
-                            // total <= 511 (guard above); 10-bit sum avoids the
-                            // 8-bit wrap when total exceeds 255 (up to 384 spec).
-                            walk_left <= {(nr_pre16[9:0] + nr_post16[9:0] + nr_cellc16[9:0]), 3'b000};
-                            wphase    <= P_CMD;
-                            walk_idx  <= 13'd0;
-                        end
-                    end
-                end
-
-                // ----- command bytes: stream to cmd_we; watch PRE LinkPGCN -----
-                P_CMD: begin
-                    cmd_we    <= 1'b1;
-                    cmd_waddr <= walk_idx[11:0];
-                    cmd_wdata <= pb_rdata;
-                    if (walk_idx[2:0] == 3'd0) cmd_b0 <= pb_rdata;
-                    if (walk_idx[2:0] == 3'd1) cmd_b1 <= pb_rdata;
-                    if (walk_idx[2:0] == 3'd6) cmd_b6 <= pb_rdata;
-                    // LinkPGCN in a PRE command (type 1 link, op 4): byte0=0x20,
-                    // byte1 low nibble=4; unconditional when the compare op
-                    // (byte1[6:4]) is 0. DVD-FORK FIX: the target is the 15-BIT
-                    // field ins[14:0] = {byte6[6:0], byte7}, not byte7 alone (which
-                    // aliased PGCN 1381 -> 101; see docs/disc_sweep.md).
-                    // - 0-cell menu entry stubs (MiB root) end in one of these.
-                    if (walk_idx[2:0] == 3'd7 &&
-                        {6'd0, walk_idx[12:3]} < nr_pre16 &&
-                        cmd_b0 == 8'h20 && cmd_b1[3:0] == 4'h4) begin
-                        if (cmd_b1[6:4] == 3'd0) link_pgcn_u <= {1'b0, cmd_b6[6:0], pb_rdata};
-                        else                     link_pgcn_c <= {1'b0, cmd_b6[6:0], pb_rdata};
-                    end
-                    // Byte 7 of a CELL command: classify it (fx_mem, issue #176).
-                    if (walk_idx[2:0] == 3'd7 && walk_idx[12:3] >= cc_first &&
-                        walk_idx[12:3] - cc_first < 10'd255) begin
-                        fx_we    <= 1'b1;
-                        fx_waddr <= walk_idx[10:3] - cc_first[7:0] + 8'd1;
-                        fx_wdata <= cmd_fixed_w;
-                    end
-                    if (walk_left == 13'd1) begin
-                        if (pmap_go_w) begin
-                            walk_sec  <= walk_sec_w;      // pgc + prog_map_off (shared adder)
-                            walk_off  <= walk_off_w;
-                            walk_left <= {5'd0, cmd_nr_pgm};
-                            walk_idx  <= 13'd0;
-                            wphase    <= P_PMAP;
-                        end else
-                            state <= S_PGC_CELLCHK;
-                    end
-                end
-
-                // ----- program map: nr_pgms bytes -> pm_we stream + the
-                // jump_pgn start-cell latch (JumpVTS_PTT / LinkPGN's target
-                // is known only now, so the start cell is picked up in
-                // passing - no extra states) -----
-                P_PMAP: begin
-                    pm_we    <= 1'b1;
-                    pm_waddr <= walk_idx[6:0];
-                    pm_wdata <= pb_rdata;
-                    // jpgn_l == 8'hFF = "the LAST program" (the Prev title-edge
-                    // jump, libdvdnav vm_jump_prev_pg; 0xFF is never a real pgn,
-                    // the spec maximum is 99): take the final entry walked.
-                    if (use_jcell && jpgn_l != 8'd0 &&
-                        (walk_idx + 13'd1 == {5'd0, jpgn_l} ||
-                         (jpgn_l == 8'hFF && walk_left == 13'd1)) &&
-                        pb_rdata != 8'd0) begin
-                        jcell_l <= pb_rdata - 8'd1;    // program n -> its entry cell
-                    end
-                    if (walk_left == 13'd1)
-                        state <= S_PGC_CELLCHK;
-                end
-
-                // ----- cell playback table: 24 B/cell -> cell BRAMs -----
-                P_CELL: begin
-                    if (cell_bi == 5'd0) cm_cat_c   <= pb_rdata;   // category@0 (Phase 9)
-                    if (cell_bi == 5'd2) cm_still_c <= pb_rdata;
-                    if (cell_bi == 5'd3) cm_cmd_c   <= pb_rdata;
-                    // playback_time @4/5/6 -> seconds (heuristic): the shared
-                    // converter reads @4/@5 from pt_c and @6 from pb_rdata now.
-                    if (cell_bi == 5'd6) pb_c <= bcd_secs_cl;
-                    if (cell_bi == 5'd19) lv_c <= {wacc, pb_rdata};   // last_vobu_start @16
-                    // (first/last BRAM writes live in the dedicated block above)
-                    if (cell_bi == 5'd23) begin
-                        cell_bi <= 5'd0;
-                        cell_wi <= cell_wi + 8'd1;
-                    end else
-                        cell_bi <= cell_bi + 5'd1;
-                    if (walk_left == 13'd1) begin
-                        cell_count <= nr_cells;
-                        state      <= S_PGC_DONE;
-                    end
-                end
-
-                // ----- Phase-6 PTT table: 4 B/entry {pgcn u16, pgn u16} BE ->
-                // ptt_mem[{pgcn u16, pgn_lo}]. DVD-FORK FIX: the pgcn HIGH byte is
-                // now kept (it was dropped, clamping PGCN to 255 - see the LinkPGCN
-                // truncation in docs/disc_sweep.md). pgn keeps its low byte (a
-                // program number is <= 99 by spec). -----
-                P_PTT: begin
-                    if (walk_idx[1:0] == 2'd0) ptt_pgcn_c[15:8] <= pb_rdata; // pgcn hi @+0
-                    if (walk_idx[1:0] == 2'd1) ptt_pgcn_c[7:0]  <= pb_rdata; // pgcn lo @+1
-                    if (walk_idx[1:0] == 2'd3) begin                   // pgn lo @+3
-                        ptt_we    <= 1'b1;
-                        ptt_waddr <= walk_idx[11:2];                   // entry index
-                        ptt_wdata <= {ptt_pgcn_c, pb_rdata};
-                        // Auto reload: does this title's table name the PGC being
-                        // played? (read in S_PTTLD_DONE; meaningless otherwise)
-                        if (ptt_pgcn_c == want_pgcn) ptt_hit <= 1'b1;
-                    end
-                    if (walk_left == 13'd1) state <= S_PTTLD_DONE;
-                end
-                endcase
-            end
-
-            // Cell-count gate (runs AFTER the header/command walk; palette +
-            // commands already captured). Title: 0 cells -> linear whole-VTS
-            // fallback (the tables hold MAXCELL = 255 = every count the 8-bit
-            // nr_of_cells can name, so there is no upper bound to check). Menu: a 0-cell entry PGC is a command STUB
-            // (MiB root) -> follow its last pre-command LinkPGCN (unconditional
-            // preferred), depth-limited; FP parses commands only and idles.
             S_PGC_CELLCHK: begin
                 if (dom == DOM_FP) begin
                     cell_count <= 8'd0;
@@ -5052,15 +4610,12 @@ always @(posedge clk or negedge rst_n) begin
                     end else
                         state <= S_FINAL2;             // title linear fallback (palette kept)
                 end else begin
-                    // start the P_CELL walk at pgc + cell_playback_offset
-                    walk_sec  <= walk_sec_w;              // pgc + cell_pb_off (shared adder)
-                    walk_off  <= walk_off_w;
-                    walk_left <= {nr_cells, 5'd0} - {2'd0, nr_cells, 3'd0};  // nr_cells*24
-                    walk_idx  <= 13'd0;
-                    wphase    <= P_CELL;
-                    cell_bi   <= 5'd0;
-                    cell_wi   <= 8'd0;
-                    state     <= S_WALK_RD;
+                    // JOB_CELLS walks the nr_cells records at pgc + cell_playback_offset
+                    // (firmware_model.md §4e) and hands over to S_PGC_DONE.
+                    fw_job    <= JOB_CELLS;
+                    fw_on     <= 1'b1;
+                    fw_seq    <= fw_seq + 8'd1;
+                    state     <= S_FW;
                 end
             end
 

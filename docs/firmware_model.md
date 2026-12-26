@@ -1184,6 +1184,62 @@ and untimed-trace-equivalent to `d0599750`, plus the per-feature runners, a muta
 new label in `check_fw_reader_wiring.py`, then the fit, then HIL (menus, angles, a
 seamless-branch disc, chapter skips).
 
+#### Job 2 result (2026-12-26, sim)
+
+- **As built** (`dvd/fw/rd_walk.h`): the byte walk is an exact port of the walker, a phase
+  per table, firing each byte's writes where `S_WALK_CAP` did. Records are kept byte-swapped
+  (`rb.b[i ^ 3]`), so a BE u32 field is `rb.w[]` and a BE u16 `rb.h[]`, with no shifts. Two
+  contract details changed in the writing: `cmd_tbl_off`, `prog_map_off16` and `cc_first`
+  stay in the firmware (nothing in the RTL reads them any more), and `cell_count` lands with
+  the last cell's strobe (label 43C bit 17), not with the GO. The first regression showed it
+  one step late on all 43 arms that load a PGC.
+- **Equivalence:** all 53 arms verdict-equal and untimed-trace-equivalent to `d0599750`, before
+  and after the prune and the record paths below. The two differences on the way were the
+  benches', fixed in both trees: `iso_reader_menudrain`'s sink, a free-running 64-in-512
+  window whose phase against the stream moved with the boot's cycle count (it now counts only
+  offered bytes), and `iso_reader_vm`'s `wait_bytes`, one more posedge poll of a blocking
+  posedge count (§4d's race rule), which the record paths' new event order exposed.
+  A 54th arm, `iso_reader_pgcmax` (below), compares the spec-maximum PGC against the RTL
+  walker. Its command and cell tables straddle five sector ends, so it is the arm that
+  exercises the byte walk and the record paths together.
+- **Pruned from the reader:** the walker states (codes 23 and 31 are free), `wphase`,
+  `walk_*`, `wacc`, the cell capture registers, the command-byte latches and `cmd_fixed_w`, the
+  still heuristic, the prefix-sum adder (`run_eltm_add`), the frame round-up, and the walk
+  address adders. Verilator's unused-signal list is back to the baseline's own, plus job 1's
+  `all_n` and `best_mnu_blk`: the firmware still writes them, and nothing reads them. The
+  rationale comments (angle-block siblings, Weakest Link's frame rounding, libdvdnav's still
+  heuristic) moved into `rd_walk.h` beside the code.
+- **Speed.** `bench/dvd/iso_reader_pgcmax_tb.sv` walks a PGC at the reader's bounds: 255
+  cells, 511 commands, 99 programs, the full control tables. It checks every write count and
+  the derived values. Cycles at 27 MHz, against the RTL walker's ~2 cycles a byte (~21k):
+
+  | firmware | header + commands | 255 cells | total |
+  |---|---|---|---|
+  | first port (byte walk) | 394k | 1,056k | 54.5 ms |
+  | + shift-free BCD, record paths, hot section, whole header | 235k | 441k | **25.7 ms** |
+  | same, slice unbounded (for scale) | 175k | 280k | 17.6 ms |
+
+  A small PGC's header job went 22.8k → 5.2k cycles (0.85 → 0.19 ms), which is what a menu's
+  chain of PGC hops pays per hop. A 60-cell feature PGC is ~3–4 ms. What made the difference,
+  in order:
+  1. **Shifts.** The BCD prefix sum spent ~700 cycles a cell on shifts by 8–28. It is now
+     byte-wise with the carry kept apart, and `bcd_secs` uses digit tables instead of five
+     ~33-cycle multiplies. A union kept in registers is packed with shift pairs, so the meta
+     and strobe words are built in a `volatile` buffer. All three are host-tested against the
+     word versions they replace (2M sums, every hh:mm:ss, every frames byte: 0 differences).
+  2. **Whole records.** A cell record, a command, PGC@12..233 or the program map that lies
+     inside the resident sector is taken at once, since no READ can fall inside it. The byte
+     walk keeps the records that straddle a sector end.
+  3. **The I-cache.** With `wk_byte` inlined, `wk_step` was 4,124 bytes, bigger than the
+     cache. The hot set (`FW_XHOT`, `.xtext.hot`, linked first) is now ~2.8 KB contiguous.
+  4. **The slice.** What remains is the main loop and the walk evicting each other at every
+     300 µs slice (2,642 XMEM misses at 8,100 cycles; 1,069 at 27,000, which would give
+     19.5 ms; 612 unbounded). The slice is unchanged: it is the documented pass budget, and
+     a longer one is the maintainer's call if the HIL gate wants it.
+- ⏳ **The gate:** the spec-maximum case is over a frame (25.7 ms), but the gate is measured on
+  discs. The measures that carry this job are `parse` after a button (4–9 ms today) and Menu's
+  ~10-hop chain (85–98 ms). Both go to the HIL A/B against v0.12.0.
+
 ## 5. Firmware structure and responsiveness
 
 Users praise how responsive the player is. Firmware adds microseconds to milliseconds (estimates:

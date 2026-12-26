@@ -112,6 +112,7 @@ iso_reader_menudrain|iso_reader_menudrain_tb|dut|||
 iso_reader_montage|iso_reader_montage_tb|dut|||
 iso_reader_mount|iso_reader_mount_tb|dut|||
 iso_reader_pgc|iso_reader_pgc_tb|dut|||
+iso_reader_pgcmax|iso_reader_pgcmax_tb|dut|||
 iso_reader_predispatch|iso_reader_predispatch_tb|dut|||
 iso_reader_ptt|iso_reader_ptt_tb|dut|||
 iso_reader_raw|iso_reader_raw_tb|dut|||

@@ -36,6 +36,10 @@
 #define JOB_BUSY     0x40000000u
 
 #define JOB_MOUNT    1u                /* the mount walk (rd_mount.h) */
+#define JOB_PGCHDR   2u                /* the PGC walker's three walks (rd_walk.h) */
+#define JOB_CELLS    3u
+#define JOB_PTT      4u
+#define GO_NEXT      1u                /* a walk's one GO: where the walker handed over */
 #define GO_FINALIZE  1u
 #define GO_FLAT      2u
 #define GO_ERROR     3u
@@ -82,6 +86,18 @@ typedef struct {                       /* JOB_MOUNT's state (rd_mount.h) */
     uint32_t best_total, best_mblk;
 } mount_t;
 
+typedef struct {                       /* the walks' state (rd_walk.h) */
+    uint8_t  ph;
+    uint32_t sec, off, pbs;            /* the cursor; the sector resident in parse_buf */
+    uint32_t i, left, i8;              /* byte index in the phase; bytes left in it; i << 8 */
+    uint32_t pgc_sec, pgc_off, dom, use_jcell, jpgn, nr_pgm, nr_cells, want;
+    uint32_t p1, cmd_off, pmap_off, pre, post, cellc, cc_first, b0, b1, b6;
+    uint32_t bi, wi, pb, first, run_secs, blk_secs, tfirst, tlast;
+    union { uint32_t w; uint8_t b[4]; } run_eltm, blk_eltm;   /* BCD dvd_time; b[3] = hh */
+    union { uint32_t w[20]; uint16_t h[40]; uint8_t b[80]; } rb;   /* the record, byte i at
+                                       * b[i ^ 3]: an aligned BE u32 is w[], a BE u16 h[] */
+} walk_t;
+
 typedef struct {
     uint8_t  live, seq, job;
     uint8_t  fx;                       /* the fetch crossed a sector end: resume it */
@@ -93,6 +109,7 @@ typedef struct {
     uint32_t t0;                       /* this pass's slice began */
     uint32_t jobs, bad_go;             /* counters: jobs taken, jobs refused */
     mount_t  m;
+    walk_t   k;
 } rd_t;
 
 /* The reader's 45-byte shadow fetch at r->fb, exactly as S_FETCH does it, quirks
@@ -137,6 +154,7 @@ static inline __attribute__((always_inline)) uint32_t sh32(const rd_t *r, uint32
 #define C4(a, b, c, d) ((uint32_t)(a) | (uint32_t)(b) << 8 | (uint32_t)(c) << 16 | (uint32_t)(d) << 24)
 
 #include "rd_mount.h"
+#include "rd_walk.h"
 
 /* Once a pass: find the open job, claim it, run a slice. */
 static void rd_pass(rd_t *r)
@@ -149,6 +167,7 @@ static void rd_pass(rd_t *r)
         r->live = 1; r->seq = (uint8_t)seq; r->job = (uint8_t)j; r->fx = 0;
         r->jobs++;
         if (r->job == JOB_MOUNT) mount_init(&r->m);
+        else if (r->job >= JOB_PGCHDR && r->job <= JOB_PTT && fw_xok()) wk_init(r);
     }
     if (j & JOB_BUSY) return;                  /* a sector read is in flight */
     r->t0 = FW_CYCLES;
@@ -161,6 +180,7 @@ static void rd_pass(rd_t *r)
     }
     switch (r->job) {
     case JOB_MOUNT: mount_step(r); break;
+    case JOB_PGCHDR: case JOB_CELLS: case JOB_PTT: wk_step(r); break;
     default: r->bad_go++; RD_GO = GO_ILLEGAL; r->live = 0; break;
     }
 }

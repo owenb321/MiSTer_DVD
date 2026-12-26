@@ -350,7 +350,8 @@ module iso_reader_lu_tb;
         // mount settles on the auto title (VTS_01, 0xB0) first
         begin : wmount
             integer t; t = 0;
-            while (cap_n < 100 && t < 3000000) begin @(posedge clk); t = t + 1; end
+            // NEGEDGE: cap_n is a blocking count in a posedge block (a posedge poll races it)
+            while (cap_n < 100 && t < 3000000) begin @(negedge clk); t = t + 1; end
             if (cap_n < 100) begin $display("FAIL: mount never streamed"); errors = errors + 1; end
         end
 

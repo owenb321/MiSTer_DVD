@@ -535,7 +535,7 @@ module iso_reader_vm_tb;
     begin
         t = 0;
         while (cap_n < target && t < 4000000) begin
-            @(posedge clk);
+            @(negedge clk);                 // NEGEDGE: cap_n is a blocking count in a posedge block
             t = t + 1;
         end
         if (cap_n < target) fail("wait_bytes timeout");

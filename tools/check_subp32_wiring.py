@@ -68,6 +68,7 @@ def main():
     rdr_p = sys.argv[2] if len(sys.argv) > 2 else os.path.join(root, 'dvd', 'dvd_iso_reader.sv')
     hud_p = os.path.join(root, 'dvd', 'transport_hud.sv')
     map_p = os.path.join(root, 'dvd', 'subp_stream_map.sv')
+    wk_p = sys.argv[3] if len(sys.argv) > 3 else os.path.join(root, 'dvd', 'fw', 'rd_walk.h')
     emu = strip_comments(open(emu_p, encoding='utf-8', errors='replace').read())
     rdr = strip_comments(open(rdr_p, encoding='utf-8', errors='replace').read())
     hud = strip_comments(open(hud_p, encoding='utf-8', errors='replace').read())
@@ -84,9 +85,17 @@ def main():
                        ('pgc_ctl_waddr', '[5:0]')):
         w = decl_width(rdr, name)
         need(w == want, '1. reader %s is %s, want %s' % (name, w, want))
-    need("walk_left<=13'd128;" in R, '1. reader P_SUBP walks 128 bytes (32 x 4) -- not found')
-    need("pgc_ctl_waddr<={1'b0,walk_idx[6:2]};" in R, '1. reader subp words go to waddr 0..31')
-    need("pgc_ctl_waddr<={3'b100,walk_idx[3:1]};" in R, '1. reader audio words go to waddr 32..39')
+    # The walk is firmware since phase 3 job 2 (dvd/fw/rd_walk.h): its byte walk and its
+    # whole-header path both walk 32 x 4 subp bytes to addresses 0..31 and 8 x 2 audio bytes
+    # to 32..39, and the reader lands the full 6-bit address (label 421).
+    W = squash(strip_comments(open(wk_p, encoding='utf-8', errors='replace').read()))
+    need("11'h421:beginpgc_ctl_waddr<=rw_wdata[5:0];" in R,
+         '1. reader label 421 must carry the 6-bit pgc_ctl address')
+    need("k->ph=WK_SUBP;k->i=0;k->left=128;" in W, '1. firmware SUBP walks 128 bytes (32 x 4) -- not found')
+    need("RD_W(W_CTL_A)=i>>2;" in W, '1. firmware subp words go to waddr 0..31 (byte walk)')
+    need("RD_W(W_CTL_A)=32u+(i>>1);" in W, '1. firmware audio words go to waddr 32..39 (byte walk)')
+    need("for(n=0;j<144u;j+=4u,n++)" in W, '1. firmware whole header: 32 subp words after 16 audio bytes')
+    need("for(j=0,n=32u;j<16u;j+=2u,n++)" in W, '1. firmware whole header: audio words at 32..39')
     need("pgc_ctl_we&&pgc_ctl_waddr==6'd31" in R, '1. pgc_ctl_valid must rise after subp word 31')
     need("attr_idx==(attr_phase?5'd31:5'd7)" in R, '1. the attribute sweep must read 32 subp entries')
 

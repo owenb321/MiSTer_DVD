@@ -12,7 +12,7 @@ SECTIONS {
     .text : { KEEP(*(.text.start)) *(.text.unlikely .text.unlikely.*)
               *(.text.startup .text.startup.*) *(.text .text.*)
               *(.rodata*) *(.srodata*) *(.rovol*) } > TCM
-    .xtext : { *(.xtext .xtext.*) } > XMEM
+    .xtext : { *(.xtext.hot) *(.xtext .xtext.*) } > XMEM   /* FW_XHOT first (xmem.h) */
     .data : { *(.data*) *(.sdata*) } > TCM
     .bss  : { __bss_start = .; *(.bss*) *(.sbss*) *(COMMON) . = ALIGN(4); __bss_end = .; } > TCM
     __stack_top = ORIGIN(TCM) + LENGTH(TCM);

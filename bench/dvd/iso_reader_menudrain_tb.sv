@@ -356,8 +356,12 @@ module iso_reader_menudrain_tb;
     reg throttle = 1'b0;
     reg slow = 1'b0;
     integer tcnt = 0;
+    // tcnt advances only while the reader offers a byte: the window's phase is
+    // a function of the stream's own history, not of how many cycles the boot
+    // took (a free-running count moved the Menu key's landing by a few title
+    // bytes when the PGC walk moved to firmware; docs/firmware_model.md §4e).
     always @(posedge clk) begin
-        tcnt <= tcnt + 1;
+        if (vid_valid) tcnt <= tcnt + 1;
         if (slow)          vid_ready <= (tcnt % 512) < 64;
         else if (throttle) vid_ready <= (tcnt[1:0] == 2'd0);
         else               vid_ready <= 1'b1;
@@ -618,7 +622,7 @@ module iso_reader_menudrain_tb;
         press_menu;                               // menu -> title (LinkRSM)
         t = 0;
         while (got[TAG_TT] <= tt0 + 200 && t < bound) begin
-            @(posedge clk); t = t + 1;
+            @(negedge clk); t = t + 1;              // NEGEDGE: got[] races a posedge poll
         end
         if (t >= bound) fail("could not resume the title");
         press_menu;                               // title -> VTSM Root
@@ -645,7 +649,8 @@ module iso_reader_menudrain_tb;
         integer t; integer last;
     begin
         t = 0;
-        while (got[TAG_TT] < 200 && t < bound) begin @(posedge clk); t = t + 1; end
+        // NEGEDGE: got[] is a blocking count in a posedge block (a posedge poll races it)
+        while (got[TAG_TT] < 200 && t < bound) begin @(negedge clk); t = t + 1; end
         if (t >= bound) fail("the title never streamed");
     end
     endtask
@@ -771,7 +776,7 @@ module iso_reader_menudrain_tb;
         c1_before = got[TAG_C1];
         t = 0;                              // let it get properly under way
         while (got[TAG_C1] < c1_before + 4000 && t < 2000000) begin
-            @(posedge clk); t = t + 1;
+            @(negedge clk); t = t + 1;              // NEGEDGE: got[] races a posedge poll
         end
         press_btn(64'h2004000000000002);    // LinkPGCN 2 = a USER jump
         t = 0;
