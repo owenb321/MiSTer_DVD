@@ -1264,9 +1264,17 @@ HIL on .149:
   gate on 12–19 rows per disc: `pic1` moves 20–140 ms between two baseline sets, and Castle's
   button `parse` has a ~42 ms mode (6 of 9 reps today) that the first baseline's 4 reps never
   hit. With one floor set of 5–10 reps, `fw_bench compare` flags `pic1` rows in both
-  directions on probes the change does not touch (time seeks, chapter skips). ⏳ Before the
-  merge gate is run for real: a pooled floor (three or more v0.12.0 sets per disc, the
-  threshold from their max pairwise spread) in `fw_bench compare`, and 10+ reps per set.
+  directions on probes the change does not touch (time seeks, chapter skips).
+  **Pooled floor (built):** `fw_bench compare --floor B2 --floor B3 ...` takes the threshold
+  from the largest spread between any two base sets (selftest: a third set's slow mode is
+  absorbed; a pool that used only its first floor fails the arm). On Castle with three
+  v0.12.0 sets it clears most rows, and what is left is a **rare slow mode**, not a shift:
+  time-seek `pic1` bodies sit at ~556–598 ms on every build, with occasional reps +80–130 ms
+  (v0.12.0 on `ts0`/`ts1`: 670–718, 626–635). On `ts2` v0.12.0 missed it in 15 reps and the
+  firmware builds hit it 4 times in 35 (the job 1 control too, so not job 2's; p ≈ 0.3 at a
+  shared rate). Castle's button `parse` has the same shape (a ~42 ms mode, 6 of 9 v0.12.0 reps
+  today, 0 of 4 two days earlier). ⏳ Before the merge gate: score a bimodal measure by its
+  slow-mode rate over 30+ pooled reps per side, not by `max` of 10.
 - **`hil_suite` quick tier** against the job 1 build: 14 checks, 0 regressions (Dragon's Lair
   2 and 20th, Mad Dog ×2, Thayer's Quest, Time Traveler, The Weakest Link; no picture-dead
   gaps on either arm).

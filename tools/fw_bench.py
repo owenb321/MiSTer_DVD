@@ -23,7 +23,7 @@ core those measures read None, never a guess.
     tools/fw_bench.py run --disc i_robot --scenario bench --reps 10 \\
         --rbf releases/X.rbf --label v0120_a          # -> tools/streams/fw_bench/<label>/
     tools/fw_bench.py analyze tools/streams/fw_bench/<label>   # (re)score its runs
-    tools/fw_bench.py compare <base> <cand> --floor <base2>    # the §6 gate
+    tools/fw_bench.py compare <base> <cand> --floor <base2> --floor <base3>   # the §6 gate
 
 The gate (decided 2026-12-23): per measure, a candidate regresses when its p95 or max
 is later than the base's by more than max(noise, one display frame), where noise is
@@ -239,11 +239,18 @@ def print_summary(res):
 
 
 def compare(base, cand, floor=None, pal=False):
-    """[(measure, stat, base, cand, threshold, verdict)] and the overall verdict."""
+    """[(measure, stat, base, cand, threshold, verdict)] and the overall verdict.
+
+    floor: one more base run set, or a list of them. The noise for a stat is the largest
+    spread between ANY two base sets (base included), so one quiet pair cannot set the
+    threshold: two v0.12.0 sets on Castle differed by 20-140 ms on pic1, while a single
+    floor set had put the threshold at one frame (docs/firmware_model.md 4e)."""
     frame = FRAME_S[pal]
+    floors = [] if floor is None else (list(floor) if isinstance(floor, (list, tuple)) else [floor])
+    pool = [base] + floors
     lines, bad = [], 0
     ib, ic = len(base.get('incomplete', [])), len(cand.get('incomplete', []))
-    ifl = len(floor.get('incomplete', [])) if floor else 0
+    ifl = max((len(f.get('incomplete', [])) for f in floors), default=0)
     if ic > max(ib, ifl):
         lines.append(('runs', 'incomplete', ib, ic, None, 'REGRESSION (more runs did not finish)'))
         bad += 1
@@ -255,15 +262,16 @@ def compare(base, cand, floor=None, pal=False):
             lines.append((k, 'n', b['n'], 0, None, 'REGRESSION (no response)'))
             bad += 1
             continue
-        if c['miss'] > b['miss'] + (floor['summary'].get(k, {}).get('miss', 0) if floor else 0):
+        fmiss = max((f['summary'].get(k, {}).get('miss', 0) for f in floors), default=0)
+        if c['miss'] > b['miss'] + fmiss:
             lines.append((k, 'miss', b['miss'], c['miss'], None, 'REGRESSION (more misses)'))
             bad += 1
         for stat in ('p50', 'p95', 'max'):
             if b[stat] is None or c[stat] is None:
                 continue
-            noise = 0.0
-            if floor and floor['summary'].get(k, {}).get(stat) is not None:
-                noise = abs(floor['summary'][k][stat] - b[stat])
+            vals = [x['summary'].get(k, {}).get(stat) for x in pool]
+            vals = [x for x in vals if x is not None]
+            noise = (max(vals) - min(vals)) if len(vals) > 1 else 0.0
             thr = max(noise, frame)
             d = c[stat] - b[stat]
             v = 'REGRESSION' if d > thr else ('faster' if d < -thr else 'ok')
@@ -324,9 +332,12 @@ def cmd_compare(a):
         p = os.path.join(d, 'bench.json')
         return json.load(open(p)) if os.path.exists(p) else analyze(d)
     base, cand = load(a.base), load(a.cand)
-    floor = load(a.floor) if a.floor else None
+    floor = [load(f) for f in (a.floor or [])]
     if not floor:
         print('⚠ no --floor: the threshold is one display frame, not the measured noise')
+    elif len(floor) < 2:
+        print('⚠ one --floor set: the gate wants three or more base sets pooled '
+              '(two v0.12.0 sets can agree by luck; docs/firmware_model.md 4e)')
     lines, verdict = compare(base, cand, floor, a.pal)
     print('%-28s %-4s %8s %8s %8s  %s' % ('measure', 'stat', 'base', 'cand', 'thr', 'verdict'))
     for k, stat, b, c, thr, v in lines:
@@ -368,6 +379,8 @@ def selftest():
     with tempfile.TemporaryDirectory() as t:
         for lab, sels, pics, miss in (('base', [.005] * 10, [.30] * 9 + [.32], False),
                                       ('base2', [.005] * 10, [.30] * 9 + [.33], False),
+                                      # a third v0.12.0 set that caught the slow mode once
+                                      ('base3', [.005] * 10, [.30] * 8 + [.42, .42], False),
                                       ('same', [.005] * 10, [.30] * 9 + [.325], False),
                                       ('late', [.005] * 10, [.30] * 8 + [.40, .40], False),
                                       ('miss', [.005] * 10, [.30] * 10, True),
@@ -393,6 +406,12 @@ def selftest():
             ('missing fails', compare(b, analyze(os.path.join(t, 'miss')), b2)[1] == 'FAIL'),
             ('self passes', compare(b, b, b2)[1] == 'PASS'),
             ('unfinished run fails', compare(b, analyze(os.path.join(t, 'unfin')), b2)[1] == 'FAIL'),
+            ('pooled floor absorbs noise', compare(b, analyze(os.path.join(t, 'late')),
+                                                   [b2, analyze(os.path.join(t, 'base3'))])[1] == 'PASS'),
+            ('pool order irrelevant', compare(b, analyze(os.path.join(t, 'late')),
+                                              [analyze(os.path.join(t, 'base3')), b2])[1] == 'PASS'),
+            ('pooled: missing still fails', compare(b, analyze(os.path.join(t, 'miss')),
+                                                    [b2, analyze(os.path.join(t, 'base3'))])[1] == 'FAIL'),
             ('median shift fails', compare(analyze(os.path.join(t, 'bimod')),
                                            analyze(os.path.join(t, 'midshift')),
                                            analyze(os.path.join(t, 'bimod2')))[1] == 'FAIL'),
@@ -423,7 +442,9 @@ def main():
     p = sp.add_parser('compare')
     p.add_argument('base')
     p.add_argument('cand')
-    p.add_argument('--floor', help='a second base run set: the measured noise')
+    p.add_argument('--floor', action='append', metavar='BASE_N',
+                   help='another base run set (repeatable); the threshold is the largest '
+                   'spread between any two base sets, at least one frame')
     p.add_argument('--pal', action='store_true', help='one frame = 20 ms')
     sp.add_parser('selftest')
     a = ap.parse_args()
