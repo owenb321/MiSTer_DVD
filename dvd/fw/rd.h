@@ -39,6 +39,7 @@
 #define JOB_SRP      7u                /* the PGC lookup (rd_look.h), PGCIT known */
 #define JOB_VTSI     8u                /* the title chain (rd_vtsi.h), then the lookup */
 #define JOB_JUMP     9u                /* a jump's IFO hops (rd_jump.h), then the lookup */
+#define JOB_TMAP     10u               /* a time seek's sector (rd_tmap.h) */
                                        /* (2 to 6 are retired) */
 #define GO_FINALIZE  1u
 #define GO_PLAY      8u                /* the cells are in: S_PGC_DONE (rd_pgc.h) */
@@ -95,7 +96,8 @@ typedef struct {                       /* the walks' state (rd_walk.h) */
     uint32_t cpb;                      /* cell_playback_offset (PGC@232) */
     uint16_t link[2];                  /* the last LinkPGCN in PRE: [0] unconditional, [1] not */
     uint32_t p1, cmd_off, pmap_off, pre, post, cellc, cc_first, b0, b1, b6;
-    uint32_t bi, wi, pb, first, run_secs, blk_secs, tfirst, tlast;
+    uint32_t bi, wi, pb, first, run_secs, blk_secs;
+    uint32_t tstart, tfirst, tlast;    /* the loaded title's span (rd_tmap.h reads it) */
     union { uint32_t w; uint8_t b[4]; } run_eltm, blk_eltm;   /* BCD dvd_time; b[3] = hh */
     union { uint32_t w[20]; uint16_t h[40]; uint8_t b[80]; } rb;   /* the record, byte i at
                                        * b[i ^ 3]: an aligned BE u32 is w[], a BE u16 h[] */
@@ -113,6 +115,13 @@ typedef struct {                       /* the title chain's state (rd_vtsi.h) */
     uint8_t  ph, reld, hit;            /* reld: a reload the lookup asked for; hit: the
                                         * table names want_pgcn */
 } vtsi_t;
+
+enum { TM_START, TM_MAT, TM_TAB, TM_TAB2, TM_HDR, TM_ENT, TM_LAND };
+typedef struct {                       /* the time-map seek (rd_tmap.h) */
+    uint32_t sec, off, tmu, nent;      /* the loaded PGC's map header, cached while v */
+    uint32_t pgcn, s, k, r;
+    uint8_t  ph, v;
+} tmap_t;
 
 enum { JP_HOP, JP_TTSRP };
 enum { PC_NONE, PC_HDR, PC_WALK, PC_CHK, PC_CELLS };   /* the PGC chain (rd_pgc.h) */
@@ -136,6 +145,7 @@ typedef struct {
     walk_t   k;
     look_t   l;
     vtsi_t   v;
+    tmap_t   t;
 } rd_t;
 
 /* The reader's 45-byte shadow fetch at r->fb, exactly as S_FETCH does it, quirks
@@ -185,6 +195,7 @@ static inline __attribute__((always_inline)) uint32_t sh32(const rd_t *r, uint32
 #include "rd_pgc.h"
 #include "rd_vtsi.h"
 #include "rd_jump.h"
+#include "rd_tmap.h"
 
 /* Once a pass: find the open job, claim it, run a slice. */
 static void rd_pass(rd_t *r)
@@ -199,6 +210,7 @@ static void rd_pass(rd_t *r)
         r->pc = PC_NONE; r->follow = 0;
         if (r->job == JOB_MOUNT) mount_init(&r->m);
         else if (r->job == JOB_SRP && fw_xok()) { r->vt = 0; r->jp = 0; lk_init(r); }
+        else if (r->job == JOB_TMAP) r->t.ph = TM_START;
         else if (r->job == JOB_JUMP) { r->vt = 0; r->jp = 1 + JP_HOP; }
         else if (r->job == JOB_VTSI) { r->jp = 0; r->vt = 1; r->v.ph = VT_ATTR; r->v.reld = 0; }
     }
@@ -220,6 +232,7 @@ static void rd_pass(rd_t *r)
     for (;;) {
         switch (r->job) {
         case JOB_MOUNT: mount_step(r); break;
+        case JOB_TMAP: tm_step(r); break;
         case JOB_SRP: case JOB_VTSI: case JOB_JUMP:
             if (r->pc) pc_step(r); else if (r->jp) jp_step(r); else if (r->vt) vt_step(r); else lk_step(r);
             break;

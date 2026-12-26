@@ -996,33 +996,10 @@ reg [7:0]  seek_cell_l;
 reg        seek_is_rbn;               // 1 = latched seek is a raw-RBN scrub
 reg [31:0] seek_rbn_l;                // latched target RBN (2048-sector)
 // ---- TIME seek via the VTS time map (Phase 8b reopened, issue #127) ----------
-// VTS_TMAPT (VTSI_MAT@0xD4): nr_of_tmaps u16, zero u16, last_byte u32,
-// tmap_offset u32[nr] (from the TMAPT start). VTS_TMAP[pgcn-1]: tmu u8 (s),
-// zero u8, nr_of_entries u16, map_ent u32[] -- entry j = the VOBS sector of the
-// VOBU at time (j+1)*tmu, bit 31 = discontinuity (masked, as libdvdnav does).
-// Resolved in S_TMAP (a phase machine in ONE state code: the 6-bit state space
-// had exactly two codes free) after the seek's flush, then handed to the same
-// VOBU snap every scrub landing takes. Library sweep (tools/tmap_check.py, 1,432
-// images): 91.8 % of maps within 1.04 s of the time each entry claims.
+// Resolved by the firmware after the seek's flush (JOB_TMAP, docs/firmware_model.md §4j,
+// dvd/fw/rd_tmap.h), then handed to the same VOBU snap every scrub landing takes.
 reg        seek_tm;                   // latched seek is a TIME seek; seek_rbn_l = fallback
 reg [16:0] seek_tm_s;                 // its target, PGC-relative seconds
-reg [3:0]  tm_ph;                     // S_TMAP phase
-reg        tm_v;                      // header cached for the loaded PGC
-reg [31:0] tm_sec;                    // TMAPT, then the TMAP header's sector
-reg [10:0] tm_off;                    // the TMAP header's byte offset in tm_sec
-reg [7:0]  tm_tmu;                    // seconds per entry
-reg [15:0] tm_nent;
-reg [16:0] tm_t;                      // division: remainder (seconds past lo)
-reg [15:0] tm_k;                      // ...and quotient (lo entry = time k*tmu)
-reg        tm_last;                   // past the map: hi = lo
-reg [31:0] tm_lo, tm_hi;              // bracketing VOBS sectors
-reg [39:0] tm_acc;                    // (hi-lo)*r, then shifted out by the divide
-reg [8:0]  tm_rem;                    // divide remainder
-reg [31:0] tm_q;                      // interpolated sector offset past lo
-reg [5:0]  tm_i;                      // mul / div bit counter
-localparam [3:0] TM_MAT = 4'd0, TM_MAT2 = 4'd1, TM_TAB = 4'd2, TM_TAB2 = 4'd3,
-                 TM_HDR = 4'd4, TM_DIV = 4'd5, TM_ENT = 4'd6, TM_ENT2 = 4'd7,
-                 TM_MUL = 4'd8, TM_QDIV = 4'd9, TM_GO = 4'd10, TM_FAIL = 4'd11;
 reg        rbn_override;              // S_CELL_LOAD2: use seek_rbn_l, not cf_rd
 reg [7:0]  rbn_scan_i;                // S_RBN_SCAN containing-cell scan cursor
 // S_RBN_SCAN MISS path: the best cell seen so far that STARTS at or below the
@@ -1385,6 +1362,8 @@ localparam GO_FINALIZE = 8'd1, GO_FLAT = 8'd2, GO_ERROR = 8'd3;
 localparam JOB_JUMP   = 8'd9;         // S_JMP: a jump's IFO hops (§4h; rd_jump.h), then the lookup
 localparam JOB_VTSI   = 8'd8;         // S_VTSI: the title chain (§4g; rd_vtsi.h), then the lookup
 localparam JOB_SRP    = 8'd7;         // S_SRP_FETCH: take want_pgcn, the PGCIT known
+localparam JOB_TMAP   = 8'd10;        // a time seek's sector (§4j; rd_tmap.h)
+localparam GO_TM = 8'd1, GO_TMFAIL = 8'd2;
 localparam GO_DONE = 8'd1, GO_DONE_ERR = 8'd2, GO_DONE_TOK = 8'd3, GO_FINAL2 = 8'd4,
            GO_SELECT = 8'd7,         // jobs 2-6 and codes 5 and 6 are retired (§4g-§4i)
            GO_PLAY = 8'd8, GO_STUB = 8'd9, GO_FP = 8'd10;
@@ -1668,7 +1647,6 @@ localparam S_NAV_CHK      = 6'd52;   // evaluate the NAV signature in rbuf
 localparam S_CHK_RAW      = 6'd58;   // raw MODE2/2352 (VCD/SVCD .bin) signature probe
 localparam S_ANGLE_PRE    = 6'd59;   // hold the angle pick until the VM's PRE has run
 localparam S_ANGLE_PICK   = 6'd60;   // load the effective angle's cell
-localparam S_TMAP         = 6'd61;   // Phase 8b: time -> sector through VTS_TMAPT (issue #127)
 // (6'd61 was S_ANGLE_VOB, declared with the angle snap and never entered: the
 //  VOB_ID learn lives in the S_CELL_LOAD2 arm plus S_NAV_SEEK*/S_NAV_VOB.)
 localparam S_NAV_VOB      = 6'd62;   // NAV pack found: check its vobu_vob_idn
@@ -1701,15 +1679,10 @@ reg [5:0]  fi_save;     // fi latched at the straddle point (restored after the 
 
 // SECTOR-ADDRESS UNIT (feature/reader-slim). Every parse read names its sector
 // as base + offset; S_SECREAD issues sd_lba <= sec_base + sec_off, so the ~37
-// read sites share ONE adder instead of each carrying their own. (It was a
-// sec_lba register written with the finished sum at each site.) A site that also
-// loaded tm_sec with the same sum sets a flag
-// instead; the register takes the sum on the next cycle at the top of
-// the clocked block, whichever branch then runs, so a seek that pre-empts the
-// read still sees it loaded. Nothing reads tm_sec on that cycle.
+// read sites shared ONE adder instead of each carrying their own (most of them are
+// firmware READs now, §4d).
 reg [31:0] sec_base, sec_off;
 wire [31:0] sec_sum_w = sec_base + sec_off;
-reg        ld_tm;
 
 // IFO header gate (audit 8, docs/dvd_nav.md "IFO header gate and .BUP fallback").
 // The five reads of an IFO's sector 0 (First Play / VMGM / JumpTT on the VMGI,
@@ -1998,36 +1971,11 @@ wire        nav_in_blk = (nav_pbcat[15:14] != 2'b00);
 wire [31:0] nav_step   = (nav_in_blk && nav_ilvuea != 32'd0)
                          ? (nav_ilvuea + 32'd1) : 32'd1;
 
-// IFO big-endian field taps (rbuf shadow fetched at the relevant offset)
-wire [31:0] tt_srpt_ptr = {rbuf[0], rbuf[1], rbuf[2], rbuf[3]};   // VMGI@196
-
-// PGC big-endian field taps. Reads set fetch_base to the field's byte offset so
-// the field lands in the low shadow bytes. A field that straddles the sector end
-// is fetched correctly: S_FETCH refills parse_buf with the next sector and
-// resumes (fetch_cross / fetch_xw), so any fetch_base is safe.
-wire [31:0] vts_pgcit_ptr  = {rbuf[0], rbuf[1], rbuf[2], rbuf[3]};   // VTSI_MAT@204 / @208 / VMGI@200/@132
-wire [15:0] nr_pgci_srp    = {rbuf[0], rbuf[1]};                     // S_TMAP: nr_of_tmaps@0
-// (The SRP, PGCI_UT and language-unit taps went with the lookup to the firmware,
-// phase 3 job 3: dvd/fw/rd_look.h reads those fields from the window.)
+// (The IFO field taps went to the firmware with the parses that read them, phase 3 of
+// docs/firmware_model.md: it reads each field from the window, dvd/fw/rd*.h.)
 // Player menu language = SPRM0 (the OSD "Player Language" setting, threaded
 // in as the lu_lang_pref port; emu drives dvd_vm.cfg_lang with the same code
 // so the VM's SPRM0/16/18 reads always agree with the LU pick).
-// Second-word tap: rbuf[4..7]
-// (BE u32).
-wire [31:0] rbuf_be32_4     = {rbuf[4], rbuf[5], rbuf[6], rbuf[7]};
-// Phase 8b (issue #127) S_TMAP address math. tmap_offset[pgcn-1] sits at
-// TMAPT+8+4*(pgcn-1); entry j at the map header +4+4j (j = k-1, clamped to the
-// last entry; k = 0 reads entry 0 as its hi bracket).
-wire [17:0] tm_tab_off  = 18'd8 + {cur_pgcn[15:0] - 16'd1, 2'b00};
-wire [15:0] tm_ent_j    = (tm_k == 16'd0)        ? 16'd0
-                        : (tm_k > tm_nent)        ? (tm_nent - 16'd1)
-                        :                            (tm_k - 16'd1);
-wire [18:0] tm_ent_byte = {8'd0, tm_off} + 19'd4 + {1'b0, tm_ent_j, 2'b00};
-// restoring divide step (TM_QDIV): shift the next dividend bit in, try tmu
-wire [9:0]  tm_qd_try   = {tm_rem, tm_acc[39]};
-wire        tm_qd_ge    = (tm_qd_try >= {2'd0, tm_tmu});
-wire [8:0]  tm_qd_sub   = tm_qd_try[8:0] - {1'b0, tm_tmu};
-wire [8:0]  tm_qd_rem   = tm_qd_try[8:0];
 
 // =========================================================================
 // parse_buf write (during navigation sector reads)
@@ -2385,7 +2333,6 @@ always @(posedge clk or negedge rst_n) begin
         sec_base     <= 32'd0;
         sec_off      <= 32'd0;
         lat_ret      <= S_IDLE;
-        ld_tm <= 1'b0;
         sd_rd        <= 1'b0;
         blk_inflight <= 1'b0;
         sd_ack_d     <= 1'b0;
@@ -2458,21 +2405,6 @@ always @(posedge clk or negedge rst_n) begin
         seek_is_rbn  <= 1'b0;
         seek_tm      <= 1'b0;
         seek_tm_s    <= 17'd0;
-        tm_ph        <= TM_MAT;
-        tm_v         <= 1'b0;
-        tm_sec       <= 32'd0;
-        tm_off       <= 11'd0;
-        tm_tmu       <= 8'd0;
-        tm_nent      <= 16'd0;
-        tm_t         <= 17'd0;
-        tm_k         <= 16'd0;
-        tm_last      <= 1'b0;
-        tm_lo        <= 32'd0;
-        tm_hi        <= 32'd0;
-        tm_acc       <= 40'd0;
-        tm_rem       <= 9'd0;
-        tm_q         <= 32'd0;
-        tm_i         <= 6'd0;
         tmap_used    <= 1'b0;
         tmap_fell    <= 1'b0;
         jnat_l       <= 1'b0;
@@ -2681,6 +2613,8 @@ always @(posedge clk or negedge rst_n) begin
                     11'h004: rw_rdata <= pb_sec;                            // PBSEC
                     // job 2's inputs (firmware_model.md §4e)
                     11'h008: rw_rdata <= {16'd0, want_pgcn};
+                    11'h009: rw_rdata <= {15'd0, seek_tm_s};                // job 7's (§4j)
+                    11'h00A: rw_rdata <= {16'd0, cur_pgcn};
                     11'h00B: rw_rdata <= {dom, 5'd0, use_jcell, jpgn_l, 16'd0};
                     // job 4's (§4g), then job 3's inputs (firmware_model.md §4f)
                     11'h005: rw_rdata <= {jhint_l, 8'd0, jttn_l, 5'd0, jptt_l};
@@ -2737,6 +2671,21 @@ always @(posedge clk or negedge rst_n) begin
                                  {JOB_JUMP, GO_FP}: begin
                                      cell_count <= 8'd0;
                                      state      <= S_DONE;     // + pgc_loaded (fw_go_ld)
+                                 end
+                                 // job 7: the resolved sector (or, on GO_TMFAIL, the
+                                 // caller's estimate: both in seek_rbn_l) takes the
+                                 // ordinary scrub landing from here
+                                 {JOB_TMAP, GO_TM}, {JOB_TMAP, GO_TMFAIL}: begin
+                                     tmap_used <= (rw_wdata[7:0] == GO_TM);
+                                     tmap_fell <= (rw_wdata[7:0] == GO_TMFAIL);
+                                     nav_cand  <= seek_rbn_l;
+                                     nav_left  <= NAV_CAP[10:0];
+                                     nav_mode  <= NAVM_PLAIN;
+                                     snap_pend <= 1'b1;
+                                     strm_idx  <= eff_base;
+                                     seek_cum  <= 32'd0;
+                                     state     <= S_LAT;
+                                     lat_ret   <= S_NAV_SEEK;
                                  end
                                  {JOB_JUMP, GO_SELECT}: begin   // JumpTT: the title's VTS
                                      sel_i   <= 7'd0;
@@ -2865,6 +2814,9 @@ always @(posedge clk or negedge rst_n) begin
                                  goup_pgcn      <= 16'd0;
                                  pgc_ctl_valid  <= 1'b0;
                              end
+                    // JOB_TMAP (§4j): a seek that latched while the lookup ran owns the
+                    // register, and its seek_jump aborts the job a few cycles later
+                    11'h490: if (!seek_pending) seek_rbn_l <= rw_wdata;
                     default: ;
                     endcase
                 end
@@ -3244,8 +3196,6 @@ always @(posedge clk or negedge rst_n) begin
 
         // Sector-address unit: registers flagged by last cycle's read site take
         // the read's sector now (see the sec_base declaration).
-        if (ld_tm)  tm_sec       <= sec_sum_w;
-        ld_tm <= 1'b0;
 
         // IFO header gate: accumulate a magic mismatch while the read streams.
         if (hdr_byte_bad) hdr_bad <= 1'b1;
@@ -3258,7 +3208,6 @@ always @(posedge clk or negedge rst_n) begin
             // it on the OLD disc's rbuf (iso_reader_remount_tb).
             pb_skip      <= 1'b0;
             fetch_cross  <= 1'b0;
-            tm_v       <= 1'b0;            // a new disc: no cached time map
             vmg_rmask  <= 8'h00;           // a new disc: its region mask is read afresh
             sd_rd      <= 1'b0;
             blk_inflight <= 1'b0;
@@ -3494,6 +3443,8 @@ always @(posedge clk or negedge rst_n) begin
             trick_lv       <= 1'b0;
             seek_pending <= 1'b0;
             seek_tm      <= 1'b0;          // consumed below (reads the old value)
+            fw_on        <= 1'b0;          // a newer seek aborts an open JOB_TMAP (the only
+                                           // job that runs in cell mode)
             seek_ack     <= 1'b1;          // tell emu.sv to pulse load_flush
             // A seek issued while a menu PGC is loaded is a menu-internal
             // program/cell link (LinkPGN transition cell) -> hold the VBUF.
@@ -3554,12 +3505,11 @@ always @(posedge clk or negedge rst_n) begin
                     lat_ret <= S_RBN_SCAN;
                 end else if (seek_tm) begin
                     // TIME seek: resolve the sector through the disc's time map
-                    // first (S_TMAP), then take the same snap below. A header
-                    // already cached for this PGC skips straight to the divide.
-                    tm_ph <= tm_v ? TM_DIV : TM_MAT;
-                    tm_t  <= seek_tm_s;
-                    tm_k  <= 16'd0;
-                    state <= S_TMAP;
+                    // first, in firmware, then take the same snap below (GO_TM*).
+                    fw_job <= JOB_TMAP;
+                    fw_on  <= 1'b1;
+                    fw_seq <= fw_seq + 8'd1;
+                    state  <= S_FW;
                 end else begin
                     nav_cand <= seek_rbn_l;    // walk up from the raw target
                     nav_left <= NAV_CAP[10:0];
@@ -4002,7 +3952,6 @@ always @(posedge clk or negedge rst_n) begin
                 strm_done  <= 1'b0;
                 wr_ptr     <= 0;
                 pgc_loaded <= 1'b1;
-                tm_v       <= 1'b0;        // a new PGC has its own time map
                 // fresh PGC: re-scan any angle block from scratch, and reset the
                 // selected angle to 1 (Phase 9). Angle is a per-title context -
                 // like a set-top box, each new feature/title starts at angle 1;
@@ -4295,151 +4244,6 @@ always @(posedge clk or negedge rst_n) begin
             // one sector forward (bounded by nav_left) until a NAV pack is found,
             // the title extents/end are exceeded, or the budget runs out -> fall
             // back to the raw target (pre-fix behaviour).
-            // ------------------------------------------------------------
-            // Phase 8b (reopened 2026-09-25, issue #127): TIME -> SECTOR through
-            // the disc's VTS time map, then the ordinary scrub landing (VOBU
-            // snap, branch/angle filters) via S_LAT. Entered from the
-            // seek_jump branch AFTER the flush + seek_ack, exactly like the NAV
-            // probe, so the stream cache is already empty and a newer seek or a
-            // jump can pre-empt it between reads (blk_inflight is 0 there).
-            // Every implausible value lands on TM_FAIL, which keeps seek_rbn_l --
-            // the caller's own sector estimate -- and says so on tmap_fell.
-            // Reads use S_SECREAD/S_FETCH (fetch_ret = S_TMAP): the rbuf taps
-            // vts_pgcit_ptr (rbuf[0..3]) and rbuf_be32_4 (rbuf[4..7]) are reused.
-            S_TMAP: begin
-                case (tm_ph)
-                TM_MAT: begin                          // VTSI_MAT@0xD4 = vts_tmapt
-                    sec_base <= eff_ifo_lba;
-                    sec_off  <= 32'd0;
-                    fetch_base <= 11'd212;
-                    fetch_ret  <= S_TMAP;
-                    tm_ph      <= TM_MAT2;
-                    state      <= S_SECREAD;
-                end
-                TM_MAT2: begin
-                    if (vts_pgcit_ptr == 32'd0 || cur_pgcn == 16'd0)
-                        tm_ph <= TM_FAIL;              // the disc authors no map
-                    else begin
-                        ld_tm      <= 1'b1;   // tm_sec <= this read's sector (loaded next cycle)
-                        sec_base <= eff_ifo_lba;
-                        sec_off  <= vts_pgcit_ptr;
-                        fetch_base <= 11'd0;
-                        fetch_ret  <= S_TMAP;
-                        tm_ph      <= TM_TAB;
-                        state      <= S_SECREAD;
-                    end
-                end
-                TM_TAB: begin                          // nr_of_tmaps; tmap_offset[pgcn-1]
-                    if (cur_pgcn > nr_pgci_srp)
-                        tm_ph <= TM_FAIL;              // no map for this PGC
-                    else begin
-                        sec_base <= tm_sec;
-                        sec_off  <= {23'd0, tm_tab_off[17:11]};
-                        fetch_base <= tm_tab_off[10:0];
-                        fetch_ret  <= S_TMAP;
-                        tm_ph      <= TM_TAB2;
-                        state      <= S_SECREAD;
-                    end
-                end
-                TM_TAB2: begin                         // the map's header
-                    ld_tm      <= 1'b1;   // tm_sec <= this read's sector (loaded next cycle)
-                    tm_off     <= vts_pgcit_ptr[10:0];
-                    sec_base <= tm_sec;
-                    sec_off  <= {11'd0, vts_pgcit_ptr[31:11]};
-                    fetch_base <= vts_pgcit_ptr[10:0];
-                    fetch_ret  <= S_TMAP;
-                    tm_ph      <= TM_HDR;
-                    state      <= S_SECREAD;
-                end
-                TM_HDR: begin                          // tmu u8 @0, nr_of_entries u16 @2
-                    if (rbuf[0] == 8'd0 || {rbuf[2], rbuf[3]} == 16'd0)
-                        tm_ph <= TM_FAIL;              // an empty map (3 % of the library)
-                    else begin
-                        tm_tmu  <= rbuf[0];
-                        tm_nent <= {rbuf[2], rbuf[3]};
-                        tm_v    <= 1'b1;
-                        tm_ph   <= TM_DIV;
-                    end
-                end
-                TM_DIV: begin                          // k = t / tmu, r = t % tmu
-                    if (tm_t >= {9'd0, tm_tmu}) begin
-                        tm_t <= tm_t - {9'd0, tm_tmu};
-                        if (tm_k != 16'hFFFF) tm_k <= tm_k + 16'd1;
-                    end else
-                        tm_ph <= TM_ENT;
-                end
-                TM_ENT: begin
-                    // lo = time k*tmu = entry k-1 (k = 0: the title's first
-                    // program, libdvdnav's "fake entry -1"); hi = entry k.
-                    // Past the map, both are the last entry.
-                    tm_last    <= (tm_k >= tm_nent);
-                    sec_base <= tm_sec;
-                    sec_off  <= {24'd0, tm_ent_byte[18:11]};
-                    fetch_base <= tm_ent_byte[10:0];
-                    fetch_ret  <= S_TMAP;
-                    tm_ph      <= TM_ENT2;
-                    state      <= S_SECREAD;
-                end
-                TM_ENT2: begin
-                    tm_lo <= (tm_k == 16'd0) ? title_start_rbn : {1'b0, vts_pgcit_ptr[30:0]};
-                    tm_hi <= (tm_k == 16'd0) ? {1'b0, vts_pgcit_ptr[30:0]}
-                           : tm_last ? {1'b0, vts_pgcit_ptr[30:0]}
-                                     : {1'b0, rbuf_be32_4[30:0]};
-                    tm_acc <= 40'd0;
-                    tm_i   <= 6'd8;
-                    tm_ph  <= TM_MUL;
-                end
-                TM_MUL: begin
-                    // Plausibility first (one cycle after the bracket settled): a
-                    // map that runs backward or outside this title's own sectors is
-                    // not a map for it -- fall back rather than seek into garbage.
-                    if (tm_i == 6'd8 && (tm_hi < tm_lo || tm_hi > title_last_rbn ||
-                                          tm_lo < title_first_rbn))
-                        tm_ph <= TM_FAIL;
-                    else if (tm_last) begin
-                        tm_q  <= 32'd0;                // past the map: the last entry
-                        tm_ph <= TM_GO;
-                    end else if (tm_i != 6'd0) begin
-                        // (hi - lo) * r, MSB-first over r's 8 bits (r < tmu <= 255)
-                        tm_acc <= {tm_acc[38:0], 1'b0}
-                                + (tm_t[tm_i - 6'd1] ? {8'd0, tm_hi - tm_lo} : 40'd0);
-                        tm_i   <= tm_i - 6'd1;
-                    end else begin
-                        tm_rem <= 9'd0;
-                        tm_q   <= 32'd0;
-                        tm_i   <= 6'd40;
-                        tm_ph  <= TM_QDIV;
-                    end
-                end
-                TM_QDIV: begin                         // q = acc / tmu, restoring
-                    if (tm_i != 6'd0) begin
-                        tm_acc <= {tm_acc[38:0], 1'b0};
-                        tm_rem <= tm_qd_ge ? tm_qd_sub : tm_qd_rem;
-                        tm_q   <= {tm_q[30:0], tm_qd_ge};
-                        tm_i   <= tm_i - 6'd1;
-                    end else
-                        tm_ph <= TM_GO;
-                end
-                TM_GO, TM_FAIL: begin
-                    // The resolved sector (or, on TM_FAIL, the caller's estimate)
-                    // takes the ordinary scrub landing from here.
-                    tmap_used <= (tm_ph == TM_GO);
-                    tmap_fell <= (tm_ph == TM_FAIL);
-                    if (tm_ph == TM_GO) seek_rbn_l <= tm_lo + tm_q;
-                    nav_cand  <= (tm_ph == TM_GO) ? (tm_lo + tm_q) : seek_rbn_l;
-                    nav_left  <= NAV_CAP[10:0];
-                    nav_mode  <= NAVM_PLAIN;
-                    snap_pend <= 1'b1;
-                    strm_idx  <= eff_base;
-                    seek_cum  <= 32'd0;
-                    tm_ph     <= TM_MAT;
-                    state     <= S_LAT;
-                    lat_ret   <= S_NAV_SEEK;
-                end
-                default: tm_ph <= TM_FAIL;
-                endcase
-            end
-
             S_NAV_SEEK: begin
                 if (walk_oob_w ||
                     nav_cand > title_last_rbn   ||

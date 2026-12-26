@@ -1048,7 +1048,7 @@ an external window with a variable-latency ack, so the reader answers in its own
 **Who flushes.** No job touches the stream. Flushes, the seek/jump pipeline and the junctions
 stay in logic, and a job is only entered from a state that is already past them (the mount
 probe today; for later jobs, a jump's parse after `jump_go` has cut the stream). The firmware
-never sees a flush in the middle of a job. A `start` aborts the job, and the seq rule above
+never sees a flush in the middle of a job. (Job 7 is the exception, §4j.) A `start` aborts the job, and the seq rule above
 handles the race.
 
 **Exactness.** The firmware reproduces the reader's sector reads exactly: the same LBAs in the
@@ -1562,6 +1562,53 @@ PGCIT may write it.
 
 **Verification:** the 54 regress arms; the wiring check; `run_auto_ptt` M6 (the Auto
 fallthrough's reload, now an `rd_pgc.h` mutation); then the feature runners, the fit and HIL.
+
+**Job 6 result (2026-12-26, sim).** All 54 arms untimed-equivalent. Four benches read the header
+fields off registers that no longer exist, in a state that no longer exists; they now read them off
+the `W_HDR` bus write. `iso_reader_atmos` had sampled state 23, which stopped being the
+cell-check state long ago, so its `nr_cells` check could not pass. It now checks PGC13's real
+value. `iso_reader_straddle` ends on PGC-B's load, in the baseline tree too.
+
+### 4j. Phase 3 job 7: the time-map seek (contract, written with the code)
+
+A time seek inside a DVD title resolves its sector through `VTS_TMAPT` (`dvd_nav.md` §2h). The
+RTL did it in one state with 12 phases, ~275 flip-flops, a 40-bit shift-add multiply, two
+divides and three address adders. It becomes **`JOB_TMAP` (10)**, `dvd/fw/rd_tmap.h`.
+
+**★ The first job in cell mode.** `seek_jump` opens it after the flush and the ack, where it
+used to enter `S_TMAP`. So it is also the first job that a **newer seek can land on**, which the
+other jobs cannot see (they run with `cell_mode` low, and a seek is only latched with it high).
+Two rules follow:
+
+- **`seek_jump` closes any open job** (`fw_on <= 0`), then opens its own if the new seek is a time
+  seek. A `READ` in flight finishes first, because `seek_jump` waits for `blk_inflight`. The stale
+  pass's later writes are dropped by the seq rule (§4d).
+- **The result does not overwrite a newer request.** `seek_rbn_l` is both the caller's estimate and
+  the answer, and a new seek latches its own target there a cycle or more before `seek_jump`
+  runs. The result write is dropped while `seek_pending` is high.
+
+A VM jump still waits for the job to end, as it waited for `S_TMAP`: `jump_go` needs a settled state.
+
+**Reads:** the RTL's, in its order: `VTSI_MAT` (@212); `VTS_TMAPT` (@0); the sector of
+`tmap_offset[pgcn−1]`; the map's header; the entry pair. With the header cached, only the last.
+
+**The cache** (`sec`, `off`, `tmu`, `nent`) lives in the firmware and is dropped when a PGC's cell walk
+ends in `GO_PLAY`. The RTL also dropped it at a mount. That is covered: a cell-mode seek can
+only follow a `GO_PLAY`.
+
+**Decisions kept as they are:** no map, PGCN 0 or beyond `nr_of_tmaps`, `tmu` or `nr_of_entries` 0, a
+bracket that runs backward or leaves the title's sectors → the caller's sector (`tmap_fell`); `t <
+tmu` brackets from the title's first program; past the map → its last entry; bit 31 masked.
+`(hi − lo)·r / tmu` needs 40 bits, so the C computes `(d / tmu)·r + (d % tmu)·r / tmu`, which is
+the same integer. The title's span comes from the cell walk's own copies.
+
+**Inputs:** `seek_tm_s` (0x09) and `cur_pgcn` (0x0A). **Write:** `seek_rbn_l` (0x490, guarded).
+**Exits:** `GO_TM` and `GO_TMFAIL`: `tmap_used`/`tmap_fell`, then the probe (`S_NAV_SEEK`) from
+`seek_rbn_l`, the same in both.
+
+**Verification:** `run_tmap_seek.sh --red`: M1–M8 on the C, and arm G, a second seek at 30 points
+inside an open lookup, six of them with the result write held back to meet the new seek, with M9 (the guard removed) and M10 (the abort removed). Then
+the regress, the wiring check, and HIL (`fw_bench`'s time-seek probes).
 
 ## 5. Firmware structure and responsiveness
 

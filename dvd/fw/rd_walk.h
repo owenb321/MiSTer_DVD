@@ -163,6 +163,12 @@ static inline __attribute__((always_inline)) void wk_at(walk_t *k, uint32_t off)
 
 /* the header walk is over: the PGC chain decides (rd_pgc.h, PC_CHK) */
 static inline __attribute__((always_inline)) void wk_end(rd_t *r) { r->pc = PC_CHK; }
+/* the cell walk is over: play it. The old PGC's cached time map goes (rd_tmap.h) */
+static inline __attribute__((always_inline)) void wk_play(rd_t *r)
+{
+    r->t.v = 0;
+    RD_GO = GO_PLAY; r->live = 0;
+}
 
 /* after the header (or the command table): the program map, or the end */
 FW_XMEM static int wk_pmap_or_go(rd_t *r)
@@ -220,7 +226,7 @@ FW_XHOT static void wk_cell11(walk_t *k)
     RD_W(W_CF_SECS) = secs;
     RD_W(W_RUNSECS) = nrun;
     if (wi == 0 || first < k->tfirst) { k->tfirst = first; RD_W(W_TFIRST) = first; }
-    if (wi == 0) RD_W(W_TSTART) = first;
+    if (wi == 0) { k->tstart = first; RD_W(W_TSTART) = first; }
     RD_W(W_CF_GO) = wi;
 }
 FW_XHOT static void wk_cell23(walk_t *k, uint32_t last)
@@ -369,7 +375,7 @@ static inline __attribute__((always_inline)) int wk_byte(rd_t *r, uint32_t ph, u
         if (bi == 6u) k->pb = bcd_secs(k->rb.b[4 ^ 3], k->rb.b[5 ^ 3], v);
         else if (bi == 11u) wk_cell11(k);
         else if (bi == 23u) wk_cell23(k, last);
-        if (last) { RD_GO = GO_PLAY; r->live = 0; return WK_GO; }
+        if (last) { wk_play(r); return WK_GO; }
         return 0;
     }
     case WK_PTT:                                    /* {pgcn hi, lo, -, pgn} */
@@ -490,7 +496,7 @@ FW_XHOT static int wk_cell_rec(rd_t *r)
     k->pb = bcd_secs(b[4 ^ 3], b[5 ^ 3], b[6 ^ 3]);
     wk_cell11(k);
     wk_cell23(k, last);
-    if (last) { RD_GO = GO_PLAY; r->live = 0; return 1; }
+    if (last) { wk_play(r); return 1; }
     off += 24u; if (off == 2048u) { off = 0; k->sec++; }
     k->off = off; k->i += 24u; k->i8 += 24u * 256u; k->left -= 24u;
     return 0;

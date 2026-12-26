@@ -80,17 +80,22 @@ W_TARGET = {
     'W_PBT': 'pgc_playback_time<=rw_wdata;',
     'W_HDR': "cmd_nr_pgm<=rw_wdata[7:0];pgc_still_time<=8'd0;next_pgcn<=16'd0;prev_pgcn<=16'd0;"
              "goup_pgcn<=16'd0;pgc_ctl_valid<=1'b0;",
+    # job 7 (rd_tmap.h)
+    'W_TMRBN': 'if(!seek_pending)seek_rbn_l<=rw_wdata;',
 }
 # rd_walk.h R_* (a label k: RD_R(k) reads the reader's 11'h000 + k) -> what it must return
 R_TARGET = {'R_JPTT': "{jhint_l,8'd0,jttn_l,5'd0,jptt_l}",   # job 4 (rd_vtsi.h)
             'R_VMGI': 'vmgi_lba', 'R_JIFO': 'jmp_ifo_lba',   # job 5 (rd_jump.h)
+            'R_TMS': "{15'd0,seek_tm_s}", 'R_CPGCN': "{16'd0,cur_pgcn}",   # job 7 (rd_tmap.h)
             'R_WANT': 'want_pgcn', 'R_MISC': "{dom,5'd0,use_jcell,jpgn_l,16'd0}",
             # job 3 (rd_look.h)
             'R_LKF': "{probe,vm_mode,menu_dom,ptt_res_tt,1'b0,ttn_pick,6'd0,"
                      "want_entry,1'b0,want_ttn,1'b0,cur_ttn}",
             'R_IFO': 'eff_ifo_lba', 'R_UT': 'jmp_ut_lba', 'R_LANG': "{16'd0,lu_lang_pref}"}
 # each GO code, inside GO's case: the state the RTL handed over to
-GO_LAND = {# job 6: a PGC parsed, a command-only one, a First Play one (firmware_model.md 4i)
+GO_LAND = {'GO_TM': '{JOB_TMAP,GO_TM},{JOB_TMAP,GO_TMFAIL}:begintmap_used<=(rw_wdata[7:0]==GO_TM);'
+                    'tmap_fell<=(rw_wdata[7:0]==GO_TMFAIL);nav_cand<=seek_rbn_l;',
+           # job 6: a PGC parsed, a command-only one, a First Play one (firmware_model.md 4i)
            'GO_PLAY': '{JOB_JUMP,GO_PLAY},{JOB_VTSI,GO_PLAY},{JOB_SRP,GO_PLAY}:state<=S_PGC_DONE;',
            'GO_STUB': '{JOB_JUMP,GO_STUB},{JOB_VTSI,GO_STUB},{JOB_SRP,GO_STUB}:'
                       "begincell_count<=8'd0;cell_mode<=1'b0;state<=S_DONE;end",
@@ -146,7 +151,7 @@ def check(p):
     emu = strip_comments(open(p['emu']).read())
     rd = strip_comments(open(p['rd']).read())
     fio = strip_comments(open(p['fwio']).read())
-    rdh = open(p['rdh']).read() + open(p['wkh']).read() + open(p['lkh']).read() + open(p['vth']).read() + open(p['jph']).read() + open(p['pch']).read()
+    rdh = open(p['rdh']).read() + open(p['wkh']).read() + open(p['lkh']).read() + open(p['vth']).read() + open(p['jph']).read() + open(p['pch']).read() + open(p['tmh']).read()
     d = cdefs(rdh)
 
     fios, rds = instances(emu, 'fw_io'), instances(emu, 'dvd_iso_reader')
@@ -223,9 +228,17 @@ def check(p):
     for st, job in (('S_VTSI', 'JOB_VTSI'), ('S_JMP', 'JOB_JUMP'), ('S_SRP_FETCH', 'JOB_SRP')):
         if f"{st}:beginfw_job<={job};fw_on<=1'b1;fw_seq<=fw_seq+8'd1;state<=S_FW;end" not in rdw:
             fails.append(f'[map] {st} does not open {job}')
+    if ("elseif(seek_tm)beginfw_job<=JOB_TMAP;fw_on<=1'b1;fw_seq<=fw_seq+8'd1;state<=S_FW;end" not in
+            re.sub(r'\s+', '', rdw)):
+        fails.append('[map] a time seek does not open JOB_TMAP')
+    # a seek that runs while a job is open (JOB_TMAP: cell mode) closes it
+    sj = rdw[rdw.index('elseif(seek_jump)begin'):]
+    if "fw_on<=1'b0;" not in sj[:sj.index('if(!cell_mode)begin')]:
+        fails.append('[map] seek_jump does not abort an open job')
     for n in ['JOB_MOUNT', 'GO_FINALIZE', 'GO_FLAT', 'GO_ERROR',
               'JOB_JUMP', 'JOB_VTSI', 'JOB_SRP', 'GO_DONE', 'GO_DONE_ERR', 'GO_DONE_TOK',
-              'GO_FINAL2', 'GO_SELECT', 'GO_PLAY', 'GO_STUB', 'GO_FP']:
+              'GO_FINAL2', 'GO_SELECT', 'GO_PLAY', 'GO_STUB', 'GO_FP',
+              'JOB_TMAP', 'GO_TM', 'GO_TMFAIL']:
         m = re.search(n + r"\s*=\s*8'd(\d+)", rd)
         if not m or int(m.group(1)) != d.get(n):
             fails.append(f'[map] {n}: reader {m and m.group(1)}, rd.h {d.get(n)}')
@@ -257,6 +270,10 @@ RED = [  # (name, file key, regex, replacement, arm that must fail)
                          "{JOB_SRP, GO_PLAY}:\n                                     state <= S_DONE;", '[map]'),
     ('pc_stub',  'rd',   r"rw_wdata\[7:0\] == GO_STUB", "rw_wdata[7:0] == GO_DONE", '[map]'),
     ('pc_code',  'pch',  r'#define GO_FP     10u', '#define GO_FP     9u', '[map]'),
+    ('tm_label', 'tmh',  r'#define W_TMRBN   0x90u', '#define W_TMRBN   0x91u', '[map]'),
+    ('tm_guard', 'rd',   r"11'h490: if \(!seek_pending\) ", "11'h490: ", '[map]'),
+    ('tm_abort', 'rd',   r"fw_on        <= 1'b0;          // a newer seek", "// a newer seek", '[map]'),
+    ('tm_open',  'rd',   r'fw_job <= JOB_TMAP;', 'fw_job <= JOB_SRP;', '[map]'),
     ('lk_label', 'lkh',  r'#define W_NRSRP   0x54u', '#define W_NRSRP   0x55u', '[map]'),
     ('lk_rreg',  'lkh',  r'#define R_UT      0x12u', '#define R_UT      0x11u', '[map]'),
     ('lk_inputs','rd',   r"ttn_pick, 6'd0, want_entry,", "ttn_pick, 6'd0, want_ttn[3:0],", '[map]'),
@@ -280,7 +297,7 @@ def main():
              'fwio': j('dvd', 'fw_io.sv'), 'rdh': j('dvd', 'fw', 'rd.h'),
              'wkh': j('dvd', 'fw', 'rd_walk.h'), 'lkh': j('dvd', 'fw', 'rd_look.h'),
              'vth': j('dvd', 'fw', 'rd_vtsi.h'), 'jph': j('dvd', 'fw', 'rd_jump.h'),
-             'pch': j('dvd', 'fw', 'rd_pgc.h')}
+             'pch': j('dvd', 'fw', 'rd_pgc.h'), 'tmh': j('dvd', 'fw', 'rd_tmap.h')}
     for k in paths:
         ap.add_argument('--' + k, default=paths[k])
     ap.add_argument('--red', action='store_true')

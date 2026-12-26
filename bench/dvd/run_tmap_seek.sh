@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # run_tmap_seek.sh -- TIME seek through the disc's VTS time map (Phase 8b reopened,
-# issue #127; dvd/dvd_iso_reader.sv S_TMAP; docs/dvd_nav.md "Time map seek").
+# issue #127; dvd/fw/rd_tmap.h, JOB_TMAP; docs/dvd_nav.md "Time map seek").
 #
 #   ./bench/dvd/run_tmap_seek.sh          # GREEN: the TMAP bench + the reader
 #                                         # scrub/seek benches it must not disturb
@@ -16,9 +16,10 @@ cd "$(dirname "$0")/../.."
 
 IV="iverilog -g2012"
 rc=0
-SCR=$(mktemp -d)
+mkdir -p .sim; SCR=$(mktemp -d "$PWD/.sim/tmap_seek.XXXX")   # inside the repo: fw_mut.sh
 trap 'rm -rf "$SCR"' EXIT
-RD="dvd/dvd_iso_reader.sv dvd/bcd_time_add.sv"
+OUT="$SCR"; source bench/dvd/par_arms.sh
+RD="dvd/dvd_iso_reader.sv -y dvd -Y .sv"
 
 run_tb() {   # name -> passes if its own PASS banner prints
   local tb=$1 banner=$2
@@ -31,7 +32,7 @@ run_tb() {   # name -> passes if its own PASS banner prints
 }
 
 echo "### GREEN"
-$IV -o "$SCR/tm" $RD bench/dvd/iso_reader_tmap_tb.sv 2>/dev/null || rc=1
+$IV -DTMAP_RACE -o "$SCR/tm" $RD bench/dvd/iso_reader_tmap_tb.sv 2>/dev/null || rc=1
 vvp "$SCR/tm" > "$SCR/tm.log" 2>&1 || rc=1
 grep -E "ok:|FAIL|PASSED" "$SCR/tm.log"
 echo "-- the reader seek benches it must not disturb"
@@ -56,32 +57,42 @@ echo "### RED: the wiring gate must fail main's emu.sv and each re-regression"
 python3 tools/check_tmap_seek_wiring.py --red || rc=1
 
 echo "### RED (each mutant must fail its own check)"
-mutant() {   # label, sed expression, grep for the check that must fail
-  local label=$1 sedx=$2 want=$3
-  local mut="$SCR/dvd_iso_reader.sv"
-  sed -E "$sedx" dvd/dvd_iso_reader.sv > "$mut"
-  if cmp -s "$mut" dvd/dvd_iso_reader.sv; then
-    echo "  BROKEN $label: the sed matched nothing"; rc=1; return
-  fi
-  if ! $IV -o "$SCR/m" "$mut" dvd/bcd_time_add.sv bench/dvd/iso_reader_tmap_tb.sv > "$SCR/mb.log" 2>&1; then
-    echo "  BROKEN $label: mutant does not compile (a build error is not a catch)"; rc=1; return
-  fi
-  timeout 600 vvp "$SCR/m" > "$SCR/m.log" 2>&1
-  if grep -q "FAIL: $want" "$SCR/m.log"; then
-    echo "  ok     $label -> $(grep "FAIL: $want" "$SCR/m.log" | head -1 | sed 's/^ *//' | cut -c1-110)"
+mutant() {   # label, "rtl" or a dvd/fw file, sed expression, the check that must fail
+  local label=$1 tgt=$2 sedx=$3 want=$4 id=${1%% *} src=dvd/dvd_iso_reader.sv out defs=() race=()
+  [ "$want" = "G " ] && race=(-DTMAP_RACE)
+  if [ "$tgt" = rtl ]; then
+    src="$SCR/$id.sv"; sed "$sedx" dvd/dvd_iso_reader.sv > "$src"
+    if cmp -s "$src" dvd/dvd_iso_reader.sv; then
+      echo "  BROKEN $label: the sed matched nothing"; fail=1; return
+    fi
+  elif out=$(bench/dvd/fw_mut.sh "$SCR/$id.fw" "$tgt" "$sedx"); then
+    mapfile -t defs <<< "$out"
   else
-    echo "  MISSED $label: no 'FAIL: $want'"; grep FAIL "$SCR/m.log" | head -3; rc=1
+    echo "  BROKEN $label: firmware mutant not built"; fail=1; return
+  fi
+  if ! $IV ${race[@]+"${race[@]}"} ${defs[@]+"${defs[@]}"} -y dvd -Y .sv -o "$SCR/$id" "$src" \
+       bench/dvd/iso_reader_tmap_tb.sv > "$SCR/$id.build" 2>&1; then
+    echo "  BROKEN $label: mutant does not compile (a build error is not a catch)"; fail=1; return
+  fi
+  timeout 900 vvp "$SCR/$id" > "$SCR/$id.log" 2>&1
+  if grep -q "FAIL: $want" "$SCR/$id.log"; then
+    echo "  ok     $label -> $(grep "FAIL: $want" "$SCR/$id.log" | head -1 | sed 's/^ *//' | cut -c1-110)"
+  else
+    echo "  MISSED $label: no 'FAIL: $want'"; grep FAIL "$SCR/$id.log" | head -3; fail=1
   fi
 }
 
-mutant "M1 discontinuity bit not masked"   's/\{1.b0, vts_pgcit_ptr\[30:0\]\}/vts_pgcit_ptr/g' "A1"
-mutant "M2 entry index off by one"          's/:                            \(tm_k - 16.d1\);/:                            tm_k;/' "A1"
-mutant "M3 no plausibility check"           's/tm_hi > title_last_rbn \|\|/1'"'"'b0 ||/' "D "
-mutant "M4 the header is never cached"      's/tm_ph <= tm_v \? TM_DIV : TM_MAT;/tm_ph <= TM_MAT;/' "A4"
-mutant "M5 the cache survives a remount"    '/tm_v +<= 1.b0; +\/\/ a (new disc|new PGC)/d' "B1"
-mutant "M6 no interpolation"                's/tm_q   <= \{tm_q\[30:0\], tm_qd_ge\};/tm_q   <= 32'"'"'d0;/' "B1"
-mutant "M7 the time request is ignored"     's/seek_tm      <= seek_tm_req;/seek_tm      <= 1'"'"'b0;/' "A1"
-mutant "M8 t=0 lands on entry 0"            's/\(tm_k == 16.d0\) \? title_start_rbn :/(1'"'"'b0) ? title_start_rbn :/' "A2"
+par mutant "M1 discontinuity bit not masked" rd_tmap.h 's/e = sh_be32(r, 0) & 0x7FFFFFFFu;/e = sh_be32(r, 0);/' "A1"
+par mutant "M2 entry index off by one"       rd_tmap.h 's/: m->k - 1u;/: m->k;/' "A1"
+par mutant "M3 no plausibility check"        rd_tmap.h 's/hi < lo || hi > r->k.tlast ||/hi < lo ||/' "D "
+par mutant "M4 the header is never cached"   rd_tmap.h 's/if (m->v) {/if (0) {/' "A4"
+par mutant "M5 the cache survives a remount" rd_walk.h '/^    r->t.v = 0;$/d' "B1"
+par mutant "M6 no interpolation"             rd_tmap.h 's/+ (m->k >= m->nent ? 0u/+ (m->k < 65536u ? 0u/' "B1"
+par mutant "M7 the time request is ignored"  rtl "s/seek_tm      <= seek_tm_req;/seek_tm      <= 1'b0;/" "A1"
+par mutant "M8 t=0 lands on entry 0"         rd_tmap.h 's/lo = m->k == 0 ? r->k.tstart : e;/lo = e;/' "A2"
+par mutant "M9 a stale result overwrites a newer seek" rtl "s/11'h490: if (!seek_pending) seek_rbn_l/11'h490: seek_rbn_l/" "G "
+par mutant "M10 a newer seek leaves the job open" rtl "/fw_on        <= 1'b0;          \/\/ a newer seek/d" "G "
+join
 
 echo "### RED: scrub_ctrl's time accumulator (each must fail its own arm)"
 smutant() {  # label, sed expression, grep for the arm that must fail
