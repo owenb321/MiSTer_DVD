@@ -31,8 +31,8 @@
 //      block 0, exactly like the original mpg_streamer.
 //
 //   3. Raw CD / PCM - a raw MODE2/2352 image (VCD/SVCD .bin, sniffed by its sync
-//      pattern in S_CHK_RAW) is deblocked in-line to its Form-2 payload, and a
-//      RIFF/WAVE file (S_WAV_HDR) streams only its data chunk. docs/vcd_svcd.md,
+//      pattern, read by the mount job) is deblocked in-line to its Form-2 payload, and a
+//      RIFF/WAVE file streams only its data chunk. docs/vcd_svcd.md,
 //      docs/cdda.md.
 //
 // CSS never reaches the fabric: an encrypted disc or image is decrypted by the
@@ -1562,15 +1562,11 @@ localparam S_ANGLE_SCAN   = 6'd46;   // Phase 9: count the angle-block cells (bl
 // on a clean GOP and av_sync anchors on the VOBU-first video PTS. See docs/dvd_nav.md.
 localparam S_NAV_SEEK     = 6'd50;   // extent-walk / issue a 1-block probe read
 localparam S_NAV_CHK      = 6'd52;   // evaluate the NAV signature in rbuf
-localparam S_CHK_RAW      = 6'd58;   // raw MODE2/2352 (VCD/SVCD .bin) signature probe
 localparam S_ANGLE_PRE    = 6'd59;   // hold the angle pick until the VM's PRE has run
 localparam S_ANGLE_PICK   = 6'd60;   // load the effective angle's cell
 // (6'd61 was S_ANGLE_VOB, declared with the angle snap and never entered: the
 //  VOB_ID learn lives in the S_CELL_LOAD2 arm plus S_NAV_SEEK*/S_NAV_VOB.)
 localparam S_NAV_VOB      = 6'd62;   // NAV pack found: check its vobu_vob_idn
-// S_WAV_HDR took 6'd59 before the rebase; the angle work (PR #101) had claimed
-// 59/60/62 meanwhile, so it moves to the one code still free in the 6-bit space.
-localparam S_WAV_HDR      = 6'd63;   // RIFF/WAVE chunk walk (fmt/data) over sector 0
 
 
 reg [5:0]  state;
@@ -1581,19 +1577,8 @@ reg [10:0] fetch_base;  // parse_buf offset the shadow starts at
 reg [5:0]  fi;          // fetch byte counter
 reg        fi_cap_v;
 reg [5:0]  fi_cap;
-// SECTOR-CROSSING SHADOW FETCH (straddle audit). The 45-byte rbuf shadow is copied
-// from parse_buf starting at fetch_base; when a copied byte index (fetch_base+fi)
-// runs past offset 2047 the byte lives in the NEXT sector, so the fetch refills
-// parse_buf with sec_lba+1 and resumes with fetch_xw=1 (reads at fetch_base+fi-2048)
-// -- instead of the old wrap-to-parse_buf[0] which read GARBAGE. This makes every
-// IFO field read at an arbitrary byte offset straddle-safe (SRP srp_pgc_start@4-7,
-// VTS_PTT_SRPT / TT_SRP entries, and the PGC header pre-walk bytes @2/@3/@4-7), so
-// e.g. a menu PGC whose header starts in the last few bytes of a sector no longer
-// dead-ends. FETCH_N(45) < 2048 so a shadow spans at most two sectors. See
-// docs/dvd_nav.md "Sector-straddle audit".
-reg        fetch_xw;    // fetch is continuing in the NEXT sector (wrapped)
-reg        fetch_cross; // a cross-refill is in progress (S_SECREAD resumes S_FETCH, keeps fi)
-reg [5:0]  fi_save;     // fi latched at the straddle point (restored after the refill)
+// (The sector-crossing fetch went with the last parse that could cross: the pump's two
+// windows, base 0 and 0x40F, end inside the sector. The firmware's rd_fetch has its own.)
 
 // SECTOR-ADDRESS UNIT (feature/reader-slim). Every parse read names its sector
 // as base + offset; S_SECREAD issues sd_lba <= sec_base + sec_off, so the ~37
@@ -1658,12 +1643,9 @@ reg [11:0] raw_wcnt;       // compact cache write index within the current block
                            // (shared by cdda_mode — the two are exclusive)
 
 // =========================================================================
-// WAV / CD-DA mode (feature/wav-audio; golden: tools/wav_ref.py). The chunk
-// walk runs over the resident sector-0 parse_buf via the rbuf shadow fetch
-// (24 bytes read per record: ckid+cksize+the fmt body). Every examined record
-// must start at offset <= 2002 so the 45-byte shadow can never cross into
-// sector 1 (a cross would swap parse_buf's resident sector mid-walk); the
-// golden model rejects at the same bound. Playback filters the cache WRITE
+// WAV / CD-DA mode (feature/wav-audio; golden: tools/wav_ref.py). The mount job
+// walks the RIFF chunks and writes the payload window (dvd/fw/rd_mount.h,
+// docs/firmware_model.md §4l). Playback filters the cache WRITE
 // side exactly like the raw deblocker: a byte is kept iff its absolute file
 // position is in [cdda_astart, wav_dend), compacted through raw_wcnt.
 // cdda_astart = data payload start at mount; recomputed at each linear seek
@@ -1674,51 +1656,14 @@ reg [11:0] raw_wcnt;       // compact cache write index within the current block
 reg        cdda_mode;      // accepted RIFF/WAVE PCM image
 reg [1:0]  cdda_fs;        // nco_fs encoding: 0=44.1 kHz, 1=48 kHz
 reg        wav_bad;        // RIFF/WAVE seen but unsupported shape
-reg [11:0] wav_off;        // chunk-walk cursor (sector-0 byte offset)
-reg        wav_fmt_seen;   // a fmt chunk has been parsed
-reg        wfmt_good;      // ...and it read PCM/2ch/16-bit/44.1k-or-48k
-reg [1:0]  wfmt_fs;        // its rate, nco_fs-encoded
 reg [11:0] wav_doff;       // data payload start (sector-0 byte offset)
 reg [31:0] wav_dend;       // data payload end (absolute byte, pair-truncated)
 reg [31:0] cdda_astart;    // first byte the cache write keeps (see above)
-
-// chunk-record field taps (rbuf shadow fetched at wav_off)
-wire [31:0] wav_cksz    = {rbuf[7], rbuf[6], rbuf[5], rbuf[4]};
-wire        wav_is_fmt  = (rbuf[0]=="f") && (rbuf[1]=="m") &&
-                          (rbuf[2]=="t") && (rbuf[3]==" ");
-wire        wav_is_data = (rbuf[0]=="d") && (rbuf[1]=="a") &&
-                          (rbuf[2]=="t") && (rbuf[3]=="a");
-wire [15:0] wav_ftag    = {rbuf[9],  rbuf[8]};
-wire [15:0] wav_fch     = {rbuf[11], rbuf[10]};
-wire [31:0] wav_frate   = {rbuf[15], rbuf[14], rbuf[13], rbuf[12]};
-wire [15:0] wav_fbits   = {rbuf[23], rbuf[22]};
-wire        wav_rate_ok = (wav_frate == 32'd44100) || (wav_frate == 32'd48000);
-wire        wav_fmt_ok  = (wav_ftag == 16'd1) && (wav_fch == 16'd2) &&
-                          (wav_fbits == 16'd16) && wav_rate_ok;
-// next record offset (RIFF pad rule: odd cksize advances one extra byte)
-wire [31:0] wav_next    = {20'd0, wav_off} + 32'd8 + wav_cksz +
-                          {31'd0, wav_cksz[0]};
 
 // ---- S_STREAM request address (area pass 2026-09-10) ---------------------------
 wire [31:0] sd_base_w = cell_mode ? (menu_dom ? menu_base_blk : (ext_start_q - seek_cum))
                                   : ext_start_q;
 wire [31:0] sd_off_w  = cell_mode ? play_blk : strm_blk;
-
-// Data payload window, computed in 35-bit arithmetic and CLAMPED TO EOF, then
-// truncated to a whole L/R pair. Both guards are load-bearing:
-//   * a STREAMING writer emits cksize = 0xFFFFFFFF (the length is not known
-//     when the header is written). A bare 32-bit end = off+8+cksize WRAPS to a
-//     tiny value, so the file would play ~nothing.
-//   * a TRUNCATED/over-claiming file would otherwise keep streaming past EOF
-//     into the framework's block padding = a burst of noise at the end.
-// The pair truncation is relative to the payload START (not to 0), so the
-// window can never end mid-sample-pair whichever guard bound it.
-wire [34:0] wav_doff_n  = {23'd0, wav_off} + 35'd8;
-wire [34:0] wav_end_raw = wav_doff_n + {3'd0, wav_cksz};
-wire [34:0] wav_eof     = (|file_size[63:35]) ? 35'h7FFFFFFFF : file_size[34:0];
-wire [34:0] wav_end_cl  = (wav_end_raw > wav_eof) ? wav_eof : wav_end_raw;
-wire [34:0] wav_len_cl  = wav_end_cl - wav_doff_n;
-wire [34:0] wav_end_pt  = wav_doff_n + {wav_len_cl[34:2], 2'b00};
 
 // Linear-transport seek math (combinational off the latched target; consumed
 // by the !cell_mode seek_jump branch). Raw mode: a target file block r maps to
@@ -1742,12 +1687,6 @@ wire [11:0] ls_pos   = (ls_phase == 11'd0) ? 12'd0
 // parse_buf read address (combinational; 1-cycle latency to pb_rdata). The
 // firmware window (S_FW) addresses it directly; every other state
 // goes through the rbuf shadow fetch.
-// Shadow byte index (may run past 2047 into the next sector; the fetch refills
-// parse_buf and sets fetch_xw so the wrapped bytes read the correct next-sector
-// offset). fb_fi is 12-bit (max fetch_base 2047 + fi 45 = 2092).
-wire [11:0] fb_fi      = {1'b0, fetch_base} + {6'b0, fi};
-wire [11:0] fb_fi_sub  = fb_fi - 12'd2048;   // wrapped offset (fb_fi in 2048..2092)
-wire [10:0] fb_fi_wrap = fb_fi_sub[10:0];
 wire       fw_pb_ok = fw_own && (state == S_FW);   // the window owns the read port
 // GO_DONE_ERR: decoded here because pgc_error is a one-cycle pulse whose default
 // (0) is assigned after the window block; the RTL set it in the cycle it entered S_DONE.
@@ -1757,13 +1696,7 @@ wire       fw_go_w   = rw_stb && !rw_ack && rw_addr[13] && rw_we && fw_own &&
 wire       fw_go_err = fw_go_w && rw_wdata[7:0] == GO_DONE_ERR;
 wire       fw_go_ld  = fw_go_w && (rw_wdata[7:0] == GO_STUB || rw_wdata[7:0] == GO_FP);
 wire [10:0] pb_raddr = (state == S_FW)       ? rw_addr[12:2] + {9'd0, rw_ph[1:0]} :   // window
-                       // SECTOR-CROSSING SHADOW FETCH: while wrapped, the shadow
-                       // reads the NEXT resident sector at (fb_fi-2048); otherwise
-                       // the in-sector byte. fb_fi>2047 with fetch_xw==0 is the
-                       // pre-cross cycle (its data is discarded before the detour)
-                       // -> clamp to 0 so the index stays inside parse_buf.
-                       fetch_xw            ? fb_fi_wrap :
-                       (fb_fi <= 12'd2047) ? fb_fi[10:0] : 11'd0;
+                                              fetch_base + {5'd0, fi};
 always @(posedge clk) pb_rdata <= parse_buf[pb_raddr];
 
 // Cell list BRAM: synchronous read (cell_raddr -> cf_rd/cl_rd/cm_rd) + a
@@ -1796,28 +1729,6 @@ end
 // -------------------------------------------------------------------------
 // Field taps - all read the 45-byte shadow (cheap async), NOT parse_buf
 // -------------------------------------------------------------------------
-// Raw MODE2/2352 image signature at file byte 0 (shadow of block 0): the
-// 12-byte CD sector sync 00 FF*10 00 + mode byte 2 @15. Block-aligned, so the
-// probe is free; a DVD ISO has zeros at LBA 0 and can never false-fire.
-wire raw2352 = (rbuf[0]==8'h00) && (rbuf[1]==8'hFF) && (rbuf[2]==8'hFF) &&
-               (rbuf[3]==8'hFF) && (rbuf[4]==8'hFF) && (rbuf[5]==8'hFF) &&
-               (rbuf[6]==8'hFF) && (rbuf[7]==8'hFF) && (rbuf[8]==8'hFF) &&
-               (rbuf[9]==8'hFF) && (rbuf[10]==8'hFF) && (rbuf[11]==8'h00) &&
-               (rbuf[15]==8'h02);
-// RIFF/CDXA wrapper (extracted AVSEQnn.DAT files): 44-byte RIFF header, then
-// raw 2352-byte sectors. Handled by pre-loading raw_pos so the header bytes
-// count as the tail of a phantom sector (positions 2308..2351, never in the
-// pass window) and byte 44 lands on position 0.
-wire riff_cdxa = (rbuf[0]=="R") && (rbuf[1]=="I") && (rbuf[2]=="F") &&
-                 (rbuf[3]=="F") && (rbuf[8]=="C") && (rbuf[9]=="D") &&
-                 (rbuf[10]=="X") && (rbuf[11]=="A");
-// RIFF/WAVE PCM image (.wav file, or the Main's synthetic-header view of a
-// physical audio CD). Probed AFTER riff_cdxa (both are RIFF; the form tag
-// disambiguates), handled by the S_WAV_HDR chunk walk.
-wire riff_wave = (rbuf[0]=="R") && (rbuf[1]=="I") && (rbuf[2]=="F") &&
-                 (rbuf[3]=="F") && (rbuf[8]=="W") && (rbuf[9]=="A") &&
-                 (rbuf[10]=="V") && (rbuf[11]=="E");
-
 // (The ISO9660 directory-record and VIDEO_TS name decode moved to the firmware's
 // mount job with the walk: dvd/fw/rd_mount.h, docs/firmware_model.md §4d.)
 
@@ -2209,9 +2120,6 @@ always @(posedge clk or negedge rst_n) begin
         blk_inflight <= 1'b0;
         sd_ack_d     <= 1'b0;
         wr_ptr       <= 0;
-        fetch_xw     <= 1'b0;
-        fetch_cross  <= 1'b0;
-        fi_save      <= 6'd0;
         iso_mode     <= 1'b0;
         iso_error    <= 1'b0;
         fw_on        <= 1'b0;
@@ -2475,6 +2383,8 @@ always @(posedge clk or negedge rst_n) begin
                     11'h00D: rw_rdata <= {1'b0, vm_mode, menu_dom, ptt_res_tt, 1'b0,
                                           ttn_pick, 6'd0, want_entry, 1'b0,
                                           want_ttn, 1'b0, cur_ttn};
+                    11'h007: rw_rdata <= file_size[31:0];                   // job 9's (§4l)
+                    11'h00C: rw_rdata <= file_size[63:32];
                     11'h013: rw_rdata <= {16'd0, lu_lang_pref};
                     default: ;
                     endcase
@@ -2539,6 +2449,13 @@ always @(posedge clk or negedge rst_n) begin
                     11'h403: menu_blocks   <= rw_wdata;
                     11'h410: {play_vtsn, eff_base, eff_cnt} <=
                                  {rw_wdata[23:16], rw_wdata[14:8], rw_wdata[6:0]};
+                    // the byte-0 probe (§4l): a raw CD image, a WAV, a refused WAV
+                    11'h408: begin raw_mode <= 1'b1; raw_pos <= rw_wdata[11:0]; end
+                    11'h409: wav_dend <= rw_wdata;                          // stage
+                    11'h40A: begin cdda_mode <= 1'b1; cdda_fs <= rw_wdata[17:16];
+                                   wav_doff <= rw_wdata[11:0];
+                                   cdda_astart <= {20'd0, rw_wdata[11:0]}; end
+                    11'h40B: wav_bad <= 1'b1;
                     11'h411: best_vtsn    <= rw_wdata[7:0];
                     11'h414: best_mnu_vts <= rw_wdata[7:0];
                     11'h415: {vmgm_title_ok, vmgm_probed, nav_ready} <= rw_wdata[2:0];
@@ -3021,10 +2938,9 @@ always @(posedge clk or negedge rst_n) begin
             state      <= S_INIT;
             fw_on      <= 1'b0;            // a new mount aborts an open firmware job
             // ...and the read it had in flight, whose fetch options must not survive it:
-            // a stale pb_skip skipped the new disc's byte-0 fetch, and S_CHK_RAW judged
+            // a stale pb_skip skipped the new disc's byte-0 fetch, and the probe judged
             // it on the OLD disc's rbuf (iso_reader_remount_tb).
             pb_skip      <= 1'b0;
-            fetch_cross  <= 1'b0;
             vmg_rmask  <= 8'h00;           // a new disc: its region mask is read afresh
             sd_rd      <= 1'b0;
             blk_inflight <= 1'b0;
@@ -3039,8 +2955,6 @@ always @(posedge clk or negedge rst_n) begin
             cdda_mode  <= 1'b0;
             cdda_fs    <= 2'd0;
             wav_bad    <= 1'b0;
-            wav_fmt_seen <= 1'b0;
-            wfmt_good  <= 1'b0;
             eff_base   <= 7'd0;
             eff_cnt    <= 7'd0;
             vmgi_found <= 1'b0;
@@ -3082,7 +2996,6 @@ always @(posedge clk or negedge rst_n) begin
             jump_pending <= 1'b0;
             seek_pending <= 1'b0;       // a jump outranks a pending seek
             pb_skip      <= 1'b0;
-            fetch_cross  <= 1'b0;
             still_pend   <= 1'b0;
             still_timed  <= 1'b0;
             still_act    <= 1'b0;
@@ -3150,7 +3063,6 @@ always @(posedge clk or negedge rst_n) begin
             // (ps_demux/audio_ring/av_sync) re-anchors on the new cell's PTS.
             strm_done    <= 1'b0;
             pb_skip      <= 1'b0;
-            fetch_cross  <= 1'b0;
             still_pend   <= 1'b0;
             still_timed  <= 1'b0;
             still_act    <= 1'b0;
@@ -3270,95 +3182,13 @@ always @(posedge clk or negedge rst_n) begin
                 if (total_blocks == 32'd0) begin
                     state <= S_DONE;
                 end else begin
-                    // Probe file byte 0 first: a raw MODE2/2352 image (VCD/SVCD
-                    // .bin) starts with the 12-byte CD sync there, and a RIFF/WAVE
-                    // (.wav) with its signature — both block-aligned. Small files
-                    // (< 17 blocks, can't hold an ISO's LBA-16 PVD) used to skip
-                    // probing entirely, but a tiny .wav is legal, so they probe
-                    // block 0 too and S_CHK_RAW takes the flat fallback for them
-                    // instead of reading a nonexistent LBA 16.
-                    sec_base <= 32'd0;
-                    sec_off  <= 32'd0;
-                    fetch_base<= 11'd0;
-                    fetch_ret <= S_CHK_RAW;
-                    state     <= S_SECREAD;
-                end
-            end
-
-            // ------------------------------------------------------------
-            // Raw MODE2/2352 + RIFF signature probe (shadow of file byte 0)
-            S_CHK_RAW: begin
-                if (raw2352 || riff_cdxa) begin
-                    // Raw CD image -> whole-file linear stream through the
-                    // deblocker (same extent setup as the flat-file fallback).
-                    raw_mode     <= 1'b1;
-                    raw_pos      <= riff_cdxa ? 12'd2308 : 12'd0;  // 2352-44
-                    raw_m2       <= 1'b0;
-                    raw_sec_pass <= 1'b0;
-                    raw_wcnt     <= 12'd0;
-                    state     <= S_FLAT_INIT;             // shared whole-file extent setup
-                end else if (riff_wave) begin
-                    // RIFF/WAVE -> chunk-walk sector 0 (already resident in
-                    // parse_buf from the byte-0 probe). Direct S_FETCH entry
-                    // needs fi/fi_cap_v cleared.
-                    wav_off    <= 12'd12;
-                    fetch_base <= 11'd12;
-                    fetch_ret  <= S_WAV_HDR;
-                    fi         <= 6'd0;
-                    fi_cap_v   <= 1'b0;
-                    state      <= S_FETCH;
-                end else if (total_blocks < 32'd17) begin
-                    // Too small for ISO9660 -> flat-file fallback
-                    state     <= S_FLAT_INIT;             // shared whole-file extent setup
-                end else begin
-                    // ISO9660 candidate: the firmware's mount job reads the
-                    // volume descriptors from LBA 16 and walks to VIDEO_TS
-                    // (docs/firmware_model.md §4d, dvd/fw/rd_mount.h).
+                    // The firmware's mount job probes file byte 0 (a raw MODE2/2352
+                    // image, a RIFF/WAVE), then walks the ISO9660 directory from
+                    // LBA 16 (docs/firmware_model.md §4d, §4l; dvd/fw/rd_mount.h).
                     fw_job <= JOB_MOUNT;
                     fw_on  <= 1'b1;
                     fw_seq <= fw_seq + 8'd1;
                     state  <= S_FW;
-                end
-            end
-
-            // ------------------------------------------------------------
-            // RIFF/WAVE chunk walk. rbuf shadows 24+ bytes at wav_off:
-            // ckid[0..3] cksize[4..7] and (for fmt) the 16-byte body. Every
-            // record examined must start at <= 2002 so the 45-byte shadow
-            // stays inside the resident sector-0 parse_buf (golden model
-            // rejects at the same bound). Accept = PCM/2ch/16-bit/44.1k|48k.
-            S_WAV_HDR: begin
-                if (wav_is_data) begin
-                    if (wav_fmt_seen && wfmt_good) begin
-                        cdda_mode   <= 1'b1;
-                        cdda_fs     <= wfmt_fs;
-                        wav_doff    <= wav_off + 12'd8;
-                        // payload end: EOF-clamped + pair-truncated (above)
-                        wav_dend    <= wav_end_pt[31:0];
-                        cdda_astart <= {20'd0, wav_off} + 32'd8;
-                        raw_wcnt    <= 12'd0;
-                        state       <= S_FLAT_INIT;   // shared whole-file extent setup
-                    end else begin
-                        wav_bad <= 1'b1;    // data before fmt, or bad fmt
-                        state   <= S_ERROR;
-                    end
-                end else begin
-                    if (wav_is_fmt) begin
-                        wav_fmt_seen <= 1'b1;
-                        wfmt_good    <= wav_fmt_ok;
-                        wfmt_fs      <= (wav_frate == 32'd44100) ? 2'd0 : 2'd1;
-                    end
-                    if (wav_next > 32'd2002) begin
-                        wav_bad <= 1'b1;    // next record beyond the walkable
-                        state   <= S_ERROR; // sector-0 window (or no data at all)
-                    end else begin
-                        wav_off    <= wav_next[11:0];
-                        fetch_base <= wav_next[10:0];
-                        fetch_ret  <= S_WAV_HDR;
-                        fi         <= 6'd0;
-                        fi_cap_v   <= 1'b0;
-                        state      <= S_FETCH;
-                    end
                 end
             end
 
@@ -3378,14 +3208,9 @@ always @(posedge clk or negedge rst_n) begin
                         // probe (fetch_ret==S_NAV_CHK) leaves a fully-resident
                         // parse_buf and pb_sec can always claim residency.
                         pb_sec   <= sd_lba;   // the sector this read issued
-                        // A straddle cross-refill (fetch_cross) resumes the SAME
-                        // fetch at the saved fi with fetch_xw=1 (wrapped reads);
-                        // else a fresh fetch (fi=0), or a walker refill (fi=45 =
-                        // FETCH_N via pb_skip -> S_FETCH exits with rbuf untouched).
-                        fi       <= fetch_cross ? fi_save
-                                                : (pb_skip ? 6'd45 : 6'd0);
-                        fetch_xw    <= fetch_cross;
-                        fetch_cross <= 1'b0;
+                        // a fresh fetch (fi=0), or a firmware READ (fi=45 = FETCH_N
+                        // via pb_skip -> S_FETCH exits with rbuf untouched)
+                        fi       <= pb_skip ? 6'd45 : 6'd0;
                         pb_skip  <= 1'b0;
                         fi_cap_v <= 1'b0;
                         state    <= S_FETCH;
@@ -3397,31 +3222,14 @@ always @(posedge clk or negedge rst_n) begin
             // Copy parse_buf[fetch_base .. fetch_base+44] -> rbuf (1 byte/cyc,
             // 1-cycle read latency), then enter fetch_ret.
             S_FETCH: begin
-                // Capture the previous byte first (valid even on the cross cycle:
-                // it is the last in-sector byte, fetch_base+fi-1 <= 2047).
                 if (fi_cap_v) rbuf[fi_cap] <= pb_rdata;
-                // `fi != FETCH_N` keeps a walker refill (pb_skip forces fi=FETCH_N
-                // to exit immediately) from mis-triggering the cross when its stale
-                // fetch_base is large; a real cross only happens while fi < FETCH_N.
-                if (!fetch_xw && fi != FETCH_N && fb_fi > 12'd2047) begin
-                    // The byte at this fi lives in the NEXT sector. Refill parse_buf
-                    // with pb_sec+1 (pb_sec is the resident sector this fetch reads
-                    // from) and resume this same fetch with fetch_xw=1, preserving fi.
-                    fi_save     <= fi;
-                    fetch_cross <= 1'b1;
-                    sec_base <= pb_sec;
-                    sec_off  <= 32'd1;
-                    state       <= S_SECREAD;
-                end else begin
-                    fi_cap   <= fi;
-                    fi_cap_v <= 1'b1;
-                    if (fi == FETCH_N) begin
-                        fi_cap_v <= 1'b0;
-                        fetch_xw <= 1'b0;      // clear for the next fetch
-                        state    <= fetch_ret;
-                    end else
-                        fi <= fi + 6'd1;
-                end
+                fi_cap   <= fi;
+                fi_cap_v <= 1'b1;
+                if (fi == FETCH_N) begin
+                    fi_cap_v <= 1'b0;
+                    state    <= fetch_ret;
+                end else
+                    fi <= fi + 6'd1;
             end
 
             // ------------------------------------------------------------
@@ -3849,7 +3657,7 @@ always @(posedge clk or negedge rst_n) begin
                         // latched by the probe read), so this is a second 45-byte
                         // window copy, NOT a second disk read.
                         fetch_base <= 11'h40F;            // DSI 0x08 -> sector 0x40F
-                        fi         <= 6'd0;     // fetch_xw is 0 after every S_FETCH exit
+                        fi         <= 6'd0;
                         fetch_ret  <= S_NAV_VOB;
                         state      <= S_FETCH;
                     end

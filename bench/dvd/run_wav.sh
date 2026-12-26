@@ -20,6 +20,9 @@
 #                       whole VCD/MP2 suite (reader raw mode + MP2 chain)
 #   4. audio CD       — cdda_toc (the track table + the skip resolver)
 
+#   --red: the byte-0 probe and the chunk walk are the firmware's (dvd/fw/rd_mount.h); each
+#          mutant of it must fail exactly its own cases, and nothing else is run
+
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ROOT"
@@ -28,10 +31,48 @@ rc=0
 echo "== fixtures + goldens (tools/wav_ref.py) =="
 python3 tools/wav_ref.py gen bench/dvd/test_wav
 
+if [ "${1:-}" = "--red" ]; then
+    echo "== RED (each firmware mutant must fail exactly its cases) =="
+    OUT="$ROOT/bench/dvd/.wav_red"; mkdir -p "$OUT"
+    source bench/dvd/par_arms.sh; set +e       # an arm that fails is a verdict, not an exit
+    # mut <name> <cases that must fail> <bench> <sed on rd_mount.h>
+    mut() {
+        local name=$1 want=$2 tb=$3 expr=$4 out defs got
+        if ! out=$(bench/dvd/fw_mut.sh "$OUT/$name.fw" rd_mount.h "$expr"); then
+            echo "  FAIL $name: mutant not built"; fail=1; return
+        fi
+        mapfile -t defs <<< "$out"
+        if ! iverilog -g2012 "${defs[@]}" -o "$OUT/$name" dvd/dvd_iso_reader.sv \
+                dvd/bcd_time_add.sv "bench/dvd/$tb.sv" 2>"$OUT/$name.build"; then
+            echo "  FAIL $name (build)"; fail=1; return
+        fi
+        timeout 900 vvp -n "$OUT/$name" +FIXES +PROBE +PROBE_ONLY > "$OUT/$name.log" 2>&1
+        grep -qE "FAILED|TIMEOUT|TESTS PASS" "$OUT/$name.log" || { echo "  FAIL $name: cut off"; fail=1; return; }
+        got=$(awk '/^ *TEST/{t=$1} /ERR|MISMATCH/{print t}' "$OUT/$name.log" | sort -u | tr '\n' ' ' | sed 's/ $//')
+        if [ "$got" = "$want" ]; then echo "  ok   $name -> fails [$got]"
+        else echo "  FAIL $name: failed [$got], expected [$want]"; fail=1; fi
+    }
+    par mut W1_no_eof_clamp "TEST4b TEST4c" wav_probe_tb 's/left = left > start ? left - start : 0;/left = 0xFFFFFFFFu - start;/'
+    par mut W2_no_pad_byte "TEST4" wav_probe_tb 's/off += 8u + size + (size \& 1u);/off += 8u + size;/'
+    par mut W3_mid_pair_end "TEST4e" wav_probe_tb 's/(left \& ~3u)/left/'
+    par mut W4_any_fmt "TEST5a TEST5b TEST5c TEST5d" wav_probe_tb \
+        '/good = sh32(r, 8) ==/s/good = .*/good = 1;/; /&& (rate == 44100u/d'
+    par mut W5_wrap "TEST5f" wav_probe_tb 's/if (size > WAV_LAST) return 0;/if (size > WAV_LAST \&\& size < 0xFFFFFFF0u) return 0;/'
+    par mut W6_size_32bit "TEST4d" wav_probe_tb 's/if (RD_R(R_SIZE_HI) == 0) left/left/'
+    par mut W7_small_is_iso "TEST6b" wav_probe_tb 's/RD_R(R_SIZE_LO) > 16u \* 2048u/RD_R(R_SIZE_LO) > 0u/'
+    par mut W8_cdxa_phase "TEST0a" iso_reader_raw_tb 's/RD_W(W_RAW) = 2352u - 44u;/RD_W(W_RAW) = 0;/'
+    par mut W9_any_sync "TEST0b" iso_reader_raw_tb 's/ \&\& sh8(r, 15) == 2u)/)/'
+    join
+    rm -rf "$OUT"/*.fw
+    if [ $rc -eq 0 ]; then echo "WAV RED PASS"; else echo "WAV RED FAILED"; fi
+    exit $rc
+fi
+
 echo "== 1. WAV probe + payload streaming (dvd_iso_reader) =="
 iverilog -g2012 -o bench/dvd/wav_probe_sim \
     dvd/dvd_iso_reader.sv dvd/bcd_time_add.sv bench/dvd/wav_probe_tb.sv 2>/dev/null
-vvp bench/dvd/wav_probe_sim | tail -18 || rc=1
+out=$(vvp bench/dvd/wav_probe_sim +FIXES) || rc=1; tail -21 <<<"$out"
+grep -q "TEST5f" <<<"$out" || { echo "FAIL the FIXES cases did not run"; rc=1; }
 
 echo "== 2. end-to-end PCM chain (reader -> dvd_audio_decode -> AUDIO_L/R) =="
 iverilog -g2012 -I dvd/ac3 -o bench/dvd/cdda_audio_sim \

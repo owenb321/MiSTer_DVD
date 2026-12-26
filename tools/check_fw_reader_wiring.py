@@ -24,6 +24,7 @@ What is checked:
           codes, each GO landing where the RTL's lookup exited, and GO_DONE_ERR's pgc_error
           pulse decoded into the cycle the reader enters S_DONE. Job 4 (rd_vtsi.h, the title
           chain): each W_*/R_*. Job 5 (rd_jump.h, a jump's IFO hops): the same.
+          Job 9 (rd_mount.h, the byte-0 probe): each W_*/R_*, and S_INIT opens JOB_MOUNT.
           Job 8 (rd_sel.h, the title sets and the header gate): the same, that jump_go
           opens JOB_JUMP in every domain, and that no two GO codes share a number
 Exit 0 = wired; 1 = named failures. --red mutates copies and requires each to fail
@@ -48,6 +49,11 @@ W_TARGET = {
     'W_NAV': '{vmgm_title_ok,vmgm_probed,nav_ready}<=rw_wdata[2:0];',
     'W_BUPF': "if(rw_wdata[0])ifo_bup_vmg<=1'b1;if(rw_wdata[1])ifo_bup_vts<=1'b1;"
               "if(rw_wdata[2])ifo_nogood<=1'b1;",
+    # job 9 (rd_mount.h, the byte-0 probe)
+    'W_RAW': "raw_mode<=1'b1;raw_pos<=rw_wdata[11:0];", 'W_WAV_END': 'wav_dend<=rw_wdata;',
+    'W_WAV': "cdda_mode<=1'b1;cdda_fs<=rw_wdata[17:16];wav_doff<=rw_wdata[11:0];"
+             "cdda_astart<={20'd0,rw_wdata[11:0]};",
+    'W_WAVBAD': "wav_bad<=1'b1;",
     # job 2 (rd_walk.h)
     'W_CTL_D': 'pgc_ctl_wdata<=rw_wdata', 'W_CTL_A': "pgc_ctl_we<=1'b1", 'W_NAVB': 'next_pgcn[15:8]<=',
     'W_STILL': 'pgc_still_time<=', 'W_PAL_D': 'pal_wdata<=',
@@ -87,6 +93,7 @@ W_TARGET = {
 # rd_walk.h R_* (a label k: RD_R(k) reads the reader's 11'h000 + k) -> what it must return
 R_TARGET = {'R_JPTT': "{jhint_l,8'd0,jttn_l,5'd0,jptt_l}",   # job 4 (rd_vtsi.h)
             'R_JVTS': "{9'd0,title_sel,8'd0,jvts_l}",   # job 8 (rd_sel.h)
+            'R_SIZE_LO': 'file_size[31:0]', 'R_SIZE_HI': 'file_size[63:32]',   # job 9 (rd_mount.h)
             'R_TMS': "{15'd0,seek_tm_s}", 'R_CPGCN': "{16'd0,cur_pgcn}",   # job 7 (rd_tmap.h)
             'R_WANT': 'want_pgcn', 'R_MISC': "{dom,5'd0,use_jcell,jpgn_l,16'd0}",
             # job 3 (rd_look.h)
@@ -144,7 +151,7 @@ def check(p):
     emu = strip_comments(open(p['emu']).read())
     rd = strip_comments(open(p['rd']).read())
     fio = strip_comments(open(p['fwio']).read())
-    rdh = open(p['rdh']).read() + open(p['wkh']).read() + open(p['lkh']).read() + open(p['vth']).read() + open(p['jph']).read() + open(p['pch']).read() + open(p['tmh']).read() + open(p['slh']).read()
+    rdh = open(p['rdh']).read() + open(p['wkh']).read() + open(p['lkh']).read() + open(p['vth']).read() + open(p['jph']).read() + open(p['pch']).read() + open(p['tmh']).read() + open(p['slh']).read() + open(p['mth']).read()
     d = cdefs(rdh)
 
     fios, rds = instances(emu, 'fw_io'), instances(emu, 'dvd_iso_reader')
@@ -220,6 +227,10 @@ def check(p):
         fails.append('[map] GO_STUB / GO_FP do not pulse pgc_loaded with the GO (fw_go_ld)')
     if "S_SRP_FETCH:beginfw_job<=JOB_SRP;fw_on<=1'b1;fw_seq<=fw_seq+8'd1;state<=S_FW;end" not in rdw:
         fails.append('[map] S_SRP_FETCH does not open JOB_SRP')
+    # every mount opens its job (4l): the firmware decides what kind of image it is
+    if "if(total_blocks==32'd0)beginstate<=S_DONE;endelsebeginfw_job<=JOB_MOUNT;fw_on<=1'b1;" \
+       "fw_seq<=fw_seq+8'd1;state<=S_FW;end" not in rdw:
+        fails.append('[map] S_INIT does not open JOB_MOUNT')
     # every domain of a jump opens the one job (4k): it is the last thing jump_go does
     if ("endcasefw_job<=JOB_JUMP;fw_on<=1'b1;fw_seq<=fw_seq+8'd1;state<=S_FW;endelseif(seek_jump)begin"
             not in rdw):
@@ -257,6 +268,10 @@ RED = [  # (name, file key, regex, replacement, arm that must fail)
     ('job_bits', 'rd',   r'\{fw_on, fw_on && \(state != S_FW\), 14\'d0,',
                          "{fw_on && (state != S_FW), fw_on, 14'd0,", '[map]'),
     ('claim',    'rd',   r"rw_addr\[12:2\] == 11'h001\)", "rw_addr[12:2] == 11'h005)", '[map]'),
+    ('mt_open',  'rd',   r'fw_job <= JOB_MOUNT;', 'fw_job <= JOB_JUMP;', '[map]'),
+    ('mt_label', 'mth',  r'#define W_RAW     0x08u', '#define W_RAW     0x09u', '[map]'),
+    ('mt_size',  'rd',   r'11\'h00C: rw_rdata <= file_size\[63:32\]', "11'h00C: rw_rdata <= file_size[31:0]", '[map]'),
+    ('mt_wav',   'rd',   r"wav_doff <= rw_wdata\[11:0\];", '', '[map]'),
     ('sl_label', 'slh',  r'#define W_MENU_BLK 0x03u', '#define W_MENU_BLK 0x02u', '[map]'),
     ('sl_menu',  'rd',   r"11'h402: menu_base_blk <= rw_wdata;", "11'h402: menu_blocks <= rw_wdata;", '[map]'),
     ('sl_title', 'rd',   r"\{play_vtsn, eff_base, eff_cnt\} <=", "{best_vtsn, eff_base, eff_cnt} <=", '[map]'),
@@ -299,7 +314,7 @@ def main():
              'wkh': j('dvd', 'fw', 'rd_walk.h'), 'lkh': j('dvd', 'fw', 'rd_look.h'),
              'vth': j('dvd', 'fw', 'rd_vtsi.h'), 'jph': j('dvd', 'fw', 'rd_jump.h'),
              'pch': j('dvd', 'fw', 'rd_pgc.h'), 'tmh': j('dvd', 'fw', 'rd_tmap.h'),
-             'slh': j('dvd', 'fw', 'rd_sel.h')}
+             'slh': j('dvd', 'fw', 'rd_sel.h'), 'mth': j('dvd', 'fw', 'rd_mount.h')}
     for k in paths:
         ap.add_argument('--' + k, default=paths[k])
     ap.add_argument('--red', action='store_true')

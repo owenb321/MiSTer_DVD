@@ -33,7 +33,8 @@ python3 tools/mp2_ref.py fixture bench/dvd/test_mp2/vcdchain.mp2 "$FIX" --frames
 echo "== 1. raw MODE2/2352 reader =="
 iverilog -g2012 -o bench/dvd/iso_reader_raw_sim \
     dvd/dvd_iso_reader.sv dvd/bcd_time_add.sv bench/dvd/iso_reader_raw_tb.sv
-vvp bench/dvd/iso_reader_raw_sim | tail -8 || rc=1
+out=$(vvp bench/dvd/iso_reader_raw_sim +PROBE) || rc=1; tail -12 <<<"$out"
+grep -q "TEST0b" <<<"$out" || { echo "FAIL the PROBE cases did not run"; rc=1; }
 
 echo "== 2. MPEG-1 system-stream demux =="
 iverilog -g2012 -o bench/dvd/ps_demux_m1_sim \

@@ -18,7 +18,8 @@
 #   R4  row-field      : the table's .BUP from the wrong field  -> D I
 #   R5  retry-ifo      : the retry re-reads the IFO, not the BUP-> B C D F G H I
 #   R6a no-commit-vmg  : the VMGI base stays on the IFO         -> C
-#   R6b no-commit-best : the Auto title base stays on the IFO   -> B G H
+#   R6b no-commit-best : the Auto title base stays on the IFO   -> B G H I
+#                        (I: a title jump's pick is the same register since job 8)
 #   R6c no-commit-mnu  : the VTSM base stays on the IFO         -> D
 #   R7  no-revert      : a bad BUP is parsed instead of the IFO -> F
 #   R8  ten-bytes      : only magic bytes 0-9 compared          -> F G H
@@ -102,7 +103,7 @@ if [ $RED -eq 1 ]; then
         's/row\[m->grp_vts\].bup  = m->grp_bup;/row[m->grp_vts].bup  = m->grp_mblk;/'
     par mutatefw R5_retry_ifo "B C D F G H I" rd_sel.h 's/RD_READ = bup;/RD_READ = *own;/'
     par mutatefw R6a_no_commit_vmg "C" rd_sel.h 's/\*own = bup;/if (s->kind != IFO_VMG) *own = bup;/'
-    par mutatefw R6b_no_commit_best "B G H" rd_sel.h 's/\*own = bup;/if (s->kind != IFO_TT) *own = bup;/'
+    par mutatefw R6b_no_commit_best "B G H I" rd_sel.h 's/\*own = bup;/if (s->kind != IFO_TT) *own = bup;/'
     par mutatefw R6c_no_commit_mnu "D" rd_sel.h 's/\*own = bup;/if (s->kind != IFO_MNU) *own = bup;/'
     par mutatefw R7_no_revert "F" rd_sel.h 's/if (!ok) {  *\/\* no better/if (0) { \/* no better/'
     par mutatefw R8_ten_bytes "F G H" rd_sel.h \

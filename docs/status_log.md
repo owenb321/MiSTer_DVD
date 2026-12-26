@@ -263,18 +263,19 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
   (`firmware_model.md` §4f "Job 3 HIL").
 - **Pooled noise floor (2026-12-26):** `fw_bench compare --floor A --floor B` measures the
   spread across every base set.
-- **Phase 3 jobs 4–8 (2026-12-26, sim):** the title chain (`rd_vtsi.h`), a jump's IFO hops
-  (`rd_jump.h`), the PGC chain (`rd_pgc.h`), the time-map seek (`rd_tmap.h`), and the title sets
-  with the IFO header gate (`rd_sel.h`). **No IFO parsing is left in the reader's RTL.** Contracts and
-  results: `firmware_model.md` §4g–§4k. Two bugs came out on the way:
+- **Phase 3 jobs 4–9 (2026-12-26, sim):** the title chain (`rd_vtsi.h`), a jump's IFO hops
+  (`rd_jump.h`), the PGC chain (`rd_pgc.h`), the time-map seek (`rd_tmap.h`), the title sets
+  with the IFO header gate (`rd_sel.h`), and the byte-0 raw-CD/WAV probe (`rd_mount.h`). **No parsing is
+  left in the reader's RTL.** Contracts and results: `firmware_model.md` §4g–§4l. Three bugs came out on the way:
   - A mount that landed on a firmware `READ` left `pb_skip` set, so the next disc was judged on the old
     disc's first sector (`iso_reader_remount_tb`; fixed in job 5).
   - Unrelated code growth moved the mount walk's two halves onto the same I-cache lines, and a disc
     with 75 title sets took 454k cycles to walk instead of 260k. Each loop's functions are now linked as
     one contiguous run (`xmem.h`, `link.ld`).
-  ⏳ One fit and one HIL round for all five.
-- **Next concrete step:** that fit and HIL (against the job 3 build), then the reader's last non-pump
-  states (the raw/WAV file probes), then phase 4 (`firmware_model.md` §7: the VM).
+  - A WAV chunk of size `0xFFFFFFF8` hung the old chunk walk, and a streaming WAV over 4 GB played
+    almost nothing (§4l; `wav_probe_tb` TEST 4d, 5f).
+  ⏳ One fit and one HIL round for all six.
+- **Next concrete step:** that fit and HIL (against the job 3 build), then phase 4 (`firmware_model.md` §7: the VM).
 
 ---
 

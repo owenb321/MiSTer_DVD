@@ -112,11 +112,12 @@ files mounted and read back through the REAL `dvd_cdda.cpp`, byte for byte; two 
 layouts of one disc must produce one stream) and 12 mutations in
 `main/tests/run_tests.sh --red`, each matched on its own `FAIL` line.
 
-## Probe (`dvd_iso_reader.sv`, `S_WAV_HDR`)
+## Probe (the mount job, `dvd/fw/rd_mount.h`)
 
-`riff_wave` sits beside the existing `riff_cdxa` comparator (both are RIFF; the
-form tag at offset 8 disambiguates, and CDXA is tested first). On a hit the
-reader chunk-walks **sector 0**, which the byte-0 probe has already left
+Firmware since 2026-12-26 (`docs/firmware_model.md` §4l; it was the RTL's
+`S_CHK_RAW`/`S_WAV_HDR`). RIFF/WAVE sits beside RIFF/CDXA (the form tag at
+offset 8 disambiguates, and CDXA is tested first). On a hit the job
+chunk-walks **sector 0**, which the byte-0 probe has already left
 resident in `parse_buf`:
 
 * from offset 12, each record is `<ckid:4><cksize:4 LE>`, advancing
@@ -126,9 +127,8 @@ resident in `parse_buf`:
   offset/length and ends the walk;
 * **accept** = PCM(1) / 2 ch / 16-bit / 44100 or 48000 Hz.
 
-⚠ **A record may only START at offset ≤ 2002.** Each record is read through the
-45-byte `rbuf` shadow, which must not cross out of the resident sector — a
-cross-refill would swap `parse_buf` mid-walk. The golden model enforces the same
+⚠ **A record may only START at offset ≤ 2002.** Each record is read as a
+45-byte fetch, which must not cross out of the resident sector. The golden model enforces the same
 bound, so "data chunk beyond sector 0" is a defined reject, not a lucky escape.
 
 Anything else sets `wav_bad`, which emu turns into `UNSUPPORTED IMAGE`
@@ -138,7 +138,7 @@ header *states* the format and the alternative is playing noise.
 ⚠ **`S_INIT` no longer skips the byte-0 probe for small files.** It used to jump
 straight to the flat fallback under 17 blocks (too small for an ISO PVD), but a
 tiny `.wav` is perfectly legal. Small files now probe block 0 and fall back from
-`S_CHK_RAW` instead of reading a nonexistent LBA 16. Covered by
+there instead of reading a nonexistent LBA 16. Covered by
 `wav_probe_tb` TEST 6b.
 
 ## Streaming and the pair-phase invariant

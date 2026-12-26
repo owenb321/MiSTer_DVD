@@ -19,8 +19,8 @@
 #   T3d nr0-final2      : an empty PGCIT takes the linear-title
 #                         fallback (dom is TT during the probe)  -> C3
 #   T4  vatr-in-probe   : the probe writes the menu aspect       -> A B C2 C3 D D2 F H
-#   T5  nav-early       : nav_ready rises before the probe        -> A B C C2 C3 D D2 F G H
-#                         (G: its jump lands mid-probe and is lost)
+#   T5  nav-early       : nav_ready rises before the probe        -> A B C C2 C3 D D2 F H
+#                         (not G: a jump that lands mid-probe waits for it, §4k)
 #   T6  no-lu-walk      : the probe takes LU[0], not the en unit -> D D2
 #   T7  probe-always    : the probe runs with Disc Menus off     -> E
 #   T8  malformed-not-ok: a malformed start hides the entry      -> H
@@ -134,7 +134,7 @@ if [ $RED -eq 1 ]; then
         's/if (l->dom != DOM_TT || LK_PROBE(l))/if (l->dom != DOM_TT)/'
     par mutatefw T4_vatr_in_probe "A B C2 C3 D D2 F H" rd_jump.h \
         's/if (!r->s.probe) {/if (1) {/'
-    par mutatefw T5_nav_early "A B C C2 C3 D D2 F G H" rd_sel.h \
+    par mutatefw T5_nav_early "A B C C2 C3 D D2 F H" rd_sel.h \
         's/{ s->probe = 1; sl_open/{ s->probe = 1; RD_W(W_NAV) = NAV_READY; sl_open/'
     par mutatefw T6_no_lu_walk "D D2" rd_look.h \
         's/if (nlu == 1u) { lk_pit_at(r, lu0); return; }/if (nlu == 1u || LK_PROBE(\&r->l)) { lk_pit_at(r, lu0); return; }/'

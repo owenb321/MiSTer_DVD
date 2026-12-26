@@ -13,6 +13,14 @@ be cycle-identical to the FSM it replaced. This is the comparison that replaces 
     its value in s or its value in t, and each bit changes at most once on the way (the
     firmware writes, one bus access at a time, registers that the RTL wrote in one cycle).
 
+  * one named reorder (COMMUTE, tried only when the comparison above fails): cur_pgm, the
+    HUD's chapter number, against the sector read (sd_lba, sd_rd). Since job 8
+    (docs/firmware_model.md 4k) a jump's first read waits for the firmware to take the job,
+    and cur_pgm, which the reader clears on its own a few cycles after the jump, now
+    changes before it instead of after. The trace is compared once without cur_pgm and once
+    without the read, so each keeps its own sequence AND its order against every other port;
+    only the order between the two is free.
+
 Everything else fails: a value on any port that the other trace never holds, transitions
 in a different order, a missing or an extra transition, a different final state (so a
 different sector read, which is on sd_lba, fails too).
@@ -99,6 +107,40 @@ def compare(a, b):
     return None
 
 
+COMMUTE = (('cur_pgm',), ('sd_lba', 'sd_rd'))
+
+
+def drop(tr, lohi):
+    """the trace with the bits of [(lo, hi)] zeroed and repeated states merged"""
+    n = len(tr[0])
+    keep = [15] * n
+    for lo, hi in lohi:
+        for b in range(lo, hi + 1):
+            keep[n - 1 - b // 4] &= ~(1 << (b % 4))
+    idx = [k for k in range(n) if keep[k] != 15]
+    out = []
+    for v in tr:
+        c = list(v)
+        for k in idx:
+            if keep[k] == 0:
+                c[k] = '0'
+            elif c[k] in HEX:              # a shared digit with an X keeps it: stricter
+                c[k] = format(int(c[k], 16) & keep[k], 'x')
+        v = ''.join(c)
+        if not out or out[-1] != v:
+            out.append(v)
+    return out
+
+
+def commutes(a, b, pm, pair=COMMUTE):
+    """equivalent but for the order of pair[0]'s changes against pair[1]'s"""
+    at = {n: (lo, hi) for n, lo, hi in pm}
+    if not all(n in at for side in pair for n in side):
+        return False
+    return all(compare(drop(a, [at[n] for n in side]), drop(b, [at[n] for n in side])) is None
+               for side in pair)
+
+
 def port_map():
     """[(name, lo, hi)] of reader_trace.sv's vector, from the reader's port widths"""
     try:
@@ -171,6 +213,22 @@ def selftest():
     arm('x-split', ['00x0', '11x0'], ['00x0', '01x0', '11x0'], True)       # known bits beside X
     arm('x-change', ['00x0', '0010'], ['00x0', '0000', '0010'], False)     # X digit's own path
     arm('x-same', ['0X00', '0X10'], ['0X00', '0X10'], True)
+
+    pm = [('p', 0, 0), ('q', 5, 6), ('z', 9, 9)]     # p and q may commute; z with neither
+    P, Q, Q2, Z = 1, 0x20, 0x40, 0x200
+
+    def cm(name, a, b, want):
+        nonlocal fails
+        a, b = [[format(v, '04x') for v in t] for t in (a, b)]
+        assert compare(a, b) is not None                # the plain comparison must refuse it
+        ok = commutes(a, b, pm, (('p',), ('q',))) == want
+        fails += not ok
+        print(f"  [{name}] {'ok' if ok else 'FAIL'}")
+    cm('commute', [0, P, P | Q, P | Q | Z], [0, Q, P | Q, P | Q | Z], True)
+    cm('commute-other', [0, P, P | Z], [0, Z, P | Z], False)                # p against z
+    cm('commute-value', [0, P, P | Q], [0, Q2, P | Q2], False)
+    cm('commute-missing', [0, P, P | Q, P | Q | Z], [0, Q, Q | Z], False)
+    cm('commute-reads', [0, P, P | Q, P | Q2], [0, Q2, Q, P | Q], False)    # q's own order
     print('reader_trace_cmp selftest:', 'PASS' if not fails else f'FAIL ({fails})')
     return 1 if fails else 0
 
@@ -185,6 +243,9 @@ def main(argv):
     r = compare(a, b)
     if r is None:
         print(f'reader_trace_cmp: EQUIVALENT ({len(a)} vs {len(b)} states)')
+        return 0
+    if commutes(a, b, port_map()):
+        print(f'reader_trace_cmp: EQUIVALENT ({len(a)} vs {len(b)} states), cur_pgm reordered against the read')
         return 0
     i, j, why = r
     print(f'reader_trace_cmp: DIFFERENT at state {i} (base) / {j} (new): {why}')

@@ -160,6 +160,15 @@ module iso_reader_raw_tb;
 
     // ---- checks ----
     integer errors = 0;
+    // cycles since the reader last read or delivered: a case that will never complete (a
+    // mutant's) ends here instead of at the cycle limit
+    // (counted from the first read: the firmware first checks its DDR3 image, ~10 ms)
+    integer idle = 0;
+    reg     awake = 0;
+    always @(posedge clk) begin
+        if (sd_rd) awake = 1;
+        idle = (!awake || start || sd_rd || sd_ack || stream_valid) ? 0 : idle + 1;
+    end
     integer i, t;
 
     // pulse a linear RBN seek, wait for the ack, then restart the capture
@@ -189,10 +198,11 @@ module iso_reader_raw_tb;
             m = 0; cap_n = 0;
             file_size = img_n;
             @(posedge clk);
+            awake = 0; idle = 0;
             start = 1; @(posedge clk); start = 0;
 
             t = 0;
-            while (cap_n < gold_n && t < 30000000) begin @(posedge clk); t = t + 1; end
+            while (cap_n < gold_n && idle < 60000 && t < 30000000) begin @(posedge clk); t = t + 1; end
             repeat (2000) @(posedge clk);   // let any spurious extra bytes surface
 
             $display("%0s: raw=%b cap_n=%0d (expect %0d)", name, raw_mode_o, cap_n, gold_n);
@@ -208,6 +218,32 @@ module iso_reader_raw_tb;
     endtask
 
     initial begin
+        // The byte-0 probe's other two answers (docs/firmware_model.md §4l). Behind a
+        // plusarg: run_reader_regress.sh compares the rest with a trace without them.
+        if ($test$plusargs("PROBE")) begin
+            // TEST 0a: an extracted AVSEQnn.DAT, a 44-byte RIFF/CDXA header and then the raw
+            // sectors: the header is the tail of a phantom sector, so byte 44 is position 0
+            load_img("bench/dvd/test_vobs/vcd_mid.hex");
+            load_gold("bench/dvd/test_vobs/vcd_mid.golden.hex");
+            for (i = img_n - 1; i >= 0; i = i - 1) img[i + 44] = img[i];
+            img_n = img_n + 44;
+            for (i = 0; i < 44; i = i + 1) img[i] = 8'h00;
+            {img[0], img[1], img[2], img[3]}   = "RIFF";
+            {img[8], img[9], img[10], img[11]} = "CDXA";
+            run_raw_case("TEST0a riff-cdxa", 1);
+            // TEST 0b: the CD sync with a mode-1 header is not a VCD: a flat stream
+            load_img("bench/dvd/test_vobs/vcd_mid.hex");
+            img[15] = 8'h01; img_n = 40960;
+            gold_n = img_n;
+            for (i = 0; i < gold_n; i = i + 1) gold[i] = img[i];
+            run_raw_case("TEST0b mode1-sync", 0);
+            if ($test$plusargs("PROBE_ONLY")) begin
+                if (errors == 0) $display("ISO_READER_RAW_TB: PROBE TESTS PASSED");
+                else begin $display("ISO_READER_RAW_TB: FAILED with %0d errors", errors); $fatal(1); end
+                $finish;
+            end
+        end
+
         // ============= TEST 1: VCD track head (pregap + first packs) =============
         load_img("bench/dvd/test_vobs/vcd_head.hex");
         load_gold("bench/dvd/test_vobs/vcd_head.golden.hex");

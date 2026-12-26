@@ -37,7 +37,7 @@ Not in scope, because they are already DVD-Video: +R/+RW recorder discs ("+VR" w
 2048-byte LBAs. The virtual image is the playable recordings' VRO sector runs,
 concatenated in program order. The core sees an ordinary flat `.mpg`. Sector 16 is not
 `CD001` and byte 0 is a pack, not a raw-CD sync, so `dvd_iso_reader` takes `S_FLAT_INIT`
-(`dvd/dvd_iso_reader.sv` `S_CHK_RAW` → `S_CHK_VD0`). Linear playback, pause, PTS-rate
+(the mount job's probes, `dvd/fw/rd_mount.h`). Linear playback, pause, PTS-rate
 seek (`dvd/lin_rate.sv`), scrub and the HUD clock all come for free.
 
 **No RTL change and no seed re-roll.** Existing core releases work with the new Main.

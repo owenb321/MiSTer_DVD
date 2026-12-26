@@ -18,6 +18,7 @@
  *   RD_READ        read one sector into parse_buf (returns to S_FW)
  *   RD_GO          end the job with one of the GO codes (any other: S_ERROR + fw_bad)
  *   RD_PBSEC       the sector resident in parse_buf
+ *   RD_R(k)        the job's inputs (R_*; the reader's 11'h000 + k)
  *   RD_W(k)        the job's register writes (k below; the reader's 11'h400 + k)
  */
 #pragma once
@@ -30,6 +31,7 @@
 #define RD_READ      (*(volatile uint32_t *)0x20002008u)
 #define RD_GO        (*(volatile uint32_t *)0x2000200Cu)
 #define RD_PBSEC     (*(volatile uint32_t *)0x20002010u)
+#define RD_R(k)   (*(volatile uint32_t *)(0x20002000u + 4u * (k)))
 #define RD_W(k)      (*(volatile uint32_t *)(0x20003000u + 4u * (k)))
 
 #define JOB_ON       0x80000000u

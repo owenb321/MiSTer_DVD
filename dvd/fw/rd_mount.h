@@ -6,6 +6,9 @@
  * each reader register at the record where the RTL wrote it, so the reader's output
  * trace holds the same values in the same order (tools/reader_trace_cmp.py).
  *
+ *   file byte 0 (§4l, the RTL's S_CHK_RAW / S_WAV_HDR): a raw MODE2/2352 image or a
+ *     RIFF/CDXA -> raw mode, FLAT; a RIFF/WAVE -> its chunk walk, FLAT or wav_bad + ERROR;
+ *     too small for an ISO -> FLAT
  *   volume descriptors 16..32: not "CD001" -> FLAT; type 1 (PVD) -> iso_mode, its root
  *     record at 156; type 255, or LBA 32 reached -> iso_error, ERROR
  *   the root directory: VIDEO_TS -> walk it; not found -> iso_error, ERROR
@@ -26,6 +29,7 @@
 #define M_START  0u
 #define M_VD     1u
 #define M_WALK   2u
+#define M_BYTE0  3u
 #define WALK_ROOT 0u
 #define WALK_VTS  1u
 #define MAXEXT   100u
@@ -42,6 +46,71 @@ static void mount_init(mount_t *m)
 }
 
 FW_XMEM static void sl_mounted(rd_t *r);       /* rd_sel.h */
+
+/* The byte-0 probe (docs/firmware_model.md §4l; golden: tools/wav_ref.py). Input */
+#define R_SIZE_LO 0x07u                        /* file_size, bytes */
+#define R_SIZE_HI 0x0Cu
+/* writes */
+#define W_RAW     0x08u                        /* raw_mode <= 1, raw_pos */
+#define W_WAV_END 0x09u                        /* wav_dend (staged) */
+#define W_WAV     0x0Au                        /* cdda_mode <= 1, {fs[17:16], payload start[11:0]} */
+#define W_WAVBAD  0x0Bu                        /* wav_bad <= 1 */
+/* A chunk record starts at or below this offset of sector 0. The golden model rejects past
+ * it, and a fetch from here never crosses (2002 + 45 = 2047). */
+#define WAV_LAST  2002u
+
+/* RIFF/WAVE, sector 0 resident: walk its chunks to "data". 1: a payload the pump can play,
+ * PCM 2ch 16-bit at 44.1 or 48 kHz. The payload ends at the chunk's claim or the end of the
+ * file, whichever is first (a streaming writer claims 0xFFFFFFFF; a truncated file over-claims),
+ * cut to a whole L/R pair counted from its start. */
+FW_XMEM static int mount_wav(rd_t *r)
+{
+    uint32_t off = 12, good = 0, fs = 0;
+    while (off <= WAV_LAST) {
+        r->fb = off;
+        (void)rd_fetch(r);
+        uint32_t id = sh32(r, 0), size = sh32(r, 4);
+        if (id == C4('d','a','t','a')) {
+            uint32_t start = off + 8u, left = 0xFFFFFFFFu;
+            if (!good) return 0;               /* no fmt before it, or not a shape we play */
+            if (RD_R(R_SIZE_HI) == 0) left = RD_R(R_SIZE_LO);
+            left = left > start ? left - start : 0;
+            if (size < left) left = size;
+            RD_W(W_WAV_END) = start + (left & ~3u);
+            RD_W(W_WAV) = fs << 16 | start;
+            return 1;
+        }
+        if (id == C4('f','m','t',' ')) {
+            uint32_t rate = sh32(r, 12);
+            fs = rate != 44100u;
+            good = sh32(r, 8) == (2u << 16 | 1u) && (sh32(r, 22) & 0xFFFFu) == 16u
+                   && (rate == 44100u || rate == 48000u);
+        }
+        if (size > WAV_LAST) return 0;         /* before the sum, which could wrap */
+        off += 8u + size + (size & 1u);        /* the RIFF pad byte */
+    }
+    return 0;
+}
+
+/* File byte 0 is resident. 1: the image is a flat stream (or refused) and the job has ended. */
+FW_XMEM static int mount_flat(rd_t *r)
+{
+    uint32_t w0, w8;
+    r->fb = 0;
+    (void)rd_fetch(r);
+    w0 = sh32(r, 0); w8 = sh32(r, 8);
+    if (w0 == 0xFFFFFF00u && sh32(r, 4) == 0xFFFFFFFFu && w8 == 0x00FFFFFFu && sh8(r, 15) == 2u)
+        RD_W(W_RAW) = 0;                       /* the CD sync and a mode-2 header */
+    else if (w0 == C4('R','I','F','F') && w8 == C4('C','D','X','A'))
+        RD_W(W_RAW) = 2352u - 44u;             /* its header counts as a sector's tail */
+    else if (w0 == C4('R','I','F','F') && w8 == C4('W','A','V','E')) {
+        if (!mount_wav(r)) { RD_W(W_WAVBAD) = 1u; RD_GO = GO_ERROR; r->live = 0; return 1; }
+    } else if (RD_R(R_SIZE_HI) != 0 || RD_R(R_SIZE_LO) > 16u * 2048u)
+        return 0;                              /* it can hold an LBA 16: try ISO9660 */
+    RD_GO = GO_FLAT;
+    r->live = 0;
+    return 1;
+}
 
 /* The group close: what S_WALK_VTS did when a new VTS's first title VOB arrived, and
  * S_FINALIZE did for the last group. The three updates read the OLD group (they were
@@ -148,7 +217,12 @@ FW_XMNT static void mount_step(rd_t *r)
 {
     mount_t *m = &r->m;
     switch (m->ph) {
-    case M_START:                              /* S_CHK_RAW's read of LBA 16 */
+    case M_START:
+        m->ph = M_BYTE0;
+        RD_READ = 0u;
+        return;
+    case M_BYTE0:
+        if (mount_flat(r)) return;             /* not an ISO9660 candidate: the job ended */
         m->vd = 16; m->ph = M_VD; r->fb = 0;
         RD_READ = 16u;
         return;

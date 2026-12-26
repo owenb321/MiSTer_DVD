@@ -4,14 +4,14 @@
 
 **Phase 3 under way (2026-12-26, `feature/fw-spike`, local).** Phases 0 to 2 are done: the bench
 instrument and baselines (§6), the spike (§4a), and eight transport blocks as firmware (§4b). Phase 3
-moves the reader's IFO side to C, one job at a time (§4d is the contract, §4e to §4k the jobs):
+moves the reader's IFO side to C, one job at a time (§4d is the contract, §4e to §4l the jobs):
 
 | Jobs | What left the reader | State |
 |---|---|---|
 | 1–3 | the mount walk, the PGC walker, the PGC lookup | fit and HIL done |
-| 4–8 | the title chain, a jump's hops, the PGC chain, the time-map seek, the title sets and header gate | sim; one fit and HIL for all five ⏳ |
+| 4–9 | the title chain, a jump's hops, the PGC chain, the time-map seek, the title sets and header gate, the byte-0 probe | sim; one fit and HIL for all six ⏳ |
 
-With job 8, no IFO parsing is left in the reader's RTL. The maintainer approved phase 3 on
+With job 9, no parsing is left in the reader's RTL: what remains is the pump. The maintainer approved phase 3 on
 2026-12-25 after phase 2's numbers (40,925 ALMs, 548 M10K). The plan was written 2026-12-23 at the
 maintainer's request, and the §10 decisions were answered the same day; none is open. Benchmark: **v0.12.0** (tag `v0.12.0`, release commit `2f9d0750`).
 
@@ -1679,6 +1679,59 @@ pick ever succeeded, else the largest. For a menu jump it is `DONE_ERR`.
 
 **Verification:** the 54 regress arms; `run_bup.sh --red` and `run_title_probe.sh --red` with their
 arms ported to the C; the wiring check; the stack budget (a link-time assertion); then the fit and HIL.
+
+**Job 8 result (2026-12-26, sim).** 54 of 54 arms equivalent, eight of them only after the comparison
+learned one named reorder: `cur_pgm`, the HUD's chapter number, which the reader clears by itself a few
+cycles after a jump, now changes *before* the jump's first read instead of after it, because the read
+waits for the firmware ("Cost accepted" above). `tools/reader_trace_cmp.py` allows that pair and no
+other: it compares the trace once without `cur_pgm` and once without `sd_lba`/`sd_rd`, so each keeps
+its own sequence and its order against every other port. `run_bup.sh --red` and
+`run_title_probe.sh --red` pass with their mutations ported. Two expectations changed with the design:
+a title jump and the mount's pick share one IFO address, so breaking its `.BUP` commit fails arm I too;
+and a jump that lands mid-probe waits for the probe instead of being lost, so an early `nav_ready` no
+longer fails arm G.
+
+### 4l. Phase 3 job 9: the byte-0 probe (contract, written with the code)
+
+The reader's last parse: which kind of image is it, from file byte 0. `S_CHK_RAW` (a raw MODE2/2352
+image, a RIFF/CDXA `.DAT`, a RIFF/WAVE, or a file too small for an ISO) and `S_WAV_HDR` (the RIFF chunk
+walk) become the first step of `JOB_MOUNT`, in `dvd/fw/rd_mount.h`. `S_INIT` opens the job at once.
+
+**What leaves:** the two states, the signature comparators, the chunk field taps, the 32-bit chunk
+cursor sum and the 35-bit payload-window arithmetic, `wav_off`, `wav_fmt_seen`, `wfmt_*`. ★ And
+**the sector-crossing shadow fetch** (`fetch_xw`, `fetch_cross`, `fi_save`): the pump fetches only at
+offsets 0 and 0x40F of a sector (the NAV-pack test and its DSI window), which never cross.
+
+**What stays**, because the pump uses it per byte: `raw_mode`/`raw_pos` (the deblocker) and
+`cdda_mode`/`cdda_fs`/`wav_doff`/`wav_dend`/`cdda_astart` (the payload window).
+
+**Inputs:** `file_size` (0x07 low, 0x0C high). **Writes:** 0x408 raw mode and its start phase (0, or
+2308 for a CDXA header, which counts as a sector's tail); 0x409 the payload end (staged); 0x40A the WAV
+mode, its rate and its start; 0x40B `wav_bad`. **Exits:** `GO_FLAT`, or `GO_ERROR` after `wav_bad`.
+**Reads:** LBA 0, then the mount walk's from LBA 16, as before. An image under 17 blocks is never asked
+for LBA 16.
+
+**Two defects not ported.** Both are fixed because the natural C cannot have them:
+
+- A chunk whose size is `0xFFFFFFF8` advanced the 32-bit cursor by exactly 2³², back onto itself: the
+  reader hung. It is now refused as `wav_bad`, as the golden model always said.
+- A streaming writer's `0xFFFFFFFF` in a file over 4 GB wrapped the payload end to a few bytes, so
+  almost nothing played. The end now stops at 2³²−1. ⚠ The pump's byte position is 32 bits, so past 4 GB
+  (6.2 h at 48 kHz) the window is not defined; nobody has such a file, and Main's audio CD view is
+  under 1 GB.
+
+**Consequence:** a flat file now needs the firmware too. If the XMEM image failed its check, a `.VOB`
+or a `.wav` ends in the same visible mount error an ISO does (§4c).
+
+**Verification:** the regress; `run_wav.sh` and its `--red` (nine firmware mutants, each failing exactly
+its cases); `run_vcd.sh`, with two new cases (a RIFF/CDXA `.DAT` and a mode-1 sync, neither covered
+before); the wiring check.
+
+**Result in sim (2026-12-26).** Regress 54/54 equivalent against the job 0 baseline. `run_wav --red`
+9/9 and `run_title_probe` green. ★ One trap in the benches: a case that will never complete now ends
+after 60,000 idle cycles, and that count must start at the reader's first read and be cleared by the
+mount. The firmware sums its DDR3 image after every reset, which takes longer than that, so the first
+version ended every case before the mount was picked up.
 
 ## 5. Firmware structure and responsiveness
 

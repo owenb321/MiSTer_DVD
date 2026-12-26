@@ -66,7 +66,6 @@
 #define W_PTT_D   0x41u   /* ptt_wdata + ptt_we */
 
 /* read-only inputs (the window's 11'h000 + k) */
-#define RD_R(k)   (*(volatile uint32_t *)(0x20002000u + 4u * (k)))
 #define R_WANT    0x08u
 #define R_MISC    0x0Bu   /* {dom[31:30], use_jcell[24], jpgn[23:16]} */
 

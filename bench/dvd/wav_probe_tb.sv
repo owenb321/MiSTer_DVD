@@ -154,7 +154,18 @@ module wav_probe_tb;
     endtask
     // ---- checks ----
     integer errors = 0;
-    integer i, t;
+    // cycles since the reader last read or delivered: a case that will never complete (a
+    // mutant's) ends here instead of at the cycle limit
+    // (counted from the first read: the firmware first checks its DDR3 image, ~10 ms)
+    integer idle = 0;
+    reg     awake = 0;
+    always @(posedge clk) begin
+        if (sd_rd) awake = 1;
+        idle = (!awake || start || sd_rd || sd_ack || stream_valid) ? 0 : idle + 1;
+    end
+    integer i, t, bad0;
+    integer maxlba = 0;                     // highest block read since the mount
+    always @(posedge clk) if (sd_rd && sd_lba > maxlba) maxlba = sd_lba;
 
     // expected stream = the pair-truncated data payload (from img + meta)
     task gold_from_meta;
@@ -180,9 +191,10 @@ module wav_probe_tb;
     task mount;
         begin
             rst_n = 0; repeat (4) @(posedge clk); rst_n = 1; @(posedge clk);
-            m = 0; cap_n = 0;
+            m = 0; cap_n = 0; maxlba = 0;
             file_size = img_n;
             @(posedge clk);
+            awake = 0; idle = 0;
             start = 1; @(posedge clk); start = 0;
         end
     endtask
@@ -193,7 +205,7 @@ module wav_probe_tb;
         begin
             mount;
             t = 0;
-            while (cap_n < gold_n && t < 10000000) begin @(posedge clk); t = t + 1; end
+            while (cap_n < gold_n && idle < 60000 && t < 10000000) begin @(posedge clk); t = t + 1; end
             repeat (4000) @(posedge clk);   // let spurious extra bytes surface
             $display("%0s: cdda=%b fs=%0d bad=%b cap_n=%0d (expect %0d)",
                      name, cdda_mode_o, cdda_fs_o, wav_bad_o, cap_n, gold_n);
@@ -201,9 +213,12 @@ module wav_probe_tb;
             if (exp_cdda[0] && cdda_fs_o !== exp_fs[1:0]) begin errors=errors+1; $display("  ERR cdda_fs"); end
             if (wav_bad_o !== 1'b0) begin errors=errors+1; $display("  ERR wav_bad set on accept path"); end
             if (cap_n != gold_n) begin errors=errors+1; $display("  ERR output length"); end
+            if (maxlba * 2048 >= img_n) begin errors=errors+1; $display("  ERR read past the image (LBA %0d)", maxlba); end
+            bad0 = errors;
             for (i = 0; i < gold_n && i < cap_n; i = i + 1)
                 if (cap[i] !== gold[i]) begin
                     errors = errors + 1;
+                    if (errors == bad0 + 1) $display("  ERR content");
                     if (errors < 10)
                         $display("  MISMATCH @%0d: got %02x want %02x", i, cap[i], gold[i]);
                 end
@@ -261,6 +276,35 @@ module wav_probe_tb;
         load_meta("bench/dvd/test_wav/streaming.meta");
         gold_from_meta;
         run_case("TEST4c streaming", 1, 1);
+
+        // Cases the RTL walk got wrong or never ran (docs/firmware_model.md §4l). Behind a
+        // plusarg because run_reader_regress.sh compares this bench's trace with that RTL's.
+        if ($test$plusargs("FIXES")) begin
+            // ===== TEST 4d: a streaming writer's file over 4 GB =====
+            // off + 8 + 0xFFFFFFFF wrapped to a tiny end, so it played ~nothing
+            load_img("bench/dvd/test_wav/streaming.wav.hex");
+            load_meta("bench/dvd/test_wav/streaming.meta");
+            gold_from_meta;
+            rst_n = 0; repeat (4) @(posedge clk); rst_n = 1; @(posedge clk);
+            m = 0; cap_n = 0; file_size = 64'h1_0000_0064;
+            @(posedge clk); awake = 0; idle = 0;
+            start = 1; @(posedge clk); start = 0;
+            t = 0;
+            while (cap_n < gold_n && t < 200000) begin @(posedge clk); t = t + 1; end
+            $display("TEST4d over4g: cdda=%b cap_n=%0d (at least %0d)", cdda_mode_o, cap_n, gold_n);
+            if (cap_n < gold_n) begin errors=errors+1; $display("  ERR output length"); end
+            for (i = 0; i < gold_n && i < cap_n; i = i + 1)
+                if (cap[i] !== gold[i]) errors = errors + 1;
+
+            // ===== TEST 4e: a payload that ends mid-pair =====
+            load_img("bench/dvd/test_wav/oddtail.wav.hex");
+            load_meta("bench/dvd/test_wav/oddtail.meta");
+            gold_from_meta;
+            run_case("TEST4e oddtail", 1, 0);
+
+            // ===== TEST 5f: 8 + cksize = 2^32: the RTL's walk never left the record =====
+            load_img("bench/dvd/test_wav/rej_wrapchunk.wav.hex"); run_reject("TEST5f rej_wrapchunk");
+        end
 
         // ============= TEST 5: rejects =============
         load_img("bench/dvd/test_wav/rej_mono.wav.hex");     run_reject("TEST5a rej_mono");

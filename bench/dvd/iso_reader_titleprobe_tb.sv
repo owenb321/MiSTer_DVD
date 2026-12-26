@@ -298,6 +298,9 @@ module iso_reader_titleprobe_tb;
     task expect_flags(input [127:0] arm, input exp_probed, input exp_ok,
                       input exp_bupvmg);
         begin
+            // the firmware ends the probe in two writes, nav_ready and then GO: a pgc_error
+            // pulse would come with the second, some cycles after nav_ready
+            repeat (400) @(posedge clk);
             if (vmgm_probed !== exp_probed || vmgm_title_ok !== exp_ok) begin
                 $display("FAIL %0s: probed=%b ok=%b, want %b %b", arm,
                          vmgm_probed, vmgm_title_ok, exp_probed, exp_ok);
