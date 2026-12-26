@@ -224,11 +224,15 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
   All 53 `run_reader_regress.sh` arms are verdict-equal and untimed trace-equivalent to
   `d0599750` (new `--untimed`, `tools/reader_trace_cmp.py --selftest`). Nine bench timing
   assumptions were fixed in both trees, and none was a reader difference (§4d "Job 1
-  result"). Gates: `check_fw_reader_wiring.py --red` (11 mutations). ⏳ fit, HIL.
+  result"). Gates: `check_fw_reader_wiring.py --red` (11 mutations). Fit SEED 13,
+  timing-clean: 40,908 ALMs (−116 vs the XMEM fit; `dvd_iso_reader` 4,870, `fw_io` 611 with the
+  window), 548 M10K (+0). HIL A/B against the XMEM build, seven mounts (T2, The Matrix,
+  Terminator 3, a DVD-VR image, an SVCD `.cue`, a flat `.vob`, a `.wav`): the same mode,
+  flags and raster on every one, 0 lates or drops, `fw_io_err` (word 26 [5]) 0, DTS image intact.
   ⚠ `MAXEXT` = 100 title VOBs is below the spec maximum (891). It is unchanged by the port
   and is a decision for the maintainer.
-- **Next concrete step:** the fit and HIL for job 1, then job 2 (the PGC parse group), the
-  menu lookups and TMAP.
+- **Next concrete step:** job 2, the walker's three walks (PGC header, cell table, chapter
+  table; `firmware_model.md` §4e), then the SRP/menu lookups and TMAP.
 
 ---
 

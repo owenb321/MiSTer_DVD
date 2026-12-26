@@ -1097,6 +1097,13 @@ names a word at a time; no shifts or multiplies in a loop (1 bit per cycle, ~34 
 `always_inline` the small helpers that XMEM code calls, because a TCM helper and its XMEM
 caller can collide in the direct-mapped I-cache.
 
+Fit (SEED 13, timing-clean): 40,908 ALMs, −116 against the XMEM fit. `dvd_iso_reader` is
+4,870 ALMs (5,072 in v0.12.0), and `fw_io` gained the window. M10K is unchanged at 548.
+The mount walk was one of the reader's smaller groups, and the window is paid once, so later
+jobs save more per job. HIL A/B against the XMEM build gave the same result on seven mounts
+across every format the walk touches (DVD ×3, DVD-VR, SVCD, a flat `.vob`, a `.wav`), with
+the firmware fault bit at 0.
+
 **Job 1: the mount walk** (`JOB_MOUNT`, from `S_CHK_RAW`'s ISO branch; replaces `S_CHK_VD0`,
 `S_CHK_VD1`, `S_WALK_ROOT`, `S_WALK_VTS` and the group close at the top of `S_FINALIZE`):
 
