@@ -29,12 +29,35 @@ module fw_xmem_tb;
     endfunction
 
     // ---- the host ----
-    reg [7:0] host [0:XB-1];  reg [7:0] img [0:XB-1];  reg [7:0] h_q = 0;
+    reg f_copy = 0, f_sum = 0, f_scrub = 0, f_read = 0, f_dts = 0, f_cmd = 0;
+    reg [7:0] host [0:XB-1];  reg [7:0] img [0:XB-1];  reg [7:0] h_q;
     wire h_own, h_we, cpu_hold, xok;  wire [15:0] h_raddr, h_waddr;  wire [31:0] sum;
+`ifdef SPU_HOST
+    // the real host: spu_decode's spubuf behind its h_* ports, its decoder fed garbage
+    // throughout, which it must ignore while the copier owns the buffer
+    wire [7:0] h_qs;
+    reg  [7:0] sp_b = 0;  reg sp_v = 0, sp_fs = 0;
+    always @(posedge clk) begin sp_b <= $random(seed); sp_v <= h_own && rnd(0, 1); sp_fs <= rnd(0, 63) == 0; end
+    spu_decode #(.SPU_CAP(XB)) spu (
+        .h_own(h_own), .h_raddr(h_raddr), .h_q(h_qs), .h_we(h_we), .h_waddr(h_waddr),
+        .clk(clk), .rst_n(rst_n), .enable(1'b1), .forced_only(1'b0),
+        .interlaced(1'b0), .menu_mode(1'b0), .title_menu(1'b0), .new_cell(1'b0), .newcell_load(),
+        .sp_byte(sp_b), .sp_valid(sp_v), .sp_frame_start(sp_fs),
+        .sp_pts(33'd0), .sp_pts_valid(sp_fs),
+        .stc(33'd0), .q_x(12'd0), .q_y_off(12'sd0), .area_sy(), .area_ey(), .q_y(12'd0), .q_idx(), .q_inside(),
+        .alpha0(), .alpha1(), .alpha2(), .alpha3(), .col0(), .col1(), .col2(), .col3(), .sp_active());
+    always @* h_q = h_qs;
+    `define HB(b) spu.spubuf[b]
+    always @(posedge clk) if (rst_n && h_own && (spu.spu_we !== 1'b0 || spu.wr_ptr !== 16'd0)) begin
+        if (!f_scrub) $display("[scrub] spu_decode wrote its buffer while the copier owned it"); f_scrub = 1;
+    end
+`else
     always @(posedge clk) begin
         if (h_we) host[h_waddr] <= 8'd0;
         h_q <= host[h_raddr];
     end
+    `define HB(b) host[b]
+`endif
 
     // ---- arbiter, slave ----
     reg [28:0] a_addr = 0;  reg a_rd = 0, a_wr = 0;  reg [63:0] a_wd = 0;
@@ -76,13 +99,23 @@ module fw_xmem_tb;
         .ddr_be(b_be), .ddr_busy(b_busy), .ddr_rdata(b_rq), .ddr_rvalid(b_rv));
 
     // ---- scoring ----
-    reg f_copy = 0, f_sum = 0, f_scrub = 0, f_read = 0, f_dts = 0;
     always @(posedge clk) if (rst_n) begin
         if (c_ack && dut.copied !== 1'b1) begin if (!f_scrub) $display("[scrub] a CPU read acked before the copy"); f_scrub = 1; end
         if (cpu_hold !== ~dut.copied || h_own !== ~dut.scrubbed) begin
             if (!f_scrub) $display("[scrub] cpu_hold %b / h_own %b disagree with copied %b / scrubbed %b", cpu_hold, h_own, dut.copied, dut.scrubbed);
             f_scrub = 1;
         end
+    end
+    // [cmd]: B's command, once up, holds still until accepted, across a reset too (Avalon;
+    // f2sdram keeps a command it has seen)
+    reg pb_up = 0;  reg [28:0] pb_a;  reg pb_r, pb_w;  reg [63:0] pb_d;  reg [7:0] pb_n;
+    always @(posedge clk) begin
+        if (pb_up && {b_rd, b_wr, b_addr, b_bc} !== {pb_r, pb_w, pb_a, pb_n} | (pb_w && b_wd !== pb_d)) begin
+            if (!f_cmd) $display("[cmd] B's command changed under busy: %b%b %h -> %b%b %h", pb_r, pb_w, pb_a, b_rd, b_wr, b_addr);
+            f_cmd = 1;
+        end
+        pb_up <= (b_rd | b_wr) & b_busy;
+        pb_r <= b_rd; pb_w <= b_wr; pb_a <= b_addr; pb_n <= b_bc; pb_d <= b_wd;
     end
     function automatic [31:0] img_w(input integer wi);
         img_w = {img[wi*4+3], img[wi*4+2], img[wi*4+1], img[wi*4]};
@@ -124,7 +157,7 @@ module fw_xmem_tb;
         end
     end
 
-    integer wi, n, b, ok_sum_want;
+    integer wi, n, b, ok_sum_want, nres = 0;
     reg [31:0] s;
     initial begin
         if (!$value$plusargs("MODE=%d", mode)) mode = 0;
@@ -135,6 +168,9 @@ module fw_xmem_tb;
         {img[XB-1], img[XB-2], img[XB-3], img[XB-4]} = MAGIC - s;
         for (b = 0; b < XB; b++) host[b] = mode == 1 ? 8'd0 : img[b];
         if (mode == 4) host[rnd(0, XB - 1)] ^= 8'h10;
+`ifdef SPU_HOST
+        for (b = 0; b < XB; b++) spu.spubuf[b] = host[b];
+`endif
         repeat (3) @(posedge clk); rst_n = 1;
         if (mode == 2) begin wait (dut.i > XB / 2); @(negedge clk); rst_n = 0; repeat (3) @(posedge clk); rst_n = 1; end
         if (mode == 3) begin wait (dut.copied); wait (dut.i > XB / 3); @(negedge clk); rst_n = 0; repeat (3) @(posedge clk); rst_n = 1; end
@@ -151,8 +187,8 @@ module fw_xmem_tb;
         wait (dut.scrubbed);
         repeat (5) @(posedge clk);
         // [scrub]
-        for (b = 0; b < XB; b++) if (host[b] !== 8'd0) begin
-            if (!f_scrub) $display("[scrub] host byte %0d = %h after the scrub", b, host[b]); f_scrub = 1;
+        for (b = 0; b < XB; b++) if (`HB(b) !== 8'd0) begin
+            if (!f_scrub) $display("[scrub] host byte %0d = %h after the scrub", b, `HB(b)); f_scrub = 1;
         end
         // [copy]
         if (mode != 1)
@@ -163,6 +199,17 @@ module fw_xmem_tb;
         if (mode == 1 || mode == 4 ? xok !== 1'b0 : (xok !== 1'b1 || sum !== MAGIC)) begin
             $display("[sum] mode %0d: xok %b sum %h", mode, xok, sum); f_sum = 1;
         end
+        // mode 5: core resets land while line fills are in flight (f2sdram keeps them)
+        if (mode == 5) fork : resets
+            integer r;
+            for (r = 0; r < 25; r++) begin
+                if (r % 2) begin wait (b_rd && b_busy); end
+                else begin wait (dut.fill && dut.fbeat == 2'd1); repeat (rnd(0, 2)) @(posedge clk); end
+                @(negedge clk); rst_n = 0; repeat (rnd(1, 4)) @(posedge clk); @(negedge clk); rst_n = 1;
+                repeat (rnd(20, 200)) @(posedge clk);
+            end
+            nres = 25;
+        join_none
         // [read]: refills (8 sequential words from a line start) and scattered words
         if (mode != 1 && mode != 4) begin
             for (n = 0; n < 300; n++) begin
@@ -177,8 +224,10 @@ module fw_xmem_tb;
         $display("[scrub] %s", f_scrub ? "FAIL" : "PASS");
         $display("[read] %s",  f_read  ? "FAIL" : "PASS");
         $display("[dts] %s",   f_dts   ? "FAIL" : "PASS");
-        if (f_copy | f_sum | f_scrub | f_read | f_dts) $fatal(1, "fw_xmem_tb: FAIL");
+        $display("[cmd] %s",   f_cmd   ? "FAIL" : "PASS");
+        if (f_copy | f_sum | f_scrub | f_read | f_dts | f_cmd) $fatal(1, "fw_xmem_tb: FAIL");
         if (na < 100) $fatal(1, "fw_xmem_tb: bench invalid -- too little A traffic");
+        if (mode == 5 && nres != 25) $fatal(1, "fw_xmem_tb: bench invalid -- only %0d resets landed in a fill", nres);
         $display("fw_xmem_tb: PASS");
         $finish;
     end

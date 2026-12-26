@@ -168,7 +168,17 @@ module spu_decode #(
     output wire [3:0]  col2,
     output wire [3:0]  col3,
 
-    output wire        sp_active      // a decoded SPU is currently shown (debug)
+    output wire        sp_active,     // a decoded SPU is currently shown (debug)
+
+    // The firmware's cold-code image (dvd/fw_xmem.sv, docs/firmware_model.md 4c) is spubuf's
+    // power-up contents. While h_own the copier owns spubuf's ports: it reads the image out
+    // (h_raddr -> h_q, the same registered read) and then writes zeros back over it; the
+    // decode FSM is held in reset. Benches without the copier tie h_own low.
+    input  wire        h_own,
+    input  wire [15:0] h_raddr,
+    output wire  [7:0] h_q,
+    input  wire        h_we,          // writes 0 at h_waddr (the scrub)
+    input  wire [15:0] h_waddr
 );
     localparam int ABW     = $clog2(BMP_N);
     localparam int STRIDE2  = STRIDE * 2;   // interlaced field-line step (skips 1 abs line)
@@ -177,16 +187,22 @@ module spu_decode #(
     // ------------------------------------------------------------------
     // SPU byte buffer (sync single read port) + write port (fill)
     // ------------------------------------------------------------------
-    (* ramstyle = "M10K" *) reg [7:0] spubuf [0:SPU_CAP-1];
+    // ⚠ ram_init_file: the firmware's XMEM image (tools/fw_mif.py --bytes), checked in
+    // DVD.map.rpt's "Inferred altsyncram" line; simulation leaves it X, as before.
+    (* ramstyle = "M10K", ram_init_file = "dvd/fw/xmem.mif" *) reg [7:0] spubuf [0:SPU_CAP-1];
     reg  [15:0] rd_ptr;
     reg  [7:0]  rd_data;
     reg         spu_we;
     reg  [15:0] spu_waddr;
     reg  [7:0]  spu_wdata;
     always @(posedge clk) begin
-        if (spu_we) spubuf[spu_waddr] <= spu_wdata;
-        rd_data <= spubuf[rd_ptr];
+        if (h_own ? h_we : spu_we) spubuf[h_own ? h_waddr : spu_waddr] <= h_own ? 8'd0 : spu_wdata;
+        rd_data <= spubuf[h_own ? h_raddr : rd_ptr];
     end
+    assign h_q = rd_data;
+    // the decode FSM is held in reset while the copier owns spubuf (h_own is a register,
+    // fw_xmem's ~scrubbed, and falls once, synchronously)
+    wire fsm_rst_n = rst_n & ~h_own;
 
     // ------------------------------------------------------------------
     // Full-frame 2-bpp bitmap (simple dual port: RLE write / render read)
@@ -415,8 +431,8 @@ module spu_decode #(
     // ------------------------------------------------------------------
     // Main decode FSM
     // ------------------------------------------------------------------
-    always @(posedge clk or negedge rst_n) begin
-        if (!rst_n) begin
+    always @(posedge clk or negedge fsm_rst_n) begin
+        if (!fsm_rst_n) begin
             state    <= S_IDLE;
             bm_dirty <= 1'b0;
             c_valid  <= 1'b0;

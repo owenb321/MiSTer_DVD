@@ -72,95 +72,104 @@ module fw_xmem #(
     assign cpu_hold = ~copied;
     assign h_own    = ~scrubbed;
 
+    // ---- reset ----
+    // The core's reset (reset_n) does not reach f2sdram, so what is already out on ram2 must
+    // outlive it: a command waiting under ddr_busy stays up until accepted, and a line fill
+    // in flight completes into the line (ram2_arb keeps its owner FIFO for the same reason).
+    // So only the passes' progress and the CPU handshake take the reset, synchronised here;
+    // the DDR3 command and the line buffer have power-up values only.
+    reg  [1:0] rs = 2'b00;
+    always @(posedge clk or negedge rst_n)
+        if (!rst_n) rs <= 2'b00; else rs <= {rs[0], 1'b1};
+    wire srst = ~rs[1];
+
     // ---- pass 1 and pass 2 ----
-    reg  [16:0] i;                        // the byte being addressed
-    reg   [1:0] ph;                       // pass 1's phase within a byte
-    reg  [63:0] acc;                      // the beat being assembled
-    reg   [2:0] nb;                       // bytes in acc
-    reg         wpend;                    // a full beat waiting for the port
-    reg  [31:0] s;                        // running sum
-    reg  [31:0] w32;                      // the word being assembled for the sum
-    reg  [12:0] beat;                     // beats written
+    reg  [16:0] i = 0;                    // the byte being addressed
+    reg   [1:0] ph = 0;                   // pass 1's phase within a byte
+    reg  [63:0] acc = 0;                  // the beat being assembled
+    reg   [2:0] nb = 0;                   // bytes in acc
+    reg         wpend = 0;                // a full beat waiting for the port
+    reg  [31:0] s = 0;                    // running sum
+    reg  [31:0] w32 = 0;                  // the word being assembled for the sum
+    reg  [12:0] beat = 0;                 // beats written
     localparam integer NBEAT = XBYTES / 8;
 
-    // ---- the line buffer ----
-    reg  [10:0] tag;                      // c_addr[15:5]
-    reg         tvalid;
+    // ---- the line buffer (no reset) ----
+    reg  [10:0] tag = 0;                  // c_addr[15:5]
+    reg         tvalid = 0;
     reg  [31:0] line [0:7];
-    reg   [7:0] have;                     // words arrived
-    reg         fill;                     // a burst is in flight
-    reg   [1:0] fbeat;                    // its next beat
+    reg   [7:0] have = 0;                 // words arrived
+    reg         fill = 0;                 // a burst is requested or in flight
+    reg   [1:0] fbeat = 0;                // its next beat
     wire [10:0] c_tag = c_addr[15:5];
     wire  [2:0] c_w   = c_addr[4:2];
     wire        hit   = tvalid && tag == c_tag && have[c_w];
+    wire        cmd_free = !(ddr_write || ddr_read) || !ddr_busy;   // no command left waiting
 
-    always @(posedge clk or negedge rst_n) begin
-        if (!rst_n) begin
-            i <= 17'd0; ph <= 2'd0; acc <= 64'd0; nb <= 3'd0; wpend <= 1'b0;
-            s <= 32'd0; w32 <= 32'd0; beat <= 13'd0;
-            h_raddr <= 16'd0; h_we <= 1'b0; h_waddr <= 16'd0;
-            ddr_read <= 1'b0; ddr_write <= 1'b0; ddr_addr <= 29'd0; ddr_burstcnt <= 8'd1;
-            ddr_wdata <= 64'd0;
-            tvalid <= 1'b0; have <= 8'd0; fill <= 1'b0; fbeat <= 2'd0; tag <= 11'd0;
-            c_ack <= 1'b0; c_data <= 32'd0;
-        end else begin
-            c_ack <= 1'b0;
-            h_we  <= 1'b0;
-            if (ddr_write && !ddr_busy) ddr_write <= 1'b0;
-            if (ddr_read  && !ddr_busy) ddr_read  <= 1'b0;
+    initial begin
+        h_raddr = 0; h_we = 0; h_waddr = 0; c_ack = 0; c_data = 0;
+        ddr_addr = 0; ddr_burstcnt = 8'd1; ddr_read = 0; ddr_write = 0; ddr_wdata = 0;
+    end
 
-            if (!copied) begin
-                // pass 1, one byte per three cycles (boot only: ~6 ms for 53 KB): ph 0 sets
-                // h_raddr, ph 1 lets the host's registered read take it, ph 2 captures h_q.
-                // Two edges of latency, the host's own read path; nothing is in flight while
-                // a full beat waits for the port.
-                if (wpend) begin
-                    if (!ddr_write || !ddr_busy) begin
-                        ddr_write <= 1'b1; ddr_burstcnt <= 8'd1;
-                        ddr_addr  <= DDR_BASE + {16'd0, beat};
-                        ddr_wdata <= acc; wpend <= 1'b0; beat <= beat + 13'd1;
-                    end
-                end else if (i < XBYTES) begin
-                    case (ph)
-                        2'd0: begin h_raddr <= i[15:0]; ph <= 2'd1; end
-                        2'd1: ph <= 2'd2;
-                        default: begin
-                            acc <= {h_q, acc[63:8]};
-                            w32 <= {h_q, w32[31:8]};
-                            if (nb[1:0] == 2'd3) s <= s + {h_q, w32[31:8]};
-                            nb  <= nb + 3'd1;
-                            if (nb == 3'd7) wpend <= 1'b1;
-                            i <= i + 17'd1; ph <= 2'd0;
-                        end
-                    endcase
-                end else if ((!ddr_write || !ddr_busy) && beat == NBEAT[12:0]) begin
-                    copied <= 1'b1; sum <= s; xok <= (s == SUM_MAGIC);
-                    i <= 17'd0;
+    always @(posedge clk) begin
+        c_ack <= 1'b0;
+        h_we  <= 1'b0;
+        // a command retires when accepted, reset or not
+        if (ddr_write && !ddr_busy) ddr_write <= 1'b0;
+        if (ddr_read  && !ddr_busy) ddr_read  <= 1'b0;
+        if (fill && ddr_rvalid) begin
+            line[{fbeat, 1'b0}] <= ddr_rdata[31:0];
+            line[{fbeat, 1'b1}] <= ddr_rdata[63:32];
+            have[{fbeat, 1'b0}] <= 1'b1; have[{fbeat, 1'b1}] <= 1'b1;
+            fbeat <= fbeat + 2'd1;
+            if (fbeat == 2'd3) fill <= 1'b0;
+        end
+
+        if (srst) begin
+            i <= 17'd0; ph <= 2'd0; nb <= 3'd0; wpend <= 1'b0; s <= 32'd0; beat <= 13'd0;
+        end else if (!copied) begin
+            // pass 1, one byte per three cycles (boot only: ~6 ms for 53 KB): ph 0 sets
+            // h_raddr, ph 1 lets the host's registered read take it, ph 2 captures h_q.
+            // Two edges of latency, the host's own read path; nothing is in flight while
+            // a full beat waits for the port.
+            if (wpend) begin
+                if (cmd_free) begin
+                    ddr_write <= 1'b1; ddr_burstcnt <= 8'd1;
+                    ddr_addr  <= DDR_BASE + {16'd0, beat};
+                    ddr_wdata <= acc; wpend <= 1'b0; beat <= beat + 13'd1;
                 end
-            end else if (!scrubbed) begin
+            end else if (i < XBYTES) begin
+                case (ph)
+                    2'd0: begin h_raddr <= i[15:0]; ph <= 2'd1; end
+                    2'd1: ph <= 2'd2;
+                    default: begin
+                        acc <= {h_q, acc[63:8]};
+                        w32 <= {h_q, w32[31:8]};
+                        if (nb[1:0] == 2'd3) s <= s + {h_q, w32[31:8]};
+                        nb  <= nb + 3'd1;
+                        if (nb == 3'd7) wpend <= 1'b1;
+                        i <= i + 17'd1; ph <= 2'd0;
+                    end
+                endcase
+            end else if (cmd_free && beat == NBEAT[12:0]) begin
+                copied <= 1'b1; sum <= s; xok <= (s == SUM_MAGIC);
+                i <= 17'd0;
+            end
+        end else begin
+            if (!scrubbed) begin
                 // pass 2: zero the host
                 if (i < XBYTES) begin
                     h_we <= 1'b1; h_waddr <= i[15:0]; i <= i + 17'd1;
                 end else scrubbed <= 1'b1;
             end
-
             // ---- CPU reads (only once the image is in DDR3) ----
-            if (copied) begin
-                if (c_stb && !c_ack && hit) begin
-                    c_ack <= 1'b1; c_data <= line[c_w];
-                end else if (c_stb && !c_ack && !fill && !(tvalid && tag == c_tag)) begin
-                    // a miss: fetch the whole line, critical word not first (in order)
-                    tag <= c_tag; tvalid <= 1'b1; have <= 8'd0; fill <= 1'b1; fbeat <= 2'd0;
-                    ddr_read <= 1'b1; ddr_burstcnt <= 8'd4;
-                    ddr_addr <= DDR_BASE + {16'd0, c_tag, 2'd0};
-                end
-                if (fill && ddr_rvalid) begin
-                    line[{fbeat, 1'b0}] <= ddr_rdata[31:0];
-                    line[{fbeat, 1'b1}] <= ddr_rdata[63:32];
-                    have[{fbeat, 1'b0}] <= 1'b1; have[{fbeat, 1'b1}] <= 1'b1;
-                    fbeat <= fbeat + 2'd1;
-                    if (fbeat == 2'd3) fill <= 1'b0;
-                end
+            if (c_stb && !c_ack && hit) begin
+                c_ack <= 1'b1; c_data <= line[c_w];
+            end else if (c_stb && !c_ack && !fill && !(tvalid && tag == c_tag) && cmd_free) begin
+                // a miss: fetch the whole line (in order, so the refill streams)
+                tag <= c_tag; tvalid <= 1'b1; have <= 8'd0; fill <= 1'b1; fbeat <= 2'd0;
+                ddr_read <= 1'b1; ddr_burstcnt <= 8'd4;
+                ddr_addr <= DDR_BASE + {16'd0, c_tag, 2'd0};
             end
         end
     end

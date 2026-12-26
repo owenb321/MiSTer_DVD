@@ -66,8 +66,8 @@ module ram2_arb #(
     wire a_req = a_read | a_write;
     wire b_req = b_read | b_write;
 
-    reg  held;                            // a command is out and was stalled last cycle
-    reg  held_g;                          // ...and whose it is (1 = B)
+    reg  held = 1'b0;                     // a command is out and was stalled last cycle
+    reg  held_g = 1'b0;                          // ...and whose it is (1 = B)
     reg  last;                            // who was served last (1 = B)
     wire g = held ? held_g : (b_req & (~a_req | ~last));   // 1 = B has the port
 
@@ -86,8 +86,8 @@ module ram2_arb #(
     // ---- the owner FIFO ----
     localparam integer OW = $clog2(OWN_DEPTH);
     reg [8:0]  own [0:OWN_DEPTH-1];       // {owner, beats}
-    reg [OW:0] wp, rp;
-    reg [7:0]  left;                      // beats left of the head's read
+    reg [OW:0] wp = 0, rp = 0;
+    reg [7:0]  left = 8'd0;                      // beats left of the head's read
     wire       empty = wp == rp;
     wire       full  = (wp[OW] != rp[OW]) && (wp[OW-1:0] == rp[OW-1:0]);
     wire       head_b = own[rp[OW-1:0]][8];
@@ -98,22 +98,28 @@ module ram2_arb #(
     assign a_rdata  = ddr_rdata;
     assign b_rdata  = ddr_rdata;
 
+    // ⚠ The grant hold and the owner FIFO have NO reset term, only power-up values: the
+    // core's reset (reset_n: user reset, HPS reset) does not reach f2sdram, so a command
+    // stalled under busy and the reads already accepted are still in the slave across it.
+    // Resetting the FIFO would hand those responses to nobody, or to the next read of the
+    // other master (the bench's mode-2 reset found exactly that). A master that resets keeps
+    // its own command up until accepted (fw_xmem) or drops a late response (dts_cb_mem's
+    // rd_pend), as it did on the direct wire.
+    always @(posedge clk) begin
+        held   <= cmd & ddr_busy;
+        held_g <= g;
+        if (acc && ddr_read && !full) begin own[wp[OW-1:0]] <= {g, ddr_burstcnt}; wp <= wp + 1'b1; end
+        if (ddr_rvalid && !empty) begin
+            if (cur_n == 8'd1) begin rp <= rp + 1'b1; left <= 8'd0; end
+            else left <= cur_n - 8'd1;
+        end
+    end
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            held <= 1'b0; held_g <= 1'b0; last <= 1'b0;
-            wp <= 0; rp <= 0; left <= 8'd0; own_ovr <= 1'b0;
+            last <= 1'b0; own_ovr <= 1'b0;
         end else begin
-            held   <= cmd & ddr_busy;
-            held_g <= g;
             if (acc) last <= g;
-            if (acc && ddr_read) begin
-                if (full) own_ovr <= 1'b1;
-                else begin own[wp[OW-1:0]] <= {g, ddr_burstcnt}; wp <= wp + 1'b1; end
-            end
-            if (ddr_rvalid && !empty) begin
-                if (cur_n == 8'd1) begin rp <= rp + 1'b1; left <= 8'd0; end
-                else left <= cur_n - 8'd1;
-            end
+            if (acc && ddr_read && full) own_ovr <= 1'b1;
         end
     end
 endmodule
