@@ -16,7 +16,7 @@
  *   RD_CLAIM       write the seq being claimed; every other write is dropped unless the
  *                  claimed seq is the open job's
  *   RD_READ        read one sector into parse_buf (returns to S_FW)
- *   RD_GO          end the job with one of its codes (any other: S_ERROR + fw_bad)
+ *   RD_GO          end the job with one of the GO codes (any other: S_ERROR + fw_bad)
  *   RD_PBSEC       the sector resident in parse_buf
  *   RD_W(k)        the job's register writes (k below; the reader's 11'h400 + k)
  */
@@ -37,38 +37,24 @@
 
 #define JOB_MOUNT    1u                /* the mount walk (rd_mount.h) */
 #define JOB_SRP      7u                /* the PGC lookup (rd_look.h), PGCIT known */
-#define JOB_VTSI     8u                /* the title chain (rd_vtsi.h), then the lookup */
-#define JOB_JUMP     9u                /* a jump's IFO hops (rd_jump.h), then the lookup */
+#define JOB_JUMP     9u                /* a jump: its IFO (rd_sel.h), its hops, the lookup */
 #define JOB_TMAP     10u               /* a time seek's sector (rd_tmap.h) */
-                                       /* (2 to 6 are retired) */
-#define GO_FINALIZE  1u
+                                       /* (2 to 6 and 8 are retired) */
+/* where a job hands over: one list for every job (rd_look.h, rd_pgc.h, rd_tmap.h have
+ * the rest; 3 and 7 are free) */
 #define GO_PLAY      8u                /* the cells are in: S_PGC_DONE (rd_pgc.h) */
-#define GO_FLAT      2u
-#define GO_ERROR     3u
+#define GO_FLAT      5u                /* not ISO9660: S_FLAT_INIT */
+#define GO_ERROR     6u
 #define GO_ILLEGAL   0xFFu             /* no job accepts it: S_ERROR + fw_bad */
 
 /* JOB_MOUNT's register writes (dvd_iso_reader.sv, the window's 11'h400 + k) */
 #define W_ISO        0x00u             /* {iso_error, iso_mode} */
-#define W_VMGI       0x01u             /* vmgi_lba, and vmgi_found <= 1 */
-#define W_VMGM_LBA   0x02u
-#define W_VMGM_BLK   0x03u
-#define W_VMGI_BUP   0x04u
+#define W_VMGI       0x01u             /* vmgi_found <= 1 */
 #define W_EXT_HI     0x05u             /* extent start (staged) */
 #define W_EXT_LO     0x06u             /* extent blocks (staged) */
 #define W_EXT_ADDR   0x07u             /* ext_mem[k] <= staged: the strobe */
-#define W_ALLN       0x08u
-#define W_GRP        0x09u             /* {vts[23:16], base[14:8], cnt[6:0]} (staged) */
-#define W_GRP_IFO    0x0Au
-#define W_GRP_MNU    0x0Bu
-#define W_GRP_MBLK   0x0Cu
-#define W_GRP_BUP    0x0Du
-#define W_GMEM       0x0Eu             /* gmem[k] <= staged: the strobe */
-#define W_GCNT       0x0Fu
-#define W_BEST       0x10u             /* {vtsn[23:16], base[14:8], cnt[6:0]} */
-#define W_BEST_IFO   0x11u
-#define W_BEST_BUP   0x12u
-#define W_BEST_MBLK  0x13u
-#define W_BEST_MVTS  0x14u
+#define W_BEST       0x11u             /* best_vtsn: the largest title set */
+#define W_BEST_MVTS  0x14u             /* best_mnu_vts: the one with the largest menu VOB */
 
 /* Cycles a job may spend in one pass: 300 us at 27 MHz. A pass's own work is ~2.5k
  * cycles, so a 3,000-cycle slice spent ~45 % of a mount walk on passes; at 8,100 it is
@@ -80,7 +66,7 @@
 typedef struct {                       /* JOB_MOUNT's state (rd_mount.h) */
     uint8_t  ph, walk;
     uint32_t vd, dir_lba, dir_remain, p;
-    uint32_t all_n, grp_count;
+    uint32_t all_n;
     uint32_t grp_vts, grp_valid, grp_base, grp_total;
     uint32_t grp_ifo, grp_bup, grp_mnu, grp_mblk;
     uint32_t pend_ifo, pend_ifo_vts, pend_bup, pend_bup_vts;
@@ -104,10 +90,23 @@ typedef struct {                       /* the walks' state (rd_walk.h) */
 } walk_t;
 
 typedef struct {                       /* the PGC lookup's state (rd_look.h) */
-    uint32_t flags, dom, want, srp_i, nr, pit_sec, pit_off;
+    uint32_t flags, dom, want, srp_i, nr, ut, pit_sec, pit_off;
     uint32_t best_secs, best_pgcn;
     uint8_t  ph, scan, scan_title, dur, dur_pick, ttn_pick;
 } look_t;
+
+#define NVTS 100u                      /* rows are indexed by the name's two digits */
+enum { IFO_VMG, IFO_TT, IFO_MNU };
+typedef struct {                       /* the title sets and the selection (rd_sel.h) */
+    struct { uint32_t ifo, bup, mnu, mblk; } row[NVTS];   /* VTSI, its .BUP, the menu VOB */
+    uint16_t bc[NVTS];                 /* {base[14:8], cnt[6:0]} in ext_mem; 0: not there */
+    uint32_t vmgi, vmgi_bup, vmgm, vmgm_blk;   /* the VMGI (0: none), its .BUP, VIDEO_TS.VOB */
+    uint32_t ifo, bup;                 /* the playing selection's VTSI (or its .BUP) */
+    uint32_t jifo, jbup;               /* a VTSM jump's */
+    uint16_t cur_bc;                   /* the selection's extents */
+    uint8_t  best_vts, picked;         /* the largest set; a pick has succeeded */
+    uint8_t  probe, kind;              /* the Title probe is running; the IFO being opened */
+} sel_t;
 
 enum { VT_ATTR, VT_HDR, VT_OFF, VT_WALK, VT_DONE, VT_RES, VT_ROFF, VT_RPGC, VT_MAT, VT_PIT };
 typedef struct {                       /* the title chain's state (rd_vtsi.h) */
@@ -123,14 +122,14 @@ typedef struct {                       /* the time-map seek (rd_tmap.h) */
     uint8_t  ph, v;
 } tmap_t;
 
-enum { JP_HOP, JP_TTSRP };
+enum { JP_START, JP_GATE, JP_BUP, JP_RAW, JP_HOP, JP_TTSRP };
 enum { PC_NONE, PC_HDR, PC_WALK, PC_CHK, PC_CELLS };   /* the PGC chain (rd_pgc.h) */
 
 typedef struct {
     uint8_t  live, seq, job;
     uint8_t  pc;                       /* PC_*: the PGC chain's step; 0: not in it */
     uint8_t  follow;                   /* 0-cell PGCs followed in this job */
-    uint8_t  jp;                       /* 1 + JP_*: in rd_jump.h's hops; 0: past them */
+    uint8_t  jp;                       /* 1 + JP_*: in rd_sel.h or rd_jump.h; 0: past them */
     uint32_t j_off;                    /* JumpTT's entry in the TT_SRPT sector */
     uint8_t  vt;                       /* the lookup is in rd_vtsi.h's chain, not its own */
     uint8_t  fx;                       /* the fetch crossed a sector end: resume it */
@@ -141,8 +140,8 @@ typedef struct {
                                                     * b[0..44], little-endian in w */
     uint32_t t0;                       /* this pass's slice began */
     uint32_t jobs, bad_go;             /* counters: jobs taken, jobs refused */
-    mount_t  m;
-    walk_t   k;
+    union { mount_t m; walk_t k; };    /* nothing of a walk outlives a mount */
+    sel_t    s;
     look_t   l;
     vtsi_t   v;
     tmap_t   t;
@@ -159,7 +158,7 @@ typedef struct {
  * slower than the FSM. In the common case nothing is copied: sh8()/sh32() read the field
  * straight from the window, which assembles the unaligned little-endian word in hardware.
  * Only a crossing fetch (bytes from two sectors) keeps a byte copy in rb. */
-FW_XMEM static int rd_fetch(rd_t *r)
+FW_XFET static int rd_fetch(rd_t *r)
 {
     uint32_t base = r->fb & 0x7FFu, i;
     uint32_t n = base + RD_FETCH_N > 2048u ? 2048u - base : RD_FETCH_N;
@@ -195,6 +194,7 @@ static inline __attribute__((always_inline)) uint32_t sh32(const rd_t *r, uint32
 #include "rd_pgc.h"
 #include "rd_vtsi.h"
 #include "rd_jump.h"
+#include "rd_sel.h"
 #include "rd_tmap.h"
 
 /* Once a pass: find the open job, claim it, run a slice. */
@@ -207,12 +207,11 @@ static void rd_pass(rd_t *r)
         RD_CLAIM = seq;
         r->live = 1; r->seq = (uint8_t)seq; r->job = (uint8_t)j; r->fx = 0;
         r->jobs++;
-        r->pc = PC_NONE; r->follow = 0;
-        if (r->job == JOB_MOUNT) mount_init(&r->m);
-        else if (r->job == JOB_SRP && fw_xok()) { r->vt = 0; r->jp = 0; lk_init(r); }
+        r->pc = PC_NONE; r->follow = 0; r->vt = 0; r->jp = 0;
+        if (r->job == JOB_MOUNT) { mount_init(&r->m); if (fw_xok()) sl_init(&r->s); }
+        else if (r->job == JOB_SRP && fw_xok()) lk_init(r);
         else if (r->job == JOB_TMAP) r->t.ph = TM_START;
-        else if (r->job == JOB_JUMP) { r->vt = 0; r->jp = 1 + JP_HOP; }
-        else if (r->job == JOB_VTSI) { r->jp = 0; r->vt = 1; r->v.ph = VT_ATTR; r->v.reld = 0; }
+        else if (r->job == JOB_JUMP) r->jp = 1 + JP_START;
     }
     if (j & JOB_BUSY) return;                  /* a sector read is in flight */
     r->t0 = FW_CYCLES;
@@ -233,7 +232,7 @@ static void rd_pass(rd_t *r)
         switch (r->job) {
         case JOB_MOUNT: mount_step(r); break;
         case JOB_TMAP: tm_step(r); break;
-        case JOB_SRP: case JOB_VTSI: case JOB_JUMP:
+        case JOB_SRP: case JOB_JUMP:        /* and JOB_MOUNT past its walk (sl_mounted) */
             if (r->pc) pc_step(r); else if (r->jp) jp_step(r); else if (r->vt) vt_step(r); else lk_step(r);
             break;
         default: r->bad_go++; RD_GO = GO_ILLEGAL; r->live = 0; break;

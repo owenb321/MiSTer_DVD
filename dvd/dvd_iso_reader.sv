@@ -18,7 +18,7 @@
 //      it, the PGC with the longest playback_time (the dur_scan pass through
 //      the firmware's rd_look.h, bounded by DUR_SCAN_MAX), whose title's chapter table
 //      (VTS_PTT_SRPT) is then reloaded (issue #132). The OSD Debug "Title VTS"
-//      picker overrides the VTS (title_sel -> S_SELECT). With Disc Menus On nothing is
+//      picker overrides the VTS (title_sel, dvd/fw/rd_sel.h). With Disc Menus On nothing is
 //      picked here: the DVD-VM boots the First Play PGC and every later title is
 //      a VM jump, whose JumpTT is resolved through the VMGI TT_SRPT (JOB_JUMP).
 //      (A TT_SRPT "title 1" pick at mount was retired because title 1 is a logo
@@ -81,12 +81,7 @@ module dvd_iso_reader #(
     // so bound at 60 s. This only ever fires when vbuf_empty never arrives (a
     // wedged decoder); normal transitions still exit early on vbuf_empty and are
     // unchanged. See docs/disc_sweep.md.
-    parameter DRAIN_WD = 31'd1_620_000_000,
-    // IFO header gate + .BUP fallback (audit 8, docs/dvd_nav.md "IFO header gate").
-    // 0 disables only the magic compare, so the gate never fires: used by
-    // bench/dvd/run_reader_regress.sh (RR_NO_BUP) to prove everything else is
-    // bit-identical to a reader without it. Always 1 in the core.
-    parameter BUP_EN = 1
+    parameter DRAIN_WD = 31'd1_620_000_000
 ) (
     input             clk,
     input             rst_n,
@@ -399,7 +394,7 @@ module dvd_iso_reader #(
     // Phase-10 track enumeration. The title VTSI_MAT carries how many audio
     // and subpicture streams the feature actually has, plus each stream's
     // codec / channel count / ISO-639 language. Parsed once at the title mount
-    // (JOB_VTSI's sweep, dvd/fw/rd_vtsi.h) directly out of the resident VTSI_MAT
+    // (the title chain's sweep, dvd/fw/rd_vtsi.h) directly out of the resident VTSI_MAT
     // sector. audio_ntracks/subp_ntracks BOUND the gamepad Audio/Subtitle
     // cycle in emu (a switch can never land on a stream that isn't there ->
     // silence). The per-track readout (selected by attr_a_sel/attr_s_sel) is
@@ -642,8 +637,7 @@ module dvd_iso_reader #(
     // HUD's VTS popup.
     output            debug_active,
     output            debug_iso_mode,       // 1 = ISO path taken
-    // The VTS the reader will STREAM (play_vtsn = sel_valid ? target_vtsn :
-    // best_vtsn).
+    // The VTS the reader will STREAM (play_vtsn).
     output     [7:0]  debug_play_vtsn
 );
 
@@ -685,7 +679,7 @@ reg [7:0] rbuf [0:FETCH_N-1];
 
 // =========================================================================
 // Phase-10 track-attribute store (title VTS audio/subpicture streams).
-// Filled by JOB_VTSI's sweep (rd_vtsi.h) from the resident VTSI_MAT sector. 8 audio +
+// Filled by the title chain's sweep (rd_vtsi.h) from the resident VTSI_MAT sector. 8 audio +
 // 8 subpicture entries (the ps_demux substream select is 3-bit, so only the
 // low-8 of each 0x8x / 0x2x range is ever routable). Read by emu through a
 // single indexed mux (attr_a_sel / attr_s_sel) - NOT an async multi-offset
@@ -699,7 +693,7 @@ assign attr_a_lang = a_lang_mem[attr_a_sel];
 // PR #152; docs/track_selection.md "32 subtitle tracks"). 8 audio is
 // already the spec maximum. A 32x16 table in flops plus a 32:1 read would cost
 // ~400 registers and a wide mux at ~3 % ALM headroom, so it lives in a block RAM:
-// written by JOB_VTSI's sweep (one full-word write per stream), read with a registered address. attr_s_lang is therefore one
+// written by rd_vtsi.h's sweep (one full-word write per stream), read with a registered address. attr_s_lang is therefore one
 // cycle behind attr_s_sel -- the HUD popup re-formats every ~1.2 ms, and
 // transport_hud_tb checks the first rendered pass shows the new track's language.
 // Kept out of the reset always-block on purpose: a memory written there cannot
@@ -719,15 +713,15 @@ reg        ptt_res_tt;           // the loaded title was named by a jump (rd_vts
                                  // by dvd/fw/rd_pgc.h's unusable-winner fallthrough)
 
 // =========================================================================
-// Extent table (2048-sector ranges). Winner slice [best_base..best_base+best_cnt).
+// Extent table (2048-sector ranges). The playing title: [eff_base..eff_base+eff_cnt).
 // Up to 64 title VOB entries (DVD: <=9 title VOBs per VTS).
 // =========================================================================
 // DVD-Video allows up to 99 VTS; a many-VTS game disc (Atmosfear = 75 VTS, each
 // a short clip) needs the group + extent tables to hold them ALL. At 32/64 the
 // reader only enumerated the first 32 VTS -> a JumpTT to a higher VTS number
-// wasn't found in S_SELECT and fell back to the largest-VTS (best_vts) = the
+// wasn't found and fell back to the largest-VTS (best_vts) = the
 // wrong title. 100 covers the spec max. Extent indices are [6:0] (<=127) so they
-// already cover 100; only the group counters (grp_count/sel_i) widen to [6:0].
+// already cover 100; the group table is the firmware's.
 localparam MAXEXT = 100;
 // Phase-0 ALM reclaim (2026-07-06): the extent table is now a SYNC-READ M10K
 // ({start[31:0], blocks[31:0]} = 64b) instead of two 64×32 async register files.
@@ -752,59 +746,14 @@ reg        ext_w_en;
 reg [6:0]  ext_w_addr;
 reg [63:0] ext_w_data;
 always @(posedge clk) if (ext_w_en) ext_mem[ext_w_addr] <= ext_w_data;
-reg [6:0]  all_n;
-
-reg [6:0]  best_base;
-reg [6:0]  best_cnt;
-
-// The group being written to gmem: staged by the firmware's mount job (§4d),
-// then committed by its strobe. (The open-group tracking itself, grp_total /
-// grp_valid and best_total, is a firmware variable since phase 3.)
-reg [6:0]  grp_base;
-reg [6:0]  grp_cnt;
-reg [7:0]  grp_vts;
-
-// =========================================================================
-// Per-VTS group table (for IFO title selection). One entry per title-VOB
-// group in VIDEO_TS, filled at each group-close alongside the largest-VTS
-// tracking. IFO selection scans this for the VTS that holds title 1.
-// =========================================================================
-localparam MAXGRP = 100;  // was 32 (see MAXEXT note): hold up to 99 VTS
-// Phase-0 ALM reclaim (2026-07-06): group table is a SYNC-READ M10K packed as
-// {vts[8], base[7], cnt[7], ifo_lba[32], menu_lba[32], menu_blk[32]} = 118b,
-// read at `sel_i` during S_SELECT (a scan) via a registered port + a 1-cycle
-// wait state (S_LAT). Replaces four 32-entry async register files. Runs
-// once per mount, so 2 cycles/step is free. Phase-2 widened the row with the
-// per-VTS menu VOB extent (VTS_xx_0.VOB = VTSM_VOBS: ISO LBA + 2048-sectors).
-// Audit 8 (2026-10-06) appended the VTS_xx_0.BUP LBA (the VTSI backup; 0 = none)
-// for the IFO header gate's fallback (docs/dvd_nav.md "IFO header gate").
-localparam GMEM_W = 8 + 7 + 7 + 32 + 32 + 32 + 32;   // 150
-reg [GMEM_W-1:0] gmem [0:MAXGRP-1];   // {vts, base, cnt, ifo_lba, menu_lba, menu_blk, bup_lba}
-reg [GMEM_W-1:0] gmem_q;              // registered read of gmem[sel_i]
-reg [6:0]  grp_count;   // widened for MAXGRP=100
-
-// The staged group's VTSI LBA, menu VOB extent and (below) BUP LBA. The pending
-// VTS_xx_0.IFO/.VOB/.BUP records they come from are firmware variables (§4d).
-reg [31:0] grp_ifo_lba;      // staged group's VTSI LBA
-reg [31:0] grp_mnu_lba;      // staged group's menu VOB LBA (0 = none)
-reg [31:0] grp_mnu_blk;      // staged group's menu VOB 2048-sectors
-reg [31:0] best_ifo_lba;     // VTSI LBA of the largest-VTS group (fallback)
+// The per-VTS table (extents, VTSI and .BUP LBA, menu VOB) and the title selection are the
+// firmware's since phase 3 job 8 (docs/firmware_model.md §4k, dvd/fw/rd_sel.h): it writes the
+// playing title's extents here, and the two VTS numbers emu shows the VM.
+reg [6:0]  eff_base;         // the playing title set's first extent in ext_mem
+reg [6:0]  eff_cnt;          // ...and how many
 reg [7:0]  best_vtsn;        // VTS number of the largest-VTS group
-reg [31:0] best_mnu_blk;     // largest menu VOB seen (2048-sectors)
-reg [7:0]  best_mnu_vts;     // its VTS number (0 = none)
-reg [31:0] sel_ifo_lba;      // VTSI LBA of the IFO-selected group
-// VTS_xx_0.BUP (VTSI backup) LBAs, alongside each *_ifo_lba above (0 = no BUP).
-reg [31:0] grp_bup_lba;
-reg [31:0] best_bup_lba;
-reg [31:0] sel_bup_lba;
-reg [31:0] jmp_bup_lba;      // the VTSM jump's group (S_SELECT sel_ret=1)
-
-// VMG menu VOB (VIDEO_TS.VOB = VMGM_VOBS) extent, captured in the walk.
-reg [31:0] vmgm_vob_lba;     // ISO LBA (0 = absent)
-reg [31:0] vmgm_vob_blk;     // length in 2048-sectors
-
+reg [7:0]  best_mnu_vts;     // VTS number of the largest menu VOB (0 = none)
 // IFO (VMGI / TT_SRPT) navigation + selection
-reg [31:0] vmgi_lba;      // ISO LBA of VIDEO_TS.IFO (the VMGI)
 reg        vmgi_found;    // VIDEO_TS.IFO record seen during the VIDEO_TS walk
 assign dvd_video = vmgi_found;
 // The disc has no First Play PGC (VMGI@0x84 == 0): First Play runs VMGM PGCs, as
@@ -812,19 +761,6 @@ assign dvd_video = vmgi_found;
 // mount; while set, a First Play target counts as a menu domain (keep_vbuf /
 // jump_cross), since what plays is a VMGM PGC from VIDEO_TS.VOB.
 reg        fp_none;
-reg [31:0] vmgi_bup_lba;  // ISO LBA of VIDEO_TS.BUP (0 = none, or already in use)
-reg [7:0]  target_vtsn;   // VTS number holding title 1 (from TT_SRPT)
-reg [6:0]  sel_base;      // IFO-selected group's extent base
-reg [6:0]  sel_cnt;       // IFO-selected group's extent count
-reg        sel_valid;     // 1 = IFO selection succeeded (else use largest)
-reg [6:0]  sel_i;         // group-scan cursor (widened for MAXGRP=100)
-
-// Effective winner: IFO selection if it succeeded, else the largest-VTS.
-wire [6:0]  eff_base    = sel_valid ? sel_base    : best_base;
-wire [6:0]  eff_cnt     = sel_valid ? sel_cnt     : best_cnt;
-wire [31:0] eff_ifo_lba = sel_valid ? sel_ifo_lba : best_ifo_lba;
-wire [31:0] eff_bup_lba = sel_valid ? sel_bup_lba : best_bup_lba;
-
 // =========================================================================
 // PGC / cell timeline (Phase 7). After the title VTS is chosen we parse its
 // VTS_xx_0.IFO (VTSI_MAT -> VTS_PGCIT -> PGC) and stream the PGC's CELLS in
@@ -1141,7 +1077,7 @@ reg  [9:0] g_t;                       // resolved global target (CH_T read addre
 
 // ---- Phase 6: exact chapters / PTT ------------------------------------
 // Resident PTT table for the CURRENTLY-PLAYING title: ptt_mem[c] = {pgcn,pgn}
-// of chapter c+1, loaded at title mount (JOB_VTSI) from VTS_PTT_SRPT.
+// of chapter c+1, loaded at title mount (rd_vtsi.h) from VTS_PTT_SRPT.
 // CONSUMED (read side wired, spec-hardening Phase-5 follow-up) by the CH_G*
 // chapter states: the exact reverse map (current chapter -> HUD cur_pgm) and
 // the cross-PGC user skip. Capped at PTT_CAP (Phase 5: 256 -> 1024. nr_of_ptts is
@@ -1245,11 +1181,6 @@ reg        use_jcell;                 // start streaming at jcell_l (TT resume)
 reg [15:0] want_pgcn;                 // SRP select: 0 = scan for want_entry/ttn
 reg [3:0]  want_entry;                // menu entry type to scan for
 reg [6:0]  want_ttn;                  // title number to scan for (TT domain)
-// The mount's VMGM Title-entry probe (audit 10b, S_FINALIZE): the VMGM jump's
-// own walk (VMGI@200 -> PGCI_UT -> language unit -> PGCIT -> entry scan) run with
-// dom left at DOM_TT, so menu_active never rises. It never takes a PGC: the scan's
-// verdict sets vmgm_title_ok and every exit lands in S_DONE, which finishes it.
-reg        probe;
 // Auto (Disc Menus off) longest-PGC scan: firmware since phase 3 job 3 (rd_look.h,
 // DUR_SCAN_MAX = 128 PGCs there).
 // Auto chapter-table reload (issue #132). The mount loads title 1's VTS_PTT_SRPT
@@ -1264,11 +1195,6 @@ reg        probe;
 // 1's chapters: SPRM7 found no part, and the HUD showed title 1's chapter total. 1,139
 // of 1,531 library discs have a VTS with more than one title (2026-10-08).
 reg        ttn_pick;
-reg        sel_ret;                   // S_SELECT return: 0=title (S_PGC_BEGIN), 1=VTSM menu
-reg [31:0] jmp_ifo_lba;               // VTSI LBA of a VTSM jump target
-
-reg [31:0] jmp_ut_lba;                // abs LBA of the active PGCI_UT
-// Phase 4 PGCI_UT language-unit walk (S_LU_EVAL)
 reg [31:0] menu_base_blk;             // menu VOB base (2048-sector LBA)
 reg [31:0] menu_blocks;               // menu VOB length in 2048-sectors (cell bound)
 reg [7:0]  play_vtsn;                 // VTS of the loaded TITLE (cur_vts export)
@@ -1355,18 +1281,13 @@ reg [31:0] pb_sec;                    // sector currently resident in parse_buf
 // working on, and every write is dropped unless it owns the open job, so a pass
 // still busy with a job that a new mount aborted cannot write into the next.
 localparam JOB_MOUNT = 8'd1;          // the mount walk (dvd/fw/rd_mount.h)
-localparam GO_FINALIZE = 8'd1, GO_FLAT = 8'd2, GO_ERROR = 8'd3;
-// Job 3, the PGC lookup (docs/firmware_model.md §4f; dvd/fw/rd_look.h): opened by the
-// states its callers enter; JOB_VTSI and JOB_JUMP run on into it. Every one of the three then
-// parses the PGC it found, header to cell table (job 6, §4i; rd_pgc.h, rd_walk.h).
-localparam JOB_JUMP   = 8'd9;         // S_JMP: a jump's IFO hops (§4h; rd_jump.h), then the lookup
-localparam JOB_VTSI   = 8'd8;         // S_VTSI: the title chain (§4g; rd_vtsi.h), then the lookup
-localparam JOB_SRP    = 8'd7;         // S_SRP_FETCH: take want_pgcn, the PGCIT known
-localparam JOB_TMAP   = 8'd10;        // a time seek's sector (§4j; rd_tmap.h)
-localparam GO_TM = 8'd1, GO_TMFAIL = 8'd2;
-localparam GO_DONE = 8'd1, GO_DONE_ERR = 8'd2, GO_DONE_TOK = 8'd3, GO_FINAL2 = 8'd4,
-           GO_SELECT = 8'd7,         // jobs 2-6 and codes 5 and 6 are retired (§4g-§4i)
-           GO_PLAY = 8'd8, GO_STUB = 8'd9, GO_FP = 8'd10;
+localparam JOB_JUMP  = 8'd9;          // a jump: its IFO (§4k; rd_sel.h), its hops (§4h; rd_jump.h)
+localparam JOB_SRP   = 8'd7;          // S_SRP_FETCH: take want_pgcn, the PGCIT known (§4f; rd_look.h)
+localparam JOB_TMAP  = 8'd10;         // a time seek's sector (§4j; rd_tmap.h)
+// JOB_MOUNT and JOB_JUMP run on through the title chain, the lookup and the PGC (rd_vtsi.h,
+// rd_look.h, rd_pgc.h); where a job hands over is one list for all of them.
+localparam GO_DONE = 8'd1, GO_DONE_ERR = 8'd2, GO_FINAL2 = 8'd4, GO_FLAT = 8'd5, GO_ERROR = 8'd6,
+           GO_PLAY = 8'd8, GO_STUB = 8'd9, GO_FP = 8'd10, GO_TM = 8'd11, GO_TMFAIL = 8'd12;
 reg [31:0] fw_cstart;                 // cell walk staging: cell_start_mem's value
 reg [31:0] fw_clv;                    // cell walk staging: cell_lv_mem's value
 reg [31:0] fw_cmeta;                  // cell walk staging: cell_meta_mem[31:0]
@@ -1589,7 +1510,7 @@ localparam S_SECREAD   = 6'd2;   // gather one 2048 sector (one sd block) -> par
 localparam S_FETCH     = 6'd3;   // copy parse_buf[fetch_base .. +45] -> rbuf
 localparam S_FW        = 6'd4;   // a firmware job is open (docs/firmware_model.md §4d)
 // 5, 6, 7: free (S_CHK_VD1 / S_WALK_ROOT / S_WALK_VTS, the mount walk, now firmware job 1)
-localparam S_FINALIZE  = 6'd8;
+// 8: free (S_FINALIZE, firmware since phase 3 job 8)
 localparam S_FINAL2    = 6'd9;
 localparam S_STREAM    = 6'd10;
 localparam S_DONE      = 6'd11;
@@ -1600,9 +1521,8 @@ localparam S_LAT          = 6'd15;   // one-cycle wait, then lat_ret (feature/re
 // Free codes: 14, 29, 30, 45, 47, 51 (the six wait states S_LAT replaced).
 localparam S_FLAT_INIT    = 6'd13;   // whole-file single-extent setup -> S_EXT_LOAD (area pass 2026-09-10)
 // (6'd15 was S_IFO_TSRPT, unreachable, deleted 2026-09-10)
-localparam S_SELECT       = 6'd16;   // scan group table for target VTS
 // PGC / cell-timeline states (Phase 7; appended)
-localparam S_PGC_BEGIN    = 6'd17;   // decide PGC-parse vs linear fallback; read VTSI_MAT
+// 16, 17, 34, 48: free (S_SELECT, S_PGC_BEGIN, S_JMP, S_VTSI: phase 3 job 8, §4k)
 
 // Phase-2: the one-shot S_PGC_PGCIT/S_PGC_HDR2/S_CELL_F/S_CELL_L/S_PAL_EMIT
 // states were replaced by the generalized PGCIT path + the sector-crossing
@@ -1616,12 +1536,11 @@ localparam S_PGC_DONE     = 6'd24;   // set up cell-mode streaming
 localparam S_CELL_LOAD    = 6'd25;   // BRAM read latency #1 (cf_rd/cl_rd for cell_raddr)
 localparam S_CELL_LOAD2   = 6'd26;   // BRAM read latency #2 -> compute seek target
 localparam S_CELL_SEEK    = 6'd27;   // map a cell's first_sector to an extent + offset
-// Phase-0 ALM reclaim: sync-read wait states for the ext_mem / gmem M10K ports.
+// Phase-0 ALM reclaim: the sync-read wait state for the ext_mem M10K port.
 localparam S_EXT_LOAD     = 6'd28;   // 1-cycle wait: ext_start_q/ext_blocks_q refresh, -> S_STREAM
 // 6'd31 free (was S_WALK_CAP)
 // Phase-2 menu domain (appended)
 localparam S_STILL        = 6'd33;   // menu still: hold until a jump/seek
-localparam S_JMP          = 6'd34;   // a jump's IFO sector 0 is resident: open JOB_JUMP
 
 // 6'd57 free (S_LU_EVAL: firmware since phase 3 job 3)
 //   // Phase 4: LU[lu_i] language-match walk
@@ -1638,7 +1557,6 @@ localparam S_VM_WAIT      = 6'd37;   // cell-cmd / PGC-end: await the VM verdict
 localparam S_RBN_SCAN     = 6'd44;   // sub-cell scrub: find the cell containing seek_rbn_l
 localparam S_ANGLE_SCAN   = 6'd46;   // Phase 9: count the angle-block cells (block_type==1)
 
-localparam S_VTSI         = 6'd48;   // the title's VTSI_MAT is resident: open JOB_VTSI
 // Scrub NAV-align (VOBU snap): before the containing-cell scan, walk forward from
 // the raw scrub target to the first NAV pack (VOBU boundary) so the decoder re-locks
 // on a clean GOP and av_sync anchors on the VOBU-first video PTS. See docs/dvd_nav.md.
@@ -1684,42 +1602,7 @@ reg [5:0]  fi_save;     // fi latched at the straddle point (restored after the 
 reg [31:0] sec_base, sec_off;
 wire [31:0] sec_sum_w = sec_base + sec_off;
 
-// IFO header gate (audit 8, docs/dvd_nav.md "IFO header gate and .BUP fallback").
-// The five reads of an IFO's sector 0 (First Play / VMGM / JumpTT on the VMGI,
-// S_PGC_BEGIN on the title VTSI, S_SELECT's VTSM branch) arm hdr_chk with the
-// kind of IFO they expect. While that read streams in, bytes 0..11 are compared
-// against "DVDVIDEO-VMG" / "DVDVIDEO-VTS" (zero cycles: the compare rides the
-// parse_buf write). At the read's completion a mismatch re-issues the same read
-// from the file's .BUP; the owning base register only moves to the BUP once the
-// BUP has passed the same check, so every later read of that IFO (tables, TMAP,
-// PTT reloads, UT walk) follows it. BUP bad too, or no BUP: re-read the IFO and
-// parse it exactly as a reader without the gate would. Why the magic: the Main
-// zero-fills a sector it cannot read (no error reaches the fabric), and this is
-// libdvdnav's ifoOpenVMGI/ifoOpenVTSI rule. Table damage BEHIND a good header is
-// not retried here (nor in libdvdnav); the Main mirrors IFO<->BUP sectors on a
-// read failure for physical discs (docs/physical_disc.md).
-localparam [1:0] HC_NONE = 2'd0, HC_VMG = 2'd1, HC_TT = 2'd2, HC_MNU = 2'd3;
-reg [1:0]  hdr_chk;     // this S_SECREAD is an IFO sector-0 read of this kind
-reg        hdr_try;     // ...and is the .BUP retry
-reg        hdr_bad;     // a magic byte mismatched during the current read
-wire [3:0] hdr_ba  = sd_buff_addr[3:0];
-wire       hdr_vmg = (hdr_chk == HC_VMG);
-wire [7:0] hdr_exp = (hdr_ba == 4'd0) ? "D" : (hdr_ba == 4'd1) ? "V" :
-                     (hdr_ba == 4'd2) ? "D" : (hdr_ba == 4'd3) ? "V" :
-                     (hdr_ba == 4'd4) ? "I" : (hdr_ba == 4'd5) ? "D" :
-                     (hdr_ba == 4'd6) ? "E" : (hdr_ba == 4'd7) ? "O" :
-                     (hdr_ba == 4'd8) ? "-" : (hdr_ba == 4'd9) ? "V" :
-                     (hdr_ba == 4'd10) ? (hdr_vmg ? "M" : "T")
-                                       : (hdr_vmg ? "G" : "S");
-wire       hdr_byte_bad = (BUP_EN != 0) && (hdr_chk != HC_NONE) &&
-                          state == S_SECREAD && sd_buff_wr &&
-                          sd_buff_addr[13:4] == 10'd0 && hdr_ba < 4'd12 &&
-                          sd_buff_dout != hdr_exp;
-// The fallback for the armed kind, and the IFO it stands in for (revert target).
-wire [31:0] hdr_bup = hdr_vmg ? vmgi_bup_lba :
-                      (hdr_chk == HC_TT) ? eff_bup_lba : jmp_bup_lba;
-wire [31:0] hdr_own = hdr_vmg ? vmgi_lba :
-                      (hdr_chk == HC_TT) ? eff_ifo_lba : jmp_ifo_lba;
+// (The IFO header gate, audit 8, is the firmware's since phase 3 job 8: dvd/fw/rd_sel.h.)
 // Transport/VM seek executes at a block boundary. Phase-B additions: a
 // NATURAL seek (snat_l) also waits for the stream to be delivered (nat_drained,
 // bounded by DRAIN_WD); and ~jump_pending makes the "jump outranks seek" rule
@@ -1866,15 +1749,13 @@ wire [11:0] fb_fi      = {1'b0, fetch_base} + {6'b0, fi};
 wire [11:0] fb_fi_sub  = fb_fi - 12'd2048;   // wrapped offset (fb_fi in 2048..2092)
 wire [10:0] fb_fi_wrap = fb_fi_sub[10:0];
 wire       fw_pb_ok = fw_own && (state == S_FW);   // the window owns the read port
-// Job 3's GO_DONE_ERR: decoded here because pgc_error is a one-cycle pulse whose default
+// GO_DONE_ERR: decoded here because pgc_error is a one-cycle pulse whose default
 // (0) is assigned after the window block; the RTL set it in the cycle it entered S_DONE.
 // pgc_loaded with the GO of a PGC that has only commands is the same shape (job 6).
 wire       fw_go_w   = rw_stb && !rw_ack && rw_addr[13] && rw_we && fw_own &&
-                       rw_addr[12:2] == 11'h003 && state == S_FW &&
-                       (fw_job == JOB_JUMP || fw_job == JOB_SRP || fw_job == JOB_VTSI);
+                       rw_addr[12:2] == 11'h003 && state == S_FW;
 wire       fw_go_err = fw_go_w && rw_wdata[7:0] == GO_DONE_ERR;
-wire       fw_go_ld  = fw_go_w && (rw_wdata[7:0] == GO_STUB ||
-                                   (rw_wdata[7:0] == GO_FP && fw_job == JOB_JUMP));
+wire       fw_go_ld  = fw_go_w && (rw_wdata[7:0] == GO_STUB || rw_wdata[7:0] == GO_FP);
 wire [10:0] pb_raddr = (state == S_FW)       ? rw_addr[12:2] + {9'd0, rw_ph[1:0]} :   // window
                        // SECTOR-CROSSING SHADOW FETCH: while wrapped, the shadow
                        // reads the NEXT resident sector at (fb_fi-2048); otherwise
@@ -1905,21 +1786,12 @@ always @(posedge clk) begin
     cur_cell_start <= cs_rd;
 end
 
-// Extent + group tables: synchronous read ports (M10K). ext_mem tracks the
-// streaming cursor strm_idx (1-cycle latency; S_EXT_LOAD covers it); gmem tracks
-// the S_SELECT scan cursor sel_i (an S_LAT wait covers it).
+// Extent table: synchronous read port (M10K), tracking the streaming cursor strm_idx
+// (1-cycle latency; S_EXT_LOAD covers it).
 always @(posedge clk) begin
     ext_start_q  <= ext_mem[strm_idx][63:32];
     ext_blocks_q <= ext_mem[strm_idx][31:0];
-    gmem_q       <= gmem[sel_i];
 end
-wire [7:0]  gq_vts     = gmem_q[149:142];
-wire [6:0]  gq_base    = gmem_q[141:135];
-wire [6:0]  gq_cnt     = gmem_q[134:128];
-wire [31:0] gq_ifo_lba = gmem_q[127:96];
-wire [31:0] gq_mnu_lba = gmem_q[95:64];
-wire [31:0] gq_mnu_blk = gmem_q[63:32];
-wire [31:0] gq_bup_lba = gmem_q[31:0];
 
 // -------------------------------------------------------------------------
 // Field taps - all read the 45-byte shadow (cheap async), NOT parse_buf
@@ -2361,41 +2233,23 @@ always @(posedge clk or negedge rst_n) begin
         raw_mode     <= 1'b0;
         cdda_mode    <= 1'b0;
         wav_bad      <= 1'b0;
-        all_n        <= 7'd0;
-        best_base    <= 7'd0;
-        best_cnt     <= 7'd0;
+        eff_base     <= 7'd0;
+        eff_cnt      <= 7'd0;
         fi_cap_v     <= 1'b0;
-        grp_count    <= 7'd0;
         vmgi_found   <= 1'b0;
         fp_none      <= 1'b0;
-        sel_valid    <= 1'b0;
-        best_ifo_lba <= 32'd0;
-        sel_ifo_lba  <= 32'd0;
-        grp_ifo_lba  <= 32'd0;
-        best_bup_lba <= 32'd0;
-        sel_bup_lba  <= 32'd0;
-        grp_bup_lba  <= 32'd0;
-        vmgi_bup_lba <= 32'd0;
-        hdr_chk      <= HC_NONE;
-        hdr_try      <= 1'b0;
         ifo_bup_vmg  <= 1'b0;
         ifo_bup_vts  <= 1'b0;
         ifo_nogood   <= 1'b0;
-        probe        <= 1'b0;
         vmgm_probed  <= 1'b0;
         vmgm_title_ok <= 1'b0;
         // Phase-10: default to unconstrained (8) so pre-parse / linear playback
-        // behaves exactly as before; JOB_VTSI's sweep tightens it per title.
+        // behaves exactly as before; rd_vtsi.h's sweep tightens it per title.
         // Title-level state: reset ONLY here (rst_n), never on a per-seek pipe
         // reset (cf. the pgc-palette-seek-reset-bug lesson).
         audio_ntracks <= 4'd8;
         subp_ntracks  <= 6'd8;   // no IFO (linear file): 8, the pre-32 default
-        grp_mnu_lba  <= 32'd0;
-        grp_mnu_blk  <= 32'd0;
-        vmgm_vob_lba <= 32'd0;
-        vmgm_vob_blk <= 32'd0;
         best_vtsn    <= 8'd0;
-        best_mnu_blk <= 32'd0;
         best_mnu_vts <= 8'd0;
         cell_mode    <= 1'b0;
         cell_raddr   <= 8'd0;
@@ -2509,7 +2363,6 @@ always @(posedge clk or negedge rst_n) begin
         want_entry   <= 4'd0;
         want_ttn     <= 7'd0;
         ttn_pick     <= 1'b0;
-        sel_ret      <= 1'b0;
         nav_ready    <= 1'b0;
         still_pend   <= 1'b0;
         still_act    <= 1'b0;
@@ -2618,13 +2471,10 @@ always @(posedge clk or negedge rst_n) begin
                     11'h00B: rw_rdata <= {dom, 5'd0, use_jcell, jpgn_l, 16'd0};
                     // job 4's (§4g), then job 3's inputs (firmware_model.md §4f)
                     11'h005: rw_rdata <= {jhint_l, 8'd0, jttn_l, 5'd0, jptt_l};
-                    11'h006: rw_rdata <= vmgi_lba;                          // job 5's (§4h)
-                    11'h007: rw_rdata <= jmp_ifo_lba;
-                    11'h00D: rw_rdata <= {probe, vm_mode, menu_dom, ptt_res_tt, 1'b0,
+                    11'h006: rw_rdata <= {9'd0, title_sel, 8'd0, jvts_l};   // job 8's (§4k)
+                    11'h00D: rw_rdata <= {1'b0, vm_mode, menu_dom, ptt_res_tt, 1'b0,
                                           ttn_pick, 6'd0, want_entry, 1'b0,
                                           want_ttn, 1'b0, cur_ttn};
-                    11'h011: rw_rdata <= eff_ifo_lba;
-                    11'h012: rw_rdata <= jmp_ut_lba;
                     11'h013: rw_rdata <= {16'd0, lu_lang_pref};
                     default: ;
                     endcase
@@ -2642,40 +2492,27 @@ always @(posedge clk or negedge rst_n) begin
                                  fw_bad <= 1'b1;      // a read while one is in flight
                     11'h003: if (state == S_FW) begin                       // GO
                                  fw_on <= 1'b0;
-                                 case ({fw_job, rw_wdata[7:0]})
-                                 {JOB_MOUNT, GO_FINALIZE}: state <= S_FINALIZE;
-                                 {JOB_MOUNT, GO_FLAT}:     state <= S_FLAT_INIT;
-                                 {JOB_MOUNT, GO_ERROR}:    state <= S_ERROR;
-                                 // job 3: every job of the three has the same exits
-                                 {JOB_JUMP, GO_DONE}, {JOB_VTSI, GO_DONE}, {JOB_SRP, GO_DONE}:
-                                     state <= S_DONE;
-                                 {JOB_JUMP, GO_DONE_ERR}, {JOB_VTSI, GO_DONE_ERR},
-                                 {JOB_SRP, GO_DONE_ERR}:
-                                     state <= S_DONE;     // + pgc_error (fw_go_err, below)
-                                 {JOB_JUMP, GO_DONE_TOK}, {JOB_VTSI, GO_DONE_TOK},
-                                 {JOB_SRP, GO_DONE_TOK}: begin
-                                     vmgm_title_ok <= 1'b1;
-                                     state         <= S_DONE;
-                                 end
-                                 {JOB_JUMP, GO_FINAL2}, {JOB_VTSI, GO_FINAL2},
-                                 {JOB_SRP, GO_FINAL2}:
-                                     state <= S_FINAL2;
-                                 // job 6: the PGC is parsed (firmware_model.md §4i)
-                                 {JOB_JUMP, GO_PLAY}, {JOB_VTSI, GO_PLAY}, {JOB_SRP, GO_PLAY}:
-                                     state <= S_PGC_DONE;
-                                 {JOB_JUMP, GO_STUB}, {JOB_VTSI, GO_STUB}, {JOB_SRP, GO_STUB}: begin
+                                 case (rw_wdata[7:0])
+                                 GO_FLAT:  state <= S_FLAT_INIT;
+                                 GO_ERROR: state <= S_ERROR;
+                                 GO_DONE:  state <= S_DONE;
+                                 GO_DONE_ERR: state <= S_DONE;   // + pgc_error (fw_go_err)
+                                 GO_FINAL2: state <= S_FINAL2;
+                                 // the PGC is parsed (firmware_model.md §4i)
+                                 GO_PLAY: state <= S_PGC_DONE;
+                                 GO_STUB: begin
                                      cell_count <= 8'd0;  // commands only: the VM runs them
                                      cell_mode  <= 1'b0;
                                      state      <= S_DONE;     // + pgc_loaded (fw_go_ld)
                                  end
-                                 {JOB_JUMP, GO_FP}: begin
+                                 GO_FP: begin
                                      cell_count <= 8'd0;
                                      state      <= S_DONE;     // + pgc_loaded (fw_go_ld)
                                  end
                                  // job 7: the resolved sector (or, on GO_TMFAIL, the
                                  // caller's estimate: both in seek_rbn_l) takes the
                                  // ordinary scrub landing from here
-                                 {JOB_TMAP, GO_TM}, {JOB_TMAP, GO_TMFAIL}: begin
+                                 GO_TM, GO_TMFAIL: begin
                                      tmap_used <= (rw_wdata[7:0] == GO_TM);
                                      tmap_fell <= (rw_wdata[7:0] == GO_TMFAIL);
                                      nav_cand  <= seek_rbn_l;
@@ -2687,42 +2524,29 @@ always @(posedge clk or negedge rst_n) begin
                                      state     <= S_LAT;
                                      lat_ret   <= S_NAV_SEEK;
                                  end
-                                 {JOB_JUMP, GO_SELECT}: begin   // JumpTT: the title's VTS
-                                     sel_i   <= 7'd0;
-                                     sel_ret <= 1'b0;
-                                     lat_ret <= S_SELECT;
-                                     state   <= S_LAT;
-                                 end
                                  default: begin state <= S_ERROR; fw_bad <= 1'b1; end
                                  endcase
                              end else
                                  fw_bad <= 1'b1;
                     // JOB_MOUNT's register writes (0x2000_3000 + 4k)
                     11'h400: begin iso_mode <= rw_wdata[0]; iso_error <= rw_wdata[1]; end
-                    11'h401: begin vmgi_lba <= rw_wdata; vmgi_found <= 1'b1; end
-                    11'h402: vmgm_vob_lba <= rw_wdata;
-                    11'h403: vmgm_vob_blk <= rw_wdata;
-                    11'h404: vmgi_bup_lba <= rw_wdata;
+                    11'h401: vmgi_found <= 1'b1;
                     11'h405: ext_w_data[63:32] <= rw_wdata;     // extent start
                     11'h406: ext_w_data[31:0]  <= rw_wdata;     // extent blocks
                     11'h407: begin ext_w_addr <= rw_wdata[6:0]; ext_w_en <= 1'b1; end
-                    11'h408: all_n <= rw_wdata[6:0];
-                    11'h409: {grp_vts, grp_base, grp_cnt} <=
+                    // the title pick and the header gate (§4k)
+                    11'h402: menu_base_blk <= rw_wdata;
+                    11'h403: menu_blocks   <= rw_wdata;
+                    11'h410: {play_vtsn, eff_base, eff_cnt} <=
                                  {rw_wdata[23:16], rw_wdata[14:8], rw_wdata[6:0]};
-                    11'h40A: grp_ifo_lba <= rw_wdata;
-                    11'h40B: grp_mnu_lba <= rw_wdata;
-                    11'h40C: grp_mnu_blk <= rw_wdata;
-                    11'h40D: grp_bup_lba <= rw_wdata;
-                    11'h40E: gmem[rw_wdata[6:0]] <= {grp_vts, grp_base, grp_cnt,
-                                                     grp_ifo_lba, grp_mnu_lba,
-                                                     grp_mnu_blk, grp_bup_lba};
-                    11'h40F: grp_count <= rw_wdata[6:0];
-                    11'h410: {best_vtsn, best_base, best_cnt} <=
-                                 {rw_wdata[23:16], rw_wdata[14:8], rw_wdata[6:0]};
-                    11'h411: best_ifo_lba <= rw_wdata;
-                    11'h412: best_bup_lba <= rw_wdata;
-                    11'h413: best_mnu_blk <= rw_wdata;
+                    11'h411: best_vtsn    <= rw_wdata[7:0];
                     11'h414: best_mnu_vts <= rw_wdata[7:0];
+                    11'h415: {vmgm_title_ok, vmgm_probed, nav_ready} <= rw_wdata[2:0];
+                    11'h416: begin
+                                 if (rw_wdata[0]) ifo_bup_vmg <= 1'b1;
+                                 if (rw_wdata[1]) ifo_bup_vts <= 1'b1;
+                                 if (rw_wdata[2]) ifo_nogood  <= 1'b1;
+                             end
                     // the header walk (firmware_model.md §4e). A strobe is one write: address,
                     // data and *_we land together and *_we drops next cycle (the default
                     // above), as the walker's S_WALK_CAP did. A 32-bit word plus an
@@ -2758,7 +2582,7 @@ always @(posedge clk or negedge rst_n) begin
                     // memories): cell_count lands with it, in the same cycle as the
                     // walker's last byte set it beside cellf_lwe
                     11'h43C: if (rw_wdata[17]) cell_count <= rw_wdata[7:0] + 8'd1;
-                    // the PTT walk (JOB_VTSI)
+                    // the PTT walk (rd_vtsi.h)
                     11'h440: ptt_waddr <= rw_wdata[9:0];                    // stage
                     11'h441: begin ptt_wdata <= rw_wdata[23:0]; ptt_we <= 1'b1; end
                     // the lookup (firmware_model.md §4f)
@@ -2766,7 +2590,7 @@ always @(posedge clk or negedge rst_n) begin
                     11'h454: nr_srp_l <= rw_wdata[15:0];
                     11'h455: want_pgcn <= rw_wdata[15:0];
                     11'h459: ttn_pick <= 1'b0;
-                    // JOB_VTSI (firmware_model.md §4g)
+                    // the title chain (firmware_model.md §4g)
                     11'h460: title_ar_wide <= rw_wdata[0];
                     11'h461: if (rw_wdata[8]) subp_ntracks  <= rw_wdata[5:0];
                              else             audio_ntracks <= rw_wdata[3:0];
@@ -2787,17 +2611,13 @@ always @(posedge clk or negedge rst_n) begin
                     11'h471: begin            // no First Play PGC: this jump is a VMGM one
                                  fp_none       <= 1'b1;
                                  dom           <= DOM_VMGM;
-                                 menu_base_blk <= vmgm_vob_lba;
-                                 menu_blocks   <= vmgm_vob_blk;
                                  want_pgcn     <= (jpgcn_l != 16'd0) ? jpgcn_l : 16'd1;
                                  want_entry    <= 4'd0;
                                  use_jcell     <= (jcell_l != 8'd0);
                              end
-                    11'h472: jmp_ut_lba <= rw_wdata;
                     11'h473: {menu_ar_wide, menu_ar_df} <= rw_wdata[2:0];
                     11'h474: begin
                                  want_ttn    <= rw_wdata[14:8];
-                                 target_vtsn <= rw_wdata[7:0];
                                  play_vtsn   <= rw_wdata[7:0];
                                  want_pgcn   <= 16'd0;      // title-entry scan
                              end
@@ -2824,7 +2644,7 @@ always @(posedge clk or negedge rst_n) begin
         end
         jump_ack <= 1'b0;
         pgc_loaded <= fw_go_ld;    // GO_STUB / GO_FP: likewise
-        pgc_error  <= fw_go_err;   // a job 3 GO_DONE_ERR: the pulse lands with S_DONE
+        pgc_error  <= fw_go_err;   // GO_DONE_ERR: the pulse lands with S_DONE
         vm_cell_cmd    <= 1'b0;
         vm_pgc_end     <= 1'b0;
         chap_edge      <= 1'b0;
@@ -3197,9 +3017,6 @@ always @(posedge clk or negedge rst_n) begin
         // Sector-address unit: registers flagged by last cycle's read site take
         // the read's sector now (see the sec_base declaration).
 
-        // IFO header gate: accumulate a magic mismatch while the read streams.
-        if (hdr_byte_bad) hdr_bad <= 1'b1;
-
         if (start) begin
             state      <= S_INIT;
             fw_on      <= 1'b0;            // a new mount aborts an open firmware job
@@ -3224,35 +3041,16 @@ always @(posedge clk or negedge rst_n) begin
             wav_bad    <= 1'b0;
             wav_fmt_seen <= 1'b0;
             wfmt_good  <= 1'b0;
-            all_n      <= 7'd0;
-            best_base  <= 7'd0;
-            best_cnt   <= 7'd0;
-            grp_vts    <= 8'hFF;
-            grp_count  <= 7'd0;
+            eff_base   <= 7'd0;
+            eff_cnt    <= 7'd0;
             vmgi_found <= 1'b0;
             fp_none    <= 1'b0;
-            sel_valid  <= 1'b0;
-            best_ifo_lba    <= 32'd0;
-            sel_ifo_lba     <= 32'd0;
-            grp_ifo_lba     <= 32'd0;
-            best_bup_lba    <= 32'd0;
-            sel_bup_lba     <= 32'd0;
-            grp_bup_lba     <= 32'd0;
-            vmgi_bup_lba    <= 32'd0;
-            hdr_chk         <= HC_NONE;
-            hdr_try         <= 1'b0;
             ifo_bup_vmg     <= 1'b0;   // sticky per mount (telemetry word 14)
             ifo_bup_vts     <= 1'b0;
             ifo_nogood      <= 1'b0;
-            probe           <= 1'b0;
             vmgm_probed     <= 1'b0;   // sticky per mount (telemetry word 14)
             vmgm_title_ok   <= 1'b0;
-            grp_mnu_lba     <= 32'd0;
-            grp_mnu_blk     <= 32'd0;
-            vmgm_vob_lba    <= 32'd0;
-            vmgm_vob_blk    <= 32'd0;
             best_vtsn       <= 8'd0;
-            best_mnu_blk    <= 32'd0;
             best_mnu_vts    <= 8'd0;
             cell_mode       <= 1'b0;
             seek_pending    <= 1'b0;
@@ -3265,7 +3063,6 @@ always @(posedge clk or negedge rst_n) begin
             want_entry      <= 4'd0;
             want_ttn        <= 7'd0;
             ttn_pick        <= 1'b0;
-            sel_ret         <= 1'b0;
             nav_ready       <= 1'b0;
             still_pend      <= 1'b0;
             still_timed     <= 1'b0;
@@ -3284,8 +3081,6 @@ always @(posedge clk or negedge rst_n) begin
             // and re-run the generalized parse for the requested domain/PGC.
             jump_pending <= 1'b0;
             seek_pending <= 1'b0;       // a jump outranks a pending seek
-            hdr_chk      <= HC_NONE;    // a pre-empted gated read never completes
-            hdr_try      <= 1'b0;
             pb_skip      <= 1'b0;
             fetch_cross  <= 1'b0;
             still_pend   <= 1'b0;
@@ -3316,97 +3111,32 @@ always @(posedge clk or negedge rst_n) begin
             ttn_pick     <= 1'b0;
             want_ttn     <= (jdom_l == DOM_TT) ? jttn_l : 7'd0;
             dom          <= jdom_l;
+            // What the jump asks for; the firmware does the rest (JOB_JUMP: which IFO, the
+            // header gate, the hops, the lookup, the PGC; docs/firmware_model.md §4h-§4k).
             case (jdom_l)
-            DOM_FP: begin
-                // First Play PGC: VMGI@132 is a BYTE offset rel. to the VMGI.
-                if (vmgi_found) begin
-                    sec_base <= vmgi_lba;
-                    sec_off  <= 32'd0;
-                    // JOB_JUMP: the region mask, then the @132 FP pointer.
-                    pb_skip     <= 1'b1;
-                    fetch_ret   <= S_JMP;
-                    hdr_chk     <= HC_VMG;      // VMGI sector 0: header gate
-                    state      <= S_SECREAD;
-                end else begin
-                    pgc_error  <= 1'b1;
-                    state      <= S_DONE;
-                end
-            end
-            DOM_VMGM: begin
-                // VMG menu: VMGI@200 = VMGM_PGCI_UT sector ptr; displayable
-                // cells map into VIDEO_TS.VOB (captured in the walk). A disc
-                // may have NO VMGM VOB yet still use VMGM PGCs as COMMAND-ONLY
-                // dispatchers (0 cells; the Matrix special-feature routing is
-                // a GPRM state machine of these). So proceed as long as the
-                // VMGI is present; menu_blocks==0 just means "no cells to
-                // display" - rd_pgc.h reports a 0-cell PGC as a command
-                // stub and the VM runs its commands (a cells>0 PGC with no VOB
-                // degenerates to a still, never a wrong-title fallback).
-                if (vmgi_found) begin
-                    menu_base_blk <= vmgm_vob_lba;
-                    menu_blocks   <= vmgm_vob_blk;        // 0 if no VMGM VOB
-                    want_pgcn     <= jpgcn_l;
-                    want_entry    <= jentry_l;
-                    use_jcell     <= (jcell_l != 8'd0);   // breadcrumb return cell
-                    sec_base <= vmgi_lba;
-                    sec_off  <= 32'd0;
-                    // JOB_JUMP: the region mask first, then the @200 PGCI_UT pointer:
-                    // a disc whose boot reaches the VMGM without a First Play PGC
-                    // still gets its mask before any menu command runs.
-                    pb_skip     <= 1'b1;
-                    fetch_ret   <= S_JMP;
-                    hdr_chk     <= HC_VMG;      // VMGI sector 0: header gate
-                    state      <= S_SECREAD;
-                end else begin
-                    pgc_error  <= 1'b1;
-                    state      <= S_DONE;
-                end
-            end
-            DOM_VTSM: begin
-                // VTS menu: group-scan for the VTS, then VTSI@208 -> PGCI_UT.
-                // sel_ret=1 keeps the scan from clobbering the TITLE selection.
-                target_vtsn <= jvts_l;
-                sel_i       <= 7'd0;
-                sel_ret     <= 1'b1;
-                want_pgcn   <= jpgcn_l;
-                want_entry  <= jentry_l;
-                use_jcell   <= (jcell_l != 8'd0);   // breadcrumb return cell
-                state       <= S_LAT;
-                lat_ret     <= S_SELECT;
+            DOM_FP: ;                   // the VMGI's First Play PGC
+            DOM_VMGM, DOM_VTSM: begin
+                want_pgcn  <= jpgcn_l;
+                want_entry <= jentry_l;
+                use_jcell  <= (jcell_l != 8'd0);        // breadcrumb return cell
             end
             default: begin  // DOM_TT
-                // Title jump: the group scan re-selects the playing title
-                // (sel_* overwritten on purpose), then the normal PGC path.
-                // Phase-4: jttn_l != 0 selects the PGC by TITLE-entry scan
-                // (want_pgcn = 0); jvts_l == 0 with a ttn = JumpTT -> resolve
-                // the VTS through the VMG TT_SRPT first (JOB_JUMP).
-                want_entry  <= 4'd0;
-                use_jcell   <= 1'b1;
-                if (jttn_l != 7'd0 && jvts_l == 8'd0) begin
-                    if (vmgi_found) begin
-                        sec_base <= vmgi_lba;
-                        sec_off  <= 32'd0;
-                        pb_skip    <= 1'b1;
-                        fetch_ret  <= S_JMP;        // JOB_JUMP: TT_SRPT -> the VTS
-                        hdr_chk    <= HC_VMG;       // VMGI sector 0: header gate
-                        state      <= S_SECREAD;
-                    end else begin
-                        pgc_error  <= 1'b1;         // no VMGI: cannot resolve
-                        state      <= S_DONE;
-                    end
-                end else begin
-                    target_vtsn <= jvts_l;
-                    sel_i       <= 7'd0;
-                    sel_ret     <= 1'b0;
-                    play_vtsn   <= jvts_l;
-                    want_pgcn   <= (jttn_l != 7'd0 && !jhint_l) ? 16'd0
-                                   : ((jpgcn_l == 16'd0) ? 16'd1 : jpgcn_l);
-                    ttn_pick    <= (jttn_l == 7'd0);    // no title named: find its owner
-                    state       <= S_LAT;
-                    lat_ret     <= S_SELECT;
+                want_entry <= 4'd0;
+                use_jcell  <= 1'b1;
+                // jvts_l == 0 with a ttn = JumpTT: TT_SRPT names the VTS (rd_jump.h).
+                // Phase-4: jttn_l != 0 selects the PGC by TITLE-entry scan (want_pgcn = 0).
+                if (jttn_l == 7'd0 || jvts_l != 8'd0) begin
+                    play_vtsn <= jvts_l;
+                    want_pgcn <= (jttn_l != 7'd0 && !jhint_l) ? 16'd0
+                                 : ((jpgcn_l == 16'd0) ? 16'd1 : jpgcn_l);
+                    ttn_pick  <= (jttn_l == 7'd0);      // no title named: find its owner
                 end
             end
             endcase
+            fw_job <= JOB_JUMP;
+            fw_on  <= 1'b1;
+            fw_seq <= fw_seq + 8'd1;
+            state  <= S_FW;
         end else if (seek_jump) begin
             // TRANSPORT SEEK (executes once the outstanding block has finished):
             // (also exits a menu still - the seek target is a menu cell then)
@@ -3419,8 +3149,6 @@ always @(posedge clk or negedge rst_n) begin
             // load_flush off seek_ack in parallel so the downstream pipe
             // (ps_demux/audio_ring/av_sync) re-anchors on the new cell's PTS.
             strm_done    <= 1'b0;
-            hdr_chk      <= HC_NONE;    // a pre-empted gated read never completes
-            hdr_try      <= 1'b0;
             pb_skip      <= 1'b0;
             fetch_cross  <= 1'b0;
             still_pend   <= 1'b0;
@@ -3642,40 +3370,9 @@ always @(posedge clk or negedge rst_n) begin
                     sd_lba       <= sec_sum_w;
                     sd_rd        <= 1'b1;
                     blk_inflight <= 1'b1;
-                    hdr_bad      <= 1'b0;
                 end else begin
                     if (sd_ack) sd_rd <= 1'b0;
-                    if (sd_ack_d && !sd_ack && hdr_bad && !hdr_try &&
-                        hdr_bup != 32'd0 && hdr_bup != sec_base) begin
-                        // IFO header gate: the IFO's sector 0 lacks its magic and
-                        // a .BUP exists -> read the same sector of the BUP instead
-                        // (hdr_bad is only ever set while hdr_chk is armed).
-                        blk_inflight <= 1'b0;
-                        hdr_try      <= 1'b1;
-                        sec_base     <= hdr_bup;
-                    end else if (sd_ack_d && !sd_ack && hdr_bad && hdr_try) begin
-                        // ...and the BUP is no better: re-read the IFO and parse it
-                        // exactly as before the gate existed.
-                        blk_inflight <= 1'b0;
-                        hdr_try      <= 1'b0;
-                        hdr_chk      <= HC_NONE;
-                        sec_base     <= hdr_own;
-                        ifo_nogood   <= 1'b1;
-                    end else if (sd_ack_d && !sd_ack) begin
-                        // The BUP passed: every later read of this IFO uses it.
-                        if (hdr_try) begin
-                            case (hdr_chk)
-                            HC_VMG: vmgi_lba    <= sec_base;
-                            HC_MNU: jmp_ifo_lba <= sec_base;
-                            default: if (sel_valid) sel_ifo_lba  <= sec_base;
-                                     else           best_ifo_lba <= sec_base;
-                            endcase
-                            if (hdr_vmg) ifo_bup_vmg <= 1'b1;
-                            else         ifo_bup_vts <= 1'b1;
-                        end else if (hdr_bad)
-                            ifo_nogood <= 1'b1;       // header bad, no .BUP to try
-                        hdr_chk      <= HC_NONE;
-                        hdr_try      <= 1'b0;
+                    if (sd_ack_d && !sd_ack) begin
                         blk_inflight <= 1'b0;
                         // Every read is a whole sector now, so even a NAV-align
                         // probe (fetch_ret==S_NAV_CHK) leaves a fully-resident
@@ -3734,74 +3431,8 @@ always @(posedge clk or negedge rst_n) begin
             // its sector reads through S_SECREAD (which return here) and ends
             // the job with GO. Job 1 (JOB_MOUNT) is the mount walk that was
             // S_CHK_VD0 / S_CHK_VD1 / S_WALK_ROOT / S_WALK_VTS and the group
-            // close at the top of S_FINALIZE (dvd/fw/rd_mount.h).
+            // close (dvd/fw/rd_mount.h); it runs on into the title pick.
             S_FW: ;
-
-            // ------------------------------------------------------------
-            S_FINALIZE: begin
-                // VM jumps accepted from here on -- or, with Disc Menus on and a
-                // VMGI, once the Title-entry probe below has finished (S_DONE).
-                // The VM boots on nav_ready's rise, so the probe runs before First
-                // Play and nothing it touches is live yet.
-                nav_ready <= !(vm_mode && vmgi_found);
-                // (The last open group was closed by the firmware's mount job,
-                // which then sent GO_FINALIZE: docs/firmware_model.md §4d.)
-                // Title selection:
-                //   - OSD manual "DVD Title" (title_sel != 0) -> play VTS # N
-                //     (reuses the S_SELECT group scan with target = title_sel).
-                //     Needed for multi-feature discs (e.g. Big Buck Bunny) where
-                //     the wanted feature is neither the largest nor title 1, so no
-                //     heuristic finds it; a manual VTS # not present funnels to
-                //     S_SELECT's largest fallback.
-                //   - Auto (title_sel == 0) -> the LARGEST VTS (best_base, by total
-                //     title-VOB bytes) = the longest-title proxy. This replaced the
-                //     old VMGI TT_SRPT "title 1" pick, which chose a short
-                //     license/logo clip on discs where title 1 isn't the feature
-                //     (its states were deleted 2026-09-10; S_SELECT serves the
-                //     manual pick). Inside the chosen VTS, rd_look.h's duration scan
-                //     then takes the longest PGC. The real fix for ambiguous discs
-                //     is the graphical DVD menu.
-                // Both converge on S_PGC_BEGIN for the PGC cell-timeline parse.
-                // Phase-4: with Disc Menus on, the reader IDLES here and the
-                // DVD-VM boots the disc (First Play PGC) - nothing auto-plays.
-                // The VM's fallback chain ends in a TT jump to auto_vts, so a
-                // broken FP still reaches this same title selection.
-                //
-                // ★ TITLE-ENTRY PROBE (audit 10b). Before it idles, the reader asks
-                // the VMGM whether it has a Title menu: the DOM_VMGM jump's own walk
-                // at entry 2, with `probe` set. On 88 of 1,521 library discs (5.8 %)
-                // the VMGM PGCI_UT has no entry-2 PGC; the jump's scan then fell back
-                // to SRP[0], VMGM PGC 1, which is the boot chain on 84 of them, so the
-                // Title key replayed the opening logos (or, with a cell-less PGC 1,
-                // acted like Menu). libdvdnav's vm_jump_menu and the book (3rd ed.
-                // p. 9-26) make the key a no-op instead. That cannot be decided when
-                // the key is pressed: jump_go cuts the stream before the IFO walk
-                // starts. So it is decided here, once per mount, and emu.sv drops
-                // the key when vmgm_title_ok is 0. dom stays DOM_TT throughout (so
-                // menu_active does not rise); the walk's `probe` arms are in
-                // JOB_JUMP and the lookup, and S_DONE finishes it.
-                // Cost: the VMGI sector 0, the PGCI_UT and the PGCIT (often one
-                // sector) read before First Play.
-                if (vm_mode && vmgi_found) begin
-                    probe       <= 1'b1;
-                    want_pgcn   <= 16'd0;
-                    want_entry  <= 4'd2;           // VMGM entry 2 = Title
-                    sec_base    <= vmgi_lba;
-                    sec_off     <= 32'd0;
-                    pb_skip     <= 1'b1;           // JOB_JUMP reads parse_buf
-                    fetch_ret   <= S_JMP;
-                    hdr_chk     <= HC_VMG;         // VMGI sector 0: header gate
-                    state       <= S_SECREAD;
-                end else if (vm_mode) begin
-                    state <= S_DONE;
-                end else if (title_sel != 7'd0) begin
-                    target_vtsn <= {1'd0, title_sel};
-                    sel_i       <= 7'd0;
-                    state       <= S_LAT;  // wait for gmem_q to refresh, then scan
-                    lat_ret     <= S_SELECT;
-                end else
-                    state <= S_PGC_BEGIN;      // Auto = largest VTS
-            end
 
             // ------------------------------------------------------------
             // Linear whole-VTS streaming setup (flat-file fallback + any PGC
@@ -3832,7 +3463,7 @@ always @(posedge clk or negedge rst_n) begin
             S_FLAT_INIT: begin
                 ext_w_en <= 1'b1; ext_w_addr <= 7'd0;
                 ext_w_data <= {32'd0, total_blocks};
-                best_base <= 7'd0; best_cnt <= 7'd1;
+                eff_base  <= 7'd0; eff_cnt  <= 7'd1;
                 strm_idx  <= 7'd0; strm_left <= 7'd1;
                 strm_blk  <= 32'd0; strm_done <= 1'b0;
                 wr_ptr    <= 0;
@@ -3840,97 +3471,10 @@ always @(posedge clk or negedge rst_n) begin
                 lat_ret   <= S_EXT_LOAD;
             end
             // S_LAT: the one-cycle wait for a sync-read memory's registered output
-            // (ext_mem, gmem, the cell tables) or a registered write to land.
+            // (ext_mem, the cell tables) or a registered write to land.
             S_LAT: state <= lat_ret;
 
-            // ------------------------------------------------------------
-            // Scan the group table for a target VTS (sync-read M10K: gmem_q
-            // tracks sel_i, so each step is S_LAT (wait) -> S_SELECT
-            // (eval)). Two callers: sel_ret=0 selects the TITLE (match ->
-            // sel_* overwritten, exhausted -> largest-VTS fallback); sel_ret=1
-            // is a VTSM menu jump (match -> read VTSI@208, no sel_* clobber,
-            // exhausted -> pgc_error).
-            S_SELECT: begin
-                if (sel_i >= grp_count) begin
-                    if (sel_ret) begin
-                        pgc_error <= 1'b1;             // VTS not found -> menu jump fails
-                        state     <= S_DONE;
-                    end else
-                        state <= S_PGC_BEGIN;          // not found -> largest-VTS
-                end else if (gq_vts == target_vtsn) begin
-                    if (sel_ret) begin
-                        // Need the VTSI (to find the PGCI_UT); the menu VOB is
-                        // OPTIONAL - a VTSM PGC may be a command-only dispatcher
-                        // (menu_blocks==0 -> rd_pgc.h treats a 0-cell PGC
-                        // as a command stub the VM runs; see DOM_VMGM).
-                        if (gq_ifo_lba != 32'd0) begin
-                            jmp_ifo_lba   <= gq_ifo_lba;
-                            jmp_bup_lba   <= gq_bup_lba;
-                            menu_base_blk <= gq_mnu_lba;
-                            menu_blocks   <= gq_mnu_blk;   // 0 if no VTSM VOB
-                            sec_base <= gq_ifo_lba;
-                            sec_off  <= 32'd0;
-                            pb_skip    <= 1'b1;
-                            fetch_ret  <= S_JMP;       // JOB_JUMP: vtsm_pgci_ut
-                            hdr_chk    <= HC_MNU;      // VTSI sector 0: header gate
-                            state      <= S_SECREAD;
-                        end else begin
-                            pgc_error <= 1'b1;         // no VTSI / no menu VOB
-                            state     <= S_DONE;
-                        end
-                    end else begin
-                        sel_base    <= gq_base;
-                        sel_cnt     <= gq_cnt;
-                        sel_ifo_lba <= gq_ifo_lba;
-                        sel_bup_lba <= gq_bup_lba;
-                        sel_valid   <= 1'b1;
-                        state       <= S_PGC_BEGIN;
-                    end
-                end else begin
-                    sel_i <= sel_i + 7'd1;
-                    state <= S_LAT;               // reload gmem_q for the next index
-                    lat_ret <= S_SELECT;
-                end
-            end
-
-            // ------------------------------------------------------------
-            // PGC / cell-timeline parse. Reads the selected VTS's VTS_xx_0.IFO
-            // (VTSI_MAT -> VTS_PGCIT -> PGC -> cell playback table) and builds a
-            // program-order cell list {cell_first, cell_last}. Positions are
-            // tracked as (2048-sector LBA, 11-bit offset) pairs; each field is
-            // read by pointing the shadow (fetch_base) at the field so it lands
-            // in rbuf[0..15]. Any malformed/absent PGC -> S_FINAL2 (linear).
-            S_PGC_BEGIN: begin
-                dom      <= DOM_TT;                    // title path (mount + TT jump)
-                play_vtsn <= sel_valid ? target_vtsn : best_vtsn;
-                if (iso_mode && eff_ifo_lba != 32'd0) begin
-                    // The title VTS's VTSI_MAT; JOB_VTSI (S_VTSI) takes it from there.
-                    sec_base <= eff_ifo_lba;
-                    sec_off  <= 32'd0;
-                    pb_skip    <= 1'b1;                // the firmware reads parse_buf itself
-                    fetch_ret  <= S_VTSI;
-                    hdr_chk    <= HC_TT;               // VTSI sector 0: header gate
-                    state      <= S_SECREAD;
-                end else begin
-                    state <= S_FINAL2;                 // no VTSI -> linear
-                end
-            end
-
-            // ------------------------------------------------------------
-            // The title chain is firmware since phase 3 job 4 (docs/firmware_model.md
-            // §4g, dvd/fw/rd_vtsi.h): with the title's VTSI_MAT resident, the stream-
-            // attribute sweep, the title's chapter table, the jump's part resolve and
-            // VTS_PGCIT, then job 3's lookup (dvd/fw/rd_look.h: the PGCIT's decision,
-            // the entry scan, Auto's longest-PGC scan and its chapter-table reload, the
-            // Title-entry probe), then the PGC itself (dvd/fw/rd_pgc.h: header, cell table),
-            // ending in a GO (S_DONE, S_FINAL2 or S_PGC_DONE). It is opened HERE, after the read, because the IFO header gate
-            // may move eff_ifo_lba to the .BUP as that read completes.
-            S_VTSI: begin
-                fw_job    <= JOB_VTSI;
-                fw_on     <= 1'b1;
-                fw_seq    <= fw_seq + 8'd1;
-                state     <= S_FW;
-            end
+            // A PGC-to-PGC move inside the loaded PGCIT: want_pgcn is set by the caller.
             S_SRP_FETCH: begin                     // want_pgcn set by the caller
                 fw_job    <= JOB_SRP;
                 fw_on     <= 1'b1;
@@ -5022,30 +4566,7 @@ always @(posedge clk or negedge rst_n) begin
             end
 
             // ------------------------------------------------------------
-            // A jump's IFO hops are firmware since phase 3 job 5 (docs/firmware_model.md
-            // §4h, dvd/fw/rd_jump.h): with the VMGI's (or a VTSM jump's VTSI's) sector 0
-            // resident, {probe, dom} says which hop it is -- the region mask, the First
-            // Play PGC, the VMGM/VTSM PGCI_UT with the menu's aspect, or JumpTT's TT_SRPT
-            // entry -- and it runs on into the lookup. Opened after the read, because the
-            // IFO header gate may move the IFO's LBA to its .BUP as that read completes.
-            S_JMP: begin
-                fw_job    <= JOB_JUMP;
-                fw_on     <= 1'b1;
-                fw_seq    <= fw_seq + 8'd1;
-                state     <= S_FW;
-            end
-
-            // ------------------------------------------------------------
-            // Every exit of the Title-entry probe (S_FINALIZE) lands here, found or
-            // not, error or not: this is its one finish point. nav_ready's rise then
-            // boots the VM exactly as it did when S_FINALIZE raised it. (The scan
-            // flags the probe leaves set need no clearing: jump_go clears them, and
-            // nothing reaches S_SRP_FETCH before the VM's first jump.)
-            S_DONE: if (probe) begin
-                probe       <= 1'b0;
-                vmgm_probed <= 1'b1;
-                nav_ready   <= 1'b1;
-            end
+            S_DONE: ;
             S_ERROR: ;
             default: state <= S_IDLE;
             endcase
@@ -5164,7 +4685,7 @@ assign nav_ready_o          = nav_ready;
 assign auto_vts             = (title_sel != 7'd0) ? {1'd0, title_sel} : best_vtsn;
 assign cell_count_o         = cell_count;
 // SPRM5 (VTS_TTN) source: cur_ttn = the loaded title's vts_ttn (latched in
-// JOB_VTSI on every title load, BEFORE the PTT resolve clears
+// rd_vtsi.h on every title load, BEFORE the PTT resolve clears
 // want_ttn). Using want_ttn directly zeroed res_ttn/SPRM5 after a JumpTT on any
 // disc with a VTS_PTT_SRPT (the resolve path clears want_ttn pre-pgc_loaded),
 // which then broke the VM's cross-PGC LinkPTT resolve (jump_ttn=SPRM5=0).

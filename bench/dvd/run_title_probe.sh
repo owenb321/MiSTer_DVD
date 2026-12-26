@@ -10,7 +10,7 @@
 #        VMGI and Disc Menus on (iso_reader_bup_tb, iso_reader_vm_tb,
 #        iso_reader_fpnone_tb, iso_reader_vmgm_tb, iso_reader_lu_tb)
 #        + tools/check_title_key_wiring.py --red (the emu.sv / Main seam)
-# RED  : mutated copies of the reader. Each must fail exactly its own arms.
+# RED  : mutated copies of the firmware (dvd/fw/rd_sel.h, rd_look.h, rd_jump.h) or the reader. Each must fail exactly its own arms.
 #   T1  no-ok-latch     : a found entry never sets title_ok     -> A D2 F H
 #   T2  miss-is-ok      : an exhausted scan sets title_ok       -> B D
 #   T3a err-noput       : no PGCI_UT raises pgc_error            -> C
@@ -19,14 +19,14 @@
 #   T3d nr0-final2      : an empty PGCIT takes the linear-title
 #                         fallback (dom is TT during the probe)  -> C3
 #   T4  vatr-in-probe   : the probe writes the menu aspect       -> A B C2 C3 D D2 F H
-#   T5  nav-early       : nav_ready rises at S_FINALIZE          -> A B C C2 C3 D D2 F G H
+#   T5  nav-early       : nav_ready rises before the probe        -> A B C C2 C3 D D2 F G H
 #                         (G: its jump lands mid-probe and is lost)
 #   T6  no-lu-walk      : the probe takes LU[0], not the en unit -> D D2
 #   T7  probe-always    : the probe runs with Disc Menus off     -> E
 #   T8  malformed-not-ok: a malformed start hides the entry      -> H
 #   T9  dom-vmgm        : the probe sets dom = VMGM              -> A B C C2 C3 D D2 F H
 #   T10 bup-skip        : the probe's VMGI read is not gated     -> F
-#   T11 no-finish       : S_DONE never raises nav_ready          -> A B C C2 C3 D D2 F G H I
+#   T11 no-finish       : the probe's end leaves nav_ready low   -> A B C C2 C3 D D2 F G H I
 #   T12 probed-never    : vmgm_probed never set                  -> A B C C2 C3 D D2 F H
 #   T13 jump-fallback   : a command jump's miss takes SRP[1]     -> G
 #   T14 dvdvideo-menus  : dvd_video only with Disc Menus on      -> E
@@ -118,36 +118,38 @@ if [ $RED -eq 1 ]; then
         fi
     }
     ALLVM="A B C C2 C3 D D2 F H"
-    par mutate T1_no_ok_latch "A D2 F H" \
-        's/vmgm_title_ok <= 1.b1;\n(\s*)state         <= S_DONE;/vmgm_title_ok <= 1\x27b0;\n$1state         <= S_DONE;/'
+    # an "error" from the probe: it still finishes (nav_ready rises), with pgc_error
+    ERR='{ r->s.probe = 0; RD_W(0x15u) = 3u; lk_go(r, GO_DONE_ERR); }'
+    par mutatefw T1_no_ok_latch "A D2 F H" rd_sel.h \
+        's/if (title) RD_W(W_NAV) = NAV_TITLE;//; s/= title | NAV_PROBED/= (title \& 0u) | NAV_PROBED/'
     par mutatefw T2_miss_is_ok "B D" rd_look.h \
-        's/lk_go(r, GO_DONE);                     \/\* no Title entry \*\//lk_go(r, GO_DONE_TOK);/'
+        's/sl_probed(r, 0);                       \/\* no Title entry \*\//sl_probed(r, NAV_TITLE);/'
     par mutatefw T3a_err_noput "C" rd_jump.h \
-        's/lk_go(r, probe ? GO_DONE : GO_DONE_ERR);/lk_go(r, GO_DONE_ERR);/'
+        "s/p > PTR_MAX) lk_miss(r);/p > PTR_MAX) $ERR/"
     par mutatefw T3b_err_badut "C2" rd_look.h \
-        's/lk_go(r, LK_PROBE(\&r->l) ? GO_DONE : GO_DONE_ERR);/lk_go(r, GO_DONE_ERR);/'
+        "/if (nlu == 0 ||/,/return;/s/lk_miss(r);/$ERR/"
     par mutatefw T3c_err_nr0 "C3" rd_look.h \
-        's/lk_go(r, LK_PROBE(l) ? GO_DONE : GO_DONE_ERR);/lk_go(r, GO_DONE_ERR);/'
+        "/if (l->dom != DOM_TT || LK_PROBE(l))/,/else/s/lk_miss(r);/$ERR/"
     par mutatefw T3d_nr0_final2 "C3" rd_look.h \
         's/if (l->dom != DOM_TT || LK_PROBE(l))/if (l->dom != DOM_TT)/'
     par mutatefw T4_vatr_in_probe "A B C2 C3 D D2 F H" rd_jump.h \
-        's/if (!(RD_R(R_LKF) >> 31)) {/if (1) {/'
-    par mutate T5_nav_early "A B C C2 C3 D D2 F G H" \
-        's/nav_ready <= !\(vm_mode && vmgi_found\);/nav_ready <= 1\x27b1;/'
+        's/if (!r->s.probe) {/if (1) {/'
+    par mutatefw T5_nav_early "A B C C2 C3 D D2 F G H" rd_sel.h \
+        's/{ s->probe = 1; sl_open/{ s->probe = 1; RD_W(W_NAV) = NAV_READY; sl_open/'
     par mutatefw T6_no_lu_walk "D D2" rd_look.h \
         's/if (nlu == 1u) { lk_pit_at(r, lu0); return; }/if (nlu == 1u || LK_PROBE(\&r->l)) { lk_pit_at(r, lu0); return; }/'
-    par mutate T7_probe_always "E" \
-        's/if \(vm_mode && vmgi_found\) begin(\n\s*probe)/if (vmgi_found) begin$1/'
+    par mutatefw T7_probe_always "E" rd_sel.h \
+        's/if (vm \&\& s->vmgi != 0) {/if (s->vmgi != 0) {/'
     par mutatefw T8_malformed_not_ok "H" rd_look.h \
-        's/if ((e \& 0x80u) \&\& (e \& 15u) == LK_ENTRY(l)) { lk_go(r, GO_DONE_TOK)/if ((e \& 0x80u) \&\& (e \& 15u) == LK_ENTRY(l) \&\& (st >> 21) == 0) { lk_go(r, GO_DONE_TOK)/'
-    par mutate T9_dom_vmgm "$ALLVM" \
-        's/(\n(\s*)probe       <= 1.b1;)/$1\n$2dom         <= DOM_VMGM;/'
-    par mutate T10_bup_skip "F" \
-        's/hdr_chk     <= HC_VMG;         \/\/ VMGI sector 0: header gate/hdr_chk     <= HC_NONE;/'
-    par mutate T11_no_finish "A B C C2 C3 D D2 F G H I" \
-        's/(vmgm_probed <= 1.b1;\n)\s*nav_ready   <= 1.b1;\n/$1/'
-    par mutate T12_probed_never "$ALLVM" \
-        's/vmgm_probed <= 1.b1;/vmgm_probed <= 1\x27b0;/'
+        's/if ((e \& 0x80u) \&\& (e \& 15u) == LK_ENTRY(l)) { sl_probed/if ((e \& 0x80u) \&\& (e \& 15u) == LK_ENTRY(l) \&\& (st >> 21) == 0) { sl_probed/'
+    par mutatefw T9_dom_vmgm "$ALLVM" rd_sel.h \
+        's/{ s->probe = 1; sl_open/{ s->probe = 1; RD_W(W_FPNONE) = 0; sl_open/'
+    par mutatefw T10_bup_skip "F" rd_sel.h \
+        's/int ok = sl_magic(s->kind);/int ok = s->probe || sl_magic(s->kind);/'
+    par mutatefw T11_no_finish "A B C C2 C3 D D2 F G H I" rd_sel.h \
+        's/title | NAV_PROBED | NAV_READY/title | NAV_PROBED/'
+    par mutatefw T12_probed_never "$ALLVM" rd_sel.h \
+        's/title | NAV_PROBED | NAV_READY/title | NAV_READY/'
     # the OSD's Save State page (2026-10-30): dvd_video is VIDEO_TS.IFO, per mount
     par mutate T14_dvdvideo_menus "E" \
         's/assign dvd_video = vmgi_found;/assign dvd_video = vmgi_found \&\& vm_mode;/'

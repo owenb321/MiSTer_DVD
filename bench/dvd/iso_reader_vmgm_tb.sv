@@ -243,8 +243,9 @@ module iso_reader_vmgm_tb;
         end else $display("TEST 1: command-only VMGM PGC loads + streams commands (no VOB)  PASS");
 
         // TEST 2: JumpSS VMGM pgc 3 -> 3 cells but no VOB -> still, no crash
-        v0 = n_error;
+        v0 = n_loaded + n_error;
         do_jump(8'd3);
+        wait_verdict(v0);            // the parse is over, however long it took
         repeat(400) @(negedge clk);
         // acceptable outcomes: a still (menu hold) or pgc_loaded; NOT a hang.
         // The key assertion: the reader reached a settled state (not stuck

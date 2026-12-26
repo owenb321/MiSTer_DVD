@@ -18,8 +18,8 @@
 #define R_TMS     0x09u   /* seek_tm_s, PGC-relative seconds */
 #define R_CPGCN   0x0Au   /* cur_pgcn */
 #define W_TMRBN   0x90u   /* seek_rbn_l (label 0x490), unless a newer seek has latched */
-#define GO_TM     1u      /* resolved: seek_rbn_l is the map's sector */
-#define GO_TMFAIL 2u      /* no usable map: seek_rbn_l is the caller's estimate */
+#define GO_TM     11u      /* resolved: seek_rbn_l is the map's sector */
+#define GO_TMFAIL 12u      /* no usable map: seek_rbn_l is the caller's estimate */
 
 /* the reader's S_SECREAD + S_FETCH: sector sec, shadow at byte off */
 static inline __attribute__((always_inline)) void tm_read(rd_t *r, uint32_t sec, uint32_t off, uint32_t ph)
@@ -38,13 +38,13 @@ FW_XMEM static void tm_step(rd_t *r)
     case TM_START:
         m->s = RD_R(R_TMS) & 0x1FFFFu;
         if (m->v) { m->ph = TM_ENT; return; }
-        tm_read(r, RD_R(R_IFO), 212u, TM_MAT);          /* VTSI_MAT.vts_tmapt */
+        tm_read(r, r->s.ifo, 212u, TM_MAT);          /* VTSI_MAT.vts_tmapt */
         return;
     case TM_MAT:
         p = sh_be32(r, 0);
         m->pgcn = RD_R(R_CPGCN) & 0xFFFFu;
         if (p == 0 || m->pgcn == 0) break;              /* the disc authors no map */
-        m->sec = RD_R(R_IFO) + p;
+        m->sec = r->s.ifo + p;
         tm_read(r, m->sec, 0, TM_TAB);
         return;
     case TM_TAB:

@@ -783,7 +783,8 @@ executes (`jump_ack` → load_flush + vbuf_flush), before the reader's IFO walk 
 miss. A "miss → `pgc_error` → resume RSM" would flush and restart at the saved *cell*
 start, a visible jump back. So:
 
-- **The reader probes once per mount** (`S_FINALIZE`, Disc Menus on, VMGI present). It runs
+- **The reader probes once per mount** (`S_FINALIZE`; since the firmware model's phase 3, `sl_mounted` in
+  `dvd/fw/rd_sel.h`; Disc Menus on, VMGI present). It runs
   the `DOM_VMGM` jump's own walk at entry 2 with `probe` set: the region-mask capture, the
   .BUP header gate, VMGI@200, the PGCI_UT, the SPRM0 language-unit pick, the PGCIT and the
   entry scan, so the probe and a real jump can never disagree about which unit they read.

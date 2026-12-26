@@ -11,8 +11,8 @@
  *   the root directory: VIDEO_TS -> walk it; not found -> iso_error, ERROR
  *   VIDEO_TS: VIDEO_TS.IFO/.VOB/.BUP; VTS_xx_0.IFO/.BUP/.VOB held pending for the next
  *     group; VTS_xx_1..9.VOB -> one extent each (all_n < 100) and the per-VTS groups
- *     (gmem), the largest by bytes (best_*), the largest menu VOB (best_mnu_*)
- *   end of VIDEO_TS: close the open group, FINALIZE
+ *     (rd_sel.h's rows), the largest by bytes (best_*), the largest menu VOB (best_mnu_*)
+ *   end of VIDEO_TS: close the open group, then on to the title in the same job (rd_sel.h)
  *
  * Arithmetic is at the RTL's widths: p and its sums 12 bits, the parse_buf offset 11
  * bits, all_n/base/cnt 7 bits, vts_num/part_num 8 bits.
@@ -29,12 +29,11 @@
 #define WALK_ROOT 0u
 #define WALK_VTS  1u
 #define MAXEXT   100u
-#define MAXGRP   100u
 
 static void mount_init(mount_t *m)
 {
     m->ph = M_START;
-    m->all_n = 0; m->grp_count = 0;
+    m->all_n = 0;
     m->grp_vts = 0xFFu; m->grp_valid = 0; m->grp_base = 0; m->grp_total = 0;
     m->grp_ifo = 0; m->grp_bup = 0; m->grp_mnu = 0; m->grp_mblk = 0;
     m->pend_ifo = 0; m->pend_bup = 0; m->pend_mnu = 0; m->pend_mblk = 0;
@@ -42,39 +41,38 @@ static void mount_init(mount_t *m)
     m->best_total = 0; m->best_mblk = 0;
 }
 
+FW_XMEM static void sl_mounted(rd_t *r);       /* rd_sel.h */
+
 /* The group close: what S_WALK_VTS did when a new VTS's first title VOB arrived, and
  * S_FINALIZE did for the last group. The three updates read the OLD group (they were
  * nonblocking in the RTL), in the RTL's statement order. */
-FW_XMEM static void mount_close(mount_t *m)
+FW_XMNT static void mount_close(rd_t *r)
 {
+    mount_t *m = &r->m;
+    sel_t *s = &r->s;
     if (!m->grp_valid) return;
     uint32_t cnt = (m->all_n - m->grp_base) & 0x7Fu;
     if (m->grp_total > m->best_total) {
         m->best_total = m->grp_total;
-        RD_W(W_BEST)     = m->grp_vts << 16 | m->grp_base << 8 | cnt;
-        RD_W(W_BEST_IFO) = m->grp_ifo;
-        RD_W(W_BEST_BUP) = m->grp_bup;
+        s->best_vts = (uint8_t)m->grp_vts;
+        s->cur_bc = (uint16_t)(m->grp_base << 8 | cnt);   /* the selection, until a pick */
+        s->ifo = m->grp_ifo; s->bup = m->grp_bup;
+        RD_W(W_BEST) = m->grp_vts;
     }
-    if (m->grp_count < MAXGRP) {
-        RD_W(W_GRP)      = m->grp_vts << 16 | m->grp_base << 8 | cnt;
-        RD_W(W_GRP_IFO)  = m->grp_ifo;
-        RD_W(W_GRP_MNU)  = m->grp_mnu;
-        RD_W(W_GRP_MBLK) = m->grp_mblk;
-        RD_W(W_GRP_BUP)  = m->grp_bup;
-        RD_W(W_GMEM)     = m->grp_count;
-        m->grp_count++;
-        RD_W(W_GCNT)     = m->grp_count;
+    if (s->bc[m->grp_vts] == 0) {              /* the first group of a number wins */
+        s->bc[m->grp_vts] = (uint16_t)(m->grp_base << 8 | cnt);
+        s->row[m->grp_vts].ifo = m->grp_ifo; s->row[m->grp_vts].bup  = m->grp_bup;
+        s->row[m->grp_vts].mnu = m->grp_mnu; s->row[m->grp_vts].mblk = m->grp_mblk;
     }
     if (m->grp_mblk > m->best_mblk) {
         m->best_mblk = m->grp_mblk;
-        RD_W(W_BEST_MBLK) = m->grp_mblk;
         RD_W(W_BEST_MVTS) = m->grp_vts;
     }
 }
 
 /* One VIDEO_TS record (S_WALK_VTS's rec_ok arm, before its advance). Masks and
  * compares, not shifts (rd.h: the shifter is one bit a cycle). */
-FW_XMEM static void mount_vts_rec(rd_t *r)
+FW_XMNT static void mount_vts_rec(rd_t *r)
 {
     mount_t *m = &r->m;
     uint32_t extlba = sh32(r, 2), datalen = sh32(r, 10);
@@ -97,10 +95,11 @@ FW_XMEM static void mount_vts_rec(rd_t *r)
     __asm__("" : "+r"(d1x8));                  /* else (t << 2) + t becomes a mul by 5 */
     uint32_t vts = (d1x8 + d1x2 + d2) & 0xFFu;
     uint32_t part = (uint8_t)(sh8(r, 40) - 0x30);
+    if (d1 > 9u || d2 > 9u) { vob = 0; zero = 0; }   /* VTS_xx: not a title set's number */
 
-    if (vmgi_pfx && ext == C4(0,'I','F','O')) RD_W(W_VMGI) = extlba;
-    if (vmgi_pfx && ext == C4(0,'V','O','B')) { RD_W(W_VMGM_LBA) = extlba; RD_W(W_VMGM_BLK) = blocks; }
-    if (vmgi_pfx && ext == C4(0,'B','U','P')) RD_W(W_VMGI_BUP) = extlba;
+    if (vmgi_pfx && ext == C4(0,'I','F','O')) { r->s.vmgi = extlba; RD_W(W_VMGI) = 1u; }
+    if (vmgi_pfx && ext == C4(0,'V','O','B')) { r->s.vmgm = extlba; r->s.vmgm_blk = blocks; }
+    if (vmgi_pfx && ext == C4(0,'B','U','P')) r->s.vmgi_bup = extlba;
     /* the pending records: read below by this record's own group open with their OLD
      * values (nonblocking in the RTL); a record cannot be both one of these and a title
      * VOB, so assigning them first changes nothing */
@@ -112,7 +111,7 @@ FW_XMEM static void mount_vts_rec(rd_t *r)
     if (vob && part == 0) { m->pend_mnu = extlba; m->pend_mblk = blocks; m->pend_mnu_vts = vts; }
     if (vob && part >= 1 && part <= 9 && m->all_n < MAXEXT) {
         if (vts != m->grp_vts) {
-            mount_close(m);
+            mount_close(r);
             m->grp_base = m->all_n; m->grp_total = datalen; m->grp_vts = vts; m->grp_valid = 1;
             m->grp_ifo  = o_ifo_vts == vts ? o_ifo : 0;
             m->grp_bup  = o_bup_vts == vts ? o_bup : 0;
@@ -124,13 +123,12 @@ FW_XMEM static void mount_vts_rec(rd_t *r)
         RD_W(W_EXT_LO)   = blocks;
         RD_W(W_EXT_ADDR) = m->all_n;
         m->all_n = (m->all_n + 1u) & 0x7Fu;
-        RD_W(W_ALLN)     = m->all_n;
     }
 }
 
 /* Read the next directory sector, or end the directory (S_WALK_*'s !rec_ok arm).
  * Returns 1 when the slice must stop (a read or a GO was issued). */
-FW_XMEM static int mount_next_sector(rd_t *r)
+FW_XMNT static int mount_next_sector(rd_t *r)
 {
     mount_t *m = &r->m;
     if (m->dir_remain > 2048u) {
@@ -141,12 +139,12 @@ FW_XMEM static int mount_next_sector(rd_t *r)
         return 1;
     }
     if (m->walk == WALK_ROOT) { RD_W(W_ISO) = 3u; RD_GO = GO_ERROR; }   /* no VIDEO_TS */
-    else { mount_close(m); RD_GO = GO_FINALIZE; }
+    else { mount_close(r); sl_mounted(r); return 1; }
     r->live = 0;
     return 1;
 }
 
-FW_XMEM static void mount_step(rd_t *r)
+FW_XMNT static void mount_step(rd_t *r)
 {
     mount_t *m = &r->m;
     switch (m->ph) {

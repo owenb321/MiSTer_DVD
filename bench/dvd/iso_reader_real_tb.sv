@@ -111,14 +111,14 @@ module iso_reader_real_tb;
         // entry strm_idx = eff_base, so it holds the winning VTS's first extent LBA.
         // (Replaces the old whitebox tap dut.all_start[dut.best_base] after the
         //  extent table became a sync-read M10K — Phase-0 ALM reclaim.)
-        $display("REAL: state=%0d iso_mode=%b iso_error=%b best_cnt=%0d first_lba(2048sec)=%0d",
+        $display("REAL: state=%0d iso_mode=%b iso_error=%b eff_cnt=%0d first_lba(2048sec)=%0d",
                  dut.state, debug_iso_mode, dut.iso_error,
-                 dut.best_cnt, dut.ext_start_q);
+                 dut.eff_cnt, dut.ext_start_q);
 
         if (dut.state !== 6'd10)        begin errors=errors+1; $display("  ERR navigation did not reach STREAM"); end
         if (debug_iso_mode !== 1'b1)    begin errors=errors+1; $display("  ERR iso_mode not set"); end
         if (dut.iso_error !== 1'b0)   begin errors=errors+1; $display("  ERR iso_error set"); end
-        if (dut.best_cnt !== 7'd4)      begin errors=errors+1; $display("  ERR expected 4 extents (VTS_21)"); end
+        if (dut.eff_cnt !== 7'd4)       begin errors=errors+1; $display("  ERR expected 4 extents (VTS_21)"); end
         if (dut.ext_start_q !== 32'd1683616)
                                         begin errors=errors+1; $display("  ERR wrong first extent LBA"); end
 

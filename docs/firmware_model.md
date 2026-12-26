@@ -2,13 +2,18 @@
 
 ## 0. Status
 
-**Phase 2 complete (2026-12-25, `feature/fw-spike`, local).** Phase 0 (the bench instrument,
-the baselines in §6, the reader-split measurement in §7) and the phase 1 spike (§4a) are done.
-Phase 2's eight transport blocks (`secs_bcd`, `scrub_ctrl`, `lin_rate`, `dpad_seek`,
-`seek_time`, `cdda_toc`, `trick_ctrl`, `ab_repeat`) are firmware. The full core fits
-timing-clean on SEED 13 at 40,925 ALMs (v0.12.0: 41,337), but M10K is at 548 / 553 (§4b). §7's
-stop rule applies here: the numbers go to the maintainer before phase 3. Written 2026-12-23 on the maintainer's request. The §10
-decisions were answered the same day; none is open. Benchmark: **v0.12.0** (tag `v0.12.0`, release commit `2f9d0750`).
+**Phase 3 under way (2026-12-26, `feature/fw-spike`, local).** Phases 0 to 2 are done: the bench
+instrument and baselines (§6), the spike (§4a), and eight transport blocks as firmware (§4b). Phase 3
+moves the reader's IFO side to C, one job at a time (§4d is the contract, §4e to §4k the jobs):
+
+| Jobs | What left the reader | State |
+|---|---|---|
+| 1–3 | the mount walk, the PGC walker, the PGC lookup | fit and HIL done |
+| 4–8 | the title chain, a jump's hops, the PGC chain, the time-map seek, the title sets and header gate | sim; one fit and HIL for all five ⏳ |
+
+With job 8, no IFO parsing is left in the reader's RTL. The maintainer approved phase 3 on
+2026-12-25 after phase 2's numbers (40,925 ALMs, 548 M10K). The plan was written 2026-12-23 at the
+maintainer's request, and the §10 decisions were answered the same day; none is open. Benchmark: **v0.12.0** (tag `v0.12.0`, release commit `2f9d0750`).
 
 Decided with the maintainer before writing (2026-12-23):
 
@@ -1609,6 +1614,71 @@ the same integer. The title's span comes from the cell walk's own copies.
 **Verification:** `run_tmap_seek.sh --red`: M1–M8 on the C, and arm G, a second seek at 30 points
 inside an open lookup, six of them with the result write held back to meet the new seek, with M9 (the guard removed) and M10 (the abort removed). Then
 the regress, the wiring check, and HIL (`fw_bench`'s time-seek probes).
+
+**Job 7 result (2026-12-26, sim).** 53 of 54 arms untimed-equivalent, and `run_tmap_seek.sh --red`
+passes with M1–M10 and S1–S5 each failing its own arm. The 54th, `iso_reader_atmos`, exposed a speed
+regression with a cause outside the job: its mount walk of 75 title sets went from 260k cycles (job
+5) to 454k. No mount code had changed. Job 7's own code had moved `mount_step` onto the I-cache lines
+of `mount_vts_rec`, so the two evicted each other at every directory record. ★ **Rule: the functions
+of one loop are linked as one contiguous run** (`FW_XHOT`, `FW_XMNT`, `FW_XFET`, `FW_XLK` in `xmem.h`,
+ordered in `link.ld`). A run of up to 4 KiB cannot alias itself, wherever later code moves it. Fixed in
+job 8's commit.
+
+### 4k. Phase 3 job 8: the title sets and the IFO header gate (contract, written before any code)
+
+What is left of the IFO side in the reader is the glue between jobs: `S_FINALIZE` (probe or title
+pick), `S_SELECT` (the scan of the per-VTS group table), `S_PGC_BEGIN`, `S_JMP`/`S_VTSI` (open the
+next job), the IFO header gate with its `.BUP` retry (`hdr_*`), and the table and LBA registers
+those pass around. It all moves, because the firmware is the only reader of any of it.
+
+**A job now starts with nothing read.** `jump_go` opens `JOB_JUMP` in every domain, and
+`JOB_MOUNT` runs on past the directory walk into the Title probe or the title pick. The firmware
+makes the IFO sector 0 read itself. `dvd/fw/rd_sel.h` holds the table, the selection and the gate.
+
+**States that leave:** `S_FINALIZE`, `S_SELECT`, `S_PGC_BEGIN`, `S_JMP`, `S_VTSI`. **Jobs and codes
+that leave:** `JOB_VTSI` (8), `GO_SELECT`, `GO_FINALIZE`, `GO_DONE_TOK`. **GO codes become one global
+list**, no longer decoded per job: `JOB_MOUNT` can end in any of the title chain's exits, and three
+of its codes had the same numbers as three of the lookup's.
+
+**Registers that leave:** `gmem` (150 bits × 100, 4 M10K) and its read register, the staged group,
+`grp_count`, `sel_*`, `best_base/cnt/ifo/bup/mnu_blk`, `vmgi_lba`, `vmgi_bup_lba`, `vmgm_vob_*`,
+`jmp_ifo/bup/ut_lba`, `target_vtsn`, `probe`, `all_n`, `hdr_*`. **What stays**, because the pump or
+an output uses it: `eff_base`/`eff_cnt` (the playing title's extents, now plain registers),
+`menu_base_blk`/`menu_blocks`, `play_vtsn`, `best_vtsn`, `best_mnu_vts`, `vmgi_found`, `nav_ready`,
+the probe's two verdict bits and the gate's three flags.
+
+**The table** is indexed by VTS number (0..99, two digits in the file name), 18 bytes a row,
+1,800 bytes of TCM: no scan and no bound below the format's. The first group of a number wins, as
+the scan's first match did. A `VTS_xx` name whose `xx` is not two digits is not a title set and is
+skipped; the RTL gave it a garbage number.
+
+**The gate, decision for decision** (`dvd_nav.md` "IFO header gate"):
+
+| Sector 0 of the IFO | Then |
+|---|---|
+| has its magic (`DVDVIDEO-VMG` / `-VTS`) | go on |
+| bad, a `.BUP` exists and is not already in use | read the `.BUP`'s sector 0 |
+| bad, no `.BUP` | `ifo_nogood`, parse it as it is |
+| the `.BUP` is good | it becomes the IFO's LBA for every later read; `ifo_bup_vmg`/`_vts` |
+| the `.BUP` is bad too | `ifo_nogood`, re-read the IFO, parse it as it is |
+
+A title's `.BUP` replaces the LBA of the *playing selection* only, not the table's row, and a
+menu jump's only that jump's. Both are as the RTL had them.
+
+**The selection, quirks kept.** A title set that is not on the disc leaves the current selection
+in place (the largest VTS until a pick has succeeded); `play_vtsn` then names the requested set if a
+pick ever succeeded, else the largest. For a menu jump it is `DONE_ERR`.
+
+**Reads:** the RTL's, in its order. **Inputs:** `R_JVTS` (0x06) `{title_sel, jvts_l}`; 0x07, 0x11,
+0x12 and `R_LKF`'s probe bit retire. **Writes:** 0x402/0x403 are now the menu VOB (`menu_base_blk`,
+`menu_blocks`), 0x410 the playing title `{vtsn, base, cnt}`, 0x411 the largest VTS, 0x415
+`{title_ok, probed, nav_ready}`, 0x416 the gate's flags (each bit sets one).
+
+**Cost accepted:** a jump's first read waits for the main loop to pick the job up (up to one pass,
+~0.1 ms). `BUP_EN`, a parameter only the pre-gate comparison used, goes.
+
+**Verification:** the 54 regress arms; `run_bup.sh --red` and `run_title_probe.sh --red` with their
+arms ported to the C; the wiring check; the stack budget (a link-time assertion); then the fit and HIL.
 
 ## 5. Firmware structure and responsiveness
 

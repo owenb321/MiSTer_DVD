@@ -153,8 +153,8 @@ module iso_reader_tpsw_tb;
         // vm_mode: mount walks VIDEO_TS then IDLES at S_DONE (nav_ready=1).
         t = 0;
         while (dut.nav_ready !== 1'b1 && t < 800000) begin @(posedge clk); t = t+1; end
-        $display("MOUNT: nav_ready=%b iso_mode=%b iso_error=%b grp_count=%0d best_vtsn=%0d state=%0d",
-                 dut.nav_ready, dut.iso_mode, dut.iso_error, dut.grp_count, dut.best_vtsn, dut.state);
+        $display("MOUNT: nav_ready=%b iso_mode=%b iso_error=%b best_vtsn=%0d state=%0d",
+                 dut.nav_ready, dut.iso_mode, dut.iso_error, dut.best_vtsn, dut.state);
         if (dut.nav_ready !== 1'b1) begin errors=errors+1; $display("  ERR mount never reached nav_ready"); end
         repeat (50) @(posedge clk);
 

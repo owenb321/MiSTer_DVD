@@ -10,7 +10,7 @@
  *
  * Entered three ways:
  *   JOB_JUMP   a jump's hop read the PGCI_UT (rd_jump.h): LK_UT
- *   JOB_VTSI   the title chain found VTS_PGCIT and calls lk_pgcit() (rd_vtsi.h)
+ *   (either)   the title chain found VTS_PGCIT and calls lk_pgcit() (rd_vtsi.h)
  *   JOB_SRP    take want_pgcn from the PGCIT of the last lookup (the next_pgcn advance,
  *              S_VM_WAIT's POST fall-through)
  * and a fourth time by the PGC chain, for a PGC it cannot play (rd_pgc.h, pc_chk).
@@ -26,11 +26,9 @@
  */
 
 /* job 3's inputs (window reads, 0x2000_2000 + 4k) */
-#define R_LKF     0x0Du   /* {probe[31], vm_mode[30], menu_dom[29], ptt_res_tt[28],
+#define R_LKF     0x0Du   /* {vm_mode[30], menu_dom[29], ptt_res_tt[28],
                            *  ttn_pick[26], want_entry[19:16], want_ttn[14:8],
                            *  cur_ttn[6:0]} */
-#define R_IFO     0x11u   /* eff_ifo_lba */
-#define R_UT      0x12u   /* jmp_ut_lba */
 #define R_LANG    0x13u   /* lu_lang_pref */
 
 /* job 3's writes (labels 0x450 + k) */
@@ -41,7 +39,6 @@
 
 #define GO_DONE      1u
 #define GO_DONE_ERR  2u
-#define GO_DONE_TOK  3u
 #define GO_FINAL2    4u
 
 #define DOM_TT       3u
@@ -66,6 +63,9 @@ static inline __attribute__((always_inline)) uint32_t pb_be32(uint32_t i) {
     return (w & 0xFFu) << 24 | ((w >> 8) & 0xFFu) << 16 | ((w >> 16) & 0xFFu) << 8 | w >> 24;
 }
 
+#define PROBE_ENTRY 2u    /* the VMGM's entry id for the Title menu */
+#define NAV_TITLE   4u    /* W_NAV's verdict bit */
+FW_XMEM static void sl_probed(rd_t *r, uint32_t title);   /* rd_sel.h */
 FW_XMEM static void vt_reload(rd_t *r, uint32_t ttn);   /* rd_vtsi.h */
 FW_XMEM static void pc_take(rd_t *r, uint32_t sec, uint32_t off);   /* rd_pgc.h */
 
@@ -73,14 +73,15 @@ FW_XMEM static void lk_init(rd_t *r)
 {
     look_t *l = &r->l;
     uint32_t f = RD_R(R_LKF);
+    if (r->s.probe) f = (f & 0x7FF0FFFFu) | 1u << 31 | PROBE_ENTRY << 16;
     l->flags   = f;
     l->dom     = RD_R(R_MISC) >> 30;
-    l->want    = RD_R(R_WANT) & 0xFFFFu;
+    l->want    = r->s.probe ? 0u : RD_R(R_WANT) & 0xFFFFu;
     l->srp_i   = (l->want - 1u) & 0xFFFFu;     /* JOB_SRP's: every caller names a PGCN */
     l->scan = 0; l->scan_title = 0; l->dur = 0;
     l->dur_pick = 0;
     l->ttn_pick = (f >> 26) & 1u;
-    l->ph = LK_SRP_RD;                         /* JOB_VTSI, JOB_JUMP: their chain sets it */
+    l->ph = LK_SRP_RD;                         /* JOB_JUMP, JOB_MOUNT: their chain sets it */
 }
 
 #define LK_PROBE(l)   ((l)->flags >> 31)
@@ -93,6 +94,12 @@ FW_XMEM static void lk_init(rd_t *r)
 
 static inline __attribute__((always_inline)) void lk_go(rd_t *r, uint32_t code) { RD_GO = code; r->live = 0; }
 
+/* no such menu: an error for a jump, the answer for the probe */
+FW_XMEM static void lk_miss(rd_t *r)
+{
+    if (r->s.probe) sl_probed(r, 0); else lk_go(r, GO_DONE_ERR);
+}
+
 /* S_PGCIT_HDR: nr_of_pgci_srp is in; take SRP[want_pgcn-1] or scan for the entry */
 FW_XMEM static void lk_pgcit(rd_t *r, uint32_t nr)
 {
@@ -101,7 +108,7 @@ FW_XMEM static void lk_pgcit(rd_t *r, uint32_t nr)
     RD_W(W_NRSRP) = nr;
     if (nr == 0) {
         if (l->dom != DOM_TT || LK_PROBE(l))   /* probe: dom is TT, the PGCIT a menu's */
-            lk_go(r, LK_PROBE(l) ? GO_DONE : GO_DONE_ERR);
+            lk_miss(r);
         else
             lk_go(r, GO_FINAL2);               /* no PGCs -> linear title */
         return;
@@ -130,9 +137,8 @@ FW_XMEM static void lk_pgcit(rd_t *r, uint32_t nr)
 FW_XMEM static void lk_pit_at(rd_t *r, uint32_t start)
 {
     look_t *l = &r->l;
-    uint32_t ut = RD_R(R_UT);
     l->pit_off = start & 0x7FFu;
-    l->pit_sec = ut + ((start & 0x1FFFFFu) >> 11);
+    l->pit_sec = l->ut + ((start & 0x1FFFFFu) >> 11);
     RD_READ = l->pit_sec;
     r->fb = l->pit_off;
     l->ph = LK_PIT;
@@ -143,7 +149,7 @@ FW_XMEM static void lk_ut(rd_t *r)
 {
     uint32_t nlu = pb_be16(0), lu0 = pb_be32(12), pref, i, st;
     if (nlu == 0 || nlu > 99u || lu0 < 8u || lu0 > 2097151u) {
-        lk_go(r, LK_PROBE(&r->l) ? GO_DONE : GO_DONE_ERR);   /* probe: no Title menu */
+        lk_miss(r);
         return;
     }
     if (nlu == 1u) { lk_pit_at(r, lu0); return; }
@@ -160,16 +166,16 @@ FW_XMEM static void lk_ut(rd_t *r)
 }
 
 /* S_SRP_EVAL: the SRP's shadow is ready (entry_id@0, pgc_start_byte BE u32 @4) */
-FW_XMEM static void lk_srp_eval(rd_t *r)
+FW_XLK static void lk_srp_eval(rd_t *r)
 {
     look_t *l = &r->l;
     uint32_t e = sh8(r, 0), st = sh_be32(r, 4), t = e & 0x7Fu, more, sum;
     more = ((l->srp_i + 1u) & 0xFFFFu) < l->nr && l->srp_i != 0xFFFFu;
     if (LK_PROBE(l)) {
         /* the Title-entry probe: the verdict is the whole answer, no SRP[0] fallback */
-        if ((e & 0x80u) && (e & 15u) == LK_ENTRY(l)) { lk_go(r, GO_DONE_TOK); return; }
+        if ((e & 0x80u) && (e & 15u) == LK_ENTRY(l)) { sl_probed(r, NAV_TITLE); return; }
         if (more) { l->srp_i++; l->ph = LK_SRP_RD; return; }
-        lk_go(r, GO_DONE);                     /* no Title entry */
+        sl_probed(r, 0);                       /* no Title entry */
         return;
     }
     if (l->scan && !((e & 0x80u) &&
@@ -206,7 +212,7 @@ FW_XMEM static void lk_srp_eval(rd_t *r)
 }
 
 /* S_PGC_HDR's dur_scan arm: this PGC's header is shadowed (nr_of_cells@3, BCD @4..6) */
-FW_XMEM static void lk_dur(rd_t *r)
+FW_XLK static void lk_dur(rd_t *r)
 {
     look_t *l = &r->l;
     uint32_t cand = bcd_secs(sh8(r, 4), sh8(r, 5), sh8(r, 6));
@@ -224,7 +230,7 @@ FW_XMEM static void lk_dur(rd_t *r)
     l->ph = LK_SRP_RD;
 }
 
-FW_XMEM static void lk_step(rd_t *r)
+FW_XLK static void lk_step(rd_t *r)
 {
     look_t *l = &r->l;
     uint32_t sum;

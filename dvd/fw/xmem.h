@@ -20,3 +20,10 @@
  * first and contiguous (link.ld), so the set cannot alias itself in the direct-mapped
  * I-cache: one DDR3 fill per line per slice, not one per call. */
 #define FW_XHOT __attribute__((noinline, section(".xtext.hot")))
+/* FW_XMNT, FW_XFET, FW_XLK: the mount walk's loop, the shadow fetch both use, the PGC lookup's
+ * loop. Linked in this order, contiguous, for the same reason: with the mount walk's two
+ * halves wherever -Os left them, an unrelated job's code moved them onto each other's lines
+ * and the walk of a 75-title-set disc went from 260k to 454k cycles (2026-12-26). */
+#define FW_XMNT __attribute__((noinline, section(".xtext.mnt")))
+#define FW_XFET __attribute__((noinline, section(".xtext.fet")))
+#define FW_XLK  __attribute__((noinline, section(".xtext.lk")))

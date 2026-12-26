@@ -160,7 +160,7 @@ module iso_reader_tpsw_boot_tb;
         start = 1; @(posedge clk); start = 0;
         t = 0;
         while (dut.nav_ready !== 1'b1 && t < 800000) begin @(posedge clk); t = t+1; end
-        $display("MOUNT: nav_ready=%b grp_count=%0d best_vtsn=%0d", dut.nav_ready, dut.grp_count, dut.best_vtsn);
+        $display("MOUNT: nav_ready=%b best_vtsn=%0d", dut.nav_ready, dut.best_vtsn);
         if (dut.nav_ready !== 1'b1) begin errors=errors+1; $display("  ERR no nav_ready"); end
         repeat (50) @(posedge clk);
 

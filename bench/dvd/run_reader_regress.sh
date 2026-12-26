@@ -43,10 +43,7 @@
 #           --only REGEX    run only the arms whose label matches (awk ERE on the label)
 #           -j N            parallel arms (default: nproc)
 # Env:      RR_TIMEOUT      per-arm vvp timeout in seconds (default 1800)
-#           RR_IVX          extra iverilog args for EVERY arm. -DRR_NO_BUP turns
-#                           off the reader's IFO header gate (BUP_EN=0, via
-#                           reader_trace.sv), which proves the gate is the only
-#                           thing that moved: docs/dvd_nav.md "IFO header gate".
+#           RR_IVX          extra iverilog args for EVERY arm.
 set -uo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"

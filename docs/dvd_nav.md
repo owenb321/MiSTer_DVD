@@ -4939,7 +4939,9 @@ gave `pgc_error`, which ran the VM's fallback chain. A zeroed VTSI made every po
 the title set streamed linearly, with no chapters, menus or attributes. Neither was
 reported.
 
-**The gate** (`dvd/dvd_iso_reader.sv`, "IFO header gate").
+**The gate** (`dvd/fw/rd_sel.h` since the firmware model's phase 3 job 8,
+`docs/firmware_model.md` §4k: same decisions, same reads. What follows describes it as it was
+built, in the reader's RTL).
 - **Which reads are checked.** There are five reads of an IFO's sector 0, and each arms
   `hdr_chk` with the kind it expects:
   - First Play, VMGM and JumpTT on the VMGI;
@@ -4999,7 +5001,7 @@ The magic is therefore a safe trigger: every good IFO in the library carries it.
   - the neighbouring reader benches;
   - `tools/check_bup_wiring.py --red`.
 - **Regress proof** (`run_reader_regress.sh`):
-  - With `RR_IVX=-DRR_NO_BUP`, which sets the reader's `BUP_EN=0` and turns off only the
+  - (Then; the switch left with the RTL gate, phase 3 job 8.) With `RR_IVX=-DRR_NO_BUP`, which sets the reader's `BUP_EN=0` and turns off only the
     compare, all 51 arms are **IDENTICAL** to `main`.
   - With the gate on, the only differing arm is `iso_reader_real`, as **predicted before the
     run**. Its fixture serves no IFO sectors, so the mount now spends a BUP try and a revert

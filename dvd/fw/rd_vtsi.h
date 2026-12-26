@@ -1,7 +1,7 @@
 /* rd_vtsi.h -- phase 3 job 4: the title chain (docs/firmware_model.md §4g).
  *
- * JOB_VTSI: the pump has read the title VTS's VTSI_MAT (through the IFO header gate, so
- * eff_ifo_lba already names the IFO or its .BUP). From there to the PGC header:
+ * rd_sel.h has picked the title set and read its VTSI_MAT (through the IFO header gate, so
+ * r->s.ifo already names the IFO or its .BUP). From there to the PGC header:
  *   the stream-attribute sweep, one title's chapter table (VTS_PTT_SRPT -> ptt_mem), the
  *   jump's part resolve ({pgcn, pgn} of VTS_PTT_SRPT[ttn][part]), VTS_PGCIT, then the
  *   lookup (rd_look.h) in the same job.
@@ -59,7 +59,7 @@ FW_XMEM static void vt_table(rd_t *r, uint32_t ttn, uint32_t ptr)
     v->hit = 0;
     RD_W(W_TTN) = v->res << 8 | ttn;
     if (ptr == 0 || ptr > PTR_MAX) { v->ph = VT_DONE; return; }      /* no table */
-    v->lba = RD_R(R_IFO) + ptr;
+    v->lba = r->s.ifo + ptr;
     RD_READ = v->lba;
     v->ph = VT_HDR;
 }
@@ -67,7 +67,7 @@ FW_XMEM static void vt_table(rd_t *r, uint32_t ttn, uint32_t ptr)
 FW_XMEM static void vt_reload(rd_t *r, uint32_t ttn)
 {
     r->v.ttn = ttn; r->v.reld = 1;
-    RD_READ = RD_R(R_IFO);
+    RD_READ = r->s.ifo;
     r->v.ph = VT_ATTR; r->vt = 1;
 }
 
@@ -104,14 +104,14 @@ FW_XMEM static void vt_done(rd_t *r)
         r->l.ph = LK_SRP_RD;
         return;
     }
-    RD_READ = RD_R(R_IFO);
+    RD_READ = r->s.ifo;
     v->ph = v->res ? VT_RES : VT_MAT;
 }
 
 /* a bad pointer on the way to the part: the title-entry scan (want_ttn is kept for it) */
 static inline __attribute__((always_inline)) void vt_noptt(rd_t *r)
 {
-    RD_READ = RD_R(R_IFO);
+    RD_READ = r->s.ifo;
     r->v.ph = VT_MAT;
 }
 
@@ -129,7 +129,7 @@ FW_XMEM static void vt_part(rd_t *r)
         /* the pgn is authoritative even when 1: a chapter can start a later PGC */
         if (pgcn != 0 && pgn >= 1u && pgn <= 255u) RD_W(W_JPGN) = pgn;
     }
-    RD_READ = RD_R(R_IFO);
+    RD_READ = r->s.ifo;
     r->v.ph = VT_MAT;
 }
 
@@ -159,7 +159,7 @@ FW_XMEM static void vt_step(rd_t *r)
         case VT_RES:                                      /* S_PTT_MAT */
             p = pb_be32(200);
             if (p == 0 || p > PTR_MAX) { vt_noptt(r); break; }
-            v->lba = RD_R(R_IFO) + p;
+            v->lba = r->s.ifo + p;
             RD_READ = v->lba;
             v->ph = VT_ROFF;
             break;
@@ -180,7 +180,7 @@ FW_XMEM static void vt_step(rd_t *r)
             p = pb_be32(204);
             if (p == 0 || p > PTR_MAX) { lk_go(r, GO_FINAL2); return; }
             lk_init(r);                                   /* after the resolve's writes */
-            r->l.pit_off = 0; r->l.pit_sec = RD_R(R_IFO) + p;
+            r->l.pit_off = 0; r->l.pit_sec = r->s.ifo + p;
             RD_READ = r->l.pit_sec;
             v->ph = VT_PIT;
             break;
