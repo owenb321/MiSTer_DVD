@@ -2444,9 +2444,29 @@ deleted. `tools/check_vr_oracles.py` and `tools/lin_toc_ref.py` become the firmw
 | `nav_offline --library` and `nav_diff` on the rig | ⏳ on the final tree |
 | Stock Main: recorder disc, UDF-only disc | ✅ (§4q) |
 | Stock Main: a flat file's total | ✅ two SVCD `.mpg` files: 3:32 and 4:07 from the first frame, as on the custom Main; v0.12.0 there starts at 3:41 and 4:16 and drifts down |
-| Release smoke's format matrix (`.claude/skills/release-smoke`) | ⏳ `tools/smoke_matrix.py`, 20 entries against v0.12.0: all pass, one open: a Progressive film run had 2 lates and 1 drop, on a start whose pictures fell due at the midpoint between two refreshes (0 in 6 repeats on each side) |
+| Release smoke's format matrix (`.claude/skills/release-smoke`) | ✅ 2026-12-27: `tools/smoke_matrix.py`, 20 entries against v0.12.0, all pass. One Progressive film run had 2 lates and 1 drop; v0.12.0 does the same (see "Lates at the midpoint" below) |
 
 `nav_trace` moves into RAM only after this (§4o).
+
+**Lates at the midpoint (2026-12-27): v0.12.0 has them too.** THE_OFFICE on Progressive showed
+2 lates and 1 drop on a start whose pictures fell due exactly halfway between two refreshes
+(`disp_lag_ms` alternating −8.36/+8.18). There a one-tick wobble moves a pickup by a whole
+refresh, so some pictures get one refresh less to decode, and a slow one is late. The phase is set
+at the start of play, about 1 start in 400 lands there, and seeking does not change it (1,350
+seeks, no hit). Pause does: it freezes the STC and not the raster, so each pause/resume gives a
+new phase in about 2 s. Windows of ~6,550 refreshes at the midpoint:
+
+| Build | Sign flips between samples | Lates | Drops |
+|---|---|---|---|
+| firmware (a3fc52c9) | 260 | 3 | 1 |
+| v0.12.0 | 241 | 3 | 1 |
+| v0.12.0 | 305 | 2 | 1 |
+| v0.12.0 | 36 (barely touching it) | 0 | 0 |
+
+An earlier firmware window, reached by relaunching, had 5 lates and 2 drops in 7,868 refreshes.
+With one to three windows a side this shows the same behaviour, not an exact rate.
+`disp_sched.sv` and `resample_addrgen.v` are unchanged since v0.12.0. A hysteresis on the due
+compare would remove it in both; that is a separate change.
 
 ## 8. Verification method
 
