@@ -1300,6 +1300,12 @@ HIL on .149:
   The chapter-skip and time-seek first-picture rows (+20–40 ms at 5 reps) got the same treatment: AVP, 24 reps a side,
   swapped every 4, medians in ms, v0.12.0 against the firmware (`23378be5`). Chapter skips 702/710, 660/666, 619/619,
   619/619; time seeks 721/729, 585/575, 577/576, 655/646. **No shift**: the 5-rep rows were clustering.
+- ★ **Menus and buttons (2026-12-27).** Interleaved, 24 reps a side, three discs, against v0.12.0 with the bench
+  events. First picture, median / upper quartile in ms, base then build: Castle's first Menu 200 / 202 and 202 / 206,
+  Menu again 96 / 98 and 95 / 108, its button jump 23 / 69 and 14 / 24; I, Robot's first Menu 212 / 220 and 212 / 225,
+  its button jump 19 / 31 and 18 / 34; Thayer's Quest's four jumps 13–100 and 9–97. A highlight moves inside the
+  bench's 1 ms resolution on both. Thayer's mount had three slow reps (476–562 ms), all in the one round that shared
+  the disc share with the gate sweep; the other five rounds are level (median 254 against 265).
 - **`hil_suite` quick tier** against the job 1 build: 14 checks, 0 regressions (Dragon's Lair
   2 and 20th, Mad Dog ×2, Thayer's Quest, Time Traveler, The Weakest Link; no picture-dead
   gaps on either arm).
@@ -2430,7 +2436,7 @@ deleted. `tools/check_vr_oracles.py` and `tools/lin_toc_ref.py` become the firmw
 | `hil_suite` quick and full tiers against v0.12.0 | ✅ 2026-12-27: 17 checks, 0 regressions, jump times level (`hil_jumps`); Mad Dog's two capture checks are NODATA on both, as before |
 | `fw_bench` latency, interleaved with v0.12.0: mount | ✅ (§4e) |
 | `fw_bench` latency, interleaved: chapter skip, time seek | ✅ (§4e) |
-| `fw_bench` latency, interleaved: menu entry, button jump | ⏳ |
+| `fw_bench` latency, interleaved: menu entry, button jump | ✅ (§4e) |
 | Save states: `sstate_stress.py`, and a state saved by v0.12.0 loaded here | ✅ 2026-12-27: Toy Story 2 (40 ops, 9 loads) and Scooby-Doo 2 (30 ops, 12 loads), 0 fails; states cross both ways, every register equal |
 | `nav_offline --library` and `nav_diff` on the rig | ⏳ on the final tree |
 | Stock Main: recorder disc, UDF-only disc | ✅ (§4q) |
