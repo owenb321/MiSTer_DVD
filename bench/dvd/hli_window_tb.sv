@@ -1,3 +1,4 @@
+`include "bench/dvd/hli_box.sv"
 // ===========================================================================
 // hli_window_tb — a SEQUENCE of authored HLI time windows must arm on the
 // display schedule, not a window late.
@@ -76,7 +77,8 @@ module hli_window_tb;
     wire         btn_cmd_valid;
     wire [5:0]   btn_sel, dbg_btn_ns;
 
-    nav_pci #(.PROMOTE_FALLBACK(FB)) dut (
+    `HLI_BOX(clk)                 // the decisions: dvd/fw/hli.h, native
+    nav_pci dut (`HLI_PORTS
         .clk(clk), .rst_n(rst_n),
         .pci_byte(pci_byte), .pci_valid(pci_valid), .pci_frame_start(pci_frame_start),
         .stc(stc),
@@ -208,15 +210,6 @@ module hli_window_tb;
         cmd_cnt  <= cmd_cnt + 1;
     end
 
-    // commit tracer: prints the queue state at each HLI commit (+dbg only)
-    always @(posedge clk)
-        if ($test$plusargs("dbg") && pci_valid && dut.cur == 10'h315)
-            $display("      [commit] t=%0d stc=%0d ss=%0d sptm=%0d armed=%b h_sptm=%0d | head v=%b sptm=%0d pre=%b | q v=%b sptm=%0d pre=%b | cont=%b so=%b q=%b",
-                     t, stc, dut.f_ss, dut.f_sptm, btns_armed, dut.h_sptm,
-                     dut.nxt_v, dut.nxt_sptm, dut.nxt_pre,
-                     dut.nx2_v, dut.nx2_sptm, dut.nx2_pre,
-                     dut.arm_is_cont, dut.sched_outranks, dut.nx2_v);
-
     task feed_pci(input int sec);
         int p, n;
         begin
@@ -322,16 +315,8 @@ module hli_window_tb;
                 end else begin
                     wait_t(tw);
                     pre = cmd_cnt;
-                    // +dbg prints the DUT state at each press. Kept because it
-                    // is what found the scene-clock race above: a press that
-                    // reports the wrong `t` is a bench bug, not a fix bug.
-                    if ($test$plusargs("dbg"))
-                        $display("    [dbg] t=%0d stc=%0d press dir %0d: armed=%b h_sptm=%0d sel=%0d | head v=%b sptm=%0d pre=%b | q v=%b sptm=%0d pre=%b",
-                                 t, stc, res_dir[iw], btns_armed, dut.h_sptm, btn_sel,
-                                 dut.nxt_v, dut.nxt_sptm, dut.nxt_pre,
-                                 dut.nx2_v, dut.nx2_sptm, dut.nx2_pre);
                     press(res_dir[iw]);
-                    wait_t(tw + 300);                 // ~3 ms: the fetch is ~10 ticks
+                    wait_t(tw + 600);                 // ~7 ms: the firmware's fetch is ~200 ticks
                     res_seen[iw] = (cmd_cnt != pre);
                     res_cmd[iw]  = (cmd_cnt != pre) ? last_cmd : NOFIRE;
                     if (only_win >= 0 && iw == only_win) done = 1;

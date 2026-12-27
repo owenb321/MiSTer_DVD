@@ -20,6 +20,7 @@
 #include "ab.h"
 #include "rd.h"
 #include "vm.h"
+#include "hli.h"
 
 static scrub_t scr;                    /* .bss: all zero = scrub_ctrl's reset state */
 static lin_t lin;                      /* ... and lin_rate's */
@@ -27,6 +28,7 @@ static dpad_t dp;                      /* ... and dpad_seek's */
 static seek_t sk;                      /* ... and seek_time's */
 static trick_t tk;                     /* ... and trick_ctrl's */
 static ab_t ab;                        /* ... and ab_repeat's */
+static hli_t hl;                       /* the menus' buttons (hli.h): unclaimed */
 static rd_t rd;                        /* the reader's parse jobs (rd.h): no job open */
 static uint32_t tk_outw;               /* OUT_TRICK as last written (OUT resets to 0) */
 static toc_t tc;                       /* ... and cdda_toc's walk (toc.h) */
@@ -345,6 +347,9 @@ int main(void)
         /* The DVD VM (vm.h, 4m) on both sides of it: a jump the VM issues is claimed, and
          * a finished load is acted on, in the same pass. Its code is in DDR3. */
         uint32_t vm_on = fw_xok();
+        /* The menus' buttons (hli.h, 4n) before it, so a button's command runs in the pass
+         * that saw the key. */
+        if (vm_on) hli_pass(&hl, now);
         if (vm_on) vm_pass();
         rd_pass(&rd);
         if (vm_on) vm_pass();

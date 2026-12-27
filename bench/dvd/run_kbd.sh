@@ -49,7 +49,10 @@ run() {
 
 run kbd_map_tb       dvd/kbd_map.sv
 run dpad_seek_tb     dvd/dpad_seek.sv dvd/nav_dsi.sv
-run nav_pci_tb       dvd/nav_pci.sv
+echo "== nav_pci_tb =="          # with the button decisions, dvd/fw/hli.h (4n)
+source bench/dvd/hli_sim.sh
+hli_tb .sim/kbd nav_pci_tb || rc=1
+tail -4 .sim/kbd/sim.log; grep -q "NAV_PCI_TB: ALL TESTS PASSED" .sim/kbd/sim.log || rc=1
 run scrub_ctrl_tb    dvd/scrub_ctrl.sv
 run transport_hud_tb dvd/transport_hud.sv
 run seek_bar_tb      dvd/seek_bar.sv

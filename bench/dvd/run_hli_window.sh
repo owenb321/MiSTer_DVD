@@ -32,6 +32,7 @@
 #
 # --red requires each mutation to fail EXACTLY the arms it should. A mutation
 # caught by everything says nothing about which arm is load-bearing:
+# The names are the RTL's (bench/dvd/ref/nav_pci_hw.sv); hli.h says the same in C.
 #   M1  arm_is_cont disabled (the continuation re-park is back)   -> F
 #   M2  arm_is_cont ignores WHICH window is on screen             -> E2
 #   M3  hli_ss=3 suppressed as well                               -> F
@@ -58,19 +59,24 @@ rc=0
 pass()   { echo "  ok   $1"; }
 failed() { echo "  FAIL $1"; rc=1; }
 
-# $1 = nav_pci.sv to use, $2 = label. Output lands in $TMP/$2.out.
+# The button decisions are firmware (dvd/fw/hli.h, docs/firmware_model.md 4n): the suites run
+# dvd/nav_pci.sv with that C beside it (hli_sim.sh), and the mutations are made in the C.
+source bench/dvd/hli_sim.sh
+OUT=$TMP; source bench/dvd/par_arms.sh
+
+# $1 = hli.h to use, $2 = label. Output lands in $TMP/$2.out.
 run_tb() {
-    iverilog -g2012 -o "$TMP/sim_$2" "$1" bench/dvd/hli_window_tb.sv > "$TMP/$2.log" 2>&1 \
-        || { echo "  compile failed ($2)"; head "$TMP/$2.log"; return 2; }
-    vvp "$TMP/sim_$2" > "$TMP/$2.out" 2>&1
+    hli_tb "$TMP/w_$2" hli_window_tb dvd/nav_pci.sv "$1" \
+        || { echo "  compile failed ($2)"; tail "$TMP/w_$2/build.log"; return 2; }
+    cp "$TMP/w_$2/sim.log" "$TMP/$2.out"
     grep -q "HLI_WINDOW_TB: ALL TESTS PASSED" "$TMP/$2.out"
 }
 
-# the menu regression suite, against the same nav_pci
+# the menu regression suite, against the same hli.h
 run_menu() {
-    iverilog -g2012 -o "$TMP/menu_$2" "$1" bench/dvd/nav_pci_tb.sv > "$TMP/$2.mlog" 2>&1 \
-        || { echo "  compile failed ($2, nav_pci_tb)"; head "$TMP/$2.mlog"; return 2; }
-    vvp "$TMP/menu_$2" > "$TMP/$2.mout" 2>&1
+    hli_tb "$TMP/m_$2" nav_pci_tb dvd/nav_pci.sv "$1" \
+        || { echo "  compile failed ($2, nav_pci_tb)"; tail "$TMP/m_$2/build.log"; return 2; }
+    cp "$TMP/m_$2/sim.log" "$TMP/$2.mout"
     grep -q "NAV_PCI_TB: ALL TESTS PASSED" "$TMP/$2.mout"
 }
 
@@ -81,7 +87,7 @@ arms_failed() {
 }
 
 echo "== GREEN"
-if run_tb dvd/nav_pci.sv green; then
+if run_tb dvd/fw/hli.h green; then
     pass "hli_window_tb over the real Scooby-Doo 2 whack-a-mole NAV packs"
     grep -E "^\[B\]|^\[G\]" "$TMP/green.out" | sed 's/^/       /'
 else
@@ -89,7 +95,7 @@ else
     grep -E "ERR|FAIL" "$TMP/green.out" | head
 fi
 
-if run_menu dvd/nav_pci.sv green; then
+if run_menu dvd/fw/hli.h green; then
     pass "nav_pci_tb (the menu suite: this change touches the promotion timer)"
 else
     failed "nav_pci_tb"
@@ -105,14 +111,12 @@ fi
 
 if [ "${1:-}" = "--red" ]; then
     echo "== RED (each mutation must fail EXACTLY its own arms)"
-    # $1 label, $2 sed expression, $3 expected failing set ("menu" = nav_pci_tb)
+    # $1 label, $2 perl expression, $3 expected failing set ("menu" = nav_pci_tb)
     red() {
-        sed "$2" dvd/nav_pci.sv > "$TMP/$1.sv"
-        if cmp -s dvd/nav_pci.sv "$TMP/$1.sv"; then
-            failed "$1 mutation did not apply (the RTL moved under it): $2"; return
-        fi
+        local h="$TMP/h_$1/hli.h" got
+        hli_mut "$TMP/h_$1" "$2" || { failed "$1 mutation did not apply (hli.h moved under it): $2"; return; }
         if [ "$3" = "menu" ]; then
-            run_menu "$TMP/$1.sv" "$1"
+            run_menu "$h" "$1"
             case $? in
               2) failed "$1 did not compile" ;;
               1) pass "$1 -> nav_pci_tb red" ;;
@@ -120,25 +124,28 @@ if [ "${1:-}" = "--red" ]; then
             esac
             return
         fi
-        run_tb "$TMP/$1.sv" "$1"
+        run_tb "$h" "$1"
         if [ $? -eq 2 ]; then failed "$1 did not compile"; return; fi
-        local got; got=$(arms_failed "$1")
+        got=$(arms_failed "$1")
         if [ "$got" = "$3" ]; then pass "$1 -> [$got]"
         else failed "$1 expected [$3], got [$got]"; fi
     }
 
-    red M1 's/wire arm_is_cont = armed/wire arm_is_cont = 1'"'"'b0 \&\& armed/' "F"
-    red M2 's/wire arm_is_cont = armed \&\& (f_ss == 2'"'"'d2) \&\& (f_sptm == h_sptm);/wire arm_is_cont = armed \&\& (f_ss == 2'"'"'d2);/' "E2"
-    red M3 's/wire arm_is_cont = armed \&\& (f_ss == 2'"'"'d2) \&\& (f_sptm == h_sptm);/wire arm_is_cont = armed \&\& (f_ss != 2'"'"'d1) \&\& (f_sptm == h_sptm);/' "F"
-    # M4/M8 run with nav_pci's re-judge at a re-anchor (issue #176) OFF: since
-    # dev-cellcmdhold7 it also takes a round start's pending onto the new timeline, so
-    # either mechanism alone keeps these arms green.
-    red M4 's/wire sched_outranks = nxt_v/wire sched_outranks = 1'"'"'b0 \&\& nxt_v/;s/wire rj_ok  = nxt_v/wire rj_ok  = 1'"'"'b0 \&\& nxt_v/;s/wire rj_ok2 = nx2_v/wire rj_ok2 = 1'"'"'b0 \&\& nx2_v/' "A B F"
-    red M5 's/wire sched_outranks = nxt_v \&\& !nxt_pre/wire sched_outranks = nxt_v/' "J"
-    red M6 's/end else if (!arm_is_cont \&\& nxt_v \&\&/end else if (1'"'"'b0 \&\& !arm_is_cont \&\& nxt_v \&\&/' "A"
-    red M7 's/wire nxt_future   = stc_trusted/wire nxt_future   = 1'"'"'b0 \&\& stc_trusted/' "D"
-    red M8 's/if (nx2_v \&\& f_sptm == nx2_sptm) nx2_v <= 1'"'"'b0;/\/\/ M8 dedupe removed/;s/wire rj_ok  = nxt_v/wire rj_ok  = 1'"'"'b0 \&\& nxt_v/;s/wire rj_ok2 = nx2_v/wire rj_ok2 = 1'"'"'b0 \&\& nx2_v/' "F"
-    red M9 's/(nxt_ahead < FUTURE_HORIZON);/(1'"'"'b1);/' "menu"
+    # the re-judge at a re-anchor (issue #176), off: since dev-cellcmdhold7 it also takes a
+    # round start's pending onto the new timeline, so either mechanism alone keeps M4's and
+    # M8's arms green.
+    NORJ='s/uint32_t ok = h->nxt\.ns &&/uint32_t ok = 0 \&\& h->nxt.ns \&\&/; s/if \(h->nx2\.v && h->nx2\.ns &&/if (0 \&\& h->nx2.v \&\&/'
+    CONT='if \(h->armed && f\.ss == 2u && f\.sptm == h->h_sptm\) return;'
+    par red M1 "s/$CONT//" "F"
+    par red M2 "s/$CONT/if (h->armed \&\& f.ss == 2u) return;/" "E2"
+    par red M3 "s/$CONT/if (h->armed \&\& f.ss != 1u \&\& f.sptm == h->h_sptm) return;/" "F"
+    par red M4 "s/\(!h->nxt\.pre && f\.pre\) \|\| //; $NORJ" "A B F"
+    par red M5 "s/\(!h->nxt\.pre && f\.pre\)/f.pre/" "J"
+    par red M6 "s/else if \(d > 0 && /else if (0 \&\& /" "A"
+    par red M7 "s/return hl_trusted\(h, st\) && h->nxt\.pre && \(int32_t\)\(stc - h->nxt\.sptm\) < 0/return 0/" "D"
+    par red M8 "s/if \(h->nx2\.v && f\.sptm == h->nx2\.sptm\) h->nx2\.v = 0;//; $NORJ" "F"
+    par red M9 "s/h->nxt\.sptm - stc < HLI_HORIZON/1/" "menu"
+    join
 fi
 
 if [ $rc -eq 0 ]; then echo "run_hli_window: ALL GREEN"; else echo "run_hli_window: FAILED"; fi

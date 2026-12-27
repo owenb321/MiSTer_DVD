@@ -130,7 +130,10 @@ def run(txt, verbose=True):
 
     if verbose:
         print('== nav_pci.sv ==')
-    ok(re.search(r'\bassign\s+dbg_h_sptm\s*=\s*h_sptm\s*;', s['pci']) is not None, 'dbg_h_sptm = h_sptm')
+    ok(re.search(r'\bassign\s+dbg_h_sptm\s*=\s*trc_sptm\s*;', s['pci']) is not None, 'dbg_h_sptm = trc_sptm')
+    hli = re.sub(r'\s+', '', open(os.path.join(ROOT, 'dvd', 'fw', 'hli.h')).read())
+    ok('HL_W(HW_TRC,n.sptm);' in hli and 'HL_W(HW_TRC,h->nxt.sptm);' in hli,
+       "hli.h writes TRC with the promoted (and the re-judged) window's s_ptm")
 
     if verbose:
         print('== nav_trace.sv / dvd_telem.sv ==')

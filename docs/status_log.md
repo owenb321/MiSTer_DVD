@@ -290,8 +290,16 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
   - Gates: `run_vm_ab.sh --red`, `run_gprm_ram.sh --red`, `check_fw_reader_wiring.py --red` ([vm]).
   - `run_mgl.sh`, `run_sprm67.sh` and `run_title_span.sh` had mutation arms aimed at logic that
     jobs 7–9 moved; they are firmware mutations now.
-- **Next concrete step:** the fit and HIL for jobs 4–9 and the VM (against the job 3 build), then
-  `nav_pci`'s button decisions (the rest of phase 4, `firmware_model.md` §7).
+- **Phase 4 job 2, the menu buttons (2026-12-26, sim):** `nav_pci`'s decisions (which authored window
+  is on screen, the selection, what fires) are `dvd/fw/hli.h`; the capture, the commit latch and the
+  output registers stay logic. The A/B against the old RTL (`bench/dvd/run_fw_hli.sh --red`) found
+  five ordering bugs, four of them only once the bench put two inputs inside one pass on purpose.
+  `firmware_model.md` §4n "Result".
+- **The first cell waits for PRE (2026-12-26, sim):** the firmware VM lost a race the microcode nearly
+  always won, and a dispatcher's cell streamed a sector before its PRE linked away. The angle-only
+  hold now covers every PGC (`S_PRE_WAIT`, §4m; `run_angle.sh --red` M6).
+- **Next:** one fit for phase 3 jobs 4–9 and phase 4 jobs 1–2, `clock_check`, then HIL against the
+  job 3 build.
 
 ---
 

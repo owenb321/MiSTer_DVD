@@ -343,6 +343,7 @@ wire        ovs_gen, ovs_ok, ovs_ok_h, ovs_ok_v, ovs_bad;
 wire        fw_io_err;        // the player firmware's sticky IO_ERR (fw_io_inst), word 26 [5]
 wire        fw_fault;         // ... OR the XMEM image failed its sum OR ram2_arb overflowed (fw_xmem block)
                               // OR the reader saw a firmware job protocol violation (rd_fw_bad)
+                              // OR nav_pci overwrote an HLI commit the firmware had not taken (hli_ovr)
 // The reader window (docs/firmware_model.md 4d): fw_io_inst's 0x2000_0000 range, passed to
 // dvd_iso_reader_inst's rw_* port, where the reader's parse jobs run.
 wire        fw_rw_stb, fw_rw_we, fw_rw_ack;
@@ -351,6 +352,10 @@ wire [31:0] fw_rw_wdata, fw_rw_rdata;
 // The VM window (4m), 0x2000_4000: dvd_vm_inst's vw_* port, sharing we / addr / wdata
 wire        fw_vw_stb, fw_vw_ack;
 wire [31:0] fw_vw_rdata;
+// The HLI window (4n), 0x2000_8000: nav_pci_inst's hw_* port, sharing the same three
+wire        fw_hw_stb, fw_hw_ack;
+wire [31:0] fw_hw_rdata;
+wire        hli_ovr;          // sticky: an HLI commit the firmware had not taken was overwritten
 wire        rd_fw_bad;        // the reader's sticky job protocol violation (word 26 [5])
 wire        smap_ovr;         // seek_map: a program-map write lost (sticky), word 26 [6]
 wire        toc_err;          // the track table (dvd/fw/toc.h): a skip dropped or a table
@@ -4870,7 +4875,7 @@ fw_xmem #(.DDR_BASE(29'h0610_2000), .XBYTES(53248)) fw_xmem_inst (
     .ddr_rvalid   (xm_ddr_rvalid)
 );
 // (xok is meaningful once the copy is done: cpu_hold low)
-assign      fw_fault = fw_io_err | (~xm_cpu_hold & ~xm_xok) | ram2_own_ovr | rd_fw_bad;
+assign      fw_fault = fw_io_err | (~xm_cpu_hold & ~xm_xok) | ram2_own_ovr | rd_fw_bad | hli_ovr;
 
 audio_ring #(.BYTE_DEPTH(32768), .FRAME_DEPTH(128),
              .CB_INIT("dvd/dts/cb_host_ring.mem")) audio_ring_inst (   // D4: the VQ codebook
@@ -7185,7 +7190,16 @@ nav_pci nav_pci_inst (
     .dbg_rj_ok     (hl_rj_ok_w),
     .dbg_fb_promo  (hl_fb_promo_w),  // -> nav_trace X1: a FALLBACK promotion
     .dbg_nxt_sptm  (hl_nxt_sptm_w),
-    .vobu_sptm     (hl_vobu_sptm_w)      // -> vm_snap: the front VOBU's start PTS
+    .vobu_sptm     (hl_vobu_sptm_w),     // -> vm_snap: the front VOBU's start PTS
+    // the button decisions are firmware (dvd/fw/hli.h): fw_io_inst's third window (4n)
+    .hw_stb        (fw_hw_stb),
+    .hw_we         (fw_rw_we),
+    .hw_addr       (fw_rw_addr),
+    .hw_wdata      (fw_rw_wdata),
+    .hw_ack        (fw_hw_ack),
+    .hw_rdata      (fw_hw_rdata),
+    .hw_want       (),
+    .hli_ovr       (hli_ovr)             // -> fw_fault, telemetry word 26 [5]
 );
 
 // =========================================================================
@@ -7682,7 +7696,11 @@ fw_io #(.NIN(29), .NOUT(22), .NEV(15), .NPULSE(14), .NCAP(2), .NEVS(4), .NDAT(3)
     // the VM window (0x2000_4000..0x2000_7FFF) -> dvd_vm_inst; address and data shared
     .vw_stb   (fw_vw_stb),
     .vw_ack   (fw_vw_ack),
-    .vw_rdata (fw_vw_rdata)
+    .vw_rdata (fw_vw_rdata),
+    // the HLI window (0x2000_8000..0x2000_BFFF) -> nav_pci_inst; shared likewise
+    .hw_stb   (fw_hw_stb),
+    .hw_ack   (fw_hw_ack),
+    .hw_rdata (fw_hw_rdata)
 );
 // OUT[3..0] (io.h OUT_BCD3..0): packed {4'd0, h, m10, m1, s10, s1, 8'h00}
 assign lin_cur_bcd_w    = fw_out_flat[31:0];

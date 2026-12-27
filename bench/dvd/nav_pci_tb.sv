@@ -1,3 +1,4 @@
+`include "bench/dvd/hli_box.sv"
 // nav_pci_tb.sv - Phase-3 HLI capture / button-nav test for dvd/nav_pci.sv,
 // driven by REAL MiB NAV sectors (bench/dvd/test_vobs/mib_menu_pci.hex,
 // regenerate: python3 tools/nav_extract.py MEN_IN_BLACK.iso --vts 2
@@ -57,7 +58,8 @@ module nav_pci_tb;
 
     always #5 clk = ~clk;
 
-    nav_pci #(.PROMOTE_FALLBACK(27'd300)) dut (   // small fallback for a fast sim
+    `HLI_BOX(clk)                 // the decisions: dvd/fw/hli.h, native
+    nav_pci dut (`HLI_PORTS   // small fallback for a fast sim
         .clk(clk), .rst_n(rst_n),
         .pci_byte(pci_byte), .pci_valid(pci_valid), .pci_frame_start(pci_frame_start),
         .stc(stc),
@@ -103,7 +105,7 @@ module nav_pci_tb;
             end
             pci_valid       <= 0;
             pci_frame_start <= 0;
-            repeat (80) @(posedge clk);   // let the fetch FSM finish
+            repeat (400) @(posedge clk);   // let the fetch FSM finish
         end
     endtask
 
@@ -120,7 +122,7 @@ module nav_pci_tb;
             endcase
             @(posedge clk);
             nav_up <= 0; nav_dn <= 0; nav_lf <= 0; nav_rt <= 0; nav_act <= 0;
-            repeat (80) @(posedge clk);
+            repeat (400) @(posedge clk);
         end
     endtask
 
@@ -131,7 +133,7 @@ module nav_pci_tb;
             num_sel <= 1;
             @(posedge clk);
             num_sel <= 0;
-            repeat (80) @(posedge clk);   // let the fetch FSM refetch + activate
+            repeat (400) @(posedge clk);   // let the fetch FSM refetch + activate
         end
     endtask
 
@@ -354,7 +356,7 @@ module nav_pci_tb;
 
         // ---- TEST 12: letterbox mode while armed -> auto refetch, group-2 rect
         disp_mode = 1;
-        repeat (80) @(posedge clk);
+        repeat (400) @(posedge clk);
         $display("T12: sel=%0d rect x%0d..%0d y%0d..%0d", btn_sel, hl_x1, hl_x2, hl_y1, hl_y2);
         chk(btn_sel == 6'd1, "T12 selection persists across the group swap");
         chk(hl_x1 == 10'd343 && hl_x2 == 10'd655 &&
@@ -362,12 +364,12 @@ module nav_pci_tb;
 
         // ---- TEST 13: 4:3 content: dsp_ty (1,2) has no 4:3 group -> fallback grp 1
         disp_wide = 0;
-        repeat (80) @(posedge clk);
+        repeat (400) @(posedge clk);
         chk(hl_y1 == 10'd72 && hl_y2 == 10'd149, "T13 4:3 falls back to group 1");
 
         // ---- TEST 14: back to wide, D-pad down -> button 2, group-1 rect
         disp_wide = 1; disp_mode = 0;
-        repeat (80) @(posedge clk);
+        repeat (400) @(posedge clk);
         pulse(1);                                          // btn1.down = 2
         $display("T14: sel=%0d rect y%0d..%0d", btn_sel, hl_y1, hl_y2);
         chk(btn_sel == 6'd2, "T14 down -> button 2");
@@ -375,7 +377,7 @@ module nav_pci_tb;
 
         // ---- TEST 15: letterbox again with button 2 selected -> group-2 btn-2 rect
         disp_mode = 1;
-        repeat (80) @(posedge clk);
+        repeat (400) @(posedge clk);
         $display("T15: sel=%0d rect y%0d..%0d", btn_sel, hl_y1, hl_y2);
         chk(btn_sel == 6'd2, "T15 selection persists");
         chk(hl_y1 == 10'd181 && hl_y2 == 10'd245, "T15 LETTERBOX group-2 btn-2 rect");
@@ -491,7 +493,7 @@ module nav_pci_tb;
             stc = 33'd0;
             @(negedge clk); sel_force = 1; sel_force_btn = 6'd16; hl_btnn = 6'd16;
             @(negedge clk); sel_force = 0; sel_force_btn = 6'd0;
-            repeat (8) @(posedge clk);
+            repeat (100) @(posedge clk);
             chk(btn_sel == 6'd16, "T19a sel_force stored while not armed (pre-existing path)");
             rst_n = 0; repeat (4) @(posedge clk); rst_n = 1; @(posedge clk);   // the seek's load_flush
             feed_pci(12288);
@@ -593,7 +595,7 @@ module nav_pci_tb;
             chk(btn_sel == 6'd17 && moves == 1, "T21a a D-pad move pulses user_move once");
             @(negedge clk); sel_force = 1; sel_force_btn = 6'd1;
             @(negedge clk); sel_force = 0; sel_force_btn = 6'd0;
-            repeat (80) @(posedge clk);
+            repeat (400) @(posedge clk);
             chk(btn_sel == 6'd1 && moves == 1, "T21b a VM force is not a user move");
             pulse(0);                                          // up from 1: a stay link
             chk(btn_sel == 6'd1 && moves == 1, "T21c a press that does not move is not a user move");

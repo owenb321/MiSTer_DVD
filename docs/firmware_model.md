@@ -5,13 +5,14 @@
 **Phases 3 and 4 under way (2026-12-26, `feature/fw-spike`, local).** Phases 0 to 2 are done: the bench
 instrument and baselines (§6), the spike (§4a), and eight transport blocks as firmware (§4b). Phase 3
 moves the reader's IFO side to C, one job at a time (§4d is the contract, §4e to §4l the jobs).
-Phase 4 has started: the DVD VM is C as well (§4m), in sim:
+Phase 4 has started: the DVD VM (§4m) and the menu buttons (§4n) are C as well, in sim:
 
 | Jobs | What left the reader | State |
 |---|---|---|
 | 1–3 | the mount walk, the PGC walker, the PGC lookup | fit and HIL done |
 | 4–9 | the title chain, a jump's hops, the PGC chain, the time-map seek, the title sets and header gate, the byte-0 probe | sim; one fit and HIL for all six ⏳ |
 | phase 4, 1 | the DVD VM's sequencer (`nav_seq`) | sim; fit and HIL ⏳ |
+| phase 4, 2 | the menu buttons' decisions (`nav_pci`, §4n) | sim; fit and HIL ⏳ |
 
 With job 9, no parsing is left in the reader's RTL: what remains is the pump. The maintainer approved phase 3 on
 2026-12-25 after phase 2's numbers (40,925 ALMs, 548 M10K). The plan was written 2026-12-23 at the
@@ -1809,6 +1810,131 @@ look for every one-cycle match on its inputs.**
 **A mount in mid-handler** has its own arm (`dvd_vm_tb` S29: 40 mounts across a running block, 35 of
 them inside it; with `own` left set by a mount, the old block's jump escapes), because the A/B
 mounts only at rest.
+
+**★ The first cell waits for PRE (`S_PRE_WAIT`, 2026-12-26).** The reader loaded a PGC's first cell
+while the VM was still running the PGC's PRE commands, and only an angle block waited for them. The
+microcode finished in microseconds and nearly always won that race. The C takes ~130 µs, and loses:
+
+- a one-cell dispatcher whose PRE links away (Tomb Raider's VMGM PGC 4) streamed a sector of the
+  cell it was leaving;
+- a PRE that links to the first cell of its own PGC is a free replay only while the reader is still
+  on that cell. Once a sector had gone, it was a seek, which flushes.
+
+Now `S_PGC_DONE` goes to `S_PRE_WAIT`, which is `S_ANGLE_PRE` widened to every PGC, and no cell loads
+until `pre_done`. That is libdvdnav's order (`play_PGC`, PRE, `play_Cell`). The wait is bounded by the
+same ~0.25 s watchdog, for a VM that never answers, and a jump can leave from it. Gate:
+`iso_reader_predispatch_tb` fails if any byte of the dispatcher's cell streams (`run_angle.sh`, M6
+removes the hold).
+
+**Reader regression with the hold:** the baseline is the old reader and the microcode VM *with the same
+hold patched in*, so that only the firmware differs. No verdict changes in any bench. The untimed traces
+of eight benches (auddrain, auddrain_noaudio, celldur, cmdhold, menudrain, montage, vm, zerocell)
+still differ, and were read by hand: how many bytes stream, and how often a loop turns, while the VM
+thinks. Accepted.
+
+### 4n. Phase 4 job 2: the HLI store and the buttons (contract, written before any code)
+
+`dvd/nav_pci.sv` (498 ALMs and 4 M10K in the job 3 fit) decides which authored menu is on screen and which
+button is selected. The decisions become C, in `dvd/fw/hli.h`. §3 kept "arming against the STC" in
+logic; that is changed here, because arming is a compare against a 90 kHz clock whose result
+matters at a frame's scale (16 ms), and the firmware looks every ~0.1 ms.
+
+**What stays logic** (`nav_pci.sv` keeps its name and every port `emu.sv` uses):
+
+- **The capture.** PCI bytes 0x60..0x315 and `vobu_s_ptm` go into a bank as they arrive. The store becomes
+  four byte lanes of 1K (still 4 M10K) read a word at a time, and **five banks of 768 bytes** instead of
+  four of 1,024: the screen, two pending windows, one waiting for the firmware, and one filling.
+- **The commit latch:** at byte 0x315 the bank, and the STC of that cycle, wait for the firmware. The
+  STC is latched because "committed before its window" (`nxt_pre`) is a fact about that cycle; a
+  re-anchor after it is recorded as *after*.
+- **The early answers.** `hli_seen` opens the subpicture gate for a packet that can be the very next
+  sector (76 us at full rate, less than a pass), and `btns_pend` vetoes a user's Still off. Both also
+  look at the waiting commit, in logic.
+- **One-cycle inputs, latched:** the five keys, the numpad press, the VM's forced button, the
+  re-anchor, and `menu_settled` (a level that can fall between two looks).
+- **The outputs:** the rectangle, colour, command, selection and status registers.
+
+**What leaves:** both pending slots, the disarm slot, every STC comparison, the coherence and re-judge
+state, the promotion timer, the fetch FSM, the button and colour registers it filled, the activation
+flash timer, and the group choice.
+
+**The window** is `fw_io`'s third range, 0x2000_8000 to 0x2000_BFFF (`hw_*`):
+
+| Address | | |
+|---|---|---|
+| 0x2000_8000 + 4k | R | store word k, big-endian as the packet is (k < 960; bank b starts at word 192 b; PCI byte n is byte n, or n - 0x300 from 0x300 on; `vobu_s_ptm` at 0x4C) |
+| 0x2000_A000 | R | STAT: `{own[31], fill[25:23], cm_bank[22:20], disp_mode, disp_wide, keep, fresh, live, commit[10], park[8], re-anchor[7], force, num, act, rt, lf, dn, up}`. Reading it clears nothing |
+| 0x2000_A004 | R | STC [31:0], now |
+| 0x2000_A008 | R | the waiting commit's STC |
+| 0x2000_A00C | R | latched values: the forced button, the numpad's, `hl_btnn` |
+| 0x2000_A000 | W | ACK: write 1 to clear latched inputs |
+| 0x2000_A004 | W | TAKE: the waiting commit is done with; the value is the next spare bank |
+| 0x2000_A008.. | W | the rectangle (2 words: the button record's bytes 0-3 and 2-5, raw; the wiring picks the fields), colour, command (2 words), the trace's PTS |
+| 0x2000_A020 | W | STATE: `{seen, pend, armed, btn_ns, btn_sel}` and the pulses, in one store |
+| 0x2000_A024 | W | CLAIM |
+| 0x2000_A028 | W | `vobu_s_ptm` of the newest PCI |
+
+**Ownership** is the VM's (§4m). The module's reset (every load, seek and jump) clears `own`, the latches
+and the outputs at once, so a highlight goes dark in the RTL's cycle; the firmware sees `own` low,
+forgets its state, re-seeds the selection from `hl_btnn`, and claims. Writes before that are dropped, so
+a pass the reset interrupted cannot re-arm the old menu.
+
+**The order** is the order things happened: keys first (they were pressed against the menu on screen),
+then the VM's force, then a re-anchor or a park that came before the waiting commit, whatever was
+due before that commit, the commit, whatever the commit itself made due, and only then a re-anchor or
+park that came after it. The last two inputs are the shell's work: while a commit waits it holds a new
+re-anchor or park back, and latches it at TAKE. STATE goes last, so a pulse always finds its command,
+colour and PTS in place. TAKE follows STATE, so `hli_seen` and `btns_pend` never blink between the
+commit and the slot it went to. The STC is read before STAT: a clock older than the flags is
+harmless, but a newer one could promote on a timeline the firmware does not know about yet.
+
+**One kind of work a pass.** All of that in one pass was 8,405 cycles, over the 5,400 budget. A pass now
+does the first thing that waits and returns: the button of the last promotion, the keys, judging a
+commit, filing it, or the clock. What it leaves is not acknowledged, so it is still there, in order,
+on the next pass. The longest chain (seen, judged, filed, promoted, button loaded) is six passes, ~1.2 ms
+at the budget and ~0.5 ms typically.
+
+**Overrun.** A second commit while one waits is dropped, the store keeps the first, and a sticky flag says so
+(telemetry word 26). It needs two NAV packs within one pass. The RTL never dropped one.
+
+**Not a cycle match.** The highlight, a press and a promotion are up to a pass late (~0.1 ms, 0.5 ms beside
+a reader job's slice). Everything else must be the RTL's: which button, which window, which command, in
+which order.
+
+**Verification:** `bench/dvd/fw_hli_tb.sv` runs the real image beside the old RTL (kept as
+`bench/dvd/ref/nav_pci_hw.sv`) on generated NAV streams and the discs' own; then the module's existing
+suites (`nav_pci_tb`, `hli_window_tb`, `nav_pci_rejudge_tb`) with the CPU in the loop and their mutations
+ported to the C; then the wiring checks.
+
+**Result in sim (2026-12-26).** `bench/dvd/run_fw_hli.sh`: the firmware beside the old RTL on random NAV
+packets, keys, parks and clock moves. The native build (the same C, a coroutine on the real window) runs
+thousands of steps in seconds, and the real image on the real CPU runs at the board's timing. Events in
+the same order, the same state after every step; the worst pass is 5,243 cycles.
+
+**What the A/B found, in the order it was found.** Every one is an ordering inside one pass that the RTL
+had a cycle apart:
+1. A park trusts the clock only *after* the promotion it brings. The other way round, a disarm parked on the
+   old timeline went first and the menu stayed dark.
+2. A park behind a waiting commit was judged before it and promoted the window being replaced.
+3. A commit already due, with a re-anchor behind it, was never acted on: the clock had left.
+4. A park on a head window with no buttons retires it and must then bring up the one queued behind. The
+   park was acknowledged between the two.
+5. The fallback timer kept its count across a window that arrived and lost its clock within a pass.
+
+★ Random steps spaced apart found only the first. The others needed **directed overlaps**: two inputs
+inside one pass, on purpose, with a floor on how often each is driven. Six mutations had survived until
+those steps existed. That is the arm to write first for the next block.
+
+**Two limits of the RTL, not ported:**
+- Two promotions within one button fetch (~40 cycles) left the second menu with the first one's rectangle
+  and command. The C loads each menu's own button.
+- A key landing inside a move's button fetch was dropped. The C honours it.
+
+**Speed facts for the next port:** a missed line of DDR3 code (8 instructions) costs ~38 cycles, a shift one
+cycle a bit, a multiply ~34. Fields come out by halfword reads or by the window's wiring, not by shifting.
+
+**The old suites run the same C** (`bench/dvd/hli_sim.sh`), with their mutations moved into it:
+`run_hli_window`, `run_link_button`, `run_cmd_hold`, `run_still_off`, `run_kbd`.
 
 ## 5. Firmware structure and responsiveness
 

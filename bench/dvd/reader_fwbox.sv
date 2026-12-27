@@ -63,6 +63,7 @@ module reader_fwbox #(
         .io_wdata(io_wdata), .io_sel(io_sel), .io_we(io_we), .io_stb(io_stb),
         .io_ack(io_ack), .io_rdata(io_rdata), .irq(32'd0),
         .x_stb(x_stb), .x_addr(x_addr), .x_ack(x_ack), .x_data(x_data));
+    wire hw_stb;
     fw_io #(.NIN(29), .NOUT(22), .NEV(15), .NPULSE(14), .NCAP(2), .NEVS(4), .NDAT(3),
             .RW_EN(1)) io (
         .clk(clk), .rst(rst),
@@ -73,7 +74,9 @@ module reader_fwbox #(
         .io_err(io_err),
         .rw_stb(rw_stb), .rw_we(rw_we), .rw_addr(rw_addr), .rw_wdata(rw_wdata),
         .rw_ack(rw_ack), .rw_rdata(rw_rdata),
-        .vw_stb(vw_stb), .vw_ack(vw_ack), .vw_rdata(vw_rdata));
+        .vw_stb(vw_stb), .vw_ack(vw_ack), .vw_rdata(vw_rdata),
+        // the HLI window (nav_pci.sv, 4n): no nav_pci beside a reader bench -- claimed, idle
+        .hw_stb(hw_stb), .hw_ack(hw_stb), .hw_rdata(32'h8000_0000));
 
 `ifdef RFW_DEBUG
     // +define+RFW_DEBUG: every window access (non-parse_buf), and IO accesses that err

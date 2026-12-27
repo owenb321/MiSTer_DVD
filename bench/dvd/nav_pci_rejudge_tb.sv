@@ -1,3 +1,4 @@
+`include "bench/dvd/hli_box.sv"
 // nav_pci_rejudge_tb.sv - a window arms at its authored start, and a window whose
 // PTS restarted is re-judged at the clock's re-anchor (issue #176, docs/dvd_nav.md
 // "A window committed on the old timeline is re-judged at the re-anchor").
@@ -49,7 +50,8 @@ module nav_pci_rejudge_tb;
 
     always #5 clk = ~clk;
 
-    nav_pci dut (
+    `HLI_BOX(clk)                 // the decisions: dvd/fw/hli.h, native
+    nav_pci dut (`HLI_PORTS
         .clk(clk), .rst_n(rst_n),
         .pci_byte(pci_byte), .pci_valid(pci_valid), .pci_frame_start(pci_frame_start),
         .stc(stc), .disp_wide(1'b0), .disp_mode(2'd0),
@@ -106,7 +108,7 @@ module nav_pci_rejudge_tb;
                 @(posedge clk);
             end
             pci_valid <= 0; pci_frame_start <= 0;
-            repeat (20) @(posedge clk);
+            repeat (400) @(posedge clk);
         end
     endtask
 
@@ -116,10 +118,10 @@ module nav_pci_rejudge_tb;
         integer k;
         begin
             stc <= {1'b0, t};
-            repeat (200) @(posedge clk);        // promotion + button fetch
+            repeat (600) @(posedge clk);        // promotion + button fetch
             nav_act <= 1; @(posedge clk); nav_act <= 0;
             fired = 64'd1;
-            for (k = 0; k < 10; k++) begin
+            for (k = 0; k < 200; k++) begin
                 @(posedge clk);
                 if (btn_cmd_valid) fired = btn_cmd;
             end
@@ -128,7 +130,7 @@ module nav_pci_rejudge_tb;
 
     task reset_dut;
         begin
-            rst_n <= 0; repeat (5) @(posedge clk); rst_n <= 1; repeat (5) @(posedge clk);
+            rst_n <= 0; repeat (5) @(posedge clk); rst_n <= 1; repeat (100) @(posedge clk);
         end
     endtask
 
@@ -162,10 +164,10 @@ module nav_pci_rejudge_tb;
     // press Select NOW (the clock where it is); fired = the command, or 1 for none
     task press_now;
         begin
-            repeat (4500) @(posedge clk);       // re-judge (~4095) + promotion + button fetch
+            repeat (5000) @(posedge clk);       // re-judge (~4095) + promotion + button fetch
             nav_act <= 1; @(posedge clk); nav_act <= 0;
             fired = 64'd1;
-            for (k = 0; k < 10; k++) begin @(posedge clk); if (btn_cmd_valid) fired = btn_cmd; end
+            for (k = 0; k < 200; k++) begin @(posedge clk); if (btn_cmd_valid) fired = btn_cmd; end
         end
     endtask
 
