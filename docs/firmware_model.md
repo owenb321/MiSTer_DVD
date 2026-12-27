@@ -1304,8 +1304,10 @@ HIL on .149:
   events. First picture, median / upper quartile in ms, base then build: Castle's first Menu 200 / 202 and 202 / 206,
   Menu again 96 / 98 and 95 / 108, its button jump 23 / 69 and 14 / 24; I, Robot's first Menu 212 / 220 and 212 / 225,
   its button jump 19 / 31 and 18 / 34; Thayer's Quest's four jumps 13–100 and 9–97. A highlight moves inside the
-  bench's 1 ms resolution on both. Thayer's mount had three slow reps (476–562 ms), all in the one round that shared
-  the disc share with the gate sweep; the other five rounds are level (median 254 against 265).
+  bench's 1 ms resolution on both. Thayer's mount, 40 reps a side over two sets, has the
+  same median (249–254 ms on both) but 5 firmware reps over 370 ms against none. The extra is one step, the last
+  PGC to the first stream PTS (166 ms instead of 10), a read stall of the share: over the three discs' mounts it
+  exceeds 150 ms in 18 of 88 base reps and 17 of 88 firmware reps, so it is not the build's.
 - **`hil_suite` quick tier** against the job 1 build: 14 checks, 0 regressions (Dragon's Lair
   2 and 20th, Mad Dog ×2, Thayer's Quest, Time Traveler, The Weakest Link; no picture-dead
   gaps on either arm).
@@ -2442,7 +2444,7 @@ deleted. `tools/check_vr_oracles.py` and `tools/lin_toc_ref.py` become the firmw
 | `nav_offline --library` and `nav_diff` on the rig | ⏳ on the final tree |
 | Stock Main: recorder disc, UDF-only disc | ✅ (§4q) |
 | Stock Main: a flat file's total | ✅ two SVCD `.mpg` files: 3:32 and 4:07 from the first frame, as on the custom Main; v0.12.0 there starts at 3:41 and 4:16 and drifts down |
-| Release smoke's format matrix (`.claude/skills/release-smoke`) | ⏳ |
+| Release smoke's format matrix (`.claude/skills/release-smoke`) | ⏳ `tools/smoke_matrix.py`, 20 entries against v0.12.0: all pass, one open: a Progressive film run had 2 lates and 1 drop, on a start whose pictures fell due at the midpoint between two refreshes (0 in 6 repeats on each side) |
 
 `nav_trace` moves into RAM only after this (§4o).
 
