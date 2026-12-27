@@ -99,7 +99,7 @@ if [ "${1:-}" = "--red" ]; then
   # transport_hud: "TT n/N" and "TITLE n/N" (transport_hud_tb T25e-h)
   HMUT=(
     "H1 no TT label|s/f_tt    <= ttl_mode \& ~dbg_mode;/f_tt    <= 1'b0;/|T25e"
-    "H2 no TITLE popup|s/else if (ttl_evt)   begin pop_type <= 4'd14;/else if (1'b0)      begin pop_type <= 4'd14;/|new-title"
+    "H2 no TITLE popup|s/begin pop_type <= 4'd14; pop_tmr <= SHOW_TICKS; end/;/|new-title"
     "H3 TITLE popup without its numbers|s/4'd3, 4'd14: begin/4'd3: begin/|new-title"
   )
   for m in "${HMUT[@]}"; do

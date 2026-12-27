@@ -15,9 +15,9 @@ Phase 4 did the same to the DVD VM (§4m) and the menu buttons (§4n), and phase
 | phase 4, 2 | the menu buttons' decisions (`nav_pci`, §4n) | fit done (§4p); HIL ⏳ |
 | phase 5 | telemetry's and the snapshot's register copies (§4o) | fit done (§4p); HIL ⏳ |
 | phase 6, 1 | (new) writable DDR3 for the CPU, and all 891 title VOBs in it (§4q) | fit done (§4p); mounts on the rig, rest of HIL ⏳ |
-| phase 6, 2 | (new) DVD-VR images read by the core itself: UDF, the VR index, a mapped linear stream (§4q) | HIL on stock Main done; a timing-clean fit ⏳ |
-| phase 6, 3 | (new) DVD-Video images with no ISO9660 file system (§4q) | HIL on stock Main done; a timing-clean fit ⏳ |
-| phase 6, 4 | (new) a plain `.mpg`/`.VOB`'s exact running time, worked out by the core (§4q) | sim; fit and HIL ⏳ |
+| phase 6, 2 | (new) DVD-VR images read by the core itself: UDF, the VR index, a mapped linear stream (§4q) | HIL on stock Main done; timing-clean fit done (§4p) |
+| phase 6, 3 | (new) DVD-Video images with no ISO9660 file system (§4q) | HIL on stock Main done; timing-clean fit done (§4p) |
+| phase 6, 4 | (new) a plain `.mpg`/`.VOB`'s exact running time, worked out by the core (§4q) | fit done (§4p); HIL ⏳ |
 
 With job 9, no parsing is left in the reader's RTL: what remains is the pump. The maintainer approved phase 3 on
 2026-12-25 after phase 2's numbers (40,925 ALMs, 548 M10K). The plan was written 2026-12-23 at the
@@ -1297,7 +1297,9 @@ HIL on .149:
   first picture 351 against 362, inside the gate; I, Robot's directory walk, 72 against 40 reps, 79.1 against 78.8 ms.
   At 32 reps I, Robot had shown +28 ms, which was two runs of slow reps landing on one side: reps come in clusters, so
   swap the builds every few. The firmware's own cost is about 1 ms a PGC hop, 5 ms over a whole mount.
-  ⏳ The chapter-skip and time-seek first-picture rows (+20–40 ms at 5 reps) need the same treatment.
+  The chapter-skip and time-seek first-picture rows (+20–40 ms at 5 reps) got the same treatment: AVP, 24 reps a side,
+  swapped every 4, medians in ms, v0.12.0 against the firmware (`23378be5`). Chapter skips 702/710, 660/666, 619/619,
+  619/619; time seeks 721/729, 585/575, 577/576, 655/646. **No shift**: the 5-rep rows were clustering.
 - **`hil_suite` quick tier** against the job 1 build: 14 checks, 0 regressions (Dragon's Lair
   2 and 20th, Mad Dog ×2, Thayer's Quest, Time Traveler, The Weakest Link; no picture-dead
   gaps on either arm).
@@ -1843,7 +1845,8 @@ removes the hold).
 hold patched in*, so that only the firmware differs. No verdict changes in any bench. The untimed traces
 of eight benches (auddrain, auddrain_noaudio, celldur, cmdhold, menudrain, montage, vm, zerocell)
 still differ, and were read by hand: how many bytes stream, and how often a loop turns, while the VM
-thinks. Accepted.
+thinks. Accepted. Since phase 6 job 4 `iso_reader_mount` and `iso_reader_raw` differ too: each mounts a plain program
+stream, and the running-time probe (§4q) reads it before it plays. Ten in all.
 
 ### 4n. Phase 4 job 2: the HLI store and the buttons (contract, written before any code)
 
@@ -1995,13 +1998,17 @@ and `pts_assoc`'s ring (16 × 57, 2 blocks). Expected −7 M10K for about +130 A
 (table below). Next candidates if more are needed: `idct_dta_ram` (32 × 72, 2) and `mem_req_prefetch`'s slots (4 × 88, 3), left
 alone because the second sits on the `clk_mem` path that was retimed for speed (`timing.md`).
 
-Later fits, all SEED 7 and timing-clean. From phase 5 on, **both halves of the headroom floor are met**:
+Later fits, all SEED 7, timing-clean unless marked ⛔. From phase 5 on, **both halves of the headroom floor are met**:
 
 | Fit | ALMs needed | M10K (free) | DSP |
 |---|---|---|---|
 | phase 5 (`9d4d496f`) | 36,278 | 531 (22) | 84 |
 | phase 6 job 1 (`77a25eb6`) | 36,406 | 529 (24) | 84 |
-| phase 6 jobs 2 and 3 (`23378be5`) | 36,544 | 529 (24) | 84 |
+| ⛔ phase 6 jobs 2 and 3 (`23378be5`) | 36,544 | 529 (24) | 84 |
+| phase 6, all four jobs (`a3fc52c9`) | 36,460 | 531 (22) | 84 |
+
+The last row is the merge gate's build: `clock_check` 0 failures and 0 warnings; against v0.12.0 (41,337 ALMs, 528, 86)
+that is −4,877 ALMs, and the device is at 87 %.
 
 ⛔ The jobs 2 and 3 fit **fails** `clock_check`: `pts_assoc`'s ring misses `clk_dec`'s hold by 73 ps at −40 °C. As an MLAB its write
 address register is fed straight from `wr_ptr`, with no logic in between, and two earlier fits had only been lucky. It is
@@ -2413,11 +2420,12 @@ deleted. `tools/check_vr_oracles.py` and `tools/lin_toc_ref.py` become the firmw
 
 | Check | State |
 |---|---|
-| A timing-clean fit of the final tree, headroom floor met (≤ 90 % ALMs, ≥ 20 M10K free) | ⏳ |
+| A timing-clean fit of the final tree, headroom floor met (≤ 90 % ALMs, ≥ 20 M10K free) | ✅ (§4p: 87 %, 22 free) |
 | Every bench gate and its `--red` arm on the final tree, the four that timed out under load included (`run_pts_assoc`, `run_quant_matrix`, `run_menu_junction`, `run_osd_read`) | ⏳ |
 | `hil_suite` quick and full tiers against v0.12.0 | ⏳ (quick tier passed at phase 3's job 2) |
 | `fw_bench` latency, interleaved with v0.12.0: mount | ✅ (§4e) |
-| `fw_bench` latency, interleaved: chapter skip, time seek, menu entry, button jump | ⏳ |
+| `fw_bench` latency, interleaved: chapter skip, time seek | ✅ (§4e) |
+| `fw_bench` latency, interleaved: menu entry, button jump | ⏳ |
 | Save states: `sstate_stress.py`, and a state saved by v0.12.0 loaded here | ⏳ |
 | `nav_offline --library` and `nav_diff` on the rig | ⏳ on the final tree |
 | Stock Main: recorder disc, UDF-only disc | ✅ (§4q) |

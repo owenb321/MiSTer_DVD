@@ -320,8 +320,8 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
   reader is 2,848 ALMs (was 5,072), the VM 377, the buttons 110. By entity: `firmware_model.md` §4p.
 - **Phase 5 (2026-12-26, sim):** `dvd_telem`'s reply and `vm_snap`'s position header moved from registers into
   RAM; both stay logic, and `nav_trace` is untouched until the merge gate (§4o).
-- **Shallow memories to MLABs (2026-12-26):** the motion vector FIFO and `pts_assoc`'s ring, about −7 M10K,
-  to reach the ≥ 20 free floor (§4p). ⏳ fit.
+- **Shallow memories to MLABs (2026-12-26):** the motion vector FIFO (−5 M10K), which reached the ≥ 20 free floor (§4p).
+  `pts_assoc`'s ring was one too, until a fit missed its hold time at −40 °C; it is back in block RAM.
 - **Next:** HIL of this fit against the job 3 build, then a fit with phase 5 and the MLABs.
 
 ---
