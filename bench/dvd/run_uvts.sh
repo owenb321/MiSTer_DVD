@@ -13,13 +13,13 @@ OUT=".sim/uvts"; mkdir -p "$OUT"; fail=0; rc=0
 source bench/dvd/par_arms.sh
 command -v genisoimage >/dev/null 2>&1 || { echo "run_uvts: SKIP (no genisoimage)"; exit 0; }
 python3 tools/udf_dvd_fixture.py "$OUT" || exit 1
-RD=dvd/dvd_iso_reader.sv TB=bench/dvd/iso_reader_uvts_tb.sv IMGS="udf hidden order frag" SETS="0 1 2 99" ARMS="udf:0 udf:1 udf:99 hidden:2 order:2 frag:2"
+RD=dvd/dvd_iso_reader.sv TB=bench/dvd/iso_reader_uvts_tb.sv IMGS="udf hidden order frag big" SETS="0 1 2 99" ARMS="udf:0 udf:1 udf:99 hidden:2 order:2 frag:2"
 T="$OUT/tree"; mkdir -p "$T/support/dvd"; cp main/support/dvd/*.cpp main/support/dvd/*.h "$T/support/dvd/"
 for h in user_io menu video cfg hardware osd file_io spi audio charrom; do : > "$T/$h.h"; done
 bhost() { g++ -O1 -fsanitize=address,undefined -fno-sanitize-recover -std=c++17 -Wall -Wno-unused-function -I "$2" \
           -I "$T/support/dvd" -o "$OUT/$1.host" bench/dvd/vr_fw_host.cpp -pthread 2>"$OUT/$1.hb" || { echo "  FAIL $1 (host build)"; grep error "$OUT/$1.hb" | head -4; return 1; }; }
 brtl() { iverilog -g2012 "${@:2}" -y dvd -Y .sv -o "$OUT/$1" "$RD" "$TB" 2>"$OUT/$1.build" || { echo "  FAIL $1 (build)"; head -5 "$OUT/$1.build"; return 1; }; }
-list() { [ $1 = frag ] && echo "$OUT/frag.txt" || echo "$OUT/truth.txt"; }
+list() { case $1 in frag|big) echo "$OUT/$1.txt";; *) echo "$OUT/truth.txt";; esac; }
 hostarm() { timeout 60 "$OUT/$1.host" "$OUT/$2.img" -dvd "$(list $2)" > "$OUT/$1.$2.hlog" 2>&1; }
 run() { timeout 600 vvp -n "$OUT/$1" +IMG="$OUT/$2.img" +TSEL=$3 > "$OUT/$1.$2.$3.log" 2>&1; }
 rtlarm() { # build, image, set: the reads from the first file on
@@ -59,7 +59,7 @@ red() { # name, "host arms", "rtl arms (image:set)", file, sed
     got=""; for a in udf:0 hidden:2 order:2 frag:2; do rtlarm $n ${a%:*} ${a#*:} >/dev/null 2>&1 || got="$got $a"; done
     [ "${got# }" = "$rw" ] && echo "  ok   $n -> fails host [$hw], rtl [$rw]" || { echo "  FAIL $n: rtl arms [${got# }] failed, expected [$rw]"; fail=1; }; }
 if [ "${1:-}" = "--red" ]; then
-    echo "== RED =="; A="udf hidden order frag"; R="udf:0 hidden:2 order:2 frag:2"
+    echo "== RED =="; A="udf hidden order frag big"; R="udf:0 hidden:2 order:2 frag:2"
     # never looks
     par red U1_no_vts "$A" "$R" rd_vr.h 's/return uv_open(icb) \&\& vt_walk() ? VR_DVD : VR_NOT;/return uv_open(icb) \&\& vt_walk() ? VR_NOT : VR_NOT;/'
     # an ISO9660 disc without VIDEO_TS gives up as it used to (the host never sees the ISO9660)
@@ -70,6 +70,10 @@ if [ "${1:-}" = "--red" ]; then
     par red U4_part "$A" "$R" rd_uvts.h 's/what = VT_MENU + part;/what = VT_IFO + part;/'
     # one digit of the set's number
     par red U5_set "$A" "$R" rd_uvts.h 's/set = a \* 10u + b;/set = b;/'
+    # exactly 1 GiB read by the letter: a file with nothing in it
+    par red U6_gib "big" "" rd_udf.h 's/if (raw == 0x40000000u) {/if (0) {/'
+    # an empty file is a damaged one
+    par red U7_empty "big" "" rd_uvts.h 's/if (k \&\& !uv.size_hi \&\& !uv.size) continue;/if (0) continue;/'
     join
 fi
 [ $fail -eq 0 ] && { echo "run_uvts: ALL PASS"; exit 0; } || { echo "run_uvts: FAILURES"; exit 1; }

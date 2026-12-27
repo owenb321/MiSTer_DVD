@@ -10,9 +10,12 @@ truth; the variants take it away, so a player has only UDF to go by
   hidden.img  both, but the ISO9660 root calls the directory VIDEO_TX
   order.img   udf.img with VIDEO_TS's UDF entries in reverse order
   frag.img    udf.img with VTS_02_2.VOB's two halves swapped on the disc: one file, two pieces
+  big.img     udf.img with VTS_02_1.VOB exactly 1 GiB long, whose length does not fit its field and
+              spills into the type's bits (Sherlock Holmes has this), and VIDEO_TS.BUP empty.
+              A sparse file, for the host arm only
   truth.txt   set what lba blocks bytes, in the order the player takes them
               (set 0 = VIDEO_TS.*; what: 0 .BUP, 1 .IFO, 2 _0.VOB or VIDEO_TS.VOB, 3.. _1.VOB ..)
-  frag.txt    the same for frag.img
+  frag.txt, big.txt   the same for frag.img and big.img
 Every sector of every file says where it is: its LBA in four bytes, over and over.
 """
 import os
@@ -108,8 +111,28 @@ def main():
         bytes(udf[q:q + n]) for q, n, _, _ in fids[:1] + fids[:0:-1])
     open(os.path.join(out, 'order.img'), 'wb').write(order)
 
+    big = bytearray(udf)
+    for i in range(16):                             # room for it: both descriptor sequences
+        for v in (vds, le32(udf, 256 * BS + 28)):
+            if struct.unpack_from('<H', big, (v + i) * BS)[0] == 5:
+                struct.pack_into('<I', big, (v + i) * BS + 192, 1 << 20)
+    icb = {n: i for _, _, n, i in fids}
+    fe = (part + icb['VTS_02_1.VOB']) * BS
+    struct.pack_into('<Q', big, fe + 56, 1 << 30)
+    struct.pack_into('<I', big, fe + 176 + le32(big, fe + 168), 1 << 30)
+    fe = (part + icb['VIDEO_TS.BUP']) * BS
+    struct.pack_into('<Q', big, fe + 56, 0)
+    struct.pack_into('<I', big, fe + 172, 0)
+    with open(os.path.join(out, 'big.img'), 'wb') as f:
+        f.write(big)
+        f.truncate((part + (1 << 20)) * BS)
+    with open(os.path.join(out, 'big.txt'), 'w') as f:
+        for t in truth:
+            if t[:2] != (0, 0):
+                f.write('%d %d %d %d %d\n' % (t if t[:2] != (2, 3) else (*t[:3], 1 << 19, 1 << 30)))
+
     frag = bytearray(udf)
-    fe = (part + next(i for _, _, n, i in fids if n == 'VTS_02_2.VOB')) * BS
+    fe = (part + icb['VTS_02_2.VOB']) * BS
     assert struct.unpack_from('<H', frag, fe)[0] == 261 and struct.unpack_from('<H', frag, fe + 34)[0] & 7 == 0
     ad = fe + 176 + le32(frag, fe + 168)
     pos, half = le32(frag, ad + 4), FILES['VTS_02_2.VOB'] // 2

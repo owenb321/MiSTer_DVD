@@ -13,8 +13,8 @@ Phase 4 did the same to the DVD VM (§4m) and the menu buttons (§4n), and phase
 | 4–9 | the title chain, a jump's hops, the PGC chain, the time-map seek, the title sets and header gate, the byte-0 probe | fit done (§4p); HIL ⏳ |
 | phase 4, 1 | the DVD VM's sequencer (`nav_seq`) | fit done (§4p); HIL ⏳ |
 | phase 4, 2 | the menu buttons' decisions (`nav_pci`, §4n) | fit done (§4p); HIL ⏳ |
-| phase 5 | telemetry's and the snapshot's register copies (§4o) | sim; fit and HIL ⏳ |
-| phase 6, 1 | (new) writable DDR3 for the CPU, and all 891 title VOBs in it (§4q) | sim; fit and HIL ⏳ |
+| phase 5 | telemetry's and the snapshot's register copies (§4o) | fit done (§4p); HIL ⏳ |
+| phase 6, 1 | (new) writable DDR3 for the CPU, and all 891 title VOBs in it (§4q) | fit done (§4p); mounts on the rig, rest of HIL ⏳ |
 | phase 6, 2 | (new) DVD-VR images read by the core itself: UDF, the VR index, a mapped linear stream (§4q) | sim; fit and HIL ⏳ |
 | phase 6, 3 | (new) DVD-Video images with no ISO9660 file system (§4q) | sim; fit and HIL ⏳ |
 
@@ -1289,6 +1289,14 @@ HIL on .149:
   shared rate). Castle's button `parse` has the same shape (a ~42 ms mode, 6 of 9 v0.12.0 reps
   today, 0 of 4 two days earlier). ⏳ Before the merge gate: score a bimodal measure by its
   slow-mode rate over 30+ pooled reps per side, not by `max` of 10.
+- ★ **Baselines go stale, and reps cluster (2026-12-27).** The 5-rep sets of the build with phases 3 and 4 in failed the
+  gate mostly on the mount. v0.12.0 re-measured the same day was as slow (AVP's mount parse: median 320 ms, against
+  251 three days before), so **a base set counts only if it was taken interleaved with the build it judges**. Done that
+  way with a mount-only scenario (`fw_bench run --scenario mount`): AVP, 32 reps a side, parse 320 against 326 ms and
+  first picture 351 against 362, inside the gate; I, Robot's directory walk, 72 against 40 reps, 79.1 against 78.8 ms.
+  At 32 reps I, Robot had shown +28 ms, which was two runs of slow reps landing on one side: reps come in clusters, so
+  swap the builds every few. The firmware's own cost is about 1 ms a PGC hop, 5 ms over a whole mount.
+  ⏳ The chapter-skip and time-seek first-picture rows (+20–40 ms at 5 reps) need the same treatment.
 - **`hil_suite` quick tier** against the job 1 build: 14 checks, 0 regressions (Dragon's Lair
   2 and 20th, Mad Dog ×2, Thayer's Quest, Time Traveler, The Weakest Link; no picture-dead
   gaps on either arm).
@@ -1982,9 +1990,19 @@ The ALM half of the headroom floor (≤ 90 %) is met. The M10K half (≥ 20 free
 
 **Shallow memories.** An M10K is at most 40 bits wide, so a wide, shallow memory burns whole blocks. Two of them
 are now MLABs: `xfifo_sc` at 16 words or fewer (the motion vector FIFO, 8 × 188, was 5 blocks for 1.5 kbit)
-and `pts_assoc`'s ring (16 × 57, 2 blocks). Expected −7 M10K for about +130 ALMs; ⏳ the next fit. Next
-candidates if more are needed: `idct_dta_ram` (32 × 72, 2) and `mem_req_prefetch`'s slots (4 × 88, 3), left
+and `pts_assoc`'s ring (16 × 57, 2 blocks). Expected −7 M10K for about +130 ALMs, and the next fit agreed
+(table below). Next candidates if more are needed: `idct_dta_ram` (32 × 72, 2) and `mem_req_prefetch`'s slots (4 × 88, 3), left
 alone because the second sits on the `clk_mem` path that was retimed for speed (`timing.md`).
+
+Later fits, all SEED 7 and timing-clean. From phase 5 on, **both halves of the headroom floor are met**:
+
+| Fit | ALMs needed | M10K (free) | DSP |
+|---|---|---|---|
+| phase 5 (`9d4d496f`) | 36,278 | 531 (22) | 84 |
+| phase 6 job 1 (`77a25eb6`) | 36,406 | 529 (24) | 84 |
+
+⚠ The job 1 fit's `clock_check` passes with one warning: `clk_hdmi` at −3.386 ns, stock `ascal`'s own path, which moves
+from fit to fit (`timing.md`) and is now past the −3.0 ns the check calls usual.
 
 ### 4q. Phase 6: what it needs first, and the DVD-VR job (contract, written before any code)
 
@@ -2098,6 +2116,11 @@ whose ISO9660 leaves the directory out.
 - **Gate:** `run_uvts.sh --red`: one disc written by `genisoimage` with both file systems, then with the ISO9660 removed
   or hidden, the UDF directory reversed, and a VOB in two pieces. After the directory walk, every sector read must be the
   one the ISO9660 mount reads.
+- **Library sweep** (`tools/udf_vts_sweep.py`, 2026-12-27): the firmware's UDF file list against each image's own ISO9660
+  directory, 1,582 images with both. 1,578 agree to the block. The four that do not are the discs' doing: one has junk
+  UDF entries (100 GB files, a copy-protection trick), one names its files differently in the two, one gives
+  its IFOs one block less, and one has no UDF at all. The sweep found two faults in the first version, both fixed and in the fixture:
+  a VOB of exactly 1 GiB (two pressed discs), whose length spills into the type bits, read as empty; and an empty file raised the fault.
 - ⏳ No commercial or library image is UDF-only (0 of the library census), so the rig test is a converted disc.
 
 **Oracles:** `tools/vr_fixture.py`'s images and `expected.bin`; `dvd_udf.cpp`/`dvd_vr.cpp` compiled for the host beside the

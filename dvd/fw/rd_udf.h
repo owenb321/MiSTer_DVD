@@ -263,7 +263,11 @@ FW_XMEM static int uv_open(uint32_t icb)
     if (ft > 1u) UV_FAIL(UE_AD);
     step = ft ? 16u : 8u; end = o + l_ad;
     while (o + step <= end) {
-        uint32_t raw = PB32(o), pos = PB32(o + 4u), n = ((raw & 0x3FFFFFFFu) + 2047u) >> 11;
+        uint32_t raw = PB32(o), pos = PB32(o + 4u), n;
+        /* exactly 1 GiB, whose length spills into the type's bits: a 1 GiB VOB on pressed discs.
+         * Read as written it is an unrecorded extent of no bytes, which means nothing. */
+        if (raw == 0x40000000u) { raw = 0; n = 1u << 19; }
+        else n = ((raw & 0x3FFFFFFFu) + 2047u) >> 11;
         if (!n) break;                         /* the end of the list */
         if (ft && PB16(o + 8u) != uv.p_ref) UV_FAIL(UE_AD);
         o += step;

@@ -47,7 +47,9 @@ FW_XMEM static int vt_walk(void)
         for (j = 0; j < 12u; j++) {
             uint32_t k, at = xd_vt[i * 12u + j];
             if (!at) continue;
-            if (!uv_open(at - 1u) || uv.size_hi || uv.inl || !uv.nfx) { uv_w(W_FAULT, 1u); continue; }
+            k = (uint32_t)uv_open(at - 1u);
+            if (k && !uv.size_hi && !uv.size) continue;                     /* empty: as if absent */
+            if (!k || uv.size_hi || uv.inl || !uv.nfx) { uv_w(W_FAULT, 1u); continue; }
             for (k = 0; k < uv.nfx; k++) {
                 if (xd_fx[k].lba == UDF_HOLE || (k && j < VT_PART1)) { uv_w(W_FAULT, 1u); break; }
                 vt_put(i, j, xd_fx[k].lba, xd_fx[k].n, k ? 0u : uv.size);
