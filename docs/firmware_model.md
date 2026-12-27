@@ -1918,8 +1918,22 @@ commit, filing it, or the clock. What it leaves is not acknowledged, so it is st
 on the next pass. The longest chain (seen, judged, filed, promoted, button loaded) is six passes, ~1.2 ms
 at the budget and ~0.5 ms typically.
 
-**Overrun.** A second commit while one waits is dropped, the store keeps the first, and a sticky flag says so
-(telemetry word 26). It needs two NAV packs within one pass. The RTL never dropped one.
+**Overrun: the stream waits (2026-12-27).** As first written, a second commit while one waited was dropped
+and a sticky flag said so (telemetry word 26 [5]), on the claim that it needs two NAV packs within one
+pass. That was wrong twice:
+- **Taking a commit is two passes or more** (one kind of work a pass: judged, then filed), up to ~1.5 ms
+  beside a reader job. Atmosfear's menus put NAV packs with buttons 14 to 16 sectors apart, ~1.1 ms at
+  the demux's full rate, and lost one on every start. The RTL took each commit in its own cycle.
+- **The flag could not say so.** Quartus 17 ignored `hli_ovr`'s power-up value (written in the ANSI port
+  list), made it a constant 1, and with it removed the other four fault sources from the OR. Every
+  build from phase 4 on read `fw_io_err` 1 from power-up on every disc, and nobody asked why until the
+  merge gate. `tools/check_port_init.py` gates the form and reads the synthesis report.
+
+Now `nav_pci.pci_hold` holds the demux's input at the byte that would commit (0x315) until TAKE. It gates
+both halves of the handshake in `emu.sv` (`check_fw_reader_wiring.py` [hli]). The hold is bounded at
+131,072 cycles (4.9 ms): a CPU that never answers costs a dropped commit, which the flag reports, and
+never the picture. A deeper queue was the alternative; it needs more banks, and the store is 4 M10K
+full at five. Bench: `fw_hli_tb` step kind 15 and [ovr], mutants `hold_dead` and `hold_ever`.
 
 **Not a cycle match.** The highlight, a press and a promotion are up to a pass late (~0.1 ms, 0.5 ms beside
 a reader job's slice). Everything else must be the RTL's: which button, which window, which command, in

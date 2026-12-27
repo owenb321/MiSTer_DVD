@@ -202,6 +202,13 @@ def check_hli(emu, fb, terms, nav, hh):
     ovr = conn(nb, 'hli_ovr')
     if not ovr or ovr not in terms:
         fails.append(f'[hli] nav_pci\'s hli_ovr ({ovr}) is not a term of fw_fault ({terms})')
+    # the overrun hold: BOTH halves of the demux's input handshake, or a held byte is lost or seen twice
+    hold = conn(nb, 'pci_hold')
+    dm = instances(emu, 'ps_demux')
+    dv = re.sub(r'\s+', '', conn(dm[0][1], 'in_valid') or '') if dm else ''
+    rdy = re.search(r'assign\s+demux_in_ready\s*=\s*([^;]+);', emu)
+    if not hold or f'&~{hold}' not in dv or not rdy or f'&~{hold}' not in re.sub(r'\s+', '', rdy.group(1)):
+        fails.append(f'[hli] nav_pci\'s pci_hold ({hold}) does not gate both the demux\'s in_valid ({dv}) and its ready')
     if not re.search(r'HL_R\(a\)\s+\(\*\(volatile uint32_t \*\)\(0x20008000u', hh) or \
        not re.search(r'HL_W\(a, v\)\s+\(\*\(volatile uint32_t \*\)\(0x20008000u', hh):
         fails.append('[hli] hli.h HL_R / HL_W are not at 0x2000_8000')
@@ -381,6 +388,8 @@ RED = [  # (name, file key, regex, replacement, arm that must fail)
     ('hl_ack',   'emu',  r'\.hw_ack        \(fw_hw_ack\)', '.hw_ack        ()', '[hli]'),
     ('hl_data',  'emu',  r'\.hw_wdata      \(fw_rw_wdata\)', '.hw_wdata      (fw_vw_rdata)', '[hli]'),
     ('hl_ovr',   'emu',  r' \| hli_ovr;', ';', '[hli]'),
+    ('hl_hold_v', 'emu', r'\(demux_in_valid & ~hli_pci_hold\)', '(demux_in_valid)', '[hli]'),
+    ('hl_hold_r', 'emu', r'ps_demux_in_ready & ~hli_pci_hold;', 'ps_demux_in_ready;', '[hli]'),
     ('hl_reg',   'hlih', r'#define HW_COLI      0x2010u', '#define HW_COLI      0x2014u', '[hli]'),
     ('hl_stat',  'nav',  r'nav_rt, nav_lf, nav_dn, nav_up\}', 'nav_lf, nav_rt, nav_dn, nav_up}', '[hli]'),
     ('hl_pulse', 'nav',  r'dbg_rj, user_move, hli_arm, btn_cmd_valid\} <=', 'dbg_rj, hli_arm, user_move, btn_cmd_valid} <=', '[hli]'),

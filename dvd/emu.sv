@@ -4296,7 +4296,9 @@ ps_stream_fifo ps_stream_fifo_inst (
 );
 
 // FIFO read side is consumed by ps_demux.
-assign demux_in_ready = ps_demux_in_ready;
+// (nav_pci holds the byte that would commit an HLI over one the firmware has not taken)
+wire       hli_pci_hold;
+assign demux_in_ready = ps_demux_in_ready & ~hli_pci_hold;
 
 ps_demux ps_demux_inst (
     .clk          (clk_sys),
@@ -4304,7 +4306,7 @@ ps_demux ps_demux_inst (
 
     // Input side <- ps_stream_fifo
     .in_byte      (demux_in_byte),
-    .in_valid     (demux_in_valid),
+    .in_valid     (demux_in_valid & ~hli_pci_hold),
     .in_ready     (ps_demux_in_ready),
 
     // O[8:6]: which audio substream/track to forward (default 0 = substream 0x80).
@@ -7238,6 +7240,7 @@ nav_pci nav_pci_inst (
     .hw_ack        (fw_hw_ack),
     .hw_rdata      (fw_hw_rdata),
     .hw_want       (),
+    .pci_hold      (hli_pci_hold),       // -> the demux's input handshake
     .hli_ovr       (hli_ovr)             // -> fw_fault, telemetry word 26 [5]
 );
 

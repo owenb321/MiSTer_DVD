@@ -22,6 +22,11 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
 
 ## Firmware model: plan, phases 0–5 coded, phase 6 started, HIL under way (2026-12-23/26; local branches)
 
+- **The merge gate found a real regression behind a dead flag (2026-12-27):** the firmware fault flag was a constant 1 in
+  hardware (Quartus ignores a power-up value in the port list), so nothing could be read from it. Repaired, it rose on
+  Atmosfear: a menu's button packet was dropped when two came ~1.1 ms apart, which v0.12.0 never did. The stream now
+  waits for the firmware (`firmware_model.md` §4n "Overrun"). **Lesson:** a flag that is always on is a finding, not noise;
+  read every fault field against the control build before a HIL round.
 - **Phase 6 job 4, a plain `.mpg`/`.VOB`'s exact running time from the core itself (2026-12-27, sim):** the probe of
   `dvd_flat.cpp` as firmware (`dvd/fw/rd_flat.h`; `firmware_model.md` §4q "Job 4"), so the total is exact from the first
   frame on stock Main too. Main's table wins whenever it sends one. Gate: `run_flat.sh --red`. **Next:** the fit and HIL on stock Main.
