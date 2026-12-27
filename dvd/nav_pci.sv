@@ -195,8 +195,13 @@ module nav_pci (
     output wire        hw_want,       // latched work is waiting (the benches' clock gate)
     // Sticky, and it survives this module's reset: a commit arrived while one still waited
     // for the firmware, and was dropped (telemetry word 26 [5]).
-    output reg         hli_ovr = 1'b0
+    output reg         hli_ovr
 );
+// ⚠ Here and not in the port list: Quartus 17 silently ignores an initialiser on an ANSI
+// output port. This register has no reset and only a set, so without a power-up value it
+// became a constant 1 (map.rpt "Stuck at VCC") and buried every other fault in word 26 [5].
+// tools/check_port_init.py.
+initial hli_ovr = 1'b0;
 
 // =========================================================================
 // THE STORE AND THE FILL
