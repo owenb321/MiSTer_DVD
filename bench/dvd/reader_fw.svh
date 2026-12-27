@@ -14,6 +14,7 @@
     wire [31:0] rfw_wdata;
     tri0 [31:0] rfw_rdata;
     tri0 [30:0] rfw_vlo;
+    tri0 [31:0] rfw_toc_hdr;
 `ifndef RFW_HEX
   `define RFW_HEX "dvd/fw/player.hex"   // -DRFW_HEX=... runs another image (a mutant)
 `endif
@@ -21,7 +22,7 @@
         .rw_stb(rfw_stb), .rw_we(rfw_we), .rw_addr(rfw_addr), .rw_wdata(rfw_wdata),
         .rw_ack(rfw_ack), .rw_rdata(rfw_rdata), .fw_open(rfw_open), .fw_bad(rfw_bad),
         .vw_stb(rfw_vstb), .vw_ack(rfw_vack), .vw_rdata({rfw_v31, rfw_vlo}),
-        .vw_want(rfw_vwant));
+        .vw_want(rfw_vwant), .toc_hdr(rfw_toc_hdr));
 `define VM_FW_PORTS .vw_stb(rfw_vstb), .vw_we(rfw_we), .vw_addr(rfw_addr), \
         .vw_wdata(rfw_wdata), .vw_ack(rfw_vack), .vw_rdata({rfw_v31, rfw_vlo}), \
         .vw_want(rfw_vwant),

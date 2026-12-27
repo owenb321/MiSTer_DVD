@@ -102,7 +102,7 @@ fi
 
 # --red: mutation | file it edits | sed expression | arms that must fail
 R="$OUT/red"; rm -rf "$R"; mkdir -p "$R"
-bad=0
+fail=0; rc=0; source bench/dvd/par_arms.sh       # the mutants run side by side ($JOBS)
 mut() {
     local name=$1 which=$2 expr=$3 want=$4 cpu=$CPU tb=$TB iss=$ISS hex=$HEX host=$HOST
     local m="$R/$name"; mkdir -p "$m"
@@ -114,55 +114,56 @@ mut() {
     esac
     local got; got=$(run_arms "$m/run" $cpu $tb $iss $hex $host | tail -1)
     if [ "$got" = "$want" ]; then echo "  red $name: fails [$got] as expected"
-    else echo "  red $name: FAILS [$got], expected [$want]"; bad=1; fi
+    else echo "  red $name: FAILS [$got], expected [$want]"; fail=1; fi
 }
 # the ISS's signed divide-by-zero rule: the lockstep compare sees it (selftest.c forces
 # div with b = 0 in asm); the ISS's own encodings test divu by zero, not div
-mut iss_divzero  iss  's/r = -1 if sb == 0 else/r = 0 if sb == 0 else/'         "rtl_iss"
+par mut iss_divzero  iss  's/r = -1 if sb == 0 else/r = 0 if sb == 0 else/'         "rtl_iss"
 # the bench drops byte lane 1 on stores: the RTL's memory diverges from the ISS and the host
 # (not [ackwait]: that arm compares the RTL with itself, and both runs share the bad lane)
-mut tb_lane      tb   's/if (d_sel\[1\]) nw\[15:8\]  = d_mosi\[15:8\];//'   "rtl_iss rtl_host pgc"
+par mut tb_lane      tb   's/if (d_sel\[1\]) nw\[15:8\]  = d_mosi\[15:8\];//'   "rtl_iss rtl_host pgc"
 # the image's mul table: one instruction's rd changed (word 30, inside main)
-mut hex_bitflip  hex  '30s/^\(.\)\(.......\)$/\2\1/'                          "rtl_iss rtl_host ackwait sys"
+par mut hex_bitflip  hex  '30s/^\(.\)\(.......\)$/\2\1/'                          "rtl_iss rtl_host ackwait sys"
 # the host's expected trace is wrong in one word
-mut host_word    host '5s/^T ......../T deadbeef/'                            "rtl_host sys"
+par mut host_word    host '5s/^T ......../T deadbeef/'                            "rtl_host sys"
 # wait states shift the read data a beat late: only the ACKWAIT run sees it
 # the parse budget: a budget of one cycle must fail only [pgc]
 mut_env() { local name=$1 want=$2; local m="$R/$name"; mkdir -p "$m"
     local got; got=$(PGC_BUDGET=1 run_arms "$m/run" $CPU $TB $ISS $HEX $HOST | tail -1)
     if [ "$got" = "$want" ]; then echo "  red $name: fails [$got] as expected"
-    else echo "  red $name: FAILS [$got], expected [$want]"; bad=1; fi; }
-mut_env budget_1 "pgc"
+    else echo "  red $name: FAILS [$got], expected [$want]"; fail=1; fi; }
+par mut_env budget_1 "pgc"
 # the IFO window returns the wrong word: only the parse benchmark reads it
-mut tb_ifo       tb   's/d_miso <= ifo\[d_adr\[13:0\]\];/d_miso <= ifo[d_adr[13:0] ^ 14'"'"'d1];/' "pgc"
+par mut tb_ifo       tb   's/d_miso <= ifo\[d_adr\[13:0\]\];/d_miso <= ifo[d_adr[13:0] ^ 14'"'"'d1];/' "pgc"
 # the subsystem's TCM drops byte lane 2 on stores: only [sys] and [xmem] run that module
 mut_sys() { local name=$1 expr=$2 want=$3; local m="$R/$name"; mkdir -p "$m"
     sed "$expr" dvd/fw_cpu_sys.sv > "$m/sys.sv"
     local got; got=$(SYS_SV="$m/sys.sv" run_arms "$m/run" $CPU $TB $ISS $HEX $HOST | tail -1)
     if [ "$got" = "$want" ]; then echo "  red $name: fails [$got] as expected"
-    else echo "  red $name: FAILS [$got], expected [$want]"; bad=1; fi; }
-mut_sys sys_lane2 's/if (d_sel\[2\]) tcm\[t_a\]\[2\] <= d_mosi\[23:16\];//' "sys xmem"
+    else echo "  red $name: FAILS [$got], expected [$want]"; fail=1; fi; }
+par mut_sys sys_lane2 's/if (d_sel\[2\]) tcm\[t_a\]\[2\] <= d_mosi\[23:16\];//' "sys xmem"
 # the arbiter grants the instruction bus over a data access: the data bus never gets
 # the RAM while a refill is pending (wrong data or a hang)
-mut_sys sys_grant 's/wire       g_d   = d_req; /wire       g_d   = d_req \& ~i_req;/' "sys xmem"
+par mut_sys sys_grant 's/wire       g_d   = d_req; /wire       g_d   = d_req \& ~i_req;/' "sys xmem"
 # the io port acks with the TCM's data instead of io_rdata: only the IFO reads see it
-mut_sys sys_iomux 's/assign d_miso = d_tack ? d_tdata : x_dack ? x_data : io_rdata;/assign d_miso = d_tack ? d_tdata : x_dack ? x_data : d_tdata;/' "sys xmem"
+par mut_sys sys_iomux 's/assign d_miso = d_tack ? d_tdata : x_dack ? x_data : io_rdata;/assign d_miso = d_tack ? d_tdata : x_dack ? x_data : d_tdata;/' "sys xmem"
 # XMEM: a refill's word from the TCM's read instead of the window
-mut_sys sys_ximux 's/assign i_miso = x_iack ? x_data : q;/assign i_miso = q;/' "xmem"
+par mut_sys sys_ximux 's/assign i_miso = x_iack ? x_data : q;/assign i_miso = q;/' "xmem"
 # XMEM: a data read in the window answered with the io port's word (fold's constants)
-mut_sys sys_xdmux 's/assign d_miso = d_tack ? d_tdata : x_dack ? x_data : io_rdata;/assign d_miso = d_tack ? d_tdata : io_rdata;/' "xmem"
+par mut_sys sys_xdmux 's/assign d_miso = d_tack ? d_tdata : x_dack ? x_data : io_rdata;/assign d_miso = d_tack ? d_tdata : io_rdata;/' "xmem"
 # XMEM: the window decoded one word off
-mut_sys sys_xaddr 's/x_own_d <= 1'"'"'b0; x_a <= i_adr\[13:0\];/x_own_d <= 1'"'"'b0; x_a <= i_adr[13:0] + 14'"'"'d1;/' "xmem"
+par mut_sys sys_xaddr 's/x_own_d <= 1'"'"'b0; x_a <= i_adr\[13:0\];/x_own_d <= 1'"'"'b0; x_a <= i_adr[13:0] + 14'"'"'d1;/' "xmem"
 # XDATA: a store reaches the read-only image (bench_pgc.c's xdata_test reads it back)
-mut_sys sys_xro 's/~(d_we \& d_xro) \&/1'"'"'b1 \&/' "xmem"
+par mut_sys sys_xro 's/~(d_we \& d_xro) \&/1'"'"'b1 \&/' "xmem"
 # XDATA: byte enables lost, so a byte store writes its whole word
-mut_sys sys_xsel 's/assign x_sel  = d_sel;/assign x_sel  = 4'"'"'hF;/' "xmem"
+par mut_sys sys_xsel 's/assign x_sel  = d_sel;/assign x_sel  = 4'"'"'hF;/' "xmem"
 # the XMEM image differs from the build (one word of parse_pgc)
 mut_x() { local name=$1 expr=$2 want=$3; local m="$R/$name"; mkdir -p "$m"
     sed "$expr" $PGCX_XHEX > "$m/x.xhex"
     local got; got=$(PGCX_XHEX="$m/x.xhex" run_arms "$m/run" $CPU $TB $ISS $HEX $HOST | tail -1)
     if [ "$got" = "$want" ]; then echo "  red $name: fails [$got] as expected"
-    else echo "  red $name: FAILS [$got], expected [$want]"; bad=1; fi; }
-mut_x x_word '20s/^\(.\)\(.......\)$/\2\1/' "xmem"
-mut tb_ackdata   tb   's/i_miso <= (i_adr < WORDS) ? mem\[i_adr\] : 32.hxxxxxxxx;/i_miso <= (ackwait > 0) ? mem[i_adr + 1] : mem[i_adr];/' "ackwait"
-[ $bad = 0 ] && { echo "RESULT: PASS (red)"; exit 0; } || { echo "RESULT: FAIL (red)"; exit 1; }
+    else echo "  red $name: FAILS [$got], expected [$want]"; fail=1; fi; }
+par mut_x x_word '20s/^\(.\)\(.......\)$/\2\1/' "xmem"
+par mut tb_ackdata   tb   's/i_miso <= (i_adr < WORDS) ? mem\[i_adr\] : 32.hxxxxxxxx;/i_miso <= (ackwait > 0) ? mem[i_adr + 1] : mem[i_adr];/' "ackwait"
+join
+[ $fail = 0 ] && { echo "RESULT: PASS (red)"; exit 0; } || { echo "RESULT: FAIL (red)"; exit 1; }

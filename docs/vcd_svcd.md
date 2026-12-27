@@ -588,8 +588,9 @@ v0.11.0, while the White Book VCD of the same film played. `dvd_cdi_probe()`
 ## 3c. Track stops and a flat file's exact total (2026-12-22, PR #215)
 
 Two uses of the track table, format v2, that the DVD-VR timeline brought in
-(`docs/dvd_vr.md` §8, `docs/cdda.md` "Track table format v2"). Both need our Main; on
-stock Main nothing changes.
+(`docs/dvd_vr.md` §8, `docs/cdda.md` "Track table format v2"). The first needs our Main. The
+second is worked out by the core itself since the firmware model (`docs/firmware_model.md` §4q
+"Job 4"), so it holds on stock Main too; Main's table wins when it sends one.
 
 - **Track stops on a multi-track VCD span** (`main/support/dvd/dvd_vcd.cpp`). The span
   already joined every consecutive data track. Now its movies become stops: track 1, the

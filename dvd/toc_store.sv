@@ -54,7 +54,8 @@ module toc_store #(
     // 4q): one strobe a word, in this order: 0 an entry's start; 1 {start flag [26], blk10
     // [25:10], index [9:0]}, which writes the entry; 2 the total; 3 {kind [13:12], n [10:0]},
     // which commits. The firmware built it, so there is nothing to check but the order. Ignored
-    // while a download is ours: the Main's table wins.
+    // while a download is ours, and once a downloaded table is good (dl_own): the Main's wins,
+    // whichever arrives first.
     input  wire        fw_w,
     input  wire [1:0]  fw_wk,
     input  wire [31:0] fw_wdata,
@@ -102,6 +103,7 @@ module toc_store #(
 
     // ---- download capture (verbatim from dvd/cdda_toc.sv) ----------------------
     reg        dl_prev, idx_q, mg_ok, ver_ok, ver2;
+    reg        dl_own;                 // the table came by download, and is this disc's
     reg [7:0]  b5, b6, b7;
     reg [31:0] tot_raw;
     reg [31:0] word;
@@ -141,13 +143,13 @@ module toc_store #(
             tot_raw <= 32'd0; word <= 32'd0; bk <= 16'd0; last_addr <= 27'd0;
             ram_we <= 1'b0; ram_wa <= 10'd0; ram_wd <= 49'd0;
             toc_valid <= 1'b0; kind <= 2'd0; n_ent <= 11'd0; total_blk <= 32'd0;
-            gen <= 4'd0;
+            gen <= 4'd0; dl_own <= 1'b0;
         end else begin
             dl_prev <= ioctl_download;
             ram_we  <= 1'b0;
 
             // A new disc invalidates the old disc's tracks immediately.
-            if (mount) begin toc_valid <= 1'b0; n_ent <= 11'd0; end
+            if (mount) begin toc_valid <= 1'b0; n_ent <= 11'd0; dl_own <= 1'b0; end
 
             if (ioctl_download & ~dl_prev) begin
                 // hps_io latches ioctl_index BEFORE raising download
@@ -208,7 +210,7 @@ module toc_store #(
             end
 
             // ---- the firmware's writes ---------------------------------------
-            if (fw_w && !dl_here && !(dl_prev && idx_q)) begin
+            if (fw_w && !dl_own && !dl_here && !(dl_prev && idx_q)) begin
                 case (fw_wk)
                     2'd0: word    <= fw_wdata;
                     2'd1: begin
@@ -235,6 +237,7 @@ module toc_store #(
                     total_blk <= tot_raw;
                     kind      <= ver2 ? b5[1:0] : 2'd0;
                     toc_valid <= 1'b1;
+                    dl_own    <= 1'b1;
                     gen       <= gen + 4'd1;
                 end
                 // else: keep whatever was there. A bad upload changes nothing.

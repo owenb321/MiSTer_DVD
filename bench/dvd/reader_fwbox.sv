@@ -39,7 +39,8 @@ module reader_fwbox #(
     output            vw_stb,        // the VM window (dvd_vm.sv, 4m); we/addr/wdata: rw_*
     input             vw_ack,
     input      [31:0] vw_rdata,
-    input             vw_want        // an event is waiting, or the VM is running
+    input             vw_want,       // an event is waiting, or the VM is running
+    input      [31:0] toc_hdr        // IN_TOC_HDR: a bench with a toc_store drives it
 );
     integer tail = BOOT;
     reg     run  = 1'b1;
@@ -70,7 +71,7 @@ module reader_fwbox #(
         .clk(clk), .rst(rst),
         .io_addr(io_addr), .io_wdata(io_wdata), .io_sel(io_sel), .io_we(io_we),
         .io_stb(io_stb), .io_ack(io_ack), .io_rdata(io_rdata),
-        .in_flat({{28{32'd0}}, 32'd1}),          // IN_SYS [0] SYS_XOK = 1, the rest idle
+        .in_flat({{8{32'd0}}, toc_hdr, {19{32'd0}}, 32'd1}),   // IN_SYS [0] SYS_XOK = 1, IN_TOC_HDR, the rest idle
         .out_flat(), .ev_pulse(15'd0), .pulse_out(), .cap_in(2'd0), .ev_dat(96'd0),
         .io_err(io_err),
         .rw_stb(rw_stb), .rw_we(rw_we), .rw_addr(rw_addr), .rw_wdata(rw_wdata),

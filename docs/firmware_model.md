@@ -2,7 +2,7 @@
 
 ## 0. Status
 
-**Phases 3 to 5 are coded (2026-12-26, `feature/fw-spike`, local).** Phases 0 to 2 are done: the bench
+**All six phases are coded (2026-12-27, `feature/fw-spike`, local); what is left is the merge gate (§7b).** Phases 0 to 2 are done: the bench
 instrument and baselines (§6), the spike (§4a), and eight transport blocks as firmware (§4b). Phase 3
 moves the reader's IFO side to C, one job at a time (§4d is the contract, §4e to §4l the jobs).
 Phase 4 did the same to the DVD VM (§4m) and the menu buttons (§4n), and phase 5 moved copies into RAM (§4o):
@@ -15,8 +15,9 @@ Phase 4 did the same to the DVD VM (§4m) and the menu buttons (§4n), and phase
 | phase 4, 2 | the menu buttons' decisions (`nav_pci`, §4n) | fit done (§4p); HIL ⏳ |
 | phase 5 | telemetry's and the snapshot's register copies (§4o) | fit done (§4p); HIL ⏳ |
 | phase 6, 1 | (new) writable DDR3 for the CPU, and all 891 title VOBs in it (§4q) | fit done (§4p); mounts on the rig, rest of HIL ⏳ |
-| phase 6, 2 | (new) DVD-VR images read by the core itself: UDF, the VR index, a mapped linear stream (§4q) | sim; fit and HIL ⏳ |
-| phase 6, 3 | (new) DVD-Video images with no ISO9660 file system (§4q) | sim; fit and HIL ⏳ |
+| phase 6, 2 | (new) DVD-VR images read by the core itself: UDF, the VR index, a mapped linear stream (§4q) | HIL on stock Main done; a timing-clean fit ⏳ |
+| phase 6, 3 | (new) DVD-Video images with no ISO9660 file system (§4q) | HIL on stock Main done; a timing-clean fit ⏳ |
+| phase 6, 4 | (new) a plain `.mpg`/`.VOB`'s exact running time, worked out by the core (§4q) | sim; fit and HIL ⏳ |
 
 With job 9, no parsing is left in the reader's RTL: what remains is the pump. The maintainer approved phase 3 on
 2026-12-25 after phase 2's numbers (40,925 ALMs, 548 M10K). The plan was written 2026-12-23 at the
@@ -2000,6 +2001,11 @@ Later fits, all SEED 7 and timing-clean. From phase 5 on, **both halves of the h
 |---|---|---|---|
 | phase 5 (`9d4d496f`) | 36,278 | 531 (22) | 84 |
 | phase 6 job 1 (`77a25eb6`) | 36,406 | 529 (24) | 84 |
+| phase 6 jobs 2 and 3 (`23378be5`) | 36,544 | 529 (24) | 84 |
+
+⛔ The jobs 2 and 3 fit **fails** `clock_check`: `pts_assoc`'s ring misses `clk_dec`'s hold by 73 ps at −40 °C. As an MLAB its write
+address register is fed straight from `wr_ptr`, with no logic in between, and two earlier fits had only been lucky. It is
+back in block RAM (+2 M10K). `xfifo_sc`'s shallow FIFO stays an MLAB; `clock_check` watches it.
 
 ⚠ The job 1 fit's `clock_check` passes with one warning: `clk_hdmi` at −3.386 ns, stock `ascal`'s own path, which moves
 from fit to fit (`timing.md`) and is now past the −3.0 ns the check calls usual.
@@ -2121,7 +2127,35 @@ whose ISO9660 leaves the directory out.
   UDF entries (100 GB files, a copy-protection trick), one names its files differently in the two, one gives
   its IFOs one block less, and one has no UDF at all. The sweep found two faults in the first version, both fixed and in the fixture:
   a VOB of exactly 1 GiB (two pressed discs), whose length spills into the type bits, read as empty; and an empty file raised the fault.
-- ⏳ No commercial or library image is UDF-only (0 of the library census), so the rig test is a converted disc.
+- No commercial or library image is UDF-only (0 of the library census), so the rig test is a converted disc.
+
+**HIL of jobs 2 and 3 on stock Main (2026-12-27, `DVD_fwspike_20261227_0506.rbf`, functional only: see the fit above).** Two recorder images
+(6 and 5 recordings, 480- and 240-line) through one key script (Next ×4, Prev, a D-pad seek) on stock Main, then on the
+custom Main, which does the parsing itself: every recording count, total, popup, raster and seek the same, with sound. The
+UDF-only movie disc boots through its First Play to its animated menus and plays from them, on both Mains. Control:
+v0.12.0 on stock Main streams both images as raw bytes, with a clock that means nothing.
+
+**Job 4: the exact running time of a plain `.mpg`/`.VOB`** (§7a item 2; `dvd/fw/rd_flat.h`).
+
+- **The spec** is `main/support/dvd/dvd_flat.cpp`: the earliest PTS at the head and the latest at the tail give the running
+  time, three samples inside must agree with it to a quarter, and the rate goes out as a one-entry track table of
+  kind 3. The other tables of item 2 have no stock-Main form: a VCD's track stops come from a drive's TOC or a `.cue`,
+  and a single `.bin` carries neither.
+- **When:** at the mount, once the image is known to be a flat stream and byte 0 is a pack header. Main went by the
+  file's name, which the core does not have.
+- **Reads:** each end stops after six stamps, a sample at its first, and a packet's payload is stepped over by its length.
+  A mount reads 55 to 120 sectors where Main reads 700 KB, for the same number on every file tried.
+- **Whose table:** Main's, always. `toc_store` refuses the firmware's words once a download is good for this mount
+  (`dl_own`), and a later download replaces the firmware's table. The probe also stops at the first sector read
+  after Main's table arrives, so a mount on the custom Main pays one or two reads.
+- **Not timed**, as with Main: no video PTS at an end, a clock that restarts, a rate outside 100–12,000 blocks per
+  10 s. The clock then measures as it plays, as it always did.
+
+**Job 4 result (2026-12-27, sim).** The firmware gives the Main's rate exactly on ten made streams and 14 real files (SVCD
+rips, MPEG-1 and PAL VOBs, a 55-minute VOB, and four VOBs that cannot be timed). Cost at the mount: about 9 ms
+of CPU for 25 reads. The first version looked at every byte and took 27 ms. +2.4 KB of cold code, one flip-flop of logic.
+**Gate:** `run_flat.sh --red`. When Main's own probe goes (it is the oracle until then), the custom Main mounts such a file with
+fewer reads than today.
 
 **Oracles:** `tools/vr_fixture.py`'s images and `expected.bin`; `dvd_udf.cpp`/`dvd_vr.cpp` compiled for the host beside the
 firmware C over the same images; the real D1–D3 images. **Gate:** on the custom Main no change against v0.12.0,
@@ -2347,16 +2381,20 @@ never what needs Linux, the drive or HPS hardware. In order of how much each add
    data.
 3. **The full `.BUP` fallback for images:** re-open from the `.BUP` when an IFO fails its checks,
    as libdvdnav does. It replaces the fabric header gate. Main keeps mirroring sectors for drive
-   read errors.
+   read errors. **Done with phase 3's job 8:** libdvdnav re-opens on a bad header only, and so does `rd_sel.h`.
 4. **Image format detection:** `dvd_vcd_detect.cpp`, the CD-i label and sampled-MPEG probe. The
-   drive side stays in Main.
+   drive side stays in Main. **Nothing to move (2026-12-27):** what `dvd_vcd_detect.cpp` probes is a drive. For an image
+   the byte-0 probe (job 9), UDF and the flat probe already decide.
 5. **Save-state contents:** `dvd_vmsnap.cpp`'s snapshot becomes a firmware RAM dump, and Main
-   only does the file I/O. ⏳ Check in the spike whether stock Main's own save-state mechanism
-   can carry a DDR3-resident state.
-6. **IR remap:** ⏳ only if stock Main passes the media-key codes through to the core. Check
-   first.
+   only does the file I/O. **Rejected (2026-12-27):** stock Main's own save states (`process_ss`, a DDR3 region
+   it polls) are armed by a loaded ROM file, an arcade XML or an Apple II disk, never by an image
+   mounted on a slot, so a disc would have no file. With our Main, the snapshot already streams from the VM's state.
+6. **IR remap: rejected (2026-12-27).** Stock Main sends codes of 256 and up to its joystick handler and has no scancode for
+   most media keys (`ir_remote.md` §1), so the core never sees them.
 7. **Support-bundle navigation dumps:** the firmware dumps its own state, and Main writes the
    file.
+
+7 is done as far as it goes: `vm_snap` and the telemetry reply already carry the state, and the bundle has them.
 
 **Stays in Main (rejected moves):**
 - drive access, SG_IO, tray and eject, drive busy, CD-DA from a drive (`dvd_phys`, `dvd_detect`);
@@ -2370,6 +2408,23 @@ never what needs Linux, the drive or HPS hardware. In order of how much each add
 **Gate for each move:** the feature A/B'd on custom Main against v0.12.0 (no regression), plus a
 new stock-Main arm proving it now works there. Keep the `main/tests` arms until the Main code is
 deleted. `tools/check_vr_oracles.py` and `tools/lin_toc_ref.py` become the firmware's oracles.
+
+### 7b. The merge gate: what must be true before this branch is merged
+
+| Check | State |
+|---|---|
+| A timing-clean fit of the final tree, headroom floor met (≤ 90 % ALMs, ≥ 20 M10K free) | ⏳ |
+| Every bench gate and its `--red` arm on the final tree, the four that timed out under load included (`run_pts_assoc`, `run_quant_matrix`, `run_menu_junction`, `run_osd_read`) | ⏳ |
+| `hil_suite` quick and full tiers against v0.12.0 | ⏳ (quick tier passed at phase 3's job 2) |
+| `fw_bench` latency, interleaved with v0.12.0: mount | ✅ (§4e) |
+| `fw_bench` latency, interleaved: chapter skip, time seek, menu entry, button jump | ⏳ |
+| Save states: `sstate_stress.py`, and a state saved by v0.12.0 loaded here | ⏳ |
+| `nav_offline --library` and `nav_diff` on the rig | ⏳ on the final tree |
+| Stock Main: recorder disc, UDF-only disc | ✅ (§4q) |
+| Stock Main: a flat file's total | ⏳ |
+| Release smoke's format matrix (`.claude/skills/release-smoke`) | ⏳ |
+
+`nav_trace` moves into RAM only after this (§4o).
 
 ## 8. Verification method
 

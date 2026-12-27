@@ -12,7 +12,7 @@
  *   an ISO9660 root with no VIDEO_TS: a DVD-VR disc that has both file systems, or ERROR
  *   sector 16 "BEA01": a UDF volume with no ISO9660 -> a DVD-VR disc's mapped stream, or FLAT
  *     as it always was (rd_vr.h)
- *   volume descriptors 16..32: not "CD001" -> FLAT; type 1 (PVD) -> iso_mode, its root
+ *   volume descriptors 16..32: not "CD001" -> FLAT, a program stream timed first (rd_flat.h); type 1 (PVD) -> iso_mode, its root
  *     record at 156; type 255, or LBA 32 reached -> iso_error, ERROR
  *   the root directory: VIDEO_TS -> walk it; not found -> iso_error, ERROR
  *   VIDEO_TS: VIDEO_TS.IFO/.VOB/.BUP; VTS_xx_0.IFO/.BUP/.VOB held pending for the next
@@ -34,6 +34,7 @@
 #define M_WALK   2u
 #define M_BYTE0  3u
 #define M_VR     4u                             /* a UDF volume: rd_vr.h's coroutine has it */
+#define M_FLAT   5u                             /* a program stream: rd_flat.h's has it */
 #define WALK_ROOT 0u
 #define WALK_VTS  1u
 #define WALK_NONE 2u                            /* there was no ISO9660 to walk */
@@ -52,6 +53,7 @@ static void mount_init(mount_t *m)
 
 FW_XMEM static void sl_mounted(rd_t *r);       /* rd_sel.h */
 FW_XMEM static int vr_step(rd_t *r, int first);        /* rd_vr.h */
+FW_XMEM static void fl_step(rd_t *r, int first);       /* rd_flat.h */
 
 /* The byte-0 probe (docs/firmware_model.md §4l; golden: tools/wav_ref.py). Input */
 #define R_SIZE_LO 0x07u                        /* file_size, bytes */
@@ -112,7 +114,7 @@ FW_XMEM static int mount_flat(rd_t *r)
     else if (w0 == C4('R','I','F','F') && w8 == C4('W','A','V','E')) {
         if (!mount_wav(r)) { RD_W(W_WAVBAD) = 1u; RD_GO = GO_ERROR; r->live = 0; return 1; }
     } else if (RD_R(R_SIZE_HI) != 0 || RD_R(R_SIZE_LO) > 16u * 2048u)
-        return 0;                              /* it can hold an LBA 16: try ISO9660 */
+        { r->m.ps = w0 == C4(0, 0, 1, 0xBA); return 0; }   /* it can hold an LBA 16: try ISO9660 */
     RD_GO = GO_FLAT;
     r->live = 0;
     return 1;
@@ -241,6 +243,7 @@ FW_XMNT static void mount_step(rd_t *r)
             if (m->vd == 16u && sh32(r, 1) == C4('B','E','A','0') && sh8(r, 5) == '1') {
                 m->walk = WALK_NONE; m->ph = M_VR; (void)vr_step(r, 1); return;   /* UDF alone: a recorder's disc? */
             }
+            if (m->vd == 16u && m->ps) { m->ph = M_FLAT; fl_step(r, 1); return; }   /* time it first */
             RD_GO = GO_FLAT; r->live = 0; return;
         }
         if (vd_type == 1) {                       /* the PVD: its root record (S_CHK_VD1) */
@@ -259,6 +262,9 @@ FW_XMNT static void mount_step(rd_t *r)
         return;
     case M_VR:
         (void)vr_step(r, 0);
+        return;
+    case M_FLAT:
+        fl_step(r, 0);
         return;
     case M_WALK:                               /* S_WALK_ROOT / S_WALK_VTS */
         for (;;) {

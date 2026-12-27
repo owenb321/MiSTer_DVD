@@ -71,6 +71,7 @@
 
 typedef struct {                       /* JOB_MOUNT's state (rd_mount.h) */
     uint8_t  ph, walk;
+    uint8_t  ps;                       /* the file starts with a program stream's pack header */
     uint32_t vd, dir_lba, dir_remain, p;
     uint32_t all_n;
     uint32_t grp_vts, grp_valid, grp_base, grp_total;
@@ -205,6 +206,7 @@ static inline __attribute__((always_inline)) uint32_t sh32(const rd_t *r, uint32
 #include "rd_udf.h"
 #include "rd_uvts.h"
 #include "rd_vr.h"
+#include "rd_flat.h"
 
 /* Once a pass: find the open job, claim it, run a slice. */
 static void rd_pass(rd_t *r)
