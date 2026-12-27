@@ -2012,6 +2012,7 @@ Later fits, all SEED 7, timing-clean unless marked ⛔. From phase 5 on, **both 
 | phase 6 job 1 (`77a25eb6`) | 36,406 | 529 (24) | 84 |
 | ⛔ phase 6 jobs 2 and 3 (`23378be5`) | 36,544 | 529 (24) | 84 |
 | phase 6, all four jobs (`a3fc52c9`) | 36,460 | 531 (22) | 84 |
+| **the final build, with the parser fix** (`bc3dfb7c`) | 36,460 | 531 (22) | 84 |
 
 The last row is the merge gate's build: `clock_check` 0 failures and 0 warnings; against v0.12.0 (41,337 ALMs, 528, 86)
 that is −4,877 ALMs, and the device is at 87 %.
@@ -2145,7 +2146,7 @@ whose ISO9660 leaves the directory out.
 **A bound lost in the port (2026-12-27, found by reading the parsers against hostile input).** `dvd_vr.cpp` checks a chapter cell's
 length as a 64-bit product; the C did it in 32, so a damaged table whose entry count times stride passes 2^32 was
 accepted and read outside the index. The bound is a division now. `tools/vr_fixture.py --variant wrapmark`,
-`run_vr_fw.sh --red` R20. The gate's build (`a3fc52c9`) lacks it; no undamaged disc takes that path.
+`run_vr_fw.sh --red` R20. The gate's HIL ran on `a3fc52c9`, without it; the final build (`bc3dfb7c`) has it, with the same RTL and the same fit (36,460 ALMs, `clock_check` 0 fail, 0 warn). No undamaged disc takes that path.
 
 **HIL of jobs 2 and 3 on stock Main (2026-12-27, `DVD_fwspike_20261227_0506.rbf`, functional only: see the fit above).** Two recorder images
 (6 and 5 recordings, 480- and 240-line) through one key script (Next ×4, Prev, a D-pad seek) on stock Main, then on the
