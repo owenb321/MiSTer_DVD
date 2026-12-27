@@ -98,7 +98,7 @@ if [ $RED -eq 1 ]; then
         's/int ok = sl_magic(s->kind);/int ok = 1 | sl_magic(s->kind);/'
     par mutatefw R2_bup0 "E" rd_sel.h 's/bup != 0 \&\& bup != \*own/bup != *own/'
     par mutatefw R3_pend_any "E" rd_mount.h \
-        's/o_bup_vts == vts ? o_bup : 0;/o_bup_vts != 0xFFFFu ? o_bup : 0;/'
+        's/pend_bup_vts == vts ? m->pend_bup : 0;/pend_bup_vts != 0xFFu ? m->pend_bup : 0;/'
     par mutatefw R4_row_field "D I" rd_mount.h \
         's/w->bup = m->grp_bup;/w->bup = m->grp_mblk;/'
     par mutatefw R5_retry_ifo "B C D F G H I" rd_sel.h 's/RD_READ = bup;/RD_READ = *own;/'

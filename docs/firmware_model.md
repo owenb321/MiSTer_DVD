@@ -2427,7 +2427,7 @@ deleted. `tools/check_vr_oracles.py` and `tools/lin_toc_ref.py` become the firmw
 |---|---|
 | A timing-clean fit of the final tree, headroom floor met (≤ 90 % ALMs, ≥ 20 M10K free) | ✅ (§4p: 87 %, 22 free) |
 | Every bench gate and its `--red` arm on the final tree, the four that timed out under load included (`run_pts_assoc`, `run_quant_matrix`, `run_menu_junction`, `run_osd_read`) | ⏳ |
-| `hil_suite` quick and full tiers against v0.12.0 | ⏳ (quick tier passed at phase 3's job 2) |
+| `hil_suite` quick and full tiers against v0.12.0 | ✅ 2026-12-27: 17 checks, 0 regressions, jump times level (`hil_jumps`); Mad Dog's two capture checks are NODATA on both, as before |
 | `fw_bench` latency, interleaved with v0.12.0: mount | ✅ (§4e) |
 | `fw_bench` latency, interleaved: chapter skip, time seek | ✅ (§4e) |
 | `fw_bench` latency, interleaved: menu entry, button jump | ⏳ |

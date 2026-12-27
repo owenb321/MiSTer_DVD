@@ -161,7 +161,9 @@ PYEOF
   mut Q9 $T "wire  [5:0] x_digit  = {1'b0, x_rem_n} - {2'b0, x_off};" "wire  [5:0] x_digit  = {1'b0, x_rem_n} - {2'b0, x_off} + 6'd1;" '\[trace\]' &
   mut Q10 disc_blockoverflow_shadoan "if (x_dq_w != 19'd0) lenient <= 1'b1;" "if (1'b0) lenient <= 1'b1;" '\[count\]' &
   mut Q11 disc_1536k_transient_ai "x_acc <= (x_it == x_n) ? {24{bit_val}} : {x_acc[22:0], bit_val};" "x_acc <= (x_it == x_n) ? {23'd0, bit_val} : {x_acc[22:0], bit_val};" '\[trace\]' &
-  mut Q12 R1 "cur_n <= 4'd0; in_frame <= 1'b0; drain_err <= 1'b1;" "cur_n <= 4'd0; in_frame <= 1'b0; drain_err <= 1'b1; ftaken <= fbytes;" '\[(trace|count|hang)\]' &
+  mut Q12 R1 "cur_n <= 4'd0; in_frame <= 1'b0; drain_err <= 1'b1;
+                        state <= S_DRAIN;" "cur_n <= 4'd0; in_frame <= 1'b0; drain_err <= 1'b1; ftaken <= fbytes;
+                        state <= S_DRAIN;" '\[(trace|count|hang)\]' &
   wait
   mut Q13 R2 "wire         zero_fill = in_frame && (ftaken == fbytes);" "wire         zero_fill = 1'b0;" '\[(trace|count|hang)\]' &
   mut Q14 synth_stereo_768k "wire  [5:0] x_book  = XQ_QBOOK[6 * x_abm1 +: 6] + {3'd0, x_sel};" "wire  [5:0] x_book  = XQ_QBOOK[6 * x_abm1 +: 6];" '\[trace\]' &
