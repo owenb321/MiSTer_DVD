@@ -180,15 +180,19 @@ def cmd_run(a):
             mister('launch', f'{share}/{path}', *opts, '--telem-log', log, '--telem-seconds', str(a.seconds))
             if os.path.exists(log):
                 rows = [json.loads(x) for x in open(log)]
-            mister('key', 'display')            # a toggle: once, for both shots
-            time.sleep(1)
             for i in 'ab':
                 png = os.path.join(a.out, f'{tag}_{i}.png')
                 if os.path.exists(png):
                     os.remove(png)
                 mister('shot', '-o', png)
-                if os.path.exists(png):
-                    shots.append(read_shot(png))
+                got = os.path.exists(png) and read_shot(png)
+                if got and not got['elapsed'] and i == 'a':
+                    mister('key', 'display')     # a toggle, and a sound-only file has it up already
+                    time.sleep(1)
+                    mister('shot', '-o', png)
+                    got = read_shot(png)
+                if got:
+                    shots.append(got)
                 time.sleep(4)
         except subprocess.TimeoutExpired as e:
             print(f'   {name}: harness timeout ({e.cmd[2]})')
