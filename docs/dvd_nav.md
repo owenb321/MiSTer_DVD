@@ -4462,7 +4462,9 @@ export load-bearing rather than a tidy-up.
 fetch). This is not a race that is usually lost — it is always lost. libdvdnav's order is
 unambiguous: `play_PGC` runs PRE, *then* `play_Cell` does `cellN += AGL_REG - 1`.
 Fix: `dvd_vm.pre_done` (PRE ran, linked away, or there was none) → the reader latches
-`pre_seen` and holds in the new `S_ANGLE_PRE` before `S_ANGLE_PICK`.
+`pre_seen` and holds in the new `S_ANGLE_PRE` before `S_ANGLE_PICK`. (Since 2026-12-26 the hold is
+`S_PRE_WAIT` and covers every PGC's first cell, not only an angle block: `firmware_model.md` §4m
+"The first cell waits for PRE".)
 ⚠ **The `ANG_PRE_WD` watchdog (~0.25 s) is load-bearing, not belt-and-braces:** a PRE command
 that itself jumps leaves the VM in `V_WAIT` awaiting a `pgc_loaded` that a stalled reader
 would never produce. Only the FIRST angle block after a PGC load can ever wait; mid-title

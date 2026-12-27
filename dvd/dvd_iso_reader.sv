@@ -240,14 +240,13 @@ module dvd_iso_reader #(
     // to two orderings that a pulse would lose to:
     //   (1) S_PGC_DONE resets cur_angle to 1 on every fresh PGC;
     //   (2) the disc sets the angle in the PGC's PRE commands, and the VM only
-    //       STARTS those on pgc_loaded while this reader reaches the resolve
-    //       ~8 cycles later -- so a SetSTN AGLN is ALWAYS late for the block it
-    //       configures. pre_seen below closes that; the level makes it safe.
+    //       STARTS those on pgc_loaded -- so S_PRE_WAIT holds the first cell
+    //       until they are done; the level makes it safe.
     input      [3:0]  agl_vm,        // 1-based angle the disc asked for
     input             agl_vm_en,     // 1 = the VM owns the angle (else the user does)
     // The VM has finished the PGC's PRE command block (or had none). libdvdnav's
     // order is play_PGC -> PRE -> play_Cell's "cellN += AGL_REG - 1"; ours ran
-    // the cell pick first. See S_ANGLE_SCAN.
+    // the cell first. See S_PRE_WAIT.
     input             vm_pre_done,
 
     // ---------------------------------------------------------------------
@@ -855,7 +854,7 @@ reg        angle_resolved;                  // 1 = angle cell chosen (skip re-sc
 reg [7:0]  ang_scan_i;                      // angle-count scan cursor
 reg        angle_pulse_d;                   // rising-edge detect for angle_pulse
 reg        pre_seen;                        // VM's PRE block for this PGC has run
-reg [23:0] ang_pre_wd;                      // bound on the S_ANGLE_PRE wait
+reg [23:0] ang_pre_wd;                      // bound on the S_PRE_WAIT wait
 localparam [23:0] ANG_PRE_WD = 24'd6750000; // ~0.25 s @ 27 MHz
 // The effective angle for the block just scanned: the DISC's choice while the
 // VM owns it (emu drops agl_vm_en the moment the user presses B6), else the
@@ -1562,7 +1561,7 @@ localparam S_ANGLE_SCAN   = 6'd46;   // Phase 9: count the angle-block cells (bl
 // on a clean GOP and av_sync anchors on the VOBU-first video PTS. See docs/dvd_nav.md.
 localparam S_NAV_SEEK     = 6'd50;   // extent-walk / issue a 1-block probe read
 localparam S_NAV_CHK      = 6'd52;   // evaluate the NAV signature in rbuf
-localparam S_ANGLE_PRE    = 6'd59;   // hold the angle pick until the VM's PRE has run
+localparam S_PRE_WAIT     = 6'd59;   // hold a PGC's first cell until the VM's PRE has run
 localparam S_ANGLE_PICK   = 6'd60;   // load the effective angle's cell
 // (6'd61 was S_ANGLE_VOB, declared with the angle snap and never entered: the
 //  VOB_ID learn lives in the S_CELL_LOAD2 arm plus S_NAV_SEEK*/S_NAV_VOB.)
@@ -1607,7 +1606,8 @@ wire       seek_jump = seek_pending && ~blk_inflight && ~jump_pending &&
 wire       jump_go = jump_pending && ~blk_inflight &&
                      (~jnat_l || nat_done || drain_wd_hit) &&
                      (state == S_STREAM || state == S_DONE ||
-                      state == S_STILL  || state == S_VM_WAIT);
+                      state == S_STILL  || state == S_VM_WAIT ||
+                      state == S_PRE_WAIT);
 reg        sd_ack_d;
 
 reg        iso_mode;
@@ -2576,7 +2576,7 @@ always @(posedge clk or negedge rst_n) begin
             cur_angle <= (cur_angle >= angle_count) ? 4'd1 : (cur_angle + 4'd1);
 
         // The VM has finished this PGC's PRE commands (or had none). Latched,
-        // not sampled: it is a one-cycle pulse and S_ANGLE_PRE may be entered
+        // not sampled: it is a one-cycle pulse and S_PRE_WAIT may be entered
         // either side of it. Cleared at S_PGC_DONE with the rest of the angle
         // state, so each PGC waits for its OWN PRE.
         if (vm_pre_done) pre_seen <= 1'b1;
@@ -3321,7 +3321,8 @@ always @(posedge clk or negedge rst_n) begin
                 trick_lv       <= 1'b0;
                 cur_angle      <= 4'd1;
                 pre_seen       <= 1'b0;   // this PGC's PRE has not run yet
-                state      <= S_CELL_LOAD;
+                ang_pre_wd     <= 24'd0;
+                state      <= vm_mode ? S_PRE_WAIT : S_CELL_LOAD;
             end
 
             // BRAM read latency for cf_rd/cl_rd/cm_rd (cell_raddr set the prior cycle).
@@ -3500,32 +3501,25 @@ always @(posedge clk or negedge rst_n) begin
                 end else begin
                     // angle_count known. block_last = block_first + count - 1.
                     block_last     <= block_first + {4'd0, angle_count} - 8'd1;
-                    // ORDERING: the disc picks its angle in the PGC's PRE
-                    // commands, and libdvdnav's order is play_PGC -> PRE ->
-                    // play_Cell's "cellN += AGL_REG - 1". Ours is inverted and
-                    // DETERMINISTICALLY so: pgc_loaded pulses at S_PGC_DONE and
-                    // we arrive here ~8 cycles later, while the VM only STARTS
-                    // BLK_PRE on that same pulse (serial ALU, 8-byte BRAM fetch
-                    // per command). So a SetSTN AGLN is ALWAYS late unless we
-                    // wait. Only the FIRST angle block after a PGC load can
-                    // wait -- mid-title blocks find pre_seen already set.
-                    if (vm_mode && !pre_seen) begin
-                        ang_pre_wd <= 24'd0;
-                        state      <= S_ANGLE_PRE;
-                    end else
-                        state      <= S_ANGLE_PICK;
+                    // The disc's own angle (a SetSTN AGLN in the PGC's PRE) is
+                    // settled by now: no cell loads before S_PRE_WAIT.
+                    state          <= S_ANGLE_PICK;
                 end
             end
 
-            // Wait for the VM's PRE block, bounded. ⚠ THE WATCHDOG IS
-            // LOAD-BEARING, not belt-and-braces: a PRE command that itself
-            // jumps leaves the VM in V_WAIT awaiting a pgc_loaded that a
-            // stalled reader would never produce. Nothing is streaming yet, so
-            // the wait costs a first-block latency, not a pipeline stall.
-            S_ANGLE_PRE: begin
+            // A fresh PGC's first cell waits for the VM's PRE block, bounded:
+            // libdvdnav's order (play_PGC -> PRE -> play_Cell). The PRE picks the
+            // angle, and may link to another cell or PGC; a cell started before it
+            // is a stray sector, and a LinkCN/LinkPGN to the first cell is a free
+            // replay only while the reader is still on that cell (else a flushing
+            // seek). The microcode VM answered in microseconds and mostly won that
+            // race; the firmware VM takes ~0.1 ms (docs/firmware_model.md 4m).
+            // A PRE that links away leaves by jump_go or seek_jump, from here.
+            // The watchdog covers a VM that never answers.
+            S_PRE_WAIT: begin
                 ang_pre_wd <= ang_pre_wd + 24'd1;
-                if (pre_seen || ang_pre_wd >= ANG_PRE_WD)
-                    state <= S_ANGLE_PICK;
+                if (!jump_pending && (pre_seen || ang_pre_wd >= ANG_PRE_WD))
+                    state <= S_CELL_LOAD;
             end
 
             // Pick the effective angle's cell. The VM's level wins while it

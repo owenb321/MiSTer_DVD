@@ -187,6 +187,7 @@ module vm_snap_tb;
     reg [15:0] w [0:255];
     reg [15:0] tx [0:255];                 // the host's words from strobe 2 on (a load)
     integer    ntx = 0;
+    integer    t_hold = 0;                 // cycles the transaction stays open after its last word
     task txn(input [15:0] cmd, input [15:0] ctl, input integer n); integer k; begin
         @(negedge clk); io_enable = 1; drive_seen = 0; nclk(2);
         io_din = cmd; io_strobe = 1; @(negedge clk); io_strobe = 0; io_din = 0;
@@ -197,7 +198,7 @@ module vm_snap_tb;
             io_strobe = 1; @(negedge clk); io_strobe = 0; io_din = 0;
             w[k] = dout;
         end
-        nclk(2); io_enable = 0; nclk(3);
+        nclk(2 + t_hold); io_enable = 0; nclk(3);
     end endtask
     task read_all; txn(CMD, 16'd0, HDR + USNAP_WORDS + 4); endtask
     // request, then wait for the stream; -> the cycles it took
@@ -375,10 +376,12 @@ module vm_snap_tb;
         for (i = 0; i < 44; i = i + 1) ram_before[i] = `VM_RAM(vm, i);
         regs_before = regs_now;
         we_in_txn = 0;
-        // ask, and hold the transaction open for 40 strobes (~120 cycles): the stream
-        // starts ~6 cycles after a request, so a short transaction would close first
-        // and could not see a request that fires early
+        // ask, and hold the transaction open for longer than a whole snapshot takes (the VM
+        // is firmware: a pass before the first word, ~10 k cycles for all of them), so a
+        // request that fires early is seen
+        t_hold = 40000;
         txn(CMD, 16'd1, 40);
+        t_hold = 0;
         check(we_in_txn == 0, "a snapshot word was written while the requesting transaction was open");
         expect_words;                                 // the state it must capture
         wait_done(`VMW);

@@ -22,7 +22,9 @@
 #   nav_angle        - CONTROL: the DSI decode against a REAL MiB NAV sector.
 set -u
 cd "$(dirname "$0")/../.."
-fail=0
+fail=0; rc=0
+OUT="${ANGLE_OUT:-$PWD/.sim/angle}"; mkdir -p "$OUT"
+. bench/dvd/par_arms.sh              # the arms run side by side: one after another is ~20 min
 iv() { iverilog -g2012 -I rtl/mpeg2 -o "$@"; }
 
 green() {  # name  pass-regex  sources...
@@ -55,7 +57,7 @@ red() {
         echo "  FAIL $name: $(basename "$bench") PASSED without the fix (want $expect)"; fail=1
     else
         echo "  PASS $name  (want $expect)"
-        grep -E '^\s+FAIL' "$d/log" | head -3 | sed 's/^/      /'
+        grep -E '^\s*FAIL' "$d/log" | head -3 | sed 's/^/      /'
     fi
     rm -rf "$d"
 }
@@ -81,39 +83,44 @@ RD=dvd/dvd_iso_reader.sv
 BT=dvd/bcd_time_add.sv
 
 echo "== GREEN =="
-green angle_noagli     "ALL TESTS PASSED" $RD $BT bench/dvd/angle_noagli_tb.sv
-green iso_reader_angle "ALL TESTS PASSED" $RD $BT bench/dvd/iso_reader_angle_tb.sv
-green iso_reader_ilvu  "ALL TESTS PASSED" $RD $BT bench/dvd/iso_reader_ilvu_tb.sv
+par green angle_noagli     "ALL TESTS PASSED" $RD $BT bench/dvd/angle_noagli_tb.sv
+par green iso_reader_angle "ALL TESTS PASSED" $RD $BT bench/dvd/iso_reader_angle_tb.sv
+par green iso_reader_ilvu  "ALL TESTS PASSED" $RD $BT bench/dvd/iso_reader_ilvu_tb.sv
 # nav_angle_tb needs bench/dvd/test_vobs/mib_angle_dsi.hex, which is gitignored
 # (it is disc data). It SKIPs cleanly when absent, so accept either -- but the
 # skip is printed, so a machine that has the fixture cannot silently lose it.
-green nav_angle        "nav_angle_tb: \(PASS\|SKIP\)" dvd/nav_dsi.sv bench/dvd/nav_angle_tb.sv
+par green nav_angle        "nav_angle_tb: \(PASS\|SKIP\)" dvd/nav_dsi.sv bench/dvd/nav_angle_tb.sv
+
+# The angle a disc picks in a PGC's PRE, and a PRE that links away, both need the first cell
+# to wait for the PRE block (S_PRE_WAIT): iso_reader_predispatch_tb, a one-cell dispatcher.
+PRE="bench/dvd/iso_reader_predispatch_tb.sv -y dvd -Y .sv"
+par green predispatch      "ALL TESTS PASSED" $RD $BT $PRE
 
 if [ "${1:-}" = "--red" ]; then
     echo "== RED =="
 
     # M1 - the defect itself: make sml_agli mandatory again for the angle arm.
-    red M1-no-fallback \
+    par red M1-no-fallback \
         's|&& (snoop_ag_ok \|\| snoop_nv_ok)) begin|\&\& (snoop_ag_ok)) begin|' \
         "angle_noagli [A][B][C]" bench/dvd/angle_noagli_tb.sv
-    red_clean M1-no-fallback \
+    par red_clean M1-no-fallback \
         's|&& (snoop_ag_ok \|\| snoop_nv_ok)) begin|\&\& (snoop_ag_ok)) begin|' \
         bench/dvd/iso_reader_angle_tb.sv
 
     # M2 - wrong PREFERENCE: take next_vobu even when sml_agli is authored.
     # next_vobu follows the angle whose VOBU was read, so a mid-block switch
     # can no longer retarget -> the sml_agli control bench must fail.
-    red M2-prefer-nextvobu \
+    par red M2-prefer-nextvobu \
         's|ilvu_target    <= snoop_ag_ok ? snoop_tgt : snoop_nvtgt;|ilvu_target    <= snoop_nv_ok ? snoop_nvtgt : snoop_tgt;|' \
         "iso_reader_angle TEST B" bench/dvd/iso_reader_angle_tb.sv
-    red_clean M2-prefer-nextvobu \
+    par red_clean M2-prefer-nextvobu \
         's|ilvu_target    <= snoop_ag_ok ? snoop_tgt : snoop_nvtgt;|ilvu_target    <= snoop_nv_ok ? snoop_nvtgt : snoop_tgt;|' \
         bench/dvd/angle_noagli_tb.sv
 
     # M3 - re-point the cell on a FALLBACK arm too. next_vobu knows nothing
     # about the siblings, so bounding this angle's target by another angle's
     # cell corrupts the stream.
-    red M3-repoint-on-fallback \
+    par red M3-repoint-on-fallback \
         's|if (angle_active && ilvu_from_agli) begin|if (angle_active) begin|' \
         "angle_noagli [C]" bench/dvd/angle_noagli_tb.sv
 
@@ -122,10 +129,10 @@ if [ "${1:-}" = "--red" ]; then
     # so accepting it streams the sibling's body and runs off the end of the
     # cell. Shares arms with M1, but the two mutate different terms and the
     # red_clean control below separates them.
-    red M4-unbounded-fallback \
+    par red M4-unbounded-fallback \
         's|wire        snoop_nv_ok  = snoop_nvvalid && (snoop_nvtgt <= cl_rd);|wire        snoop_nv_ok  = snoop_nvvalid;|' \
         "angle_noagli [A][B][C]" bench/dvd/angle_noagli_tb.sv
-    red_clean M4-unbounded-fallback \
+    par red_clean M4-unbounded-fallback \
         's|wire        snoop_nv_ok  = snoop_nvvalid && (snoop_nvtgt <= cl_rd);|wire        snoop_nv_ok  = snoop_nvvalid;|' \
         bench/dvd/iso_reader_angle_tb.sv
 
@@ -135,15 +142,21 @@ if [ "${1:-}" = "--red" ]; then
     # end-of-block skip jumps over the next block entirely. This is the
     # "Grave of the Fireflies" defect -- 13 back-to-back 2-angle pairs reported
     # as 9 angles, with ~22 minutes of the film skipped after chapter 1.
-    red M5-scan-ignores-blockmode \
+    par red M5-scan-ignores-blockmode \
         's|if (cc_blk_cont &&|if (cc_is_angle \&\&|' \
         "iso_reader_angle TEST A+B+C" bench/dvd/iso_reader_angle_tb.sv
     # ...and it must NOT disturb the single-block case, which is what shows the
     # count rule is the variable rather than the angle machinery generally.
-    red_clean M5-scan-ignores-blockmode \
+    par red_clean M5-scan-ignores-blockmode \
         's|if (cc_blk_cont &&|if (cc_is_angle \&\&|' \
         bench/dvd/angle_noagli_tb.sv
+
+    # M6 - a fresh PGC's first cell does not wait for its PRE commands.
+    par red M6-no-pre-wait \
+        's/vm_mode ? S_PRE_WAIT : S_CELL_LOAD/S_CELL_LOAD/' \
+        "predispatch: the dispatcher's cell streamed" $PRE
 fi
 
+join
 [ $fail -eq 0 ] && echo "ALL GREEN" || echo "FAILURES"
 exit $fail

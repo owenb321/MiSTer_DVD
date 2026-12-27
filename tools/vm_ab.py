@@ -41,6 +41,7 @@ import os
 import random
 import subprocess
 import sys
+import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
@@ -49,7 +50,15 @@ import nav_isa as N        # noqa: E402
 import nav_shell as S      # noqa: E402
 import vm_host             # noqa: E402
 
-SIM = os.path.join(REPO, '.sim', 'vm_ab')
+OUT = os.path.join(REPO, '.sim', 'vm_ab')
+# This run's own work directory: run_vm_ab.sh runs several arms at once, and two of them
+# sharing `old_sim` and `seed30.old.log` read each other's half-written files (a false
+# "[fw vs old]", 2026-12-26). In the environment, so the pool's workers share it.
+SIM = os.environ.get('VM_AB_WORK', '')
+if not SIM:
+    os.makedirs(OUT, exist_ok=True)
+    _work = tempfile.TemporaryDirectory(dir=OUT, prefix='run_')
+    SIM = os.environ['VM_AB_WORK'] = _work.name
 FW_ARM = None        # --mutate: the native arm runs this vm_host.py MUT entry
 OLD_SRC = ['bench/dvd/ref/dvd_vm_hw.sv', 'bench/dvd/vm_ab_tb.sv']
 NEW_SRC = ['dvd/dvd_vm.sv', 'bench/dvd/vm_ab_tb.sv']
@@ -306,7 +315,7 @@ def one(job):
     if keep:
         for k, lo in logs.items():
             if lo is not None:
-                open(os.path.join(SIM, f'{name}.{k}.txt'), 'w').write('\n'.join(lo) + '\n')
+                open(os.path.join(OUT, f'{name}.{k}.txt'), 'w').write('\n'.join(lo) + '\n')
     for k in ('uc', 'fw', 'new'):
         if logs.get(k) is None:
             continue

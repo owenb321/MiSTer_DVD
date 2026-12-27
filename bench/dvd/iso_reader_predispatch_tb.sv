@@ -79,6 +79,7 @@ module iso_reader_predispatch_tb;
     wire        ptt_upd_w;
     wire [10:0] ptt_cur_w;
     `include "bench/dvd/reader_fw.svh"   // the player CPU: the reader's parse jobs (phase 3)
+    wire vm_pre_done_w;
     dvd_iso_reader dut (
         `READER_FW_PORTS
         .trick_en(1'b0), .trick_tier(2'd0), .trick_rev(1'b0), .trick_go(1'b0),   // trick play off (a new input floats Z)
@@ -86,7 +87,7 @@ module iso_reader_predispatch_tb;
         .ptt_upd(ptt_upd_w), .ptt_cur(ptt_cur_w),
         // new reader inputs tied off: a floating input is X, and X on
         // agl_vm_en would poison the angle resolve (see the port comments).
-        .agl_vm(4'd0), .agl_vm_en(1'b0), .vm_pre_done(1'b0),
+        .agl_vm(4'd0), .agl_vm_en(1'b0), .vm_pre_done(vm_pre_done_w),
         .clk(clk), .rst_n(rst_n), .start(start), .file_size(file_size), .title_sel(4'd0), .aud_drained(1'b1), .vbuf_empty(1'b1),    // always-drained: tail-drain wait bypassed (bit-exact pre-drain timing)
         .jump_ttn(vm_jump_ttn), .jump_pgn(vm_jump_pgn), .jump_ptt(vm_jump_ptt),
         .still_off(1'b0), .vm_mode(1'b1), .vm_adv(vm_adv_w), .vm_replay(vm_replay_w),
@@ -119,6 +120,7 @@ module iso_reader_predispatch_tb;
     );
 
     dvd_vm vm (
+        .pre_done(vm_pre_done_w),
         `VM_FW_PORTS
         // player parameters: the pre-player_regs constants (feature/player-regs)
         .cfg_lang(16'h656E), .cfg_sprm14(16'h0100), .cfg_sprm15(16'h7CFC), .cfg_sprm20(16'h0001),
@@ -482,6 +484,10 @@ module iso_reader_predispatch_tb;
                      dut.state, vm.state, menu_active, cur_vts, cur_pgcn_rd, `VM_GPRM(vm, 5));
             if (seen_c2 == 0)
                 fail("FREEZE REPRO: PGC2 PRE LinkPGCN 3 never followed (PGC3/0xC2 not reached)");
+            // The first cell waits for the PRE block (S_PRE_WAIT): a PGC whose PRE links
+            // away never plays, as in libdvdnav (play_PGC -> PRE -> play_Cell).
+            if (seen_c1 != 0)
+                fail("the dispatcher's cell streamed before its PRE had run");
             if (`VM_GPRM(vm, 5) !== 16'h00AB)
                 fail("PGC2 PRE did not run (g5 != 0xAB)");
         end

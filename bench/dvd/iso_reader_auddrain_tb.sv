@@ -114,12 +114,13 @@ module iso_reader_auddrain_tb;
     wire        ptt_upd_w;
     wire [10:0] ptt_cur_w;
     `include "bench/dvd/reader_fw.svh"   // the player CPU: the reader's parse jobs (phase 3)
+    wire vm_pre_done_w;
     dvd_iso_reader #(.DRAIN_WD(DRAIN_WD_TB)) dut (
         `READER_FW_PORTS
         .trick_en(1'b0), .trick_tier(2'd0), .trick_rev(1'b0), .trick_go(1'b0),   // trick play off (a new input floats Z)
         .cc_btns(1'b0),   // issue #176 hold off: a new input floats Z unless tied
         .ptt_upd(ptt_upd_w), .ptt_cur(ptt_cur_w),
-        .agl_vm(4'd0), .agl_vm_en(1'b0), .vm_pre_done(1'b0),
+        .agl_vm(4'd0), .agl_vm_en(1'b0), .vm_pre_done(vm_pre_done_w),
         .clk(clk), .rst_n(rst_n), .start(start), .file_size(file_size),
         .title_sel(4'd0), .lu_lang_pref(16'h656E),
         .aud_drained(NO_AUDIO_TERM ? 1'b1 : aud_drained_w),
@@ -159,6 +160,7 @@ module iso_reader_auddrain_tb;
     );
 
     dvd_vm vm (
+        .pre_done(vm_pre_done_w),
         `VM_FW_PORTS
         // player parameters: the pre-player_regs constants (feature/player-regs)
         .cfg_sprm14(16'h0100), .cfg_sprm15(16'h7CFC), .cfg_sprm20(16'h0001),

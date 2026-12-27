@@ -1804,7 +1804,7 @@ module dvd_vm_tb;
             fail("T7b: pre_done must pulse exactly once per PGC load");
         end
         // (c) a PGC with NO pre commands must still resolve, or the reader
-        //     would sit in S_ANGLE_PRE until its watchdog on every such PGC.
+        //     would sit in S_PRE_WAIT until its watchdog on every such PGC.
         pre_done_n = 0;
         vm_restart; pre_done_n = 0;
         nr_pre = 0; nr_post = 0; nr_cell = 0; cell_count = 8'd3;

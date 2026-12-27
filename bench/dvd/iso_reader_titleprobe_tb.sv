@@ -84,7 +84,7 @@ module iso_reader_titleprobe_tb;
         .seek_rbn_pulse(1'b0), .seek_rbn(32'd0), .seek_tm_req(1'b0), .seek_tm_secs(17'd0),
         .chap_pulse(1'b0), .chap_dir(1'b0), .chap_mag(5'd0), .chap_at_start(1'b0),
         .still_off(1'b0), .angle_pulse(1'b0), .agl_vm(4'd0), .agl_vm_en(1'b0),
-        .vm_pre_done(1'b0),
+        .vm_pre_done(1'b1),
         .jump_pulse(jump_pulse), .jump_domain(jump_domain), .jump_vts(8'd0),
         .jump_pgcn(16'd0), .jump_entry(jump_entry), .jump_cell(8'd0),
         .jump_ttn(7'd0), .jump_pgn(8'd0), .jump_ptt(10'd0), .jump_natural(1'b0), .jump_ttn_hint(1'b0),

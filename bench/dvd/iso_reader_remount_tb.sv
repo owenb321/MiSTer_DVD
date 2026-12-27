@@ -60,8 +60,10 @@ module iso_reader_remount_tb;
         case (m)
         0: begin
             sd_ack <= 1'b0;
-            poll   <= (poll == 399) ? 0 : poll + 1;
-            if (poll == 0 && sd_rd) begin rlba <= sd_lba; bc <= 0; m <= 1; end
+            // the drive answers 400 cycles after the request, whatever the firmware's timing:
+            // off a free-running count, a read could miss the window the test waits for
+            poll   <= (sd_rd && poll != 399) ? poll + 1 : 0;
+            if (poll == 399 && sd_rd) begin rlba <= sd_lba; bc <= 0; m <= 1; end
         end
         1: begin
             sd_ack <= 1'b1; sd_buff_wr <= 1'b1;
