@@ -115,7 +115,8 @@ module pts_assoc #(
     // ready. A same-cycle write to the address being read is bypassed
     // (byp_*), the one read-during-write case a sync RAM cannot serve itself.
     // No init, no reset of the ring: entries beyond cnt are unreachable.
-    (* ramstyle = "no_rw_check" *) logic [EW-1:0] mem [DEPTH];
+    // MLAB: 16 entries of 57 bits would take two whole M10Ks.
+    (* ramstyle = "MLAB, no_rw_check" *) logic [EW-1:0] mem [DEPTH];
     logic [AW-1:0] rd_ptr, wr_ptr;
     logic [CW-1:0] cnt;
     logic [32:0]   head_pts, nxt_pts;

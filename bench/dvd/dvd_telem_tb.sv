@@ -90,7 +90,7 @@ module dvd_telem_tb;
             if (disturb) begin
                 refreshes = 16'hAAAA; pickups = 16'hBBBB; lates = 16'hCCCC;
                 drops = 16'hDDDD; vid_err = 16'hEEEE;
-                repeat (100) @(negedge clk);    // let the sampler walk every source (3*NSRC = 72 cycles)
+                repeat (100) @(negedge clk);    // let the sampler walk every source (3*NSRC = 96 cycles)
             end
             for (i = 1; i <= 31; i = i + 1) begin
                 strobe(16'd0);
@@ -114,7 +114,7 @@ module dvd_telem_tb;
 
     reg drove;
     initial begin
-        repeat (100) @(negedge clk);   // sampler rotation is 3*NSRC = 72 cycles
+        repeat (100) @(negedge clk);   // sampler rotation is 3*NSRC = 96 cycles
 
         $display("[1] matching command returns MAGIC then the counters");
         run_xact(16'h007A, 1'b0, drove);
@@ -145,7 +145,7 @@ module dvd_telem_tb;
         $display("[3] snapshot is atomic across a disturbed transaction");
         refreshes = 16'h1111; pickups = 16'h2222; lates = 16'h3333;
         drops = 16'h4444; vid_err = 16'h5555;
-        repeat (100) @(negedge clk);   // sampler rotation is 72 cycles
+        repeat (100) @(negedge clk);   // sampler rotation is 96 cycles
         run_xact(16'h007A, 1'b1, drove);       // counters change mid-readout
         check("refreshes", got[1], 16'h1111);
         check("pickups",   got[2], 16'h2222);
@@ -154,6 +154,7 @@ module dvd_telem_tb;
         check("vid_err",   got[5], 16'h5555);
 
         $display("[4] the next transaction sees the NEW values");
+        repeat (100) @(negedge clk);   // one walk: the sampler stops during a transaction
         run_xact(16'h007A, 1'b0, drove);
         check("refreshes", got[1], 16'hAAAA);
         check("pickups",   got[2], 16'hBBBB);
@@ -163,21 +164,21 @@ module dvd_telem_tb;
         // not: Main uses it to tell a core that reports bs_session from one that
         // predates it, and both answer bs=0 when nothing is playing.
         af_pt = 1; af_pcm = 0; af_bs = 1;      // Passthru, an AC-3/DTS track
-        repeat (100) @(negedge clk);   // sampler rotation is 72 cycles
+        repeat (100) @(negedge clk);   // sampler rotation is 96 cycles
         run_xact(16'h007B, 1'b0, drove);
         if (!drove) begin
             $display("  FAIL: CMD_AF did not drive the bus"); errors = errors + 1; end
         check("afmt-bitstream", got[1], 16'hD005);
         af_pcm = 1; af_bs = 0;                 // ...now an LPCM/MP2 track
-        repeat (100) @(negedge clk);   // sampler rotation is 72 cycles
+        repeat (100) @(negedge clk);   // sampler rotation is 96 cycles
         run_xact(16'h007B, 1'b0, drove);
         check("afmt-pcm", got[1], 16'hD003);
         af_pt = 1; af_pcm = 0; af_bs = 0;      // Passthru, nothing playing yet
-        repeat (100) @(negedge clk);   // sampler rotation is 72 cycles
+        repeat (100) @(negedge clk);   // sampler rotation is 96 cycles
         run_xact(16'h007B, 1'b0, drove);
         check("afmt-idle", got[1], 16'hD001);
         af_pt = 0; af_pcm = 0; af_bs = 0;      // back to Decode
-        repeat (100) @(negedge clk);   // sampler rotation is 72 cycles
+        repeat (100) @(negedge clk);   // sampler rotation is 96 cycles
         run_xact(16'h007B, 1'b0, drove);
         check("afmt-decode", got[1], 16'hD000);
         // ---- [5b] the DVD-remote request fields share this word -----------
@@ -254,6 +255,18 @@ module dvd_telem_tb;
         field_par = 16'h8102; repeat (100) @(negedge clk);
         run_xact(16'h007A, 1'b0, drove);
         check("field_par follows its input", got[31], 16'h8102);
+
+        $display("[9] a value seen for one cycle is never committed (the CDC filter)");
+        begin : glitch
+            integer n, bad; bad = 0;
+            for (n = 0; n < 3000; n = n + 1) begin     // one cycle in five, across every phase of the walk
+                @(negedge clk); eng_frames = (n % 5 == 0) ? 16'h01FF : 16'hE4E4;
+                if (dut.ram[29] !== 16'hE4E4) bad = bad + 1;
+            end
+            eng_frames = 16'hE4E4;
+            if (bad != 0) begin $display("  FAIL: a mid-increment value was committed"); errors = errors + 1; end
+            else $display("  ok   held E4E4 across 600 glitches");
+        end
 
         if (errors == 0) $display("dvd_telem_tb: ALL GREEN");
         else             $display("dvd_telem_tb: FAILURES");

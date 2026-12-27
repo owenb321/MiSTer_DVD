@@ -155,8 +155,8 @@ module vm_snap #(
     input         hl_armed_in,           // nav_pci: buttons are armed now (latched into the header at snap_done)
     input         mount,                 // start_streaming: a new disc
     output reg        rst_seek_pulse,
-    output reg [16:0] rst_seek_secs,
-    output reg [31:0] rst_seek_rbn,
+    output     [16:0] rst_seek_secs,
+    output     [31:0] rst_seek_rbn,
 
     // --- the restored highlight (nav_pci) ----------------------------------------
     input         hli_arm,               // nav_pci: an HLI with buttons was promoted
@@ -169,15 +169,22 @@ module vm_snap #(
     //      both: the VM writes only at rest, a load only lands while it is not
     //      restoring), one read port (the host's readout, or the VM's restore) ------
     (* ramstyle = "M10K, no_rw_check" *) reg [15:0] buf_m [0:127];
+    integer     bi;
+    initial for (bi = 0; bi < 128; bi = bi + 1) buf_m[bi] = 16'd0;
     reg  [6:0]  wa, raddr;
     reg  [15:0] q;
     reg         h_we;
     reg  [6:0]  h_wa;
     reg  [15:0] h_wd;
     reg         rbusy;                   // a restore is pending: the VM owns the read port
-    wire        m_we = snap_we | h_we;
-    wire [6:0]  m_wa = snap_we ? wa : h_wa;
-    wire [15:0] m_wd = snap_we ? snap_d : h_wd;
+    // The position (header words 5..18) sits past the payload, at 96 + its word index: a
+    // copy of the live values, taken when the snapshot completes (see "the position").
+    reg         cp;                      // the copy is running
+    reg  [4:0]  cp_w;                    // the header word it writes
+    reg  [15:0] cp_d;
+    wire        m_we = snap_we | h_we | cp;
+    wire [6:0]  m_wa = snap_we ? wa : cp ? {2'b11, cp_w} : h_wa;
+    wire [15:0] m_wd = snap_we ? snap_d : cp ? cp_d : h_wd;
     always @(posedge clk) begin
         if (m_we) buf_m[m_wa] <= m_wd;
         q <= buf_m[rbusy ? rst_ra : raddr];
@@ -199,9 +206,32 @@ module vm_snap #(
     reg  [2:0]  slot_l;                  // ...and the slot at the last one
     reg         auto_l;                  // ...and whether it was the Autosave (word 4 bit 3)
     reg         p_fresh, p_video, p_armed;
-    reg  [31:0] p_lbn, p_prev, p_eltm, p_tm, p_sptm, p_stc;
-    reg  [15:0] p_vob;
-    reg  [7:0]  p_cid;
+
+    // ---- the position ----------------------------------------------------------------
+    // Fourteen cycles, one word each, right after snap_done; `busy` stays up until the last,
+    // so a reader never sees half of one. It held 224 flops and their mux until 2026-12-26.
+    // A 32-bit value is whole: its low half is latched as the high half is written. A NAV
+    // pack that lands during the copy starts it again, so the words are one VOBU's.
+    reg  [15:0] cp_lo;
+    reg  [31:0] cp_src;
+    always @* begin
+        case (cp_w)
+            5'd5, 5'd6:   cp_src = nv_pck_lbn;
+            5'd7, 5'd8:   cp_src = prev_video;
+            5'd9, 5'd10:  cp_src = c_eltm;
+            5'd13, 5'd14: cp_src = eltm;
+            5'd15, 5'd16: cp_src = vobu_sptm;
+            default:      cp_src = stc[31:0];
+        endcase
+        case (cp_w)
+            5'd11:   cp_d = vob_idn;
+            5'd12:   cp_d = {8'd0, c_idn};
+            5'd5, 5'd7, 5'd9, 5'd13, 5'd15, 5'd17:
+                     cp_d = cp_src[31:16];
+            default: cp_d = cp_lo;
+        endcase
+    end
+    always @(posedge clk) cp_lo <= cp_src[15:0];
 
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
@@ -209,8 +239,7 @@ module vm_snap #(
             restore_req <= 1'b0; rbusy <= 1'b0; verdict <= 3'd0; rcount <= 5'd0;
             l_tm <= 16'hFFFF; l_rbn <= 32'd0;
             fresh <= 1'b0; p_fresh <= 1'b0; p_video <= 1'b0; p_armed <= 1'b0;
-            p_lbn <= 32'd0; p_prev <= 32'd0; p_eltm <= 32'd0; p_vob <= 16'd0; p_cid <= 8'd0;
-            p_tm <= 32'd0; p_sptm <= 32'd0; p_stc <= 32'd0;
+            cp <= 1'b0; cp_w <= 5'd5;
             sv_n <= 2'd0; ld_n <= 2'd0; slot_l <= 3'd0; auto_l <= 1'b0;
         end else begin
             if (ui_save) sv_n <= sv_n + 2'd1;
@@ -242,15 +271,22 @@ module vm_snap #(
                 rbusy <= 1'b0; verdict <= 3'd2; rcount <= rcount + 5'd1;
             end
             if (snap_done) begin
-                busy <= 1'b0; seq <= seq + 16'd1;
                 len  <= {1'b0, wa};          // snap_done trails the last word by a cycle
-                p_fresh <= fresh; p_video <= |first_ref_ea; p_armed <= hl_armed_in;
-                p_lbn <= nv_pck_lbn; p_prev <= prev_video; p_eltm <= c_eltm;
-                p_vob <= vob_idn; p_cid <= c_idn;
-                p_tm <= eltm; p_sptm <= vobu_sptm; p_stc <= stc[31:0];
+                p_armed <= hl_armed_in;
+                cp <= 1'b1; cp_w <= 5'd5;
+            end else if (cp) begin
+                if (cp_w == 5'd5) begin p_fresh <= fresh; p_video <= |first_ref_ea; end
+                if (snap_req || mount) cp <= 1'b0;               // a new snapshot, or a new disc
+                else if (pos_commit || pos_clr) cp_w <= 5'd5;    // the position moved: again
+                else if (cp_w == 5'd18) begin
+                    cp <= 1'b0; busy <= 1'b0; seq <= seq + 16'd1;
+                end else cp_w <= cp_w + 5'd1;
             end
         end
     end
+
+    assign rst_seek_secs = {1'b0, l_tm};     // the applied load's, stable until the next one
+    assign rst_seek_rbn  = l_rbn;
 
     // ---- the landing's time seek (§10) ----------------------------------------------
     localparam [1:0] RS_IDLE = 2'd0, RS_LOAD = 2'd1, RS_LIVE = 2'd2;
@@ -260,7 +296,7 @@ module vm_snap #(
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             rs <= RS_IDLE; rs_tmr <= 27'd0; live_d <= 1'b0;
-            rst_seek_pulse <= 1'b0; rst_seek_secs <= 17'd0; rst_seek_rbn <= 32'd0;
+            rst_seek_pulse <= 1'b0;
         end else begin
             rst_seek_pulse <= 1'b0;
             live_d <= video_live;
@@ -275,8 +311,6 @@ module vm_snap #(
             default: if (pgc_loaded) rs <= RS_IDLE;    // something else loaded first
                      else if (pos_commit || (video_live && !live_d)) begin
                          rst_seek_pulse <= 1'b1;         // the landing's first NAV pack
-                         rst_seek_secs  <= {1'b0, l_tm};
-                         rst_seek_rbn   <= l_rbn;
                          rs <= RS_IDLE;
                      end
             endcase
@@ -320,6 +354,8 @@ module vm_snap #(
     reg  [15:0] seq_s;
     reg  [6:0]  len_s;                   // len <= 127 (wa is 7 bits): word 2 has 7
     reg         busy_s;
+    // 0 while a restore has the read port
+    wire [15:0] pos_q = rbusy ? 16'd0 : q;
 
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
@@ -357,6 +393,7 @@ module vm_snap #(
                 endcase
             end
             if (wcnt != HDR) wcnt <= wcnt + 5'd1;
+            if (wcnt >= 5'd4 && wcnt < 5'd18) raddr <= {2'b11, wcnt + 5'd1};   // read-ahead: the position
             if (wcnt == 5'd0) begin
                 active <= (io_din == CMD);
                 if (io_din == CMD) begin
@@ -375,20 +412,9 @@ module vm_snap #(
                     5'd2: dout_r <= {busy_s, vm_en, slot_l, ld_n, sv_n, len_s};
                     5'd3: dout_r <= snap_fmt;
                     5'd4: dout_r <= {verdict, rcount, 4'd0, auto_l, p_armed, p_fresh, p_video};
-                    5'd5: dout_r <= p_lbn[31:16];
-                    5'd6: dout_r <= p_lbn[15:0];
-                    5'd7: dout_r <= p_prev[31:16];
-                    5'd8: dout_r <= p_prev[15:0];
-                    5'd9: dout_r <= p_eltm[31:16];
-                    5'd10: dout_r <= p_eltm[15:0];
-                    5'd11: dout_r <= p_vob;
-                    5'd12: dout_r <= {8'd0, p_cid};
-                    5'd13: dout_r <= p_tm[31:16];
-                    5'd14: dout_r <= p_tm[15:0];
-                    5'd15: dout_r <= p_sptm[31:16];
-                    5'd16: dout_r <= p_sptm[15:0];
-                    5'd17: dout_r <= p_stc[31:16];
-                    5'd18: begin dout_r <= p_stc[15:0]; raddr <= 7'd0; end   // read-ahead
+                    5'd18: begin dout_r <= pos_q; raddr <= 7'd0; end   // read-ahead: the payload
+                    5'd5, 5'd6, 5'd7, 5'd8, 5'd9, 5'd10, 5'd11, 5'd12, 5'd13, 5'd14, 5'd15,
+                    5'd16, 5'd17: dout_r <= pos_q;
                     default:
                         if (left != 8'd0) begin
                             dout_r <= q;

@@ -20,7 +20,7 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
 
 ---
 
-## Firmware model: plan, phases 0–3, phase 4 under way (2026-12-23/26; local branches)
+## Firmware model: plan, phases 0–5 coded, HIL under way (2026-12-23/26; local branches)
 
 - **What:** a plan to move the control plane (the reader's parse states, the VM, `nav_pci`'s
   decisions, the transport math, telemetry) onto an RV32IM soft CPU running C, with the decoders
@@ -298,8 +298,13 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
 - **The first cell waits for PRE (2026-12-26, sim):** the firmware VM lost a race the microcode nearly
   always won, and a dispatcher's cell streamed a sector before its PRE linked away. The angle-only
   hold now covers every PGC (`S_PRE_WAIT`, §4m; `run_angle.sh --red` M6).
-- **Next:** one fit for phase 3 jobs 4–9 and phase 4 jobs 1–2, `clock_check`, then HIL against the
-  job 3 build.
+- **Fit (2026-12-26):** **36,658 ALMs (87 %; v0.12.0: 41,337)**, 538 M10K, SEED 7, timing-clean. The
+  reader is 2,848 ALMs (was 5,072), the VM 377, the buttons 110. By entity: `firmware_model.md` §4p.
+- **Phase 5 (2026-12-26, sim):** `dvd_telem`'s reply and `vm_snap`'s position header moved from registers into
+  RAM; both stay logic, and `nav_trace` is untouched until the merge gate (§4o).
+- **Shallow memories to MLABs (2026-12-26):** the motion vector FIFO and `pts_assoc`'s ring, about −7 M10K,
+  to reach the ≥ 20 free floor (§4p). ⏳ fit.
+- **Next:** HIL of this fit against the job 3 build, then a fit with phase 5 and the MLABs.
 
 ---
 
