@@ -44,7 +44,7 @@ vvp "$SCR/hud_sim" | grep -E "arrows|direction only|TRANSPORT_HUD_TB" || rc=1
 # by reading the file). Feeding dpad_pend_n here -- the TAP COUNT, which is what
 # it used to be -- would draw four taps as the fastest scrub tier.
 echo "-- emu wiring"
-if grep -qE '\.scrub_tier +\(hold_freeze \? hud_tier_w : 2.d0\)' dvd/emu.sv; then
+if grep -qE '\.scrub_tier +\(trick_active \? trick_tier : hold_freeze \? hud_tier_w : 2.d0\)' dvd/emu.sv; then
   echo "  ok  emu feeds no tier on the D-pad arm"
 else
   echo "  FAIL: dvd/emu.sv must feed .scrub_tier 2'd0 while a D-pad gesture is pending"
