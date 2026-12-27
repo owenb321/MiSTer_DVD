@@ -112,6 +112,8 @@ mut() {
         hex)  sed "$expr" $HEX  > "$m/img.hex";  hex="$m/img.hex" ;;
         host) sed "$expr" $HOST > "$m/host.tr";  host="$m/host.tr" ;;
     esac
+    if cmp -s $CPU "$cpu" && cmp -s $TB "$tb" && cmp -s $ISS "$iss" && cmp -s $HEX "$hex" && cmp -s $HOST "$host"; then
+        echo "  red $name: the sed matched nothing"; fail=1; return; fi
     local got; got=$(run_arms "$m/run" $cpu $tb $iss $hex $host | tail -1)
     if [ "$got" = "$want" ]; then echo "  red $name: fails [$got] as expected"
     else echo "  red $name: FAILS [$got], expected [$want]"; fail=1; fi
@@ -138,6 +140,7 @@ par mut tb_ifo       tb   's/d_miso <= ifo\[d_adr\[13:0\]\];/d_miso <= ifo[d_adr
 # the subsystem's TCM drops byte lane 2 on stores: only [sys] and [xmem] run that module
 mut_sys() { local name=$1 expr=$2 want=$3; local m="$R/$name"; mkdir -p "$m"
     sed "$expr" dvd/fw_cpu_sys.sv > "$m/sys.sv"
+    cmp -s dvd/fw_cpu_sys.sv "$m/sys.sv" && { echo "  red $name: the sed matched nothing"; fail=1; return; }
     local got; got=$(SYS_SV="$m/sys.sv" run_arms "$m/run" $CPU $TB $ISS $HEX $HOST | tail -1)
     if [ "$got" = "$want" ]; then echo "  red $name: fails [$got] as expected"
     else echo "  red $name: FAILS [$got], expected [$want]"; fail=1; fi; }
@@ -152,7 +155,7 @@ par mut_sys sys_ximux 's/assign i_miso = x_iack ? x_data : q;/assign i_miso = q;
 # XMEM: a data read in the window answered with the io port's word (fold's constants)
 par mut_sys sys_xdmux 's/assign d_miso = d_tack ? d_tdata : x_dack ? x_data : io_rdata;/assign d_miso = d_tack ? d_tdata : io_rdata;/' "xmem"
 # XMEM: the window decoded one word off
-par mut_sys sys_xaddr 's/x_own_d <= 1'"'"'b0; x_a <= i_adr\[13:0\];/x_own_d <= 1'"'"'b0; x_a <= i_adr[13:0] + 14'"'"'d1;/' "xmem"
+par mut_sys sys_xaddr 's/x_a <= {4'"'"'d0, i_adr\[13:0\]};/x_a <= {4'"'"'d0, i_adr[13:0]} + 18'"'"'d1;/' "xmem"
 # XDATA: a store reaches the read-only image (bench_pgc.c's xdata_test reads it back)
 par mut_sys sys_xro 's/~(d_we \& d_xro) \&/1'"'"'b1 \&/' "xmem"
 # XDATA: byte enables lost, so a byte store writes its whole word
@@ -160,6 +163,7 @@ par mut_sys sys_xsel 's/assign x_sel  = d_sel;/assign x_sel  = 4'"'"'hF;/' "xmem
 # the XMEM image differs from the build (one word of parse_pgc)
 mut_x() { local name=$1 expr=$2 want=$3; local m="$R/$name"; mkdir -p "$m"
     sed "$expr" $PGCX_XHEX > "$m/x.xhex"
+    cmp -s $PGCX_XHEX "$m/x.xhex" && { echo "  red $name: the sed matched nothing"; fail=1; return; }
     local got; got=$(PGCX_XHEX="$m/x.xhex" run_arms "$m/run" $CPU $TB $ISS $HEX $HOST | tail -1)
     if [ "$got" = "$want" ]; then echo "  red $name: fails [$got] as expected"
     else echo "  red $name: FAILS [$got], expected [$want]"; fail=1; fi; }

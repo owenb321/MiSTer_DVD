@@ -56,10 +56,10 @@ red() { # name, "host arms", "rtl arms (image:set)", file, sed
     bhost $n "$OUT/$n.fw/fw" || { fail=1; return; }; brtl $n "${defs[@]}" || { fail=1; return; }
     for a in $IMGS; do hostarm $n $a || got="$got $a"; done
     [ "${got# }" = "$hw" ] || { echo "  FAIL $n: host arms [${got# }] failed, expected [$hw]"; fail=1; return; }
-    got=""; for a in udf:0 hidden:2 order:2 frag:2; do rtlarm $n ${a%:*} ${a#*:} >/dev/null 2>&1 || got="$got $a"; done
+    got=""; for a in udf:0 udf:99 hidden:2 order:2 frag:2; do rtlarm $n ${a%:*} ${a#*:} >/dev/null 2>&1 || got="$got $a"; done
     [ "${got# }" = "$rw" ] && echo "  ok   $n -> fails host [$hw], rtl [$rw]" || { echo "  FAIL $n: rtl arms [${got# }] failed, expected [$rw]"; fail=1; }; }
 if [ "${1:-}" = "--red" ]; then
-    echo "== RED =="; A="udf hidden order frag big"; R="udf:0 hidden:2 order:2 frag:2"
+    echo "== RED =="; A="udf hidden order frag big"; R="udf:0 udf:99 hidden:2 order:2 frag:2"
     # never looks
     par red U1_no_vts "$A" "$R" rd_vr.h 's/return uv_open(icb) \&\& vt_walk() ? VR_DVD : VR_NOT;/return uv_open(icb) \&\& vt_walk() ? VR_NOT : VR_NOT;/'
     # an ISO9660 disc without VIDEO_TS gives up as it used to (the host never sees the ISO9660)
@@ -68,8 +68,8 @@ if [ "${1:-}" = "--red" ]; then
     par red U3_first_piece "frag" "frag:2" rd_uvts.h 's/for (k = 0; k < uv.nfx; k++) {/for (k = 0; k < 1u; k++) {/'
     # the menu's places and the titles' off by one
     par red U4_part "$A" "$R" rd_uvts.h 's/what = VT_MENU + part;/what = VT_IFO + part;/'
-    # one digit of the set's number
-    par red U5_set "$A" "$R" rd_uvts.h 's/set = a \* 10u + b;/set = b;/'
+    # one digit of the set's number: only a set past 9 can tell where the sectors are
+    par red U5_set "$A" "udf:99" rd_uvts.h 's/set = a \* 10u + b;/set = b;/'
     # exactly 1 GiB read by the letter: a file with nothing in it
     par red U6_gib "big" "" rd_udf.h 's/if (raw == 0x40000000u) {/if (0) {/'
     # an empty file is a damaged one
