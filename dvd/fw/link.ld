@@ -3,7 +3,8 @@
  * the last word, which tools/fw_mif.py fills to balance the image's sum to 0xF1A5C0DE. */
 ENTRY(_start)
 MEMORY { TCM (rwx) : ORIGIN = 0x00000000, LENGTH = 16K
-         XMEM (rx) : ORIGIN = 0x40000000, LENGTH = 53244 }
+         XMEM (rx) : ORIGIN = 0x40000000, LENGTH = 53244
+         XDATA (rw) : ORIGIN = 0x40010000, LENGTH = 448K }
 SECTIONS {
     /* Cold code (FW_COLD: .text.unlikely*) first, then the hot code in one contiguous run:
      * the I-cache is 4 KiB, direct-mapped, and the main loop's lines must not alias each
@@ -16,6 +17,8 @@ SECTIONS {
                *(.xtext .xtext.*) } > XMEM   /* FW_XHOT first (xmem.h) */
     .data : { *(.data*) *(.sdata*) } > TCM
     .bss  : { __bss_start = .; *(.bss*) *(.sbss*) *(COMMON) . = ALIGN(4); __bss_end = .; } > TCM
+    /* tables in DDR3 (xdata.h): no contents in the image, none at reset */
+    .xdata (NOLOAD) : { *(.xdata) } > XDATA
     /* the DVD VM's state (vm.h): the top 96 bytes, a fixed address for the benches, and not
      * in .bss, so vm_init zeroes it, not the C runtime. The stack starts below it. */
     .vmstate 0x3FA0 (NOLOAD) : { *(.vmstate) } > TCM

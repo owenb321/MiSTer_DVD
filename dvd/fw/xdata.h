@@ -1,0 +1,22 @@
+/* xdata.h -- the firmware's tables in DDR3 (docs/firmware_model.md 4q).
+ *
+ * XDATA is CPU bytes 0x4001_0000..0x4007_FFFF: read/write, behind the same port and line
+ * buffer as the cold code (dvd/fw_xmem.sv). A read costs up to ~40 cycles, a write ~10, so
+ * it is for tables a parse fills once and a job looks up, never for the per-pass path.
+ *
+ * It is NOT initialised, not by the C runtime and not by a core reset: every table here is
+ * written by the job that owns it before anything reads it. Touch it only from XMEM code
+ * (which already implies fw_xok(): the copy finished, so the port is up).
+ */
+#pragma once
+#include <stdint.h>
+#define FW_XDATA __attribute__((section(".xdata")))
+
+/* The spec's most title VOBs: 99 title sets of 9 parts. */
+#define MAXEXT 891u
+
+typedef struct { uint32_t lba, blocks; } xt_ext_t;
+typedef struct { uint32_t ifo, bup, mnu, mblk; } xt_row_t;   /* VTSI, its .BUP, the menu VOB */
+
+static FW_XDATA xt_ext_t xd_ext[MAXEXT];      /* every title VOB, in directory order (rd_mount.h) */
+static FW_XDATA xt_row_t xd_row[100];         /* the title sets, by the name's two digits (rd_sel.h) */

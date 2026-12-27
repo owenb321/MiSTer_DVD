@@ -1,7 +1,7 @@
 /* rd_sel.h -- phase 3 job 8: the title sets, the pick and the IFO header gate
  * (docs/firmware_model.md §4k).
  *
- * The mount walk fills s->row[] (rd_mount.h); everything else asks this file which IFO to
+ * The mount walk fills xd_row[] and s->bc[] (rd_mount.h); everything else asks this file which IFO to
  * open. This is dvd_iso_reader.sv's S_FINALIZE, S_SELECT, S_PGC_BEGIN and the hdr_* gate in
  * S_SECREAD, decision for decision, plus the entry of each jump_go domain.
  *
@@ -18,7 +18,7 @@
 /* writes */
 #define W_MENU_LBA 0x02u  /* menu_base_blk */
 #define W_MENU_BLK 0x03u  /* menu_blocks (0: no menu VOB, a PGC there is commands only) */
-#define W_TITLE   0x10u   /* {play_vtsn[23:16], eff_base[14:8], eff_cnt[6:0]} */
+#define W_TITLE   0x10u   /* {play_vtsn[23:16], eff_cnt[3:0]} */
 #define W_NAV     0x15u   /* {vmgm_title_ok[2], vmgm_probed[1], nav_ready[0]} */
 #define W_BUPF    0x16u   /* sets: [0] ifo_bup_vmg, [1] ifo_bup_vts, [2] ifo_nogood */
 #define NAV_READY  1u
@@ -89,10 +89,18 @@ FW_XMEM static void sl_gate(rd_t *r)
     sl_opened(r);
 }
 
-/* S_PGC_BEGIN: play the current selection; vts names it */
+/* S_PGC_BEGIN: play the current selection; vts names it. Its VOBs go to the pump, which holds
+ * one set's (ext_mem[0..14]); nothing streams while a job is open, so none is replaced in use. */
 FW_XMEM static void sl_begin(rd_t *r, uint32_t vts)
 {
-    RD_W(W_TITLE) = vts << 16 | r->s.cur_bc;
+    const xt_ext_t *e = &xd_ext[r->s.cur_bc >> 4];
+    uint32_t n = r->s.cur_bc & 15u;
+    for (uint32_t i = 0; i < n; i++) {
+        RD_W(W_EXT_HI) = e[i].lba;
+        RD_W(W_EXT_LO) = e[i].blocks;
+        RD_W(W_EXT_ADDR) = i;
+    }
+    RD_W(W_TITLE) = vts << 16 | n;
     if (r->s.ifo == 0) lk_go(r, GO_FINAL2);            /* no VTSI -> linear */
     else sl_open(r, IFO_TT);
 }
@@ -103,7 +111,7 @@ FW_XMEM static void sl_title(rd_t *r, uint32_t vts)
 {
     sel_t *s = &r->s;
     if (vts < NVTS && s->bc[vts] != 0) {
-        s->cur_bc = s->bc[vts]; s->ifo = s->row[vts].ifo; s->bup = s->row[vts].bup;
+        s->cur_bc = s->bc[vts]; s->ifo = xd_row[vts].ifo; s->bup = xd_row[vts].bup;
         s->picked = 1;
     }
     sl_begin(r, s->picked ? vts : s->best_vts);
@@ -140,10 +148,10 @@ FW_XMEM static void sl_jump(rd_t *r)
     uint32_t dom = RD_R(R_MISC) >> 30, vts = RD_R(R_JVTS) & 0xFFu;
     if (dom == DOM_VTSM) {
         /* the menu VOB is optional here too; the VTSI is not */
-        if (vts >= NVTS || s->bc[vts] == 0 || s->row[vts].ifo == 0) { lk_go(r, GO_DONE_ERR); return; }
-        s->jifo = s->row[vts].ifo; s->jbup = s->row[vts].bup;
-        RD_W(W_MENU_LBA) = s->row[vts].mnu;
-        RD_W(W_MENU_BLK) = s->row[vts].mblk;
+        if (vts >= NVTS || s->bc[vts] == 0 || xd_row[vts].ifo == 0) { lk_go(r, GO_DONE_ERR); return; }
+        s->jifo = xd_row[vts].ifo; s->jbup = xd_row[vts].bup;
+        RD_W(W_MENU_LBA) = xd_row[vts].mnu;
+        RD_W(W_MENU_BLK) = xd_row[vts].mblk;
         sl_open(r, IFO_MNU);
         return;
     }

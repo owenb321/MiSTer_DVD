@@ -47,11 +47,11 @@ RW = ['rw_stb', 'rw_we', 'rw_addr', 'rw_wdata', 'rw_ack', 'rw_rdata']
 # rd.h W_* -> the register its reader case label must write
 W_TARGET = {
     'W_ISO': 'iso_mode<=', 'W_VMGI': "vmgi_found<=1'b1",
-    'W_EXT_HI': 'ext_w_data[63:32]<=', 'W_EXT_LO': 'ext_w_data[31:0]<=', 'W_EXT_ADDR': 'ext_w_addr<=',
+    'W_EXT_HI': 'ext_w_data[63:32]<=', 'W_EXT_LO': 'ext_w_data[31:0]<=', 'W_EXT_ADDR': 'ext_w_addr<=rw_wdata[3:0]', 'W_FAULT': "fw_bad<=1'b1;",
     'W_BEST': 'best_vtsn<=rw_wdata[7:0]', 'W_BEST_MVTS': 'best_mnu_vts<=rw_wdata[7:0]',
     # job 8 (rd_sel.h)
     'W_MENU_LBA': 'menu_base_blk<=rw_wdata;', 'W_MENU_BLK': 'menu_blocks<=rw_wdata;',
-    'W_TITLE': '{play_vtsn,eff_base,eff_cnt}<={rw_wdata[23:16],rw_wdata[14:8],rw_wdata[6:0]};',
+    'W_TITLE': '{play_vtsn,eff_cnt}<={rw_wdata[23:16],rw_wdata[3:0]};',
     'W_NAV': '{vmgm_title_ok,vmgm_probed,nav_ready}<=rw_wdata[2:0];',
     'W_BUPF': "if(rw_wdata[0])ifo_bup_vmg<=1'b1;if(rw_wdata[1])ifo_bup_vts<=1'b1;"
               "if(rw_wdata[2])ifo_nogood<=1'b1;",
@@ -395,7 +395,7 @@ RED = [  # (name, file key, regex, replacement, arm that must fail)
     ('mt_wav',   'rd',   r"wav_doff <= rw_wdata\[11:0\];", '', '[map]'),
     ('sl_label', 'slh',  r'#define W_MENU_BLK 0x03u', '#define W_MENU_BLK 0x02u', '[map]'),
     ('sl_menu',  'rd',   r"11'h402: menu_base_blk <= rw_wdata;", "11'h402: menu_blocks <= rw_wdata;", '[map]'),
-    ('sl_title', 'rd',   r"\{play_vtsn, eff_base, eff_cnt\} <=", "{best_vtsn, eff_base, eff_cnt} <=", '[map]'),
+    ('sl_title', 'rd',   r"\{play_vtsn, eff_cnt\} <=", "{best_vtsn, eff_cnt} <=", '[map]'),
     ('sl_nav',   'rd',   r"\{vmgm_title_ok, vmgm_probed, nav_ready\}", "{vmgm_probed, vmgm_title_ok, nav_ready}", '[map]'),
     ('sl_bupf',  'rd',   r"if \(rw_wdata\[2\]\) ifo_nogood", "if (rw_wdata[1]) ifo_nogood", '[map]'),
     ('sl_jvts',  'rd',   r"\{9'd0, title_sel, 8'd0, jvts_l\}", "{9'd0, title_sel, 8'd0, play_vtsn}", '[map]'),

@@ -7,6 +7,7 @@
 //   0x4000_0000 .. +64 KiB       XMEM: cold code and its read-only data in DDR3, served by
 //                                dvd/fw_xmem.sv on the x_* port (instruction refills and
 //                                data reads; a write there is acked and dropped)
+//   0x4001_0000 .. +448 KiB      XDATA: data memory in DDR3, the same port, data bus only
 //   anything else                io_* (one access at a time; the core decodes it)
 //
 // The TCM is one single-port M10K group that both buses share, data first (see the
@@ -14,7 +15,7 @@
 // cycles (strobe, then ack with the data), as in the bench model bench/dvd/fw_cpu_tb.sv,
 // plus any cycles an instruction refill waits behind the data bus.
 //
-// The x_* port carries one word read at a time, x_stb held until x_ack (fw_xmem's c_*
+// The x_* port carries one word at a time, x_stb held until x_ack (fw_xmem's c_*
 // port). The two buses share it, data first, and the owner is held until its ack.
 //
 // FW_HEX (simulation only; synthesis reads dvd/fw/tcm.mif, see the TCM block) is
@@ -36,8 +37,11 @@ module fw_cpu_sys #(
     input      [31:0] io_rdata,
     input      [31:0] irq,            // externalInterruptArray (unused by the spike firmware)
 
-    output            x_stb,          // XMEM read, held until x_ack
-    output     [15:2] x_addr,         // byte offset in the window
+    output            x_stb,          // XMEM/XDATA access, held until x_ack
+    output            x_we,           // an XDATA store
+    output     [18:2] x_addr,         // byte offset in the window
+    output     [31:0] x_wdata,
+    output      [3:0] x_sel,
     input             x_ack,          // one cycle; x_data valid with it
     input      [31:0] x_data
 );
@@ -110,11 +114,14 @@ module fw_cpu_sys #(
         d_tack <= reset ? 1'b0 : g_d;
     end
 
-    // ---- XMEM: byte 0x4000_0000 = word 0x1000_0000, 64 KiB = 2^14 words ----
+    // ---- XMEM: byte 0x4000_0000 = word 0x1000_0000, 64 KiB = 2^14 words; XDATA follows it,
+    // the window is 512 KiB = 2^17 words ----
     wire       i_x  = i_adr[29:14] == 16'h4000;
-    wire       d_x  = d_adr[29:14] == 16'h4000;
+    wire       d_x  = d_adr[29:17] == 13'h800;
+    wire       d_xro = d_adr[16:14] == 3'd0;     // the image: read-only
     reg        x_busy = 1'b0, x_own_d = 1'b0, d_xw = 1'b0;
-    reg [13:0] x_a = 14'd0;
+    reg [16:0] x_a = 17'd0;
+    reg        x_w = 1'b0;
     wire       x_iack = x_busy & ~x_own_d & x_ack;
     wire       x_dack = x_busy &  x_own_d & x_ack;
     always @(posedge clk) begin
@@ -122,16 +129,19 @@ module fw_cpu_sys #(
         if (reset) x_busy <= 1'b0;
         else if (x_busy) begin
             if (x_ack) x_busy <= 1'b0;
-        end else if (d_cyc & d_stb & d_x & ~d_we & ~d_xw) begin
-            x_busy <= 1'b1; x_own_d <= 1'b1; x_a <= d_adr[13:0];
+        end else if (d_cyc & d_stb & d_x & ~(d_we & d_xro) & ~d_xw) begin
+            x_busy <= 1'b1; x_own_d <= 1'b1; x_a <= d_adr[16:0]; x_w <= d_we;
         end else if (d_cyc & d_stb & d_x & d_we & ~d_xw) begin
             d_xw <= 1'b1;                        // a write to the image: acked, dropped
         end else if (i_cyc & i_stb & i_x & ~x_iack) begin
-            x_busy <= 1'b1; x_own_d <= 1'b0; x_a <= i_adr[13:0];
+            x_busy <= 1'b1; x_own_d <= 1'b0; x_a <= {3'd0, i_adr[13:0]}; x_w <= 1'b0;
         end
     end
     assign x_stb  = x_busy;
     assign x_addr = x_a;
+    assign x_we   = x_w;
+    assign x_wdata = d_mosi;                  // the data bus holds its store until the ack
+    assign x_sel  = d_sel;
     assign i_ack  = i_tack | x_iack;
     assign i_miso = x_iack ? x_data : q;
 

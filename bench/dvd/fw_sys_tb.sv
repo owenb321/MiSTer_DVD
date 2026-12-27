@@ -20,7 +20,8 @@ module fw_sys_tb;
         .clk(clk), .reset(reset),
         .io_addr(io_addr), .io_wdata(io_wdata), .io_sel(io_sel), .io_we(io_we),
         .io_stb(io_stb), .io_ack(io_ack), .io_rdata(io_rdata), .irq(32'h0),
-        .x_stb(x_stb), .x_addr(x_addr), .x_ack(x_ack), .x_data(x_data));
+        .x_stb(x_stb), .x_addr(x_addr), .x_ack(x_ack), .x_data(x_data),
+        .x_we(x_we), .x_wdata(x_wdata), .x_sel(x_sel));
 
     localparam IFO_WORDS = 16384;
     reg [31:0] ifo [0:IFO_WORDS-1];

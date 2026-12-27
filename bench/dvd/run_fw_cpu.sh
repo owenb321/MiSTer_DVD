@@ -16,7 +16,8 @@
 #   [xmem]     dvd/fw/bench_pgc_x.hex: the same parse with parse_pgc/fold (and fold's
 #              constants, read as data) linked into XMEM, run in fw_sys_tb through the
 #              window (fw_xmem_bm.svh) at XLAT 10 and 40: T/D == the host's, and the run
-#              must actually miss in XMEM (the image's code is not in the TCM)
+#              must actually miss in XMEM (the image's code is not in the TCM); its
+#              xdata_test array sits in XDATA, the CPU's writable DDR3 (dvd/fw/xdata.h)
 # Prints RESULT: PASS / FAIL. --red runs mutations that must each fail EXACTLY the
 # arms listed beside them (and pass the rest).
 #
@@ -152,6 +153,10 @@ mut_sys sys_ximux 's/assign i_miso = x_iack ? x_data : q;/assign i_miso = q;/' "
 mut_sys sys_xdmux 's/assign d_miso = d_tack ? d_tdata : x_dack ? x_data : io_rdata;/assign d_miso = d_tack ? d_tdata : io_rdata;/' "xmem"
 # XMEM: the window decoded one word off
 mut_sys sys_xaddr 's/x_own_d <= 1'"'"'b0; x_a <= i_adr\[13:0\];/x_own_d <= 1'"'"'b0; x_a <= i_adr[13:0] + 14'"'"'d1;/' "xmem"
+# XDATA: a store reaches the read-only image (bench_pgc.c's xdata_test reads it back)
+mut_sys sys_xro 's/~(d_we \& d_xro) \&/1'"'"'b1 \&/' "xmem"
+# XDATA: byte enables lost, so a byte store writes its whole word
+mut_sys sys_xsel 's/assign x_sel  = d_sel;/assign x_sel  = 4'"'"'hF;/' "xmem"
 # the XMEM image differs from the build (one word of parse_pgc)
 mut_x() { local name=$1 expr=$2 want=$3; local m="$R/$name"; mkdir -p "$m"
     sed "$expr" $PGCX_XHEX > "$m/x.xhex"

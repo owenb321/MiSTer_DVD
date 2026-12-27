@@ -24,6 +24,7 @@
 #pragma once
 #include <stdint.h>
 #include "io.h"
+#include "xdata.h"
 
 #define RD_PBU(i)    (*(volatile uint32_t *)(0x20000000u + 4u * (i)))
 #define RD_JOB       (*(volatile uint32_t *)0x20002000u)
@@ -54,7 +55,9 @@
 #define W_VMGI       0x01u             /* vmgi_found <= 1 */
 #define W_EXT_HI     0x05u             /* extent start (staged) */
 #define W_EXT_LO     0x06u             /* extent blocks (staged) */
-#define W_EXT_ADDR   0x07u             /* ext_mem[k] <= staged: the strobe */
+#define W_EXT_ADDR   0x07u             /* ext_mem[k] <= staged: the strobe (the playing set's
+                                        * VOBs, rd_sel.h) */
+#define W_FAULT      0x17u             /* fw_bad <= 1: a table was too small (never silent) */
 #define W_BEST       0x11u             /* best_vtsn: the largest title set */
 #define W_BEST_MVTS  0x14u             /* best_mnu_vts: the one with the largest menu VOB */
 
@@ -100,8 +103,7 @@ typedef struct {                       /* the PGC lookup's state (rd_look.h) */
 #define NVTS 100u                      /* rows are indexed by the name's two digits */
 enum { IFO_VMG, IFO_TT, IFO_MNU };
 typedef struct {                       /* the title sets and the selection (rd_sel.h) */
-    struct { uint32_t ifo, bup, mnu, mblk; } row[NVTS];   /* VTSI, its .BUP, the menu VOB */
-    uint16_t bc[NVTS];                 /* {base[14:8], cnt[6:0]} in ext_mem; 0: not there */
+    uint16_t bc[NVTS];                 /* {base[13:4], cnt[3:0]} in xd_ext; 0: not there */
     uint32_t vmgi, vmgi_bup, vmgm, vmgm_blk;   /* the VMGI (0: none), its .BUP, VIDEO_TS.VOB */
     uint32_t ifo, bup;                 /* the playing selection's VTSI (or its .BUP) */
     uint32_t jifo, jbup;               /* a VTSM jump's */

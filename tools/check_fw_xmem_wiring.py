@@ -18,8 +18,7 @@ What is checked:
   [host]  spu_decode's h_own/h_raddr/h_q/h_we/h_waddr are fw_xmem's same-named nets, and its
           spubuf's ram_init_file is the dvd/fw/xmem.mif DVD.qsf names and the Makefile builds
           from the TCM image
-  [cpu]   fw_cpu_sys .reset ORs fw_xmem's cpu_hold; its x_stb/x_addr/x_ack/x_data are
-          fw_xmem's c_stb/c_addr/c_ack/c_data
+  [cpu]   fw_cpu_sys .reset ORs fw_xmem's cpu_hold; its x_* are fw_xmem's c_*
   [const] the window (fw_cpu_sys's decode = link.ld's XMEM ORIGIN = xmem.h's comment), the
           host size (fw_xmem XBYTES = spu_decode SPU_CAP = fw_mif.py XBYTES = link.ld's XMEM
           LENGTH + 4), the magic (fw_xmem SUM_MAGIC = fw_mif.py MAGIC), and the DDR3 region
@@ -119,18 +118,25 @@ def check(p):
     rs = (conn(ub, 'reset') or '').split('|')
     if not hold or hold not in rs or len(rs) != 2:
         fails.append(f'[cpu] fw_cpu_sys .reset({conn(ub, "reset")}) does not OR fw_xmem .cpu_hold({hold})')
-    for x, c in (('x_stb', 'c_stb'), ('x_addr', 'c_addr'), ('x_ack', 'c_ack'), ('x_data', 'c_data')):
+    for x, c in (('x_stb', 'c_stb'), ('x_we', 'c_we'), ('x_addr', 'c_addr'), ('x_wdata', 'c_wdata'),
+                 ('x_sel', 'c_sel'), ('x_ack', 'c_ack'), ('x_data', 'c_data')):
         if conn(ub, x) is None or conn(ub, x) != conn(xb, c):
             fails.append(f'[cpu] fw_cpu_sys .{x}({conn(ub, x)}) is not fw_xmem .{c}({conn(xb, c)})')
 
     # [const]
     dec = re.search(r"wire\s+i_x\s*=\s*i_adr\[29:14\]\s*==\s*16'h([0-9a-fA-F]+)\s*;", sysv)
-    decd = re.search(r"wire\s+d_x\s*=\s*d_adr\[29:14\]\s*==\s*16'h([0-9a-fA-F]+)\s*;", sysv)
+    decd = re.search(r"wire\s+d_x\s*=\s*d_adr\[29:17\]\s*==\s*13'h([0-9a-fA-F]+)\s*;", sysv)
+    ro = re.search(r"wire\s+d_xro\s*=\s*d_adr\[16:14\]\s*==\s*3'd0\s*;", sysv)
+    xd = re.search(r'XDATA\s*\([^)]*\)\s*:\s*ORIGIN\s*=\s*(0x[0-9a-fA-F]+)\s*,\s*LENGTH\s*=\s*(\d+)K', ld)
     org = re.search(r'XMEM\s*\([^)]*\)\s*:\s*ORIGIN\s*=\s*(0x[0-9a-fA-F]+)\s*,\s*LENGTH\s*=\s*(\d+)', ld)
     win = dec and int(dec.group(1), 16) << 16
-    if not dec or not decd or dec.group(1) != decd.group(1) or not org or int(org.group(1), 16) != win:
+    if not dec or not decd or int(decd.group(1), 16) << 19 != win or not org or int(org.group(1), 16) != win:
         fails.append(f'[const] the window: fw_cpu_sys decodes {dec and dec.group(1)}/{decd and decd.group(1)} '
                      f'(byte {win and hex(win)}), link.ld XMEM ORIGIN {org and org.group(1)}')
+    # XDATA: the window's 512 KiB less the read-only image's 64
+    if not ro or not xd or not win or int(xd.group(1), 16) != win + 0x10000 or int(xd.group(2)) != 448:
+        fails.append(f'[const] XDATA: link.ld {xd and xd.groups()}, want ({win and hex(win + 0x10000)}, 448), '
+                     f'and the image read-only (d_xro {bool(ro)})')
     xbytes = num(param(xp, xm, 'XBYTES'))
     cap = num(param(sp, spu, 'SPU_CAP'))
     mb = re.search(r'(?m)^XBYTES\s*=\s*(\d+)', mif)
@@ -142,9 +148,9 @@ def check(p):
     if magic is None or not mm or magic != int(mm.group(1), 16):
         fails.append(f'[const] the magic: fw_xmem {magic and hex(magic)}, fw_mif.py {mm and mm.group(1)}')
     base, cbase = num(param(xp, xm, 'DDR_BASE')), num(param(cp, cbm, 'CB_BASE'))
-    if base is None or cbase is None or base < cbase + 8192 or base + (xbytes or 0) // 8 > (1 << 29):
+    if base is None or cbase is None or base < cbase + 8192 or base + (512 << 10) // 8 > 0x6120000:
         fails.append(f'[const] the DDR3 region: fw_xmem DDR_BASE {base and hex(base)} overlaps the codebooks '
-                     f'(CB_BASE {cbase and hex(cbase)} + 8192 rows) or leaves ram2')
+                     f'(CB_BASE {cbase and hex(cbase)} + 8192 rows) or XDATA leaves the retired audio window (byte 0x30900000)')
 
     # [fault]
     ok = conn(xb, 'xok')
@@ -176,12 +182,15 @@ RED = [  # (name, file key, regex, replacement, arm that must fail)
     ('qsf_mif',  'qsf',  r'(?m)^set_global_assignment -name MIF_FILE dvd/fw/xmem\.mif\n', '', '[host]'),
     ('hold',     'emu',  r'\.reset    \(fw_rst \| xm_cpu_hold\)', '.reset    (fw_rst)', '[cpu]'),
     ('x_ack',    'emu',  r'\.x_ack    \(xm_ack\)', '.x_ack    (xm_stb)', '[cpu]'),
+    ('x_we',     'emu',  r'\.x_we     \(xm_we\)', ".x_we     ()", '[cpu]'),
+    ('xdata',    'ld',   r'ORIGIN = 0x40010000', 'ORIGIN = 0x40000000', '[const]'),
+    ('xdro',     'sys',  r"d_adr\[16:14\] == 3'd0", "d_adr[16:14] == 3'd7", '[const]'),
     ('window',   'ld',   r'ORIGIN = 0x40000000', 'ORIGIN = 0x10000000', '[const]'),
     ('size',     'ld',   r'LENGTH = 53244', 'LENGTH = 53248', '[const]'),
     ('magic',    'mif',  r'MAGIC = 0xF1A5C0DE', 'MAGIC = 0xF1A5C0DF', '[const]'),
     ('base',     'emu',  r"\.DDR_BASE\(29'h0610_2000\)", ".DDR_BASE(29'h0610_1000)", '[const]'),
     ('f_sum',    'emu',  r'\(~xm_cpu_hold & ~xm_xok\) \| ', '', '[fault]'),
-    ('f_ovr',    'emu',  r' \| ram2_own_ovr;', ';', '[fault]'),
+    ('f_ovr',    'emu',  r' \| ram2_own_ovr\b', '', '[fault]'),
     ('qsf_arb',  'qsf',  r'(?m)^set_global_assignment -name SYSTEMVERILOG_FILE dvd/ram2_arb\.sv\n', '', '[fault]'),
 ]
 

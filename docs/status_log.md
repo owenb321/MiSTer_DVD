@@ -20,8 +20,14 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
 
 ---
 
-## Firmware model: plan, phases 0–5 coded, HIL under way (2026-12-23/26; local branches)
+## Firmware model: plan, phases 0–5 coded, phase 6 started, HIL under way (2026-12-23/26; local branches)
 
+- **Phase 6 job 1, writable DDR3 and all 891 title VOBs (2026-12-26, sim):** the CPU can now store to 448 KiB of
+  DDR3 after its code image, through the same port (`firmware_model.md` §4q "Job 1 result"). The first table there is
+  every title VOB on the disc, the spec's 891, where the RTL held 100 and dropped the rest silently. The pump
+  keeps the playing set's only. Passing 891, or 15 in one set, raises the firmware fault.
+  Gates: `run_maxvob.sh --red`, `run_fw_xmem.sh --red`, `run_fw_cpu.sh --red`, `check_fw_xmem_wiring.py --red`,
+  the reader regression. **Next:** the fit, then job 2 (the mapped linear stream, UDF, the VR index).
 - **What:** a plan to move the control plane (the reader's parse states, the VM, `nav_pci`'s
   decisions, the transport math, telemetry) onto an RV32IM soft CPU running C, with the decoders
   kept as logic. It is in [`firmware_model.md`](firmware_model.md).
@@ -229,7 +235,7 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
   window), 548 M10K (+0). HIL A/B against the XMEM build, seven mounts (T2, The Matrix,
   Terminator 3, a DVD-VR image, an SVCD `.cue`, a flat `.vob`, a `.wav`): the same mode,
   flags and raster on every one, 0 lates or drops, `fw_io_err` (word 26 [5]) 0, DTS image intact.
-  ⚠ `MAXEXT` = 100 title VOBs is below the spec maximum (891). It is unchanged by the port.
+  ⚠ `MAXEXT` = 100 title VOBs was below the spec maximum (891), unchanged by the port (fixed in phase 6 job 1).
   Decided 2026-12-26: plan for the spec maximum, not a priority (after the phase 3 jobs).
 - **Phase 3 job 2, the PGC walker (2026-12-26, sim):** `S_WALK_RD`/`S_WALK_CAP`, the cell
   block's capture and their arithmetic (BCD prefix sum, still heuristic, frame round-up,

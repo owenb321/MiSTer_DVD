@@ -4846,9 +4846,10 @@ wire        xm_h_own, xm_h_we, xm_cpu_hold, xm_xok;
 wire [15:0] xm_h_raddr, xm_h_waddr;
 wire  [7:0] xm_h_q;
 wire [31:0] xm_sum;                       // what the copy summed (not in telemetry: full)
-wire        xm_stb, xm_ack;
-wire [15:2] xm_addr;
-wire [31:0] xm_data;
+wire        xm_stb, xm_we, xm_ack;
+wire [18:2] xm_addr;
+wire [31:0] xm_data, xm_wdata;
+wire  [3:0] xm_sel;
 fw_xmem #(.DDR_BASE(29'h0610_2000), .XBYTES(53248)) fw_xmem_inst (
     .clk          (clk_sys),
     .rst_n        (reset_n),
@@ -4861,6 +4862,9 @@ fw_xmem #(.DDR_BASE(29'h0610_2000), .XBYTES(53248)) fw_xmem_inst (
     .xok          (xm_xok),
     .sum          (xm_sum),
     .c_stb        (xm_stb),
+    .c_we         (xm_we),                // XDATA: the firmware's tables, after the image
+    .c_wdata      (xm_wdata),
+    .c_sel        (xm_sel),
     .c_addr       (xm_addr),
     .c_ack        (xm_ack),
     .c_data       (xm_data),
@@ -7625,7 +7629,10 @@ fw_cpu_sys #(.FW_HEX("dvd/fw/player.hex")) fw_cpu_inst (
     .io_rdata (fw_io_rdata),
     .irq      (32'd0),
     .x_stb    (xm_stb),
+    .x_we     (xm_we),
     .x_addr   (xm_addr),
+    .x_wdata  (xm_wdata),
+    .x_sel    (xm_sel),
     .x_ack    (xm_ack),
     .x_data   (xm_data)
 );

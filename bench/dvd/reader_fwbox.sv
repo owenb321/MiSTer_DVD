@@ -62,7 +62,8 @@ module reader_fwbox #(
     fw_cpu_sys #(.FW_HEX(FW_HEX)) cpu (.clk(clk), .reset(rst), .io_addr(io_addr),
         .io_wdata(io_wdata), .io_sel(io_sel), .io_we(io_we), .io_stb(io_stb),
         .io_ack(io_ack), .io_rdata(io_rdata), .irq(32'd0),
-        .x_stb(x_stb), .x_addr(x_addr), .x_ack(x_ack), .x_data(x_data));
+        .x_stb(x_stb), .x_addr(x_addr), .x_ack(x_ack), .x_data(x_data),
+        .x_we(x_we), .x_wdata(x_wdata), .x_sel(x_sel));
     wire hw_stb;
     fw_io #(.NIN(29), .NOUT(22), .NEV(15), .NPULSE(14), .NCAP(2), .NEVS(4), .NDAT(3),
             .RW_EN(1)) io (
@@ -112,6 +113,8 @@ module reader_fwbox #(
 `endif
     always @(posedge bclk) begin
         if (io_err === 1'b1) $fatal(1, "reader_fwbox: the firmware raised IO_ERR");
-        if (fw_bad === 1'b1) $fatal(1, "reader_fwbox: the reader raised fw_bad (job protocol)");
+`ifndef RFW_FAULT_OK             // a bench that provokes the fault scores it itself
+        if (fw_bad === 1'b1) $fatal(1, "reader_fwbox: the reader raised fw_bad (job protocol or table)");
+`endif
     end
 endmodule

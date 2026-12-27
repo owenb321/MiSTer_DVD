@@ -13,16 +13,16 @@
  *     record at 156; type 255, or LBA 32 reached -> iso_error, ERROR
  *   the root directory: VIDEO_TS -> walk it; not found -> iso_error, ERROR
  *   VIDEO_TS: VIDEO_TS.IFO/.VOB/.BUP; VTS_xx_0.IFO/.BUP/.VOB held pending for the next
- *     group; VTS_xx_1..9.VOB -> one extent each (all_n < 100) and the per-VTS groups
+ *     group; VTS_xx_1..9.VOB -> one extent each (xd_ext) and the per-VTS groups
  *     (rd_sel.h's rows), the largest by bytes (best_*), the largest menu VOB (best_mnu_*)
  *   end of VIDEO_TS: close the open group, then on to the title in the same job (rd_sel.h)
  *
  * Arithmetic is at the RTL's widths: p and its sums 12 bits, the parse_buf offset 11
- * bits, all_n/base/cnt 7 bits, vts_num/part_num 8 bits.
+ * bits, vts_num/part_num 8 bits.
  *
- * ⚠ ext_mem holds 100 title VOBs (MAXEXT); a VOB past the 100th is skipped, silently,
- * exactly as the RTL did. That bound is below the spec maximum (99 VTS x 9 parts): a
- * known gap, recorded in docs/firmware_model.md 4d, not fixed inside the port.
+ * xd_ext holds the spec's 891 title VOBs (docs/firmware_model.md 4q; the RTL's table held
+ * 100). Only a directory that names a set's VOBs twice could pass that, or 15 in one set:
+ * what is over is left out and raises the firmware fault (W_FAULT).
  */
 #pragma once
 
@@ -32,7 +32,7 @@
 #define M_BYTE0  3u
 #define WALK_ROOT 0u
 #define WALK_VTS  1u
-#define MAXEXT   100u
+#define SETMAX   15u                            /* VOBs of one set the pump can hold (spec: 9) */
 
 static void mount_init(mount_t *m)
 {
@@ -120,18 +120,18 @@ FW_XMNT static void mount_close(rd_t *r)
     mount_t *m = &r->m;
     sel_t *s = &r->s;
     if (!m->grp_valid) return;
-    uint32_t cnt = (m->all_n - m->grp_base) & 0x7Fu;
+    uint32_t cnt = m->all_n - m->grp_base;
     if (m->grp_total > m->best_total) {
         m->best_total = m->grp_total;
         s->best_vts = (uint8_t)m->grp_vts;
-        s->cur_bc = (uint16_t)(m->grp_base << 8 | cnt);   /* the selection, until a pick */
+        s->cur_bc = (uint16_t)(m->grp_base << 4 | cnt);   /* the selection, until a pick */
         s->ifo = m->grp_ifo; s->bup = m->grp_bup;
         RD_W(W_BEST) = m->grp_vts;
     }
     if (s->bc[m->grp_vts] == 0) {              /* the first group of a number wins */
-        s->bc[m->grp_vts] = (uint16_t)(m->grp_base << 8 | cnt);
-        s->row[m->grp_vts].ifo = m->grp_ifo; s->row[m->grp_vts].bup  = m->grp_bup;
-        s->row[m->grp_vts].mnu = m->grp_mnu; s->row[m->grp_vts].mblk = m->grp_mblk;
+        s->bc[m->grp_vts] = (uint16_t)(m->grp_base << 4 | cnt);
+        xt_row_t *w = &xd_row[m->grp_vts];
+        w->ifo = m->grp_ifo; w->bup = m->grp_bup; w->mnu = m->grp_mnu; w->mblk = m->grp_mblk;
     }
     if (m->grp_mblk > m->best_mblk) {
         m->best_mblk = m->grp_mblk;
@@ -178,7 +178,8 @@ FW_XMNT static void mount_vts_rec(rd_t *r)
     if (zero && ext == C4(0,'I','F','O')) { m->pend_ifo = extlba; m->pend_ifo_vts = vts; }
     if (zero && ext == C4(0,'B','U','P')) { m->pend_bup = extlba; m->pend_bup_vts = vts; }
     if (vob && part == 0) { m->pend_mnu = extlba; m->pend_mblk = blocks; m->pend_mnu_vts = vts; }
-    if (vob && part >= 1 && part <= 9 && m->all_n < MAXEXT) {
+    if (vob && part >= 1 && part <= 9) {
+        if (m->all_n >= MAXEXT || (vts == m->grp_vts && m->all_n - m->grp_base >= SETMAX)) { RD_W(W_FAULT) = 1u; return; }
         if (vts != m->grp_vts) {
             mount_close(r);
             m->grp_base = m->all_n; m->grp_total = datalen; m->grp_vts = vts; m->grp_valid = 1;
@@ -188,10 +189,9 @@ FW_XMNT static void mount_vts_rec(rd_t *r)
             m->grp_mblk = o_mnu_vts == vts ? o_mblk : 0;
         } else
             m->grp_total += datalen;
-        RD_W(W_EXT_HI)   = extlba;
-        RD_W(W_EXT_LO)   = blocks;
-        RD_W(W_EXT_ADDR) = m->all_n;
-        m->all_n = (m->all_n + 1u) & 0x7Fu;
+        xd_ext[m->all_n].lba = extlba;
+        xd_ext[m->all_n].blocks = blocks;
+        m->all_n++;
     }
 }
 

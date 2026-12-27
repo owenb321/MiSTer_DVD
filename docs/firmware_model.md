@@ -14,6 +14,7 @@ Phase 4 did the same to the DVD VM (§4m) and the menu buttons (§4n), and phase
 | phase 4, 1 | the DVD VM's sequencer (`nav_seq`) | fit done (§4p); HIL ⏳ |
 | phase 4, 2 | the menu buttons' decisions (`nav_pci`, §4n) | fit done (§4p); HIL ⏳ |
 | phase 5 | telemetry's and the snapshot's register copies (§4o) | sim; fit and HIL ⏳ |
+| phase 6, 1 | (new) writable DDR3 for the CPU, and all 891 title VOBs in it (§4q) | sim; fit and HIL ⏳ |
 
 With job 9, no parsing is left in the reader's RTL: what remains is the pump. The maintainer approved phase 3 on
 2026-12-25 after phase 2's numbers (40,925 ALMs, 548 M10K). The plan was written 2026-12-23 at the
@@ -1128,7 +1129,7 @@ the firmware fault bit at 0.
   become firmware variables, and the reader loses them.
 - `GO`: `FINALIZE` (the rest of `S_FINALIZE`: `nav_ready`, the title-entry probe, the title
   pick), `FLAT` (not ISO9660: `S_FLAT_INIT`), `ERROR` (`S_ERROR`).
-- ⚠ Known gap, unchanged by the port: `ext_mem` holds 100 title VOBs (`MAXEXT`), and a VOB past
+- ✅ Closed by phase 6 job 1 (§4q). A known gap, unchanged by the port: `ext_mem` held 100 title VOBs (`MAXEXT`), and a VOB past
   the 100th is skipped silently. The table's comment says that covers the spec maximum, but it
   confuses 99 VTS with up to 891 title VOBs. Recorded in "Design to the DVD spec maximum" terms:
   the fix (a firmware-side table or a wider M10K, and a visible flag) is a decision for after
@@ -2029,6 +2030,23 @@ run of sectors from LBA 0. Three jobs:
   not a volume descriptor and whose sector 256 is not an anchor.
 
 **Job 3: UDF-only DVD-Video images.** The same UDF lookup feeds `VIDEO_TS`'s entries to the existing walk.
+
+**Job 1 result (2026-12-26, sim).** Built as written above.
+
+- **What the CPU got:** `fw_xmem` takes stores (`c_we`/`c_sel`), `fw_cpu_sys` decodes the 512 KiB window, and
+  `dvd/fw/xdata.h` names what lives there (`FW_XDATA`; the linker section is NOLOAD, so nothing zeroes it).
+  Free TCM went from 736 to about 2,300 bytes.
+- **What the pump lost:** `ext_mem` is 16 entries in an MLAB holding the playing set only, the indices are 4 bits,
+  `eff_base` is gone.
+- **Overflow is loud.** A directory that names VOBs twice can still pass 891 entries, or 15 in one set (the pump's
+  4-bit count). What is over is left out and the firmware raises `rd_fw_bad` (reader window `W_FAULT`), which is
+  the telemetry's firmware-fault bit.
+- **Gates:** `run_maxvob.sh --red` (a 99-set, 891-VOB directory: the largest, first and last set each play exactly
+  their nine VOBs in order; two overflow directories), `run_fw_xmem.sh --red` [xdata] (random byte lanes at both
+  ends of the window, beside code refills, DTS traffic and resets), `run_fw_cpu.sh --red` [xmem] (the C side, a
+  store to the image included), `check_fw_xmem_wiring.py --red`, and the reader regression with no output change.
+- ⚠ A bench trap: a slave model smaller than the window aliases its top onto whatever sits at the bottom. The first
+  run "failed" the DTS master for that reason.
 
 **Oracles:** `tools/vr_fixture.py`'s images and `expected.bin`; `dvd_udf.cpp`/`dvd_vr.cpp` compiled for the host beside the
 firmware C over the same images; the real D1–D3 images. **Gate:** on the custom Main no change against v0.12.0,
