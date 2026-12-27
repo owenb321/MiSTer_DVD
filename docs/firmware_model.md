@@ -17,7 +17,7 @@ Phase 4 did the same to the DVD VM (§4m) and the menu buttons (§4n), and phase
 | phase 6, 1 | (new) writable DDR3 for the CPU, and all 891 title VOBs in it (§4q) | fit done (§4p); mounts on the rig, rest of HIL ⏳ |
 | phase 6, 2 | (new) DVD-VR images read by the core itself: UDF, the VR index, a mapped linear stream (§4q) | HIL on stock Main done; timing-clean fit done (§4p) |
 | phase 6, 3 | (new) DVD-Video images with no ISO9660 file system (§4q) | HIL on stock Main done; timing-clean fit done (§4p) |
-| phase 6, 4 | (new) a plain `.mpg`/`.VOB`'s exact running time, worked out by the core (§4q) | fit done (§4p); HIL ⏳ |
+| phase 6, 4 | (new) a plain `.mpg`/`.VOB`'s exact running time, worked out by the core (§4q) | fit and HIL done (§7b) |
 
 With job 9, no parsing is left in the reader's RTL: what remains is the pump. The maintainer approved phase 3 on
 2026-12-25 after phase 2's numbers (40,925 ALMs, 548 M10K). The plan was written 2026-12-23 at the
@@ -2431,10 +2431,10 @@ deleted. `tools/check_vr_oracles.py` and `tools/lin_toc_ref.py` become the firmw
 | `fw_bench` latency, interleaved with v0.12.0: mount | ✅ (§4e) |
 | `fw_bench` latency, interleaved: chapter skip, time seek | ✅ (§4e) |
 | `fw_bench` latency, interleaved: menu entry, button jump | ⏳ |
-| Save states: `sstate_stress.py`, and a state saved by v0.12.0 loaded here | ⏳ |
+| Save states: `sstate_stress.py`, and a state saved by v0.12.0 loaded here | ✅ 2026-12-27: Toy Story 2 (40 ops, 9 loads) and Scooby-Doo 2 (30 ops, 12 loads), 0 fails; states cross both ways, every register equal |
 | `nav_offline --library` and `nav_diff` on the rig | ⏳ on the final tree |
 | Stock Main: recorder disc, UDF-only disc | ✅ (§4q) |
-| Stock Main: a flat file's total | ⏳ |
+| Stock Main: a flat file's total | ✅ two SVCD `.mpg` files: 3:32 and 4:07 from the first frame, as on the custom Main; v0.12.0 there starts at 3:41 and 4:16 and drifts down |
 | Release smoke's format matrix (`.claude/skills/release-smoke`) | ⏳ |
 
 `nav_trace` moves into RAM only after this (§4o).

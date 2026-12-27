@@ -41,7 +41,11 @@ def clean_rows(rows):
     rows = [r for r in rows if 't' in r and 'flags' in r]
     while len(rows) > 1 and rows[1]['t'] - rows[0]['t'] > STALE_S:
         rows = rows[1:]
-    return rows
+    # the poller starts before the core loads, so the first rows can be the previous disc's:
+    # `refreshes` going back (and not at its 16-bit wrap) is the load
+    at = [i for i in range(1, len(rows))
+          if rows[i].get('refreshes', 0) < rows[i - 1].get('refreshes', 0) < 65000]
+    return rows[at[-1]:] if at else rows
 
 
 def pacing(rows):
@@ -61,6 +65,13 @@ def pacing(rows):
             continue                     # a counter reset, not events
         late, drop, span = late + dl, drop + dd, span + dt
     return late, drop, span
+
+
+def startup(rows):
+    """lates and drops from the core's load to the scored window: a note, not a verdict"""
+    t0 = next((r['t'] for r in rows if r['flags'].get('video_live')), None)
+    end = [r for r in rows if t0 is not None and r['t'] <= t0 + SETTLE_S]
+    return f'; start {end[-1]["lates"]} late, {end[-1]["drops"]} dropped' if end else ''
 
 
 def held(rows):
@@ -104,7 +115,7 @@ def score(key, rows, shots):
             out['pacing'] = ('NODATA', f'{span:.0f} s of moving picture')
         else:
             ok = drop == 0 and late <= LATES_OK
-            out['pacing'] = ('PASS' if ok else 'FAIL', f'{late} late, {drop} dropped in {span:.0f} s')
+            out['pacing'] = ('PASS' if ok else 'FAIL', f'{late} late, {drop} dropped in {span:.0f} s{startup(rows)}')
     if None in clocks or len(clocks) < 2:
         out['timer'] = ('NODATA', 'no HUD clock read')
     else:
@@ -169,9 +180,9 @@ def cmd_run(a):
             mister('launch', f'{share}/{path}', *opts, '--telem-log', log, '--telem-seconds', str(a.seconds))
             if os.path.exists(log):
                 rows = [json.loads(x) for x in open(log)]
+            mister('key', 'display')            # a toggle: once, for both shots
+            time.sleep(1)
             for i in 'ab':
-                mister('key', 'display')
-                time.sleep(0.6)
                 png = os.path.join(a.out, f'{tag}_{i}.png')
                 if os.path.exists(png):
                     os.remove(png)
@@ -219,7 +230,7 @@ def cmd_compare(a):
 
 def cmd_selftest(_a):
     def rows(n=200, late=0, drop=0, aud=60, t0=100.0, stale=False, **fl):
-        r = [{'t': t0 + i * .25, 'lates': (65530 + (late * i // (n - 1))) & 0xFFFF, 'drops': drop * i // (n - 1),
+        r = [{'t': t0 + i * .25, 'refreshes': 15 * i, 'lates': (65530 + (late * i // (n - 1))) & 0xFFFF, 'drops': drop * i // (n - 1),
               'aud_play': (aud * i) & 0xFFFF, 'flags': {'video_live': 1, **fl}} for i in range(n)]
         return [dict(r[0], t=1.0, lates=9, aud_play=5000)] + r if stale else r
 
@@ -236,6 +247,9 @@ def cmd_selftest(_a):
     for c in good:
         arm('healthy film', good, c, 'PASS')
     arm('stale first row', score('film', rows(stale=True), ok), 'pacing', 'PASS')
+    prev = [dict(x, t=x['t'] - 60, refreshes=2000 + i, lates=0) for i, x in enumerate(rows(n=3))]
+    arm('previous disc\'s rows, then a rough start',
+        score('film', prev + [dict(x, lates=min(i, 12)) for i, x in enumerate(rows())], ok), 'pacing', 'PASS')
     arm('counter wrap', score('film', rows(late=1), ok), 'pacing', 'PASS')
     arm('20 lates', score('film', rows(late=20), ok), 'pacing', 'FAIL')
     arm('1 drop', score('film', rows(drop=1), ok), 'pacing', 'FAIL')
