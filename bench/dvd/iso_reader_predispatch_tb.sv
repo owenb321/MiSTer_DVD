@@ -119,6 +119,7 @@ module iso_reader_predispatch_tb;
     );
 
     dvd_vm vm (
+        `VM_FW_PORTS
         // player parameters: the pre-player_regs constants (feature/player-regs)
         .cfg_lang(16'h656E), .cfg_sprm14(16'h0100), .cfg_sprm15(16'h7CFC), .cfg_sprm20(16'h0001),
         // new VM ports tied off (a floating input is X).

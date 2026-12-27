@@ -14,8 +14,8 @@ command, which is exactly the confusion the log exists to remove.
 WHAT IS PINNED
   emu.sv        every nav_trace port, by expression; the EXT_BUS OR/mux with
                 dvd_telem; the dvd_vm / nav_pci outputs feeding it
-  dvd_vm.sv     trc_gprm_* = the data-RAM write snoop filtered to 0x00..0x0F, and
-                the snoop IS the RAM's write port (d_we/d_a/vd); UM_GPRM = 0x00
+  dvd_vm.sv     trc_gprm_* = the firmware's GPRM copies (its writes to 0x2000_50C0..FF,
+                docs/firmware_model.md 4m), and vm.h writes them there
   nav_pci.sv    dbg_h_sptm = h_sptm
   nav_trace.sv  CMD 0x7C, MAGIC 0x5E01 with bit 15 clear, MAXN 64; dvd_telem's two
                 commands are not 0x7C
@@ -117,15 +117,16 @@ def run(txt, verbose=True):
     if verbose:
         print('== dvd_vm.sv ==')
     v = s['vm']
-    ok(re.search(r"\bassign\s+trc_gprm_we\s*=\s*snoop_we\s*&&\s*\(\s*snoop_a\[7:4\]\s*==\s*4'd0\s*\)\s*;", v)
-       is not None, "trc_gprm_we = snoop_we && (snoop_a[7:4] == 4'd0)")
-    ok(re.search(r'\bassign\s+trc_gprm_a\s*=\s*snoop_a\[3:0\]\s*;', v) is not None, 'trc_gprm_a = snoop_a[3:0]')
-    ok(re.search(r'\bassign\s+trc_gprm_d\s*=\s*snoop_d\s*;', v) is not None, 'trc_gprm_d = snoop_d')
-    for a, b in (('snoop_we', 'd_we'), ('snoop_a', 'd_a'), ('snoop_d', 'vd')):
-        ok(re.search(r'\bassign\s+%s\s*=\s*%s\s*;' % (a, b), v) is not None, f'{a} = {b} (the RAM write port)')
-    ok(re.search(r'\bif\s*\(\s*d_we\s*\)\s*dram\[d_a\]\s*<=\s*vd\s*;', v) is not None,
-       'dram is written by (d_we, d_a, vd)')
-    ok(len(re.findall(r"localparam\s*\[7:0\]\s*UM_GPRM\s*=\s*8'h00\s*;", v)) >= 1, "UM_GPRM = 8'h00")
+    # the VM is firmware (docs/firmware_model.md 4m): the port decodes its GPRM copies
+    vi = s['vm']
+    ok(re.search(r'\.gp_we\(trc_gprm_we\),\s*\.gp_a\(trc_gprm_a\),\s*\.gp_d\(trc_gprm_d\)', vi) is not None,
+       'vm_fw_port gp_we/gp_a/gp_d drive trc_gprm_we/a/d')
+    ok(re.search(r"\bassign\s+gp_we\s*=\s*a_wo\s*&&\s*\(vw_addr\[7:6\]\s*==\s*2'b11\)\s*;", v) is not None,
+       "gp_we = an owned write in 0x2000_50C0..50FF")
+    ok(re.search(r'\bassign\s+gp_a\s*=\s*vw_addr\[5:2\]\s*;', v) is not None, 'gp_a = the word index')
+    ok(re.search(r'\bassign\s+gp_d\s*=\s*vw_wdata\[15:0\]\s*;', v) is not None, 'gp_d = the value')
+    vh = open(os.path.join(ROOT, 'dvd', 'fw', 'vm.h')).read()
+    ok(re.search(r'#define\s+VGPRM\(\w+,\s*\w+\).*0x200050C0u', vh) is not None, "vm.h's VGPRM is at 0x2000_50C0")
 
     if verbose:
         print('== nav_pci.sv ==')
@@ -177,8 +178,8 @@ MUTATIONS = [
     ('emu', 'assign ext_bus[15:0] = trc_drive ? trc_dout : snap_drive ? snap_dout : telem_dout;',
      'assign ext_bus[15:0] = snap_drive ? snap_dout : telem_dout;', 'nav_trace reply never reaches the bus'),
     ('emu', '.dbg_h_sptm (hl_sptm_w)', '.dbg_h_sptm ()', 'nav_pci s_ptm left unconnected'),
-    ('vm', "assign trc_gprm_we = snoop_we && (snoop_a[7:4] == 4'd0);", 'assign trc_gprm_we = snoop_we;',
-     'every data-RAM write logged as a GPRM'),
+    ('vm', "assign gp_we    = a_wo && (vw_addr[7:6] == 2'b11);", 'assign gp_we    = a_wo;',
+     'every VM output logged as a GPRM'),
     ('qsf', 'set_global_assignment -name SYSTEMVERILOG_FILE dvd/nav_trace.sv\n', '', 'qsf forgets the module'),
     ('ctl', '#define DVD_NAVTRACE_MAGIC 0x5E01', '#define DVD_NAVTRACE_MAGIC 0xD7D1', 'Main magic drifts'),
     ('ctl', '#define UIO_DVD_NAVTRACE   0x7C', '#define UIO_DVD_NAVTRACE   0x7A', 'Main asks dvd_telem'),

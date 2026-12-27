@@ -1,3 +1,4 @@
+`include "bench/dvd/reader_fw_mods.svh"   // the CPU box behind reader_fw.svh
 // dvd_vm_atmos_tb.sv - direct test of the RTL DVD-VM (dvd/dvd_vm.sv) running
 // Atmosfear's real scenario-dispatch jump tables. After the player-setup the
 // disc's VM does `JumpSS VMGM(pgc 2)` -> PGC2/PGC3 = a big literal jump table
@@ -44,7 +45,10 @@ module dvd_vm_atmos_tb;
     wire        vm_pgc_end_o, menu_active_o;
     wire [7:0]  cur_vts_o, cur_pgcn_o, cur_cell_o, next_pgcn_o, prev_pgcn_o, goup_pgcn_o;
 
+    `include "bench/dvd/reader_fw.svh"   // the player CPU: the VM (4m)
+
     dvd_vm dut (
+        `VM_FW_PORTS
         // player parameters: the pre-player_regs constants (feature/player-regs)
         .cfg_lang(16'h656E), .cfg_sprm14(16'h0100), .cfg_sprm15(16'h7CFC), .cfg_sprm20(16'h0001),
         // new VM ports tied off (a floating input is X).
@@ -101,14 +105,13 @@ module dvd_vm_atmos_tb;
 
     task pulse_loaded; begin @(negedge clk); pgc_loaded = 1; @(negedge clk); pgc_loaded = 0; end endtask
 
-    wire vm_pending = dut.ev_boot | dut.ev_loaded | dut.ev_error | dut.ev_cellcmd |
-                      dut.ev_pgcend | dut.ev_btn | dut.ev_menu;
+    wire vm_pending = dut.vw_want;   // an event waits, or the firmware is running
     task wait_settled; integer t; begin
         repeat (4) @(negedge clk); t = 0;
         while (((dbg_state[3:0] != 4'd0 && dbg_state[3:0] != 4'd10) ||
-                (dbg_state[3:0] == 4'd0 && vm_pending)) && t < 200000) begin
+                vm_pending) && t < 200000) begin
             @(negedge clk); t = t + 1; end
-        repeat (4) @(negedge clk);
+        repeat (64) @(negedge clk);  // the handler's last RAM stores
     end endtask
 
     // load a command block (from a hex fixture) as the PRE block of a PGC

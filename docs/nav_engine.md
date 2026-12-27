@@ -1,5 +1,14 @@
 # The DVD VM as microcode (`dvd/dvd_vm.sv` + `dvd/nav/vm.uasm`)
 
+> **★ Superseded in the core on 2026-12-26 (`feature/fw-spike`): the program is now C on the player
+> CPU**, `dvd/fw/vm.h`, a port of `vm.uasm` handler for handler. The contract and the results are in
+> [`firmware_model.md`](firmware_model.md) §4m. What changed here: `nav_seq`, its ROM images and
+> `nav_isa.py --mutant` / `--mem-out` are gone. What still holds: the wrapper and its ports (§1), the
+> snapshot and restore formats (§8 on), the A/B method and its limits, and the library findings (§5a).
+> `vm.uasm` and `tools/nav_isa.py`'s emulator stay as an oracle, and `--asm` still generates the port
+> numbers both sides use. The `;MUT` arms live on as `tools/vm_host.py`'s `MUT` table; a runner
+> builds one with `bench/dvd/fw_mut.sh <dir> vm.h @<arm>`.
+
 **Status (2026-10-07): ✅ HW-CONFIRMED, ✅ MERGED (PR #168).**
 - Built, sim-proven and fitted in the core; timing passes.
 - HIL round 1 reproduces the control's `nav_diff` table exactly (§3a).

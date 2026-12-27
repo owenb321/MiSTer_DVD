@@ -43,7 +43,7 @@ module fw_cpu_tb;
         .clk(clk), .reset(reset));
 
     integer f, cyc = 0, ackwait = 0, iw = 0, dw = 0, i;
-    reg [1023:0] hex, trace;
+    reg [4095:0] hex, trace;
     initial begin
         for (i = 0; i < WORDS; i = i + 1) mem[i] = 32'h0;
         for (i = 0; i < IFO_WORDS; i = i + 1) ifo[i] = 32'h0;

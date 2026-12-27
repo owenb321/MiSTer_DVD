@@ -27,6 +27,9 @@ What is checked:
           Job 9 (rd_mount.h, the byte-0 probe): each W_*/R_*, and S_INIT opens JOB_MOUNT.
           Job 8 (rd_sel.h, the title sets and the header gate): the same, that jump_go
           opens JOB_JUMP in every domain, and that no two GO codes share a number
+  [vm]    the second window (the DVD VM, 4m): fw_io's vw_stb/vw_ack/vw_rdata and the shared
+          rw_we/rw_addr/rw_wdata are dvd_vm_inst's vw_* nets, and vm.h's EV / PARK / CLAIM /
+          GPRM-copy addresses land where vm_fw_port decodes them
 Exit 0 = wired; 1 = named failures. --red mutates copies and requires each to fail
 exactly its arm.
 """
@@ -146,6 +149,37 @@ def case_arms(src):
     return arms
 
 
+def check_vm(emu, fio, fb, d, vm, vmh):
+    """[vm]: the VM window (docs/firmware_model.md 4m)."""
+    fails = []
+    vms = instances(emu, 'dvd_vm')
+    if len(vms) != 1:
+        return [f'[vm] expected one dvd_vm in emu.sv ({len(vms)})']
+    vb = vms[0][1]
+    # we / addr / wdata are shared with the reader's window; stb / ack / rdata are its own
+    for a_port, b_port in (('vw_stb', 'vw_stb'), ('rw_we', 'vw_we'), ('rw_addr', 'vw_addr'),
+                           ('rw_wdata', 'vw_wdata'), ('vw_ack', 'vw_ack'), ('vw_rdata', 'vw_rdata')):
+        a, b = conn(fb, a_port), conn(vb, b_port)
+        if not a or a != b or not re.fullmatch(r'\w+', a):
+            fails.append(f'[vm] fw_io_inst.{a_port} ({a}) and dvd_vm_inst.{b_port} ({b}) are not one net')
+    # vm.h's addresses against vm_fw_port's decode (vw_addr = the byte address [13:2])
+    want = {'VI': 0x4000, 'VEV': 0x4100, 'VPM': 0x4200, 'VO': 0x5000, 'VPARK': 0x5080,
+            'VCLAIM': 0x5084, 'VGPRM': 0x50C0, 'VCMD': 0x6000}
+    v = {m.group(1): int(m.group(2), 16) for m in
+         re.finditer(r'(?m)^#define\s+(V\w+)(?:\([^)]*\))?\s+\(\*\(volatile[^)]*\)\s*\(?0x([0-9A-Fa-f]+)u', vmh)}
+    for n, off in want.items():
+        if v.get(n) != 0x20000000 + off:
+            fails.append(f'[vm] vm.h {n} at {hex(v[n]) if n in v else None}, not {hex(0x20000000 + off)}')
+    for text, what in ((r"a_ev\s*=\s*vw_addr\[13:8\]\s*==\s*6'd1\s*;", 'EV at +0x100'),
+                       (r"a_pm\s*=\s*vw_addr\[13:9\]\s*==\s*5'd1\s*;", 'the program map at +0x200'),
+                       (r"w_park\s*=\s*a_wo\s*&&\s*\(vw_addr\[7:2\]\s*==\s*6'h20\)", 'PARK at 0x5080, owned'),
+                       (r"w_claim\s*=\s*a_wr\s*&&\s*\(vw_addr\[7:2\]\s*==\s*6'h21\)", 'CLAIM at 0x5084, unowned'),
+                       (r"out_stb\s*=\s*a_wo\s*&&\s*!vw_addr\[7\]\s*;", 'the output ports at 0x5000, owned')):
+        if not re.search(text, vm):
+            fails.append(f'[vm] vm_fw_port does not decode {what}')
+    return fails
+
+
 def check(p):
     fails = []
     emu = strip_comments(open(p['emu']).read())
@@ -164,10 +198,14 @@ def check(p):
         a, b = conn(fb, port), conn(rb, port)
         if not a or not b or a != b or not re.fullmatch(r'\w+', a):
             fails.append(f'[win] .{port}: fw_io_inst ({a}) and dvd_iso_reader_inst ({b}) are not one net')
-    m = re.search(r"io_addr\[31:14\]\s*==\s*18'h([0-9a-fA-F_]+)", fio)
-    base = int(m.group(1).replace('_', ''), 16) << 14 if m else None
+    m = re.search(r"io_addr\[31:15\]\s*==\s*17'h([0-9a-fA-F_]+)", fio)
+    base = int(m.group(1).replace('_', ''), 16) << 15 if m else None
     if base != 0x20000000:
-        fails.append(f'[win] fw_io decodes the window at {base and hex(base)}, not 0x2000_0000')
+        fails.append(f'[win] fw_io decodes the windows at {base and hex(base)}, not 0x2000_0000')
+    for n, bit in (('a_rw', '~io_addr[14]'), ('a_vw', 'io_addr[14]')):
+        if not re.search(r'\b%s\s*=\s*a_win\s*&&?\s*%s\s*;' % (n, re.escape(bit)), fio):
+            fails.append(f'[win] fw_io: {n} is not a_win & {bit}')
+    fails += check_vm(emu, fio, fb, d, strip_comments(open(p['vm']).read()), open(p['vmh']).read())
     if d.get('RD_PBU') != 0x20000000:
         fails.append(f"[win] rd.h RD_PBU at {d.get('RD_PBU') and hex(d.get('RD_PBU'))}, not the window base")
 
@@ -258,7 +296,12 @@ def check(p):
 RED = [  # (name, file key, regex, replacement, arm that must fail)
     ('rw_en',    'emu',  r'\.NDAT\(3\), \.RW_EN\(1\)\) fw_io_inst', '.NDAT(3), .RW_EN(0)) fw_io_inst', '[win]'),
     ('rw_ack',   'emu',  r'\.rw_ack         \(fw_rw_ack\)', '.rw_ack         (fw_rw_stb)', '[win]'),
-    ('decode',   'fwio', r"io_addr\[31:14\] == 18'h0_8000", "io_addr[31:14] == 18'h0_8001", '[win]'),
+    ('decode',   'fwio', r"io_addr\[31:15\] == 17'h0_4000", "io_addr[31:15] == 17'h0_4001", '[win]'),
+    ('vw_swap',  'fwio', r'a_vw   = a_win &&? +io_addr\[14\]', 'a_vw   = a_win & ~io_addr[14]', '[win]'),
+    ('vm_ack',   'emu',  r'\.vw_ack        \(fw_vw_ack\)', '.vw_ack        (fw_rw_ack)', '[vm]'),
+    ('vm_addr',  'emu',  r'\.vw_addr       \(fw_rw_addr\)', ".vw_addr       (12'd0)", '[vm]'),
+    ('vm_park',  'vmh',  r'0x20005080u', '0x20005088u', '[vm]'),
+    ('vm_owned', 'vm',   r'w_park   = a_wo &&', 'w_park   = a_wr &&', '[vm]'),
     ('f_term',   'emu',  r' \| rd_fw_bad;', ';', '[fault]'),
     ('f_drv',    'emu',  r'\.fw_bad         \(rd_fw_bad\)', '.fw_bad         ()', '[fault]'),
     ('w_swap',   'rdh',  r'#define W_BEST       0x11u', '#define W_BEST       0x14u', '[map]'),
@@ -314,7 +357,8 @@ def main():
              'wkh': j('dvd', 'fw', 'rd_walk.h'), 'lkh': j('dvd', 'fw', 'rd_look.h'),
              'vth': j('dvd', 'fw', 'rd_vtsi.h'), 'jph': j('dvd', 'fw', 'rd_jump.h'),
              'pch': j('dvd', 'fw', 'rd_pgc.h'), 'tmh': j('dvd', 'fw', 'rd_tmap.h'),
-             'slh': j('dvd', 'fw', 'rd_sel.h'), 'mth': j('dvd', 'fw', 'rd_mount.h')}
+             'slh': j('dvd', 'fw', 'rd_sel.h'), 'mth': j('dvd', 'fw', 'rd_mount.h'),
+             'vm': j('dvd', 'dvd_vm.sv'), 'vmh': j('dvd', 'fw', 'vm.h')}
     for k in paths:
         ap.add_argument('--' + k, default=paths[k])
     ap.add_argument('--red', action='store_true')

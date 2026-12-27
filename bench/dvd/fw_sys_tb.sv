@@ -25,7 +25,7 @@ module fw_sys_tb;
     localparam IFO_WORDS = 16384;
     reg [31:0] ifo [0:IFO_WORDS-1];
     integer f, cyc = 0, iowait = 0, w = 0, i;
-    reg [1023:0] trace, hex;
+    reg [4095:0] trace, hex;
     initial begin
         for (i = 0; i < IFO_WORDS; i = i + 1) ifo[i] = 32'h0;
         if ($value$plusargs("IFO=%s", hex)) $readmemh(hex, ifo);

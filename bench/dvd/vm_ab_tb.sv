@@ -1,10 +1,14 @@
+`ifdef VM_NEW
+`include "bench/dvd/reader_fw_mods.svh"   // the CPU box behind reader_fw.svh
+`endif
 // vm_ab_tb.sv -- runs one VM stimulus script on an RTL VM and logs what it does, in
 // the format of tools/nav_shell.py, so tools/vm_ab.py can diff three VMs against
 // each other: the old hardwired FSM (bench/dvd/ref/dvd_vm_hw.sv, the oracle), the
-// Python model (microcode emulator + wrapper model), and the microcoded RTL.
+// Python models (the microcode's emulator and the native build of dvd/fw/vm.h, each in the
+// wrapper model), and the core's RTL with the player CPU.
 //
 //   default         DUT = dvd_vm_hw (the pre-microcode FSM, unchanged)
-//   +define+VM_NEW  DUT = dvd_vm (the microcoded wrapper)
+//   +define+VM_NEW  DUT = dvd_vm and the player CPU running dvd/fw/vm.h
 //
 // The script arrives as numeric ops (tools/vm_ab.py writes them), one per line,
 // `op a b` in hex:
@@ -77,10 +81,12 @@ module vm_ab_tb;
     wire        seek_pulse; wire [7:0] seek_cell; wire vm_replay, vm_adv, vm_from_wait;
     wire [7:0]  sprm_astn, sprm_spstn, sprm_agln;
     wire        pre_done, link_fail; wire [7:0] link_fail_pgcn;
-    wire [7:0]  dbg_state; wire [15:0] dbg_g3, dbg_g14_9, dbg_rsm, dbg_deadend;
+    wire [7:0]  dbg_state;
 
 `ifdef VM_NEW
+    `include "bench/dvd/reader_fw.svh"   // the player CPU, running the VM (dvd/fw/vm.h)
     dvd_vm dut (
+        `VM_FW_PORTS
 `else
     dvd_vm_hw dut (
 `endif
@@ -117,41 +123,42 @@ module vm_ab_tb;
         .snap_fmt(snap_fmt), .restore_req(restore_req), .rst_ra(rst_ra), .rst_q(rst_q),
         .rst_done(rst_done), .jump_ttn_hint(jump_ttn_hint), .ast_set(1'b0), .ast_set_val(8'd0), .spst_set(1'b0), .spst_set_val(8'd0),
 `endif
-        .dbg_state(dbg_state), .dbg_g3(dbg_g3), .dbg_g14_9(dbg_g14_9), .dbg_rsm(dbg_rsm),
-        .dbg_deadend(dbg_deadend), .link_fail(link_fail), .link_fail_pgcn(link_fail_pgcn));
+`ifndef VM_NEW
+        .dbg_g3(), .dbg_g14_9(), .dbg_rsm(), .dbg_deadend(),
+`endif
+        .dbg_state(dbg_state), .link_fail(link_fail), .link_fail_pgcn(link_fail_pgcn));
 
     // ---- the state each DUT keeps, by name ----
 `ifdef VM_NEW
-    `include "nav/nav_ucode.svh"
-    `define RAMW(a)    dut.u_seq.dram[a]
-    `define S_GPRM(i)  `RAMW(UM_GPRM + i)
-    `define S_GMODE    `RAMW(UM_GMODE)
-    `define S_SPRMI(n) `RAMW(UM_SPRMI + n)
+    `include "bench/dvd/dvd_vm_peek.svh"
+    `define S_GPRM(i)  `VM_GPRM(dut, i)
+    `define S_GMODE    `VM_GMODE(dut)
+    `define S_SPRMI(n) `VM_SPRM(dut, n)
     `define S_SPRM1    dut.sprm1
     `define S_SPRM2    dut.sprm2
     `define S_SPRM3    dut.sprm3
     `define S_SPRM8    dut.sprm8
-    `define S_RSM_VTS  `RAMW(UM_RSM_VTS)
-    `define S_RSM_PGCN `RAMW(UM_RSM_PGCN)
-    `define S_RSM_CELL `RAMW(UM_RSM_CELL)
-    `define S_RSM_R(n) `RAMW(UM_RSM_R4 + n - 4)
-    `define S_FB       `RAMW(UM_FB)
-    `define S_CVM      `RAMW(UM_CVM)
-    `define S_SKIP     `RAMW(UM_SKIP_PRE)
-    `define S_TTR      `RAMW(UM_TT_RESOLVE)
-    `define S_DE_SEEN  `RAMW(UM_DE_SEEN)
-    `define S_DE_VTS   `RAMW(UM_DE_VTS)
-    `define S_DE_PGCN  `RAMW(UM_DE_PGCN)
-    `define S_CHAIN    `RAMW(UM_CHAIN)
-    `define S_FUSE     dut.u_seq.rf[11]
+    `define S_RSM_VTS  `VM_RSM_VTS(dut)
+    `define S_RSM_PGCN `VM_RSM_PGCN(dut)
+    `define S_RSM_CELL `VM_RSM_CELL(dut)
+    `define S_RSM_R(n) `VM_RSM_R(dut, n)
+    `define S_FB       `VM_FB(dut)
+    `define S_CVM      `VM_CVM(dut)
+    `define S_SKIP     `VM_SKIP_PRE(dut)
+    `define S_TTR      `VM_TT_RESOLVE(dut)
+    `define S_DE_SEEN  `VM_DE_SEEN(dut)
+    `define S_DE_VTS   `VM_DE_VTS(dut)
+    `define S_DE_PGCN  `VM_DE_PGCN(dut)
+    `define S_CHAIN    `VM_CHAIN(dut)
+    `define S_FUSE     `VM_FUSE(dut)
     `define S_BLK      dut.flags[1:0]
     `define S_NAT      dut.flags[2]
     `define S_USR      dut.flags[3]
     `define S_EVENTS   dut.ev
-    `define S_MODE     (dut.u_seq.parked_wait ? 1 : 0)
-    `define QUIET      (dut.u_seq.parked && !dut.u_seq.can_dispatch)
+    `define S_MODE     (`WAITING ? 1 : 0)
+    `define QUIET      (!dut.vw_want)          // claimed, parked, no event
     `define TIMER      dut.wait_tmr
-    `define WAITING    (dut.u_seq.parked_wait)
+    `define WAITING    (dut.u_port.parked && dut.u_port.mode)
 `else
     `define S_GPRM(i)  dut.gprm[i]
     `define S_GMODE    dut.gprm_mode
@@ -230,28 +237,9 @@ module vm_ab_tb;
     always @(posedge clk) rst_q <= blob[rst_ra];
 `endif
 
-`ifdef VM_NEW
-    // the sequencer's own trace (tools/nav_isa.py Machine.trace) and its busy
-    // cycles per step (the emulator's CYC model): +trace adds them to the log
-    reg trace_on = 0;
-    integer busy = 0;
-    initial trace_on = $test$plusargs("trace");
-    always @(negedge clk) if (rst_n && trace_on && step > 0) begin
-        if (dut.u_seq.tr_valid)
-            $fwrite(fo, "T %0d %0d %0d %0d %0d\n", step, dut.u_seq.tr_kind, dut.u_seq.tr_pc,
-                    dut.u_seq.tr_addr, dut.u_seq.tr_val);
-    end
-    always @(posedge clk) if (rst_n)
-        if ((dut.u_seq.run && !(dut.u_seq.wev_req && !dut.u_seq.ev_valid)) || dut.u_seq.q == 2'd2)
-            busy = busy + 1;
-`endif
-
     task dump;
         integer i;
     begin
-`ifdef VM_NEW
-        if (trace_on) begin $fwrite(fo, "C %0d %0d\n", step, busy); busy = 0; end
-`endif
         $fwrite(fo, "S %0d", step);
         for (i = 0; i < 16; i = i + 1) $fwrite(fo, " g%0d=%0h", i, `S_GPRM(i));
         $fwrite(fo, " gmode=%0h sprm1=%0h sprm2=%0h sprm3=%0h", `S_GMODE, `S_SPRM1, `S_SPRM2, `S_SPRM3);
@@ -279,16 +267,22 @@ module vm_ab_tb;
     end
     endtask
 
-    // quiescent for 8 consecutive cycles (pulses drain, pre_done lands)
+    // quiescent for SETTLE consecutive cycles: pulses drain, pre_done lands, and with the
+    // CPU, the stores a handler makes around its PARK write
+`ifdef VM_NEW
+    localparam SETTLE = 64, HANG = 1000000;    // (no script runs a block near 4096 long)
+`else
+    localparam SETTLE = 8, HANG = 8000000;
+`endif
     task settle;
         integer q, n;
     begin
         q = 0; n = 0;
-        while (q < 8) begin
+        while (q < SETTLE) begin
             @(posedge clk); #1;
             q = `QUIET ? q + 1 : 0;
             n = n + 1;
-            if (n > 8000000) begin                 // > 4096 commands x the slowest
+            if (n > HANG) begin                    // > 4096 commands x the slowest
                 $display("FAIL [hang] step %0d never settled", step);
                 $fatal(1);
             end
@@ -322,9 +316,6 @@ module vm_ab_tb;
         for (k = 0; k < 128; k = k + 1) dut.pmem[k] = 8'd0;
 `endif
         settle;
-`ifdef VM_NEW
-        busy = 0;                          // the power-on reset is not a step
-`endif
         while (!$feof(fi)) begin
             rc = $fscanf(fi, "%h %h %h\n", op, a, b);
             if (rc == 3) begin

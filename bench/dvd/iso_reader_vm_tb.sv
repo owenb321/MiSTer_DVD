@@ -198,6 +198,7 @@ module iso_reader_vm_tb;
     always @(posedge clk) if (pgc_loaded && !rm_seen) begin rm_seen <= 1'b1; rm_at_fp <= vmg_rmask_w; end
 
     dvd_vm vm (
+        `VM_FW_PORTS
         // player parameters: the pre-player_regs constants (feature/player-regs)
         // player parameters through player_regs, as emu wires them: the reader's
         // VMGI region mask -> SPRM20 (feature/player-regs, T1/T10)
@@ -637,6 +638,15 @@ module iso_reader_vm_tb;
 
         // ---------------- T4: MENU key in the menu -> RSM ---------------
         press_menu;
+        // the menu loop streams on until the VM's jump lands (a firmware pass or two, 4m),
+        // so the resume's bytes are counted from there
+        begin : wait_resume
+            integer t;
+            t = 0;
+            while (menu_active && t < 100000) begin @(posedge clk); t = t + 1; end
+            $display("T4 key -> menu_active drops: %0d cycles", t);
+        end
+        t3_end = cap_n;
         wait_bytes(t3_end + 2048);
         begin : chk_resume
             integer k; integer bts;

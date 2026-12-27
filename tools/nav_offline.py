@@ -195,9 +195,10 @@ def still_of(p, ci):
 class Player:
     """The reader's playback around the microcoded VM (see the module docstring)."""
 
-    def __init__(self, iso, mutate=None, words=None):
+    def __init__(self, iso, mutate=None, words=None, engine='fw'):
         self.d = Disc(iso)
-        self.sh = S.Shell(words=words, mutate=mutate)
+        self.sh = S.Shell(words=words, mutate=mutate, engine=engine)
+        self.rec = None                 # --ab: every line the VM's log had, in order
         self.dom, self.vts, self.pgcn, self.pgc, self.cell = DOM_FP, 0, 0, None, 0
         self.cells = 0
         self.blocks = 0
@@ -224,6 +225,8 @@ class Player:
         out = [ln.split()[2:] for ln in self.sh.log[n:] if ln.startswith('P ')]
         # neither log is read back here, and both grow without bound: a library disc
         # that kept the VM busy took a sweep worker to 11 GB
+        if self.rec is not None and len(self.rec) < AB_LINES:
+            self.rec += [line] + self.sh.log[n:]
         del self.sh.log[:]
         del self.sh.m.trace[:]
         return out
@@ -776,15 +779,49 @@ def compare_disc(iso, name, script, a, mutate, words=None):
     return dict(disc=name, script=script, rows=rows, status=st)
 
 
+AB_LINES = 60000            # --ab: log lines compared per disc (a block-capped run repeats)
+AB_SCRIPTS = ('1 2 mR 1 3', '2 1 mT 3 1 mR 2')
+
+
+def ab_disc(args):
+    """--ab: the firmware's VM against the microcode over one disc's own commands, every
+    pulse and the whole state at every rest. No libdvdnav: the two must be IDENTICAL, so
+    any press does, a button the menu does not have included."""
+    iso, mutate = args
+    name = os.path.relpath(iso, LIB)
+    lines = jumps = 0
+    try:
+        if Disc(iso).vmgi_lba is None:
+            return dict(disc=name, script='', rows=[], status='udf-only')
+        for script in AB_SCRIPTS:
+            recs = []
+            for eng in ('ucode', 'fw'):
+                pl = Player(iso, mutate if eng == 'fw' else None, engine=eng)
+                pl.rec = []
+                pl.run(script)
+                recs.append(pl.rec)
+            a, b = recs
+            lines += len(a)
+            jumps += sum(1 for x in a if ' JUMP ' in x)
+            for i, (x, y) in enumerate(zip(a, b)):
+                if x != y:
+                    return dict(disc=name, script=script, rows=[], status=f'DIFF: line {i}: {x} | {y}')
+            if len(a) != len(b):
+                return dict(disc=name, script=script, rows=[], status=f'DIFF: {len(a)} lines vs {len(b)}')
+    except Exception as e:                           # noqa: BLE001
+        return dict(disc=name, script='', rows=[], status=f'error: {e!r}')
+    return dict(disc=name, script='', rows=[], status='ok', lines=lines, jumps=jumps)
+
+
 def show(res):
     print(f"{res['disc']}  script '{res['script']}': {res['status']}")
     for r in res['rows']:
         o, u = r['o'], r['u'] or {}
         print(f"  [{r['verdict']:>13}] {r['tok']:<3} libdvdnav dom={o.get('dom')} vts={o.get('vts')} "
-              f"pgc={o.get('pgcn')} pg={o.get('pg')} cell={o.get('cell')} | ucode dom={u.get('dom')} "
+              f"pgc={o.get('pgcn')} pg={o.get('pg')} cell={o.get('cell')} | vm dom={u.get('dom')} "
               f"vts={u.get('vts')} pgc={u.get('pgcn')} pg={u.get('pg')} cell={u.get('cell')}")
         if r['verdict'] == 'ok-gprm':
-            print(f"       GPRM libdvdnav {o.get('gprm')}\n            ucode     {u.get('gprm')}")
+            print(f"       GPRM libdvdnav {o.get('gprm')}\n            vm        {u.get('gprm')}")
 
 
 def lib_job(args):
@@ -809,6 +846,11 @@ def main():
     ap.add_argument('--out', help='write the per-disc results here (JSON lines, as each '
                     'disc finishes)')
     ap.add_argument('--resume', action='store_true', help='with --out: skip discs already in it')
+    ap.add_argument('--ab', action='store_true', help='the firmware VM against the microcode '
+                    'it was ported from, on the disc(s); no libdvdnav')
+    ap.add_argument('--engine', choices=('fw', 'ucode'), default='fw',
+                    help='the VM diffed against libdvdnav')
+    ap.add_argument('--stride', type=int, default=1, help='with --library: every Nth disc')
     ap.add_argument('--only', metavar='FILE', help='run only the discs listed in FILE (paths '
                     'relative to $DVD_ISO_DIR, one per line): a second pass over a sweep\'s '
                     'differences and its discs that compared nothing')
@@ -819,13 +861,17 @@ def main():
         os.environ['TRACE_BLOCK_CAP'] = str(a.block_cap)       # trace_nav and the workers
         global BLOCK_CAP
         BLOCK_CAP = a.block_cap
-    if not os.path.exists(TRACE_NAV):
+    if not a.ab and not os.path.exists(TRACE_NAV):
         sys.exit(f'nav_offline: {TRACE_NAV} not built (tools/build_dvd_trace.sh)')
     if not a.library:
         if not a.iso:
             ap.error('a disc, or --library')
+        if a.ab:
+            res = ab_disc((os.path.abspath(a.iso), a.red))
+            print(res)
+            return 0 if res['status'] == 'ok' else 1
         script = a.script or ' '.join(auto_script(a.iso, a.auto)) or 'w1'
-        res = diff_disc(a.iso, script, a.red)
+        res = diff_disc(a.iso, script, a.red, S.N.load_program(a.red)[0] if a.engine == 'ucode' else None)
         show(res)
         return 0 if res['status'] in ('ok', 'rnd') else 1
     import json
@@ -835,6 +881,7 @@ def main():
     if a.only:
         want = {ln.strip() for ln in open(a.only) if ln.strip()}
         isos = [i for i in isos if os.path.relpath(i, LIB) in want]
+    isos = isos[::a.stride]
     if a.limit:
         isos = isos[:a.limit]
     results = []
@@ -850,8 +897,16 @@ def main():
     with concurrent.futures.ProcessPoolExecutor(max_workers=a.jobs) as ex:
         # the program is assembled ONCE, here: a sweep runs for hours, and a worker that
         # re-read dvd/nav/vm.uasm would pick up an edit made meanwhile (it did, 2026-10-08)
-        words, _, _ = S.N.load_program(a.red)
-        futs = [ex.submit(lib_job, (i, a.auto, None, words)) for i in todo]
+        # (the firmware VM the same way: vm_host.lib compiles it before the workers fork)
+        if a.engine == 'ucode':
+            words, _, _ = S.N.load_program(a.red)
+        else:
+            words = None
+            S.vm_host.lib(a.red)
+        if a.ab:
+            futs = [ex.submit(ab_disc, (i, a.red)) for i in todo]
+        else:
+            futs = [ex.submit(lib_job, (i, a.auto, None if words else a.red, words)) for i in todo]
         for n, fu in enumerate(concurrent.futures.as_completed(futs), 1):
             res = fu.result()
             results.append(res)

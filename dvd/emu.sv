@@ -348,6 +348,9 @@ wire        fw_fault;         // ... OR the XMEM image failed its sum OR ram2_ar
 wire        fw_rw_stb, fw_rw_we, fw_rw_ack;
 wire [13:2] fw_rw_addr;
 wire [31:0] fw_rw_wdata, fw_rw_rdata;
+// The VM window (4m), 0x2000_4000: dvd_vm_inst's vw_* port, sharing we / addr / wdata
+wire        fw_vw_stb, fw_vw_ack;
+wire [31:0] fw_vw_rdata;
 wire        rd_fw_bad;        // the reader's sticky job protocol violation (word 26 [5])
 wire        smap_ovr;         // seek_map: a program-map write lost (sticky), word 26 [6]
 wire        toc_err;          // the track table (dvd/fw/toc.h): a skip dropped or a table
@@ -3172,10 +3175,6 @@ dvd_vm dvd_vm_inst (
     .ptt_upd       (ptt_upd_w),           // SPRM7 follows playback (the reader's part)
     .ptt_val       (ptt_cur_w),
     .dbg_state     (),
-    .dbg_g3        (),
-    .dbg_g14_9     (),
-    .dbg_rsm       (),
-    .dbg_deadend   (),
     .link_fail     (vm_link_fail),       // failed menu link -> HUD "LINK FAIL nn"
     .link_fail_pgcn(vm_link_fail_pgcn),
     // every GPRM write, for the nav event log (dvd/nav_trace.sv)
@@ -3192,7 +3191,15 @@ dvd_vm dvd_vm_inst (
     .rst_ra        (vm_rst_ra),
     .rst_q         (vm_rst_q),
     .rst_done      (vm_rst_done),
-    .jump_ttn_hint (vm_jump_ttn_hint)
+    .jump_ttn_hint (vm_jump_ttn_hint),
+    // the program is firmware (dvd/fw/vm.h): fw_io_inst's second window (4m)
+    .vw_stb        (fw_vw_stb),
+    .vw_we         (fw_rw_we),
+    .vw_addr       (fw_rw_addr),
+    .vw_wdata      (fw_rw_wdata),
+    .vw_ack        (fw_vw_ack),
+    .vw_rdata      (fw_vw_rdata),
+    .vw_want       ()
 );
 
 // Transport / VM seek mux (the VM's LinkCN/LinkPGN cell seeks share the
@@ -7671,7 +7678,11 @@ fw_io #(.NIN(29), .NOUT(22), .NEV(15), .NPULSE(14), .NCAP(2), .NEVS(4), .NDAT(3)
     .rw_addr  (fw_rw_addr),
     .rw_wdata (fw_rw_wdata),
     .rw_ack   (fw_rw_ack),
-    .rw_rdata (fw_rw_rdata)
+    .rw_rdata (fw_rw_rdata),
+    // the VM window (0x2000_4000..0x2000_7FFF) -> dvd_vm_inst; address and data shared
+    .vw_stb   (fw_vw_stb),
+    .vw_ack   (fw_vw_ack),
+    .vw_rdata (fw_vw_rdata)
 );
 // OUT[3..0] (io.h OUT_BCD3..0): packed {4'd0, h, m10, m1, s10, s1, 8'h00}
 assign lin_cur_bcd_w    = fw_out_flat[31:0];

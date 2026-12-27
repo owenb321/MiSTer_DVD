@@ -84,7 +84,7 @@ fw_par mut_fw seam      player.c 's/                     | ab.state << DPAD_O_AB
 # unverified are taken (into garbage, on the board); the oracle ignores them
 fw_par mut_fw noguard   ab.h     's/    if (press) { if (fw_xok()) ab_press(/    if (press) { if (1) ab_press(/' "jump state evt xmem"
 # ab_press linked into the TCM: nothing runs from the window
-fw_par mut_fw tcm       xmem.h   's/#define FW_XMEM __attribute__((noinline, cold, section(".xtext")))/#define FW_XMEM __attribute__((noinline, cold))/' "xmem"
+fw_par mut_fw tcm       ab.h     's/^FW_XMEM static void ab_press(/__attribute__((noinline)) static void ab_press(/' "xmem"
 fw_par_wait
 ls "$R"/*.bad >/dev/null 2>&1 && bad=1
 [ $bad = 0 ] && { echo "RESULT: PASS (red)"; exit 0; } || { echo "RESULT: FAIL (red)"; exit 1; }

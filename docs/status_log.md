@@ -20,7 +20,7 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
 
 ---
 
-## Firmware model: plan, phases 0–2, phase 3 under way (2026-12-23/26; local branches)
+## Firmware model: plan, phases 0–3, phase 4 under way (2026-12-23/26; local branches)
 
 - **What:** a plan to move the control plane (the reader's parse states, the VM, `nav_pci`'s
   decisions, the transport math, telemetry) onto an RV32IM soft CPU running C, with the decoders
@@ -274,8 +274,24 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
     one contiguous run (`xmem.h`, `link.ld`).
   - A WAV chunk of size `0xFFFFFFF8` hung the old chunk walk, and a streaming WAV over 4 GB played
     almost nothing (§4l; `wav_probe_tb` TEST 4d, 5f).
-  ⏳ One fit and one HIL round for all six.
-- **Next concrete step:** that fit and HIL (against the job 3 build), then phase 4 (`firmware_model.md` §7: the VM).
+  ⏳ One fit and one HIL round for all six, together with the VM below.
+- **Phase 4 job 1, the DVD VM (2026-12-26, sim):** `nav_seq` and its microcode ROM are now
+  `dvd/fw/vm.h`, behind `vm_fw_port` in `dvd/dvd_vm.sv`. The wrapper (event latches, pulses, SPRM
+  rules, snapshot requests) is unchanged and stays logic. Contract and result:
+  `firmware_model.md` §4m.
+  - Three-way equal: the old FSM, the microcode and the C over 300 scripts × 120 steps (67,707
+    pulses), and 1,444 restores. The real image on the real CPU agrees over 36 scripts and 51 restores.
+  - **Bug found only with the CPU in the loop:** the verdict wait's timer read "expired" for one clock.
+    The firmware polls once a pass, missed it, and never gave up on a jump with no verdict. The timer
+    now stops at its end. When a block's reader moves to firmware, look for every one-cycle match
+    on its inputs.
+  - `vm.uasm` stays as the oracle (`tools/nav_isa.py`); `nav_ucode*.mem` are gone. Expected about
+    −594 ALMs and −6 M10K for `nav_seq`, less the adapter; ⏳ measured by the fit.
+  - Gates: `run_vm_ab.sh --red`, `run_gprm_ram.sh --red`, `check_fw_reader_wiring.py --red` ([vm]).
+  - `run_mgl.sh`, `run_sprm67.sh` and `run_title_span.sh` had mutation arms aimed at logic that
+    jobs 7–9 moved; they are firmware mutations now.
+- **Next concrete step:** the fit and HIL for jobs 4–9 and the VM (against the job 3 build), then
+  `nav_pci`'s button decisions (the rest of phase 4, `firmware_model.md` §7).
 
 ---
 

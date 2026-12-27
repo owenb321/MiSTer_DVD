@@ -1,3 +1,4 @@
+`include "bench/dvd/reader_fw_mods.svh"   // the CPU box behind reader_fw.svh
 // dvd_vm_tb.sv - unit test for dvd/dvd_vm.sv (the Phase-4 DVD-VM interpreter).
 //
 // PART 1 - fixture vectors: every case from tools/dvd_vm_ref.py selftest
@@ -142,7 +143,10 @@ module dvd_vm_tb;
     // golden fixture cases of part 1 were captured with; [S26] drives other values.
     reg [15:0] cfg14 = 16'h0100, cfg15 = 16'h7CFC, cfg20 = 16'h0001;
 
+    `include "bench/dvd/reader_fw.svh"   // the player CPU: the VM (4m)
+
     dvd_vm dut (
+        `VM_FW_PORTS
         .cfg_sprm14(cfg14), .cfg_sprm15(cfg15), .cfg_sprm20(cfg20),
         // new VM ports tied off (a floating input is X).
         .agl_set(agl_set), .agl_set_val(agl_set_val), .ast_set(1'b0), .ast_set_val(8'd0), .spst_set(1'b0), .spst_set_val(8'd0),
@@ -271,9 +275,7 @@ module dvd_vm_tb;
     endtask
 
     // any event latched but not yet consumed = the VM is still busy
-    wire vm_pending = dut.ev_boot | dut.ev_loaded | dut.ev_error |
-                      dut.ev_cellcmd | dut.ev_pgcend | dut.ev_btn |
-                      dut.ev_menu | dut.ev_chedge;
+    wire vm_pending = dut.vw_want;   // an event waits, or the firmware is running
 
     // wait for the VM to return to V_IDLE with nothing pending
     task wait_idle;
@@ -287,7 +289,7 @@ module dvd_vm_tb;
             t = t + 1;
         end
         if (t >= 200000) fail("wait_idle timeout");
-        repeat (4) @(negedge clk);
+        repeat (64) @(negedge clk);  // the handler's last RAM stores
     end
     endtask
 
@@ -298,12 +300,12 @@ module dvd_vm_tb;
         repeat (4) @(negedge clk);
         t = 0;
         while (((dbg_state[3:0] != 4'd0 && dbg_state[3:0] != 4'd10) ||
-                (dbg_state[3:0] == 4'd0 && vm_pending)) && t < 200000) begin
+                vm_pending) && t < 200000) begin
             @(negedge clk);
             t = t + 1;
         end
         if (t >= 200000) fail("wait_settled timeout");
-        repeat (4) @(negedge clk);
+        repeat (64) @(negedge clk);  // the handler's last RAM stores
     end
     endtask
 
@@ -944,7 +946,7 @@ module dvd_vm_tb;
         // nr_pre was delivered as 0 -- the reveal-return stub, TP Star Wars
         // symptom 1) is a dead-end. It must recover through the MENU fallback
         // chain (best_menu_vts VTSM Root -> ...), NOT the auto-title (= VTS1/
-        // title1 = the copyright). Also latches dbg_deadend = the failing PGC.
+        // title1 = the copyright). Also latches VM_DE_* = the failing PGC.
         nav_ready = 0; vm_restart; wait_idle;
         dut.vm_dom = 2'd2;                 // DOM_VTSM
         dut.vm_vts = 8'd1;
@@ -961,7 +963,7 @@ module dvd_vm_tb;
             cap_jentry != 4'd3)
             fail("S14: dead-end must recover via best_menu_vts VTSM Root");
         if (`VM_DE_PGCN(dut) !== 8'd27 || `VM_DE_VTS(dut) !== 8'd1)
-            fail("S14: dbg_deadend did not latch the failing PGC {01,27}");
+            fail("S14: VM_DE_* did not latch the failing PGC {01,27}");
         nr_pre = 0; cell_count = 8'd2; pulse_loaded; wait_idle;
         $display("S14 0-cell menu dead-end recovers to a menu + latches PGC PASS");
 
@@ -1658,7 +1660,7 @@ module dvd_vm_tb;
         nr_pre = 2; nr_post = 0; nr_cell = 0; cell_count = 8'd3;
         clear_actions; pulse_loaded; wait_idle;
         if (`VM_GPRM(dut, 13)      !== 16'd5) fail("T1: counter g13 initial != 5");
-        if (`VM_GMODE(dut)[13] !== 1'b1)  fail("T1: g13 not in counter mode");
+        if (((`VM_GMODE(dut) >> 13) & 1) !== 1)  fail("T1: g13 not in counter mode");
         do_ticks(3);
         if (`VM_GPRM(dut, 13) !== 16'd8)   fail("T1: g13 != 8 after 3 ticks");
         if (`VM_GPRM(dut, 5)  !== 16'd100) fail("T1: register g5 ticked (must not)");
@@ -2033,11 +2035,46 @@ module dvd_vm_tb;
     endtask
 
     // ========================================================================
+    // S29: a mount lands in the middle of a running handler (docs/firmware_model.md 4m).
+    // The program is firmware, so the wrapper cannot reset it mid-command: vm_fw_port
+    // drops its writes until it claims again, and it starts from a cleared state. A block
+    // of sixteen SetGPRMs and a JumpTT is interrupted at 40 points across its run; the old
+    // block's jump must never escape after the mount, and no GPRM or SPRM may survive.
+    task run_s29;
+        integer d, i, n_mid; reg bad;
+    begin
+        for (i = 0; i < 16; i = i + 1)
+            wr_cmd(i[7:0], {24'h710000, 4'h0, i[3:0], 16'hBEE0 + i[15:0], 16'h0000});
+        wr_cmd(8'd16, 64'h3002000000070000);              // JumpTT 7
+        n_mid = 0; bad = 0;
+        for (d = 0; d < 40 && !bad; d = d + 1) begin
+            vm_restart; wait_idle;
+            nr_pre = 8'd17; nr_post = 0; nr_cell = 0;
+            clear_actions; pulse_loaded;
+            repeat (4000 + d * 120) @(negedge clk);   // a pass takes ~2,300 to see it
+            if (`VM_GPRM(dut, 0) === 16'hBEE0 && !saw_jump) n_mid = n_mid + 1;
+            @(negedge clk); start = 1; clear_actions;
+            @(negedge clk); start = 0;
+            wait_idle;
+            repeat (2000) @(negedge clk);
+            if (saw_jump) bad = 1;
+            for (i = 0; i < 16; i = i + 1) if (`VM_GPRM(dut, i) !== 16'd0) bad = 1;
+            if (`VM_SPRM(dut, 4) !== 16'd1) bad = 1;
+        end
+        if (n_mid < 10 && !bad) fail("S29: the mounts did not land inside the handler (vacuous)");
+        if (bad) fail("S29: an interrupted handler leaked past a mount");
+        else $display("  ok  S29 a mount in mid-handler: %0d of 40 landed inside it, nothing leaked", n_mid);
+        nr_pre = 0;
+    end
+    endtask
+
+    // ========================================================================
     initial begin
         repeat (4) @(negedge clk);
         rst_n = 1;
         repeat (4) @(negedge clk);
 
+        if (!$test$plusargs("only=29")) begin     // +only=29: the mount arm alone (run_vm_ab.sh)
         part1;
         $display("PART 1: %0d fixture cases run", n_cases);
         part2;
@@ -2046,6 +2083,8 @@ module dvd_vm_tb;
         run_s27;
         run_s28;
         part3;
+        end
+        run_s29;
 
         if (errors == 0) $display("ALL TESTS PASS (dvd_vm_tb)");
         else             $display("%0d ERRORS (dvd_vm_tb)", errors);

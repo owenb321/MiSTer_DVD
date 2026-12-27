@@ -2,14 +2,16 @@
 
 ## 0. Status
 
-**Phase 3 under way (2026-12-26, `feature/fw-spike`, local).** Phases 0 to 2 are done: the bench
+**Phases 3 and 4 under way (2026-12-26, `feature/fw-spike`, local).** Phases 0 to 2 are done: the bench
 instrument and baselines (§6), the spike (§4a), and eight transport blocks as firmware (§4b). Phase 3
-moves the reader's IFO side to C, one job at a time (§4d is the contract, §4e to §4l the jobs):
+moves the reader's IFO side to C, one job at a time (§4d is the contract, §4e to §4l the jobs).
+Phase 4 has started: the DVD VM is C as well (§4m), in sim:
 
 | Jobs | What left the reader | State |
 |---|---|---|
 | 1–3 | the mount walk, the PGC walker, the PGC lookup | fit and HIL done |
 | 4–9 | the title chain, a jump's hops, the PGC chain, the time-map seek, the title sets and header gate, the byte-0 probe | sim; one fit and HIL for all six ⏳ |
+| phase 4, 1 | the DVD VM's sequencer (`nav_seq`) | sim; fit and HIL ⏳ |
 
 With job 9, no parsing is left in the reader's RTL: what remains is the pump. The maintainer approved phase 3 on
 2026-12-25 after phase 2's numbers (40,925 ALMs, 548 M10K). The plan was written 2026-12-23 at the
@@ -1729,9 +1731,84 @@ before); the wiring check.
 
 **Result in sim (2026-12-26).** Regress 54/54 equivalent against the job 0 baseline. `run_wav --red`
 9/9 and `run_title_probe` green. ★ One trap in the benches: a case that will never complete now ends
-after 60,000 idle cycles, and that count must start at the reader's first read and be cleared by the
-mount. The firmware sums its DDR3 image after every reset, which takes longer than that, so the first
-version ended every case before the mount was picked up.
+after 60,000 idle cycles, and the mount must clear that count. The reader's outputs are X before the
+first reset, an X count never compares below the limit, and the first version ended every case before
+it began.
+
+### 4m. Phase 4 job 1: the DVD VM (contract)
+
+`nav_seq` (594 ALM and 6 M10K in the job 3 fit) and its program `dvd/nav/vm.uasm` become C, in
+`dvd/fw/vm.h`. **The wrapper around it does not change**: the event latches and their priority, the
+wait timer, the pulses, the SPRM1/2/3/6/7/8 rules, `pre_done`, the LFSR and the snapshot/restore
+requests all act in a given cycle, so they stay logic (`nav_engine.md` §1). The firmware sees the
+VM through the same numbered input and output ports the microcode used.
+
+**What replaces `nav_seq`:** `vm_fw_port`, a bus adapter in `dvd/dvd_vm.sv`.
+
+**The window** is `fw_io`'s second range, 0x2000_4000 to 0x2000_7FFF, passed to `dvd_vm`'s `vw_*`
+port as the reader's is to `rw_*`:
+
+| Address | | |
+|---|---|---|
+| 0x2000_4000 + 4k | R | input port k (k < 64; 32..63 the live-SPRM window) |
+| 0x2000_4100 | R | EV: `{own[31], mode[5], valid[4], index[3:0]}`. A valid read TAKES the event and unparks |
+| 0x2000_4200 + 4k | R | program-map byte k (k < 128) |
+| 0x2000_5000 + 4k | W | output port k (k < 32) |
+| 0x2000_5080 | W | PARK: wait for an event, bit 0 = mode (0 idle, 1 a jump's verdict) |
+| 0x2000_5084 | W | CLAIM: `own` = 1 |
+| 0x2000_50C0 + 4k | W | a copy of GPRM k (k < 16), for `nav_trace` |
+| 0x2000_6000 + 4k | R | command-table word k (k < 2048), 16 bits: a command is 4 |
+
+**Ownership.** Reset and every mount (`start`) clear `own` and the park. Until the firmware CLAIMs
+again, its writes are dropped: a handler the mount interrupted cannot leak a jump into the new
+disc. An EV read with `own` clear tells the firmware to CLAIM and run RESET, which is what the
+microcode's `restart` did. An event that arrives meanwhile stays latched in the wrapper.
+
+**The pass.** `vm_pass()` runs from the main loop, before the reader's jobs and again after them, so a
+jump the VM issues is claimed in the same pass and a finished load is acted on without waiting for
+the next one. Idle, each is one read. A command block yields at a command boundary once its slice
+(`RD_SLICE`) is spent: the 4,096-command fuse at C speed would otherwise hold the main loop ~100 ms.
+
+**State** is a struct at a fixed address, the top 96 bytes of the TCM (`.vmstate`, link.ld), not
+zeroed by the C runtime. ★ Fixed, so benches can read and set it by name whatever the image
+(`bench/dvd/dvd_vm_peek.svh`), mutants included. The snapshot's words, their order and their format
+id (`USNAP_FMT` 0x3f84) are unchanged, so save states written by a microcode build still load.
+
+**Verification**, in this order:
+1. **Host:** the same `vm.h` compiled natively runs in `tools/nav_shell.py` in place of the
+   microcode emulator, against the old FSM over the generated corpus (`vm_ab.py`), and against the
+   microcode for what the FSM lacks (snapshot, restore). The `;MUT` arms become mutations of `vm.h`.
+2. **RTL:** the CPU runs the real image against the wrapper and the adapter, on the same corpus.
+3. Every bench with a `dvd_vm`, through the one CPU that also runs the reader's jobs.
+4. `nav_offline` over the disc library, C against microcode: no difference allowed.
+
+**Retired to the bench:** `vm.uasm` and its emulator stay as the oracle (`tools/nav_isa.py`); the ROM
+images, the generated RTL blocks they fed and `nav_seq` go.
+
+**Not a cycle match.** The microcode took ~20 to 60 cycles a command; C from DDR3 takes several
+hundred. The gate is §6's: a menu's button to its first picture, and a boot chain's hops.
+
+**Result in sim (2026-12-26).**
+
+- **Host:** 300 scripts × 120 steps, 67,707 pulses: old FSM = microcode = C, and 1,444 restores
+  against the microcode. A yield at every command boundary (`YIELD=1`) changes nothing.
+- **Size:** the cold image grew from 19,296 to 25,476 of 53,244 bytes. The TCM has 816 bytes left
+  for the stack (the link fails under 640). ★ The build now passes `-fno-jump-tables
+  -fno-tree-switch-conversion`: GCC put the VM's `switch` tables in `.rodata`, which is TCM, and the
+  image did not link without the flags.
+- **Latency in the reader bench:** Menu key to the title resuming, 3,518 cycles (130 µs). A pass of
+  the main loop is ~2,300 cycles; a SetGPRM is ~250.
+
+**★ What only the CPU in the loop found:** the verdict wait's timer was "expired" for exactly one
+clock. The sequencer looked every clock and never missed it. The firmware looks once a pass, the
+counter had wrapped to 0 by then, and the give-up after a jump with no verdict (~0.6 s) never came.
+The host model could not show it, since its timer is a level. The timer now stops at its end
+(`run_vm_ab.sh` W14). **A polled consumer needs levels: when a block's reader moves to firmware,
+look for every one-cycle match on its inputs.**
+
+**A mount in mid-handler** has its own arm (`dvd_vm_tb` S29: 40 mounts across a running block, 35 of
+them inside it; with `own` left set by a mount, the old block's jump escapes), because the A/B
+mounts only at rest.
 
 ## 5. Firmware structure and responsiveness
 

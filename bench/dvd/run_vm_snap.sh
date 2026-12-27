@@ -5,14 +5,14 @@
 #   GREEN  bench/dvd/vm_snap_tb.sv: arms [absent] [empty] [req] [words] [nochange]
 #          [pos] [reread] [busy], the restore's [refuse] [load] [pending] [land], and the
 #          OSD rows' [ui] [menusoff] (save states step 4) all PASS --
-#          the real microcode and vm_snap together
+#          the VM (firmware, on the player CPU) and vm_snap together
 #          tools/check_vm_snap_wiring.py: the emu.sv / dvd_vm / nav_dsi / qsf /
 #          dvd_ctl.cpp seams (emu.sv has no bench)
 #   RED    (--red) every mutation of dvd/vm_snap.sv must fail EXACTLY the arms listed
 #          beside it, and the wiring check must catch each wiring mutation.
 #
-# The microcode's own side -- a snapshot changes nothing the VM does, its words equal
-# the Python model's, and its ;MUT / wrapper arms -- is bench/dvd/run_vm_ab.sh. The
+# The VM's own side -- a snapshot changes nothing the VM does, its words equal the
+# microcode emulator's, and the firmware / wrapper arms -- is bench/dvd/run_vm_ab.sh. The
 # Main's side is main/tests/run_tests.sh (dvd_ctl_test [6]..[11], ctl-vs-* arms).
 #
 # vvp exits 0 on a bench that only prints FAIL, so the verdict is the bench's own

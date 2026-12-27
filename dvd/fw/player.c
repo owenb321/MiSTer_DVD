@@ -19,6 +19,7 @@
 #include "toc.h"
 #include "ab.h"
 #include "rd.h"
+#include "vm.h"
 
 static scrub_t scr;                    /* .bss: all zero = scrub_ctrl's reset state */
 static lin_t lin;                      /* ... and lin_rate's */
@@ -216,6 +217,7 @@ static void read_scrub_in(scrub_in_t *in)
 
 int main(void)
 {
+    vm_init();
     for (;;) {
         /* now first: an edge at or before it is already captured when CAP is read */
         uint32_t now = FW_CYCLES;
@@ -340,6 +342,11 @@ int main(void)
 
         /* The reader's parse jobs (rd.h, docs/firmware_model.md 4d): last, so a job's
          * slice never delays this pass's transport outputs. Idle, it is one read. */
+        /* The DVD VM (vm.h, 4m) on both sides of it: a jump the VM issues is claimed, and
+         * a finished load is acted on, in the same pass. Its code is in DDR3. */
+        uint32_t vm_on = fw_xok();
+        if (vm_on) vm_pass();
         rd_pass(&rd);
+        if (vm_on) vm_pass();
     }
 }

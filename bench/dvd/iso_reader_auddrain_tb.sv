@@ -159,6 +159,7 @@ module iso_reader_auddrain_tb;
     );
 
     dvd_vm vm (
+        `VM_FW_PORTS
         // player parameters: the pre-player_regs constants (feature/player-regs)
         .cfg_sprm14(16'h0100), .cfg_sprm15(16'h7CFC), .cfg_sprm20(16'h0001),
         .agl_set(1'b0), .agl_set_val(4'd1), .ast_set(1'b0), .ast_set_val(8'd0), .spst_set(1'b0), .spst_set_val(8'd0),

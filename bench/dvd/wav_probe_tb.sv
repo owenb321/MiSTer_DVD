@@ -156,13 +156,10 @@ module wav_probe_tb;
     integer errors = 0;
     // cycles since the reader last read or delivered: a case that will never complete (a
     // mutant's) ends here instead of at the cycle limit
-    // (counted from the first read: the firmware first checks its DDR3 image, ~10 ms)
+    // (the mount clears it: the reader's outputs are X before the first reset, and an X
+    // count never compares < 60000, so every case ended before it began)
     integer idle = 0;
-    reg     awake = 0;
-    always @(posedge clk) begin
-        if (sd_rd) awake = 1;
-        idle = (!awake || start || sd_rd || sd_ack || stream_valid) ? 0 : idle + 1;
-    end
+    always @(posedge clk) idle = (start || sd_rd || sd_ack || stream_valid) ? 0 : idle + 1;
     integer i, t, bad0;
     integer maxlba = 0;                     // highest block read since the mount
     always @(posedge clk) if (sd_rd && sd_lba > maxlba) maxlba = sd_lba;
@@ -194,7 +191,7 @@ module wav_probe_tb;
             m = 0; cap_n = 0; maxlba = 0;
             file_size = img_n;
             @(posedge clk);
-            awake = 0; idle = 0;
+            idle = 0;
             start = 1; @(posedge clk); start = 0;
         end
     endtask
@@ -287,7 +284,7 @@ module wav_probe_tb;
             gold_from_meta;
             rst_n = 0; repeat (4) @(posedge clk); rst_n = 1; @(posedge clk);
             m = 0; cap_n = 0; file_size = 64'h1_0000_0064;
-            @(posedge clk); awake = 0; idle = 0;
+            @(posedge clk); idle = 0;
             start = 1; @(posedge clk); start = 0;
             t = 0;
             while (cap_n < gold_n && t < 200000) begin @(posedge clk); t = t + 1; end

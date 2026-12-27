@@ -118,6 +118,28 @@ red() {
     rm -rf "$d"
 }
 
+# redfw <name> <sed-script on dvd/fw/rd_walk.h> <expected-failing-arms> [extra-defines]
+# The PGC walk (the span's max / min) is firmware since phase 3 job 2: the same checks, on
+# a firmware mutant (bench/dvd/fw_mut.sh) under the unmutated reader.
+redfw() {
+    local name=$1 script=$2 want=$3 defs=${4:-} out fwd got d
+    if ! out=$(bench/dvd/fw_mut.sh ".sim/title_span_fw/$name" rd_walk.h "$script"); then
+        echo "  FAIL $name: the firmware mutant was not built (anchor moved, or a build error)"; fail=1; return
+    fi
+    mapfile -t fwd <<< "$out"
+    d=$(mktemp -d)
+    if ! iv "$d/sim" "${fwd[@]}" $defs $RTL $DEPS bench/dvd/title_span_tb.sv 2>"$d/build"; then
+        echo "  FAIL $name: does not build"; sed 's/^/      /' "$d/build"; fail=1
+    else
+        vvp "$d/sim" > "$d/log" 2>&1
+        got=$(sed -n 's/^  FAIL: \(.\).*/\1/p' "$d/log" | sort -u | tr -d '\n')
+        if [ "$got" = "$want" ]; then echo "  PASS $name (arms $got failed, as designed)"
+        else echo "  FAIL $name: expected arms [$want] to fail, got [$got]"
+             grep 'FAIL:' "$d/log" | sed 's/^/      /'; fail=1; fi
+    fi
+    rm -rf "$d"
+}
+
 # red_bar <name> <sed-script> -- mutates dvd/seek_bar.sv and runs seek_bar_tb,
 # which must then FAIL. Same three checks as red().
 red_bar() {
@@ -158,27 +180,20 @@ red_time() {
 if [ "${1:-}" = "--red" ]; then
     echo "== RED arms =="
     # M1: the pre-fix rule -- the last-written cell's last_sector.
-    red M1-prefix \
-        "s@if (cell_wi == 8'd0 || cell_last_w > title_last_rbn)\$@if (1'b1)@" \
-        "BCDE"
-    # M2: keep the max, drop the cell-0 re-seed. Arm F sees the previous PGC's
-    # span leak; arm D sees the LINEAR pre-mount value (total_blocks-1) survive.
-    red M2-noseed \
-        "s@if (cell_wi == 8'd0 || cell_last_w > title_last_rbn)\$@if (cell_last_w > title_last_rbn)@" \
-        "DF"
+    redfw M1-prefix  "s@if (wi == 0 || lastr > k->tlast)@if (1)@" "BCDE"
+    # M2: keep the max, drop the cell-0 re-seed. Arm F sees the previous PGC's span leak.
+    # (Arm D failed too while the max lived in title_last_rbn itself, which holds the
+    # linear pre-mount value; the firmware keeps its own, so the first PGC is clean.)
+    redfw M2-noseed  "s@if (wi == 0 || lastr > k->tlast)@if (lastr > k->tlast)@" "F"
     # M3: take the MIN instead of the MAX.
-    red M3-inverted \
-        "s@if (cell_wi == 8'd0 || cell_last_w > title_last_rbn)\$@if (cell_wi == 8'd0 || cell_last_w < title_last_rbn)@" \
-        "BCDEF"
+    redfw M3-inverted "s@if (wi == 0 || lastr > k->tlast)@if (wi == 0 || lastr < k->tlast)@" "BCDEF"
     # M5: change 2 reverted -- a gap landing plays the last cell again.
     red M5-gaplast \
         "s@cell_i       <= rbn_bt_v ? rbn_bt_i : 8'd0;@cell_i       <= cell_count - 8'd1;@" \
         "G" "-DTITLE_SPAN_GAP"
     # M6: title_first back to cell[0].first -- the state BETWEEN the two halves of
     # the fix. The mirror shape is exactly what that state cannot serve.
-    red M6-firstcell0 \
-        "s@if (cell_wi == 8'd0 || {wacc, pb_rdata} < title_first_rbn)@if (cell_wi == 8'd0 || 1'b0)@" \
-        "HIJ" "-DTITLE_SPAN_LATE0"
+    redfw M6-firstcell0 "s@if (wi == 0 || first < k->tfirst)@if (wi == 0)@" "HIJ" "-DTITLE_SPAN_LATE0"
     # M7/M8 mutate scrub_ctrl, not the reader: the crossing rules live there.
     red M7-nocrosslo \
         "s@wire cross_lo = ~pending_dir@wire cross_lo = 1'b0 \&\& ~pending_dir@" \
@@ -190,7 +205,7 @@ if [ "${1:-}" = "--red" ]; then
     # list: the pointer never gets past entry 0, so only chapter 1 ever draws.
     # That is the board's "only one chapter marker shows up", in one sed.
     red_bar M9-firsttick \
-        "s@end else if (tick_ok \&\& s0_low \&\& tk_bit) begin@end else if (tick_ok \&\& s0_low \&\& (s0_x == tick_col[0] || s0_x == tick_col[0] + 10'd1)) begin@"
+        "s@end else if (tick_show \&\& s0_low \&\& tk_bit) begin@end else if (tick_show \&\& s0_low \&\& (s0_x == tick_col[0] || s0_x == tick_col[0] + 10'd1)) begin@"
     red_bar MA-thinnotch \
         "s@if (dv_qcap <= 10'd510) tick_bm\[dv_qcap\[8:0\] + 9'd1\] <= 1'b1;@if (dv_qcap <= 10'd510) tick_bm[dv_qcap[8:0]] <= 1'b1;@"
     # MB restores the ascending-order early exit that froze the preview at 0.
