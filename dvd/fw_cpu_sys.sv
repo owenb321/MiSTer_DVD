@@ -7,7 +7,7 @@
 //   0x4000_0000 .. +64 KiB       XMEM: cold code and its read-only data in DDR3, served by
 //                                dvd/fw_xmem.sv on the x_* port (instruction refills and
 //                                data reads; a write there is acked and dropped)
-//   0x4001_0000 .. +448 KiB      XDATA: data memory in DDR3, the same port, data bus only
+//   0x4001_0000 .. +896 KiB      XDATA: data memory in DDR3, the same port, data bus only
 //   anything else                io_* (one access at a time; the core decodes it)
 //
 // The TCM is one single-port M10K group that both buses share, data first (see the
@@ -39,7 +39,7 @@ module fw_cpu_sys #(
 
     output            x_stb,          // XMEM/XDATA access, held until x_ack
     output            x_we,           // an XDATA store
-    output     [18:2] x_addr,         // byte offset in the window
+    output     [19:2] x_addr,         // byte offset in the window
     output     [31:0] x_wdata,
     output      [3:0] x_sel,
     input             x_ack,          // one cycle; x_data valid with it
@@ -115,12 +115,13 @@ module fw_cpu_sys #(
     end
 
     // ---- XMEM: byte 0x4000_0000 = word 0x1000_0000, 64 KiB = 2^14 words; XDATA follows it,
-    // the window is 512 KiB = 2^17 words ----
+    // the window is 1 MiB = 2^18 words ----
     wire       i_x  = i_adr[29:14] == 16'h4000;
-    wire       d_x  = d_adr[29:17] == 13'h800;
-    wire       d_xro = d_adr[16:14] == 3'd0;     // the image: read-only
+    wire       d_x  = d_adr[29:18] == 12'h400;
+    wire       d_xro = d_adr[17:14] == 4'd0 || &d_adr[17:14];   // no store: the image, and the
+                                                              // top 64 KiB, which is not ours
     reg        x_busy = 1'b0, x_own_d = 1'b0, d_xw = 1'b0;
-    reg [16:0] x_a = 17'd0;
+    reg [17:0] x_a = 18'd0;
     reg        x_w = 1'b0;
     wire       x_iack = x_busy & ~x_own_d & x_ack;
     wire       x_dack = x_busy &  x_own_d & x_ack;
@@ -130,11 +131,11 @@ module fw_cpu_sys #(
         else if (x_busy) begin
             if (x_ack) x_busy <= 1'b0;
         end else if (d_cyc & d_stb & d_x & ~(d_we & d_xro) & ~d_xw) begin
-            x_busy <= 1'b1; x_own_d <= 1'b1; x_a <= d_adr[16:0]; x_w <= d_we;
+            x_busy <= 1'b1; x_own_d <= 1'b1; x_a <= d_adr[17:0]; x_w <= d_we;
         end else if (d_cyc & d_stb & d_x & d_we & ~d_xw) begin
             d_xw <= 1'b1;                        // a write to the image: acked, dropped
         end else if (i_cyc & i_stb & i_x & ~x_iack) begin
-            x_busy <= 1'b1; x_own_d <= 1'b0; x_a <= {3'd0, i_adr[13:0]}; x_w <= 1'b0;
+            x_busy <= 1'b1; x_own_d <= 1'b0; x_a <= {4'd0, i_adr[13:0]}; x_w <= 1'b0;
         end
     end
     assign x_stb  = x_busy;

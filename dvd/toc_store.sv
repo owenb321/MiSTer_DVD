@@ -50,6 +50,15 @@ module toc_store #(
     input  wire  [7:0] ioctl_dout,
     input  wire [15:0] ioctl_index,
 
+    // the player firmware's own table (a DVD-VR image, dvd/fw/rd_vr.h; docs/firmware_model.md
+    // 4q): one strobe a word, in this order: 0 an entry's start; 1 {start flag [26], blk10
+    // [25:10], index [9:0]}, which writes the entry; 2 the total; 3 {kind [13:12], n [10:0]},
+    // which commits. The firmware built it, so there is nothing to check but the order. Ignored
+    // while a download is ours: the Main's table wins.
+    input  wire        fw_w,
+    input  wire [1:0]  fw_wk,
+    input  wire [31:0] fw_wdata,
+
     // cleared whenever a new image is mounted: a table belongs to ONE disc.
     input  wire        mount,
 
@@ -196,6 +205,25 @@ module toc_store #(
                         default: ;                         // byte 7 reserved
                     endcase
                 end
+            end
+
+            // ---- the firmware's writes ---------------------------------------
+            if (fw_w && !dl_here && !(dl_prev && idx_q)) begin
+                case (fw_wk)
+                    2'd0: word    <= fw_wdata;
+                    2'd1: begin
+                              ram_we <= 1'b1; ram_wa <= fw_wdata[9:0];
+                              ram_wd <= {fw_wdata[26:10], word};
+                          end
+                    2'd2: tot_raw <= fw_wdata;
+                    2'd3: begin
+                              n_ent     <= fw_wdata[10:0];
+                              total_blk <= tot_raw;
+                              kind      <= fw_wdata[13:12];
+                              toc_valid <= 1'b1;
+                              gen       <= gen + 4'd1;
+                          end
+                endcase
             end
 
             // ---- commit, only if EVERYTHING checks out ----------------------

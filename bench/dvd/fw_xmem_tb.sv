@@ -75,7 +75,7 @@ module fw_xmem_tb;
         .b_busy(b_busy), .b_rdata(b_rq), .b_rvalid(b_rv),
         .ddr_addr(d_addr), .ddr_burstcnt(d_bc), .ddr_read(d_rd), .ddr_write(d_wr), .ddr_wdata(d_wd),
         .ddr_be(d_be), .ddr_busy(d_busy), .ddr_rdata(d_rq), .ddr_rvalid(d_rv), .own_ovr());
-    reg [63:0] mem [0:131071];               // the whole 512 KiB window and what is below it
+    reg [63:0] mem [0:131071];               // the whole 960 KiB of it we use, and what is below it
     reg [63:0] rq_d [0:255];  integer rq_t [0:255];  integer rq_w = 0, rq_r = 0, k0;
     initial for (k0 = 0; k0 < 131072; k0++) mem[k0] = 64'hBAD0_0000_0000_0000 | k0;
     always @(posedge clk) begin
@@ -93,7 +93,7 @@ module fw_xmem_tb;
     end
 
     // ---- the DUT ----
-    reg c_stb = 0;  reg [18:2] c_addr = 0;  wire c_ack;  reg c_we = 0;  reg [31:0] c_wdata = 0;  reg [3:0] c_sel = 0;  wire [31:0] c_data;
+    reg c_stb = 0;  reg [19:2] c_addr = 0;  wire c_ack;  reg c_we = 0;  reg [31:0] c_wdata = 0;  reg [3:0] c_sel = 0;  wire [31:0] c_data;
     fw_xmem #(.DDR_BASE(BASE), .XBYTES(XB), .SUM_MAGIC(MAGIC)) dut (.clk(clk), .rst_n(rst_n),
         .h_own(h_own), .h_raddr(h_raddr), .h_q(h_q), .h_we(h_we), .h_waddr(h_waddr),
         .cpu_hold(cpu_hold), .xok(xok), .sum(sum),
@@ -126,7 +126,7 @@ module fw_xmem_tb;
     task automatic cpu_read(input integer wi);
         integer t;
         begin
-            @(negedge clk); c_stb = 1; c_addr = {3'd0, wi[13:0]};
+            @(negedge clk); c_stb = 1; c_addr = {4'd0, wi[13:0]};
             t = 0; @(posedge clk); while (!c_ack && t < 500) begin @(posedge clk); t++; end
             if (t >= 500) begin if (!f_read) $display("[read] word %0d never acked", wi); f_read = 1; end
             else if (c_data !== img_w(wi)) begin
@@ -137,7 +137,7 @@ module fw_xmem_tb;
     endtask
     // XDATA: 256 words at the window's byte 0x1_0000 and 256 at its very end
     reg [31:0] xdm [0:511];
-    function automatic [18:2] xda(input integer k); xda = k < 256 ? 17'h04000 + k : 17'h1FF00 + (k - 256); endfunction
+    function automatic [19:2] xda(input integer k); xda = k < 256 ? 18'h04000 + k : 18'h3BF00 + (k - 256); endfunction
     task automatic xd_op(input integer k, input we);
         integer t; reg [31:0] d; reg [3:0] s;
         begin
@@ -197,7 +197,7 @@ module fw_xmem_tb;
         // a CPU read posted from reset: it must wait for the copy, then return the image
         if (mode == 0) begin : early
             integer t;
-            @(negedge clk); c_stb = 1; c_addr = 17'd5; t = 0;
+            @(negedge clk); c_stb = 1; c_addr = 18'd5; t = 0;
             @(posedge clk); while (!c_ack && t < 400000) begin @(posedge clk); t++; end
             if (dut.copied !== 1'b1 || c_data !== img_w(5)) begin
                 if (!f_read) $display("[read] the early read: copied %b, %h vs %h", dut.copied, c_data, img_w(5)); f_read = 1;

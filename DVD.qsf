@@ -157,6 +157,7 @@ set_global_assignment -name SYSTEMVERILOG_FILE dvd/nav_dsi.sv
 # dvd/scrub_ctrl.sv: player firmware since phase 2 (dvd/fw/scrub.h); kept as the bench oracle.
 # dvd/trick_ctrl.sv: player firmware since phase 2 (dvd/fw/trick.h); kept as the bench oracle.
 set_global_assignment -name SYSTEMVERILOG_FILE dvd/trick_es_filter.sv
+set_global_assignment -name SYSTEMVERILOG_FILE dvd/seq_aspect.sv
 set_global_assignment -name SYSTEMVERILOG_FILE dvd/kbd_hold.sv
 set_global_assignment -name SYSTEMVERILOG_FILE dvd/pad_hold.sv
 # dvd/dpad_seek.sv: retired into the player firmware (dvd/fw/dpad.h); kept as the bench oracle

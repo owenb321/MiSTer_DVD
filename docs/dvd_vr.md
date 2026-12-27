@@ -1,5 +1,9 @@
 # DVD-VR recorder discs — design record
 
+> **2026-12-26:** an *image* is now read by the core's own firmware too (`dvd/fw/rd_udf.h`, `rd_vr.h`;
+> `firmware_model.md` §4q), so it plays on stock Main. `MiSTer_DVDcss` still claims it first when it runs, and
+> physical discs still need it. This page's findings about the format are the specification of both.
+
 Status: ✅ **MERGED (PR #213, 2026-12-22; rebased onto `main` 2026-12-01, the original
 Sept 2026 `feature/dvd-vr` was never pushed). Host-proven RED/GREEN against two independent
 oracles and two real recorder discs' files; ✅ HIL on rig 236 with an image (2026-12-01,

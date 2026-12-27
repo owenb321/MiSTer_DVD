@@ -1,6 +1,6 @@
 /* xdata.h -- the firmware's tables in DDR3 (docs/firmware_model.md 4q).
  *
- * XDATA is CPU bytes 0x4001_0000..0x4007_FFFF: read/write, behind the same port and line
+ * XDATA is CPU bytes 0x4001_0000..0x400E_FFFF: read/write, behind the same port and line
  * buffer as the cold code (dvd/fw_xmem.sv). A read costs up to ~40 cycles, a write ~10, so
  * it is for tables a parse fills once and a job looks up, never for the per-pass path.
  *

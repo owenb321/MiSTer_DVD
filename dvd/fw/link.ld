@@ -4,7 +4,7 @@
 ENTRY(_start)
 MEMORY { TCM (rwx) : ORIGIN = 0x00000000, LENGTH = 16K
          XMEM (rx) : ORIGIN = 0x40000000, LENGTH = 53244
-         XDATA (rw) : ORIGIN = 0x40010000, LENGTH = 448K }
+         XDATA (rw) : ORIGIN = 0x40010000, LENGTH = 896K }
 SECTIONS {
     /* Cold code (FW_COLD: .text.unlikely*) first, then the hot code in one contiguous run:
      * the I-cache is 4 KiB, direct-mapped, and the main loop's lines must not alias each

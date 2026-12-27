@@ -71,7 +71,7 @@ mut xdlane  's/ddr_be    <= c_addr\[2\] ? {c_sel, 4'"'"'d0} : {4'"'"'d0, c_sel};
 # a store acked before the port can take it (the command it replaces is lost)
 mut xdbusy  's/^                if (cmd_free) begin$/                if (1'"'"'b1) begin/' "xdata cmd" "0"
 # the window one line short of its top bits: XDATA aliases onto the image
-mut xdalias 's/ddr_addr  <= DDR_BASE + {13'"'"'d0, c_addr\[18:3\]};/ddr_addr  <= DDR_BASE + {16'"'"'d0, c_addr[15:3]};/' "read xdata" "0"
+mut xdalias 's/ddr_addr  <= DDR_BASE + {12'"'"'d0, c_addr\[19:3\]};/ddr_addr  <= DDR_BASE + {16'"'"'d0, c_addr[15:3]};/' "read xdata" "0"
 # the flags given a reset term (D4 rule 1): a reset mid-scrub copies the half-zeroed host
 mut rstflag 's/i <= 17'"'"'d0; ph <= 2'"'"'d0;/i <= 17'"'"'d0; ph <= 2'"'"'d0; copied <= 1'"'"'b0; scrubbed <= 1'"'"'b0;/' "copy sum read xdata" "3"
 # the line fill dropped by a core reset: the fill's late beats land in the next line

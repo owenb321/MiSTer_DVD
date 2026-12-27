@@ -5,10 +5,9 @@ recordings back to back, in the order they were recorded. VR mode is the one tha
 you edit and erase on the recorder afterwards. These are usually DVD-RW or DVD-RAM, and
 almost nothing modern plays them.
 
-!!! note "Needs `MiSTer_DVDcss`"
-    Recorder discs are read by the custom Main, the same one
-    [physical discs](physical-discs.md) use. Install it first. The stock MiSTer Main
-    cannot read a recorder disc's filesystem.
+!!! note "A disc in the drive needs `MiSTer_DVDcss`"
+    An image of a recorder disc plays with the stock MiSTer Main. A disc in a USB drive
+    needs the custom Main, the same one every [physical disc](physical-discs.md) does.
 
 ## Is my disc a VR disc?
 
@@ -90,10 +89,12 @@ Look at the disc on a PC:
   recordings.
 - **Copy-protected recordings are skipped.** Broadcasts marked "copy once" are recorded
   with CPRM protection, which cannot be played outside the recorder. The rest of the disc
-  still plays, and a message says how many were skipped. If every recording is protected,
-  the disc does not play at all and the message says so.
+  still plays, and a message says how many were skipped (`PROTECTED 02`, or a longer one
+  from `MiSTer_DVDcss`). If every recording is protected, the disc does not play at all
+  and the message stays up.
 - **DVD-R discs recorded in VR mode are not supported.** They use a filesystem layout
-  the reader does not handle. The reason is written to `/tmp/dvd_report.log`. DVD-RW
+  the reader does not handle. With `MiSTer_DVDcss` the reason is written to
+  `/tmp/dvd_report.log`. DVD-RW
   discs from a set-top recorder are supported, including the layout that lets the drive
   move worn sectors to spare areas.
 - **Still photos and audio-only recordings** on the disc are not played.

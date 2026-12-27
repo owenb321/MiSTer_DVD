@@ -20,7 +20,7 @@
 // one-line buffer (32 bytes = 8 words = one 4-beat DDR burst), acking each word as soon as
 // its beat has arrived, so an I-cache refill streams.
 //
-// The window is 512 KiB. Its first 64 KiB hold the image and are read-only (fw_cpu_sys drops
+// The window is 1 MiB. Its first 64 KiB hold the image and are read-only (fw_cpu_sys drops
 // a store there); the rest is the CPU's data memory in DDR3 (XDATA, docs/firmware_model.md
 // 4q), right after the image's region. A store is one 64-bit beat with byte enables, acked
 // when the command register takes it: one master and one port, so a later read of the same
@@ -55,7 +55,7 @@ module fw_xmem #(
     // the CPU's accesses in the window (one at a time; c_stb held until c_ack)
     input  wire        c_stb,
     input  wire        c_we,              // XDATA only (c_addr >= 64 KiB)
-    input  wire [18:2] c_addr,            // byte offset in the window, word aligned
+    input  wire [19:2] c_addr,            // byte offset in the window, word aligned
     input  wire [31:0] c_wdata,
     input  wire  [3:0] c_sel,
     output reg         c_ack,
@@ -101,13 +101,13 @@ module fw_xmem #(
     localparam integer NBEAT = XBYTES / 8;
 
     // ---- the line buffer (no reset) ----
-    reg  [13:0] tag = 0;                  // c_addr[18:5]
+    reg  [14:0] tag = 0;                  // c_addr[19:5]
     reg         tvalid = 0;
     reg  [31:0] line [0:7];
     reg   [7:0] have = 0;                 // words arrived
     reg         fill = 0;                 // a burst is requested or in flight
     reg   [1:0] fbeat = 0;                // its next beat
-    wire [13:0] c_tag = c_addr[18:5];
+    wire [14:0] c_tag = c_addr[19:5];
     wire  [2:0] c_w   = c_addr[4:2];
     wire        hit   = tvalid && tag == c_tag && have[c_w];
     wire        cmd_free = !(ddr_write || ddr_read) || !ddr_busy;   // no command left waiting
@@ -172,7 +172,7 @@ module fw_xmem #(
             if (c_stb && !c_ack && c_we) begin
                 if (cmd_free) begin
                     ddr_write <= 1'b1; ddr_burstcnt <= 8'd1;
-                    ddr_addr  <= DDR_BASE + {13'd0, c_addr[18:3]};
+                    ddr_addr  <= DDR_BASE + {12'd0, c_addr[19:3]};
                     ddr_wdata <= {c_wdata, c_wdata};
                     ddr_be    <= c_addr[2] ? {c_sel, 4'd0} : {4'd0, c_sel};
                     c_ack     <= 1'b1;
@@ -184,7 +184,7 @@ module fw_xmem #(
                 // a miss: fetch the whole line (in order, so the refill streams)
                 tag <= c_tag; tvalid <= 1'b1; have <= 8'd0; fill <= 1'b1; fbeat <= 2'd0;
                 ddr_read <= 1'b1; ddr_burstcnt <= 8'd4; ddr_be <= 8'hFF;
-                ddr_addr <= DDR_BASE + {13'd0, c_tag, 2'd0};
+                ddr_addr <= DDR_BASE + {12'd0, c_tag, 2'd0};
             end
         end
     end

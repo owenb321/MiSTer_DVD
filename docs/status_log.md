@@ -22,6 +22,12 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
 
 ## Firmware model: plan, phases 0–5 coded, phase 6 started, HIL under way (2026-12-23/26; local branches)
 
+- **Phase 6 job 2, DVD-VR images read by the core itself (2026-12-26, sim):** a DVD recorder disc's image no longer
+  needs the custom Main. The firmware reads its UDF filesystem and `VR_MANGR.IFO`, and the reader plays the recordings
+  as one linear stream whose sectors the firmware maps run by run (`firmware_model.md` §4q "Job 2 result"). Track
+  table, per-recording aspect and CPRM skipping are as in the Main, whose code is the reference on the host.
+  New on screen: `PROTECTED nn`. Gates: `run_vr_fw.sh --red`, `run_vr_map.sh --red`, `check_vr_map_wiring.py --red`.
+  **Next:** the fit, HIL on stock Main with real recorder images, then job 3 (UDF-only DVD-Video).
 - **Phase 6 job 1, writable DDR3 and all 891 title VOBs (2026-12-26, sim):** the CPU can now store to 448 KiB of
   DDR3 after its code image, through the same port (`firmware_model.md` §4q "Job 1 result"). The first table there is
   every title VOB on the disc, the spec's 891, where the RTL held 100 and dropped the rest silently. The pump

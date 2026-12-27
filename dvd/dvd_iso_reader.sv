@@ -95,8 +95,15 @@ module dvd_iso_reader #(
     input      [31:0] rw_wdata,
     output reg        rw_ack,
     output reg [31:0] rw_rdata,
-    output            fw_open,      // a firmware job is open (benches gate the CPU clock on it)
+    output            fw_open,      // a firmware job is open, or a map run wanted (benches gate the CPU clock on it)
     output reg        fw_bad,       // sticky: a job protocol violation (telemetry word 26 [5])
+    // the firmware's track table (docs/firmware_model.md 4q; dvd/toc_store.sv takes 0..3):
+    // one strobe per window write, its data on rw_wdata in the same cycle
+    output            toc_w,
+    output     [2:0]  toc_wk,       // 0 start, 1 entry, 2 total, 3 commit; 4: recordings left out
+    // the mapped linear stream's display aspect (aspect_ratio_information to force on the
+    // video ES, 0 = leave), in step with stream_data
+    output reg [1:0]  lin_asp,
 
     // Control
     input             start,        // pulse: begin from a freshly mounted image
@@ -643,7 +650,17 @@ module dvd_iso_reader #(
 // =========================================================================
 // Total size in 2048-byte sectors (rounded up)
 // =========================================================================
-wire [31:0] total_blocks = file_size[42:11] + (file_size[10:0] != 11'd0);
+//
+// A MAPPED LINEAR STREAM (docs/firmware_model.md 4q, dvd/fw/rd_vr.h): a DVD-VR disc's recordings,
+// laid end to end. strm_blk, the seeks and the playhead count that virtual stream's sectors.
+// Where they are on the disc comes from the firmware one run at a time: ext_mem[0] is
+// {offset, the stream's length} and blocks below map_end are at offset + strm_blk. At map_end,
+// and after a seek, map_ok drops, no read is issued, and the firmware sees map_need.
+reg         map_on, map_ok;
+reg  [31:0] map_end;
+reg  [1:0]  map_asp;                 // the run's aspect: into lin_asp when its first byte leaves
+reg         asp_pend;
+wire [31:0] total_blocks;
 
 // =========================================================================
 // 16 KB circular stream cache (identical scheme to mpg_streamer -> M10K)
@@ -728,6 +745,7 @@ localparam MAXEXT = 16;                // entries 0..14; the count is a 4-bit fi
 // fresh before use. sd reads are ~ms apart, so the extra idle cycle is free.
 (* ramstyle = "MLAB, no_rw_check" *) reg [63:0] ext_mem [0:MAXEXT-1];       // {start[63:32], blocks[31:0]}
 reg [31:0] ext_start_q, ext_blocks_q;  // registered read of ext_mem[strm_idx]
+assign      total_blocks = map_on ? ext_blocks_q : file_size[42:11] + (file_size[10:0] != 11'd0);
 // ONE registered write port (area pass 2026-09-10). The FSM used to write
 // ext_mem at several sites (three constant-address `ext_mem[0] <=` and the
 // directory scan's `ext_mem[all_n] <=`); after those were consolidated Quartus
@@ -1291,7 +1309,14 @@ reg  [7:0] fw_seq;                    // its number (wraps)
 reg  [7:0] fw_wseq;                   // the number the firmware claimed
 reg  [2:0] rw_ph;                     // parse_buf window word read: bytes addressed so far
 wire       fw_own   = fw_on && (fw_wseq == fw_seq);
-assign     fw_open  = fw_on;
+// the map is written between jobs too: the pump asks while it streams
+wire       map_need;
+wire       map_wr   = map_on && !fw_on && rw_addr[12:6] == 7'h40 &&      // 11'h405..7, 40C..E
+                      rw_addr[4] && rw_addr[5:2] != 4'h4 && rw_addr[5:2] != 4'hF;
+wire       map_go;                    // the firmware's run is taken (below strm_blk)
+assign     toc_w    = rw_stb && !rw_ack && rw_we && fw_own && rw_addr[13] &&
+                      rw_addr[12:5] == 8'h83 && rw_addr[4:2] <= 3'd4;     // 11'h418..11'h41C
+assign     toc_wk   = rw_addr[4:2];
 // an owned register write this cycle (the cell block decodes its own labels from it)
 wire       fw_cwr   = rw_stb && !rw_ack && rw_we && rw_addr[13] && fw_own;
 reg [7:0]  pgc_still_time;            // PGC still_time @163 (arms the PGC-end still)
@@ -1615,6 +1640,11 @@ wire       walk_oob_w = (strm_idx >= eff_cnt);   // walked past the title's exte
 reg [3:0]  strm_left;   // extents remaining
 reg [31:0] strm_blk;    // 2048-sector offset within the current extent
 reg        strm_done;
+assign     map_need = map_on && !map_ok && !asp_pend && !fw_on && !strm_done && !start;
+// the run is taken only for the block it was looked up for: a seek may have moved it since
+assign     fw_open  = fw_on | map_need;    // a map run is work for the CPU too
+assign     map_go   = rw_stb && !rw_ack && rw_we && rw_addr[13] && map_wr &&
+                      rw_addr[5:2] == 4'hE && !map_ok && rw_wdata == strm_blk;
 
 // =========================================================================
 // Raw MODE2/2352 deblocker (VCD/SVCD .bin). The stream cache write port is
@@ -2125,6 +2155,10 @@ always @(posedge clk or negedge rst_n) begin
         rw_ack       <= 1'b0;
         rw_rdata     <= 32'd0;
         fw_bad       <= 1'b0;
+        map_on       <= 1'b0;
+        map_ok       <= 1'b0;
+        map_end      <= 32'd0;
+        map_asp      <= 2'd0;
         // ⚠ The CD/raw siblings belong here too, and their ABSENCE was a real
         // defect (2026-09-12): they were cleared ONLY by `start`, which issue
         // #48 gates on a non-zero img_size -- and an EJECT arrives as a
@@ -2363,7 +2397,7 @@ always @(posedge clk or negedge rst_n) begin
                 rw_rdata <= 32'd0;
                 if (!rw_we) begin
                     case (rw_addr[12:2])
-                    11'h000: rw_rdata <= {fw_on, fw_on && (state != S_FW), 14'd0,
+                    11'h000: rw_rdata <= {fw_on, fw_on && (state != S_FW), map_need, 13'd0,
                                           fw_seq, fw_job};                  // JOB
                     11'h004: rw_rdata <= pb_sec;                            // PBSEC
                     // job 2's inputs (firmware_model.md §4e)
@@ -2380,11 +2414,12 @@ always @(posedge clk or negedge rst_n) begin
                     11'h007: rw_rdata <= file_size[31:0];                   // job 9's (§4l)
                     11'h00C: rw_rdata <= file_size[63:32];
                     11'h013: rw_rdata <= {16'd0, lu_lang_pref};
+                    11'h00E: rw_rdata <= strm_blk;                          // the map's (§4q)
                     default: ;
                     endcase
                 end else if (rw_addr[12:2] == 11'h001)
                     fw_wseq <= rw_wdata[7:0];                               // CLAIM
-                else if (fw_own) begin
+                else if (fw_own || map_wr) begin
                     case (rw_addr[12:2])
                     11'h002: if (state == S_FW) begin                       // READ
                                  sec_base  <= rw_wdata;
@@ -2435,6 +2470,10 @@ always @(posedge clk or negedge rst_n) begin
                     // JOB_MOUNT's register writes (0x2000_3000 + 4k)
                     11'h400: begin iso_mode <= rw_wdata[0]; iso_error <= rw_wdata[1]; end
                     11'h401: vmgi_found <= 1'b1;
+                    11'h41D: map_on     <= 1'b1;                            // (§4q)
+                    11'h40C: map_end    <= rw_wdata;
+                    11'h40D: map_asp    <= rw_wdata[1:0];
+                    11'h40E: if (map_go) map_ok <= 1'b1;
                     11'h405: ext_w_data[63:32] <= rw_wdata;     // extent start
                     11'h406: ext_w_data[31:0]  <= rw_wdata;     // extent blocks
                     11'h407: begin ext_w_addr <= rw_wdata[3:0]; ext_w_en <= 1'b1; end
@@ -2938,6 +2977,8 @@ always @(posedge clk or negedge rst_n) begin
             vmg_rmask  <= 8'h00;           // a new disc: its region mask is read afresh
             sd_rd      <= 1'b0;
             blk_inflight <= 1'b0;
+            map_on     <= 1'b0;
+            map_ok     <= 1'b0;
             wr_ptr     <= 0;
             iso_mode   <= 1'b0;
             iso_error  <= 1'b0;
@@ -3088,6 +3129,7 @@ always @(posedge clk or negedge rst_n) begin
                 // whole-file single-extent stream, restart at the target block.
                 strm_idx  <= 4'd0;
                 strm_left <= 4'd1;
+                map_ok    <= 1'b0;          // a mapped stream asks where the landing is
                 if (raw_mode) begin
                     strm_blk     <= ls_blk;
                     raw_pos      <= ls_pos;
@@ -3262,8 +3304,10 @@ always @(posedge clk or negedge rst_n) begin
             // cycle at mount; the three copies were three sources on each of
             // seven register muxes (area pass 2026-09-10).
             S_FLAT_INIT: begin
-                ext_w_en <= 1'b1; ext_w_addr <= 4'd0;
-                ext_w_data <= {32'd0, total_blocks};
+                if (!map_on) begin         // mapped: the firmware wrote extent 0
+                    ext_w_en <= 1'b1; ext_w_addr <= 4'd0;
+                    ext_w_data <= {32'd0, total_blocks};
+                end
                 eff_cnt   <= 4'd1;
                 strm_idx  <= 4'd0; strm_left <= 4'd1;
                 strm_blk  <= 32'd0; strm_done <= 1'b0;
@@ -3790,7 +3834,7 @@ always @(posedge clk or negedge rst_n) begin
                         end
                         state <= S_CELL_LOAD;
                     end
-                end else if (!blk_inflight && !strm_done && cache_has_room) begin
+                end else if (!blk_inflight && !strm_done && cache_has_room && (!map_on || map_ok)) begin
                     // ext_start_q = ext_mem[strm_idx][start]; valid because every
                     // strm_idx change detours through S_EXT_LOAD before returning
                     // here. Menu domain bypasses the extent table (single VOB).
@@ -4140,8 +4184,10 @@ always @(posedge clk or negedge rst_n) begin
                                     strm_left <= strm_left - 4'd1;
                                     state     <= S_EXT_LOAD;  // refresh ext_*_q for new extent
                                 end
-                            end else
+                            end else begin
                                 strm_blk <= strm_blk + 32'd1;
+                                if (strm_blk + 32'd1 == map_end) map_ok <= 1'b0;   // the run is used up
+                            end
                         end
                     end
                 end
@@ -4394,6 +4440,17 @@ reg        hunt_active;     // dropping bytes, looking for the pack start code
 reg        pre_active;      // re-emitting the 00 00 01 BA preamble
 reg [1:0]  pre_idx;
 reg [23:0] hunt_shift;
+
+// The mapped stream's aspect: a run's takes effect when the cache has given out every byte
+// that came before it. No run is written while one waits (map_need), so one is enough.
+reg [ADDR_WIDTH-1:0] asp_at;
+always @(posedge clk or negedge rst_n) begin
+    if (!rst_n)                              begin lin_asp <= 2'd0; asp_pend <= 1'b0; asp_at <= 0; end
+    else if (start)                          begin lin_asp <= 2'd0; asp_pend <= 1'b0; end
+    else if (seek_jump)                      asp_pend <= 1'b0;      // the cache is flushed
+    else if (map_go)                         begin asp_pend <= (map_asp != lin_asp); asp_at <= wr_ptr; end
+    else if (asp_pend && rd_ptr == asp_at)   begin lin_asp <= map_asp; asp_pend <= 1'b0; end
+end
 
 always @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin

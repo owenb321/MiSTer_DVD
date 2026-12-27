@@ -37,6 +37,7 @@
 
 #define JOB_ON       0x80000000u
 #define JOB_BUSY     0x40000000u
+#define JOB_MAP      0x20000000u       /* no job: the mapped stream wants its next run (rd_vr.h) */
 
 #define JOB_MOUNT    1u                /* the mount walk (rd_mount.h) */
 #define JOB_SRP      7u                /* the PGC lookup (rd_look.h), PGCIT known */
@@ -200,12 +201,15 @@ static inline __attribute__((always_inline)) uint32_t sh32(const rd_t *r, uint32
 #include "rd_jump.h"
 #include "rd_sel.h"
 #include "rd_tmap.h"
+#include "coro.h"
+#include "rd_udf.h"
+#include "rd_vr.h"
 
 /* Once a pass: find the open job, claim it, run a slice. */
 static void rd_pass(rd_t *r)
 {
     uint32_t j = RD_JOB;
-    if (!(j & JOB_ON)) { r->live = 0; return; }
+    if (!(j & JOB_ON)) { r->live = 0; if (j & JOB_MAP) vr_map(); return; }
     uint32_t seq = (j >> 8) & 0xFFu;
     if (!r->live || r->seq != seq) {           /* a new job: claim it, reset its state */
         RD_CLAIM = seq;

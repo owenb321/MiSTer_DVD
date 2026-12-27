@@ -125,17 +125,17 @@ def check(p):
 
     # [const]
     dec = re.search(r"wire\s+i_x\s*=\s*i_adr\[29:14\]\s*==\s*16'h([0-9a-fA-F]+)\s*;", sysv)
-    decd = re.search(r"wire\s+d_x\s*=\s*d_adr\[29:17\]\s*==\s*13'h([0-9a-fA-F]+)\s*;", sysv)
-    ro = re.search(r"wire\s+d_xro\s*=\s*d_adr\[16:14\]\s*==\s*3'd0\s*;", sysv)
+    decd = re.search(r"wire\s+d_x\s*=\s*d_adr\[29:18\]\s*==\s*12'h([0-9a-fA-F]+)\s*;", sysv)
+    ro = re.search(r"wire\s+d_xro\s*=\s*d_adr\[17:14\]\s*==\s*4'd0\s*\|\|\s*&d_adr\[17:14\]\s*;", sysv)
     xd = re.search(r'XDATA\s*\([^)]*\)\s*:\s*ORIGIN\s*=\s*(0x[0-9a-fA-F]+)\s*,\s*LENGTH\s*=\s*(\d+)K', ld)
     org = re.search(r'XMEM\s*\([^)]*\)\s*:\s*ORIGIN\s*=\s*(0x[0-9a-fA-F]+)\s*,\s*LENGTH\s*=\s*(\d+)', ld)
     win = dec and int(dec.group(1), 16) << 16
-    if not dec or not decd or int(decd.group(1), 16) << 19 != win or not org or int(org.group(1), 16) != win:
+    if not dec or not decd or int(decd.group(1), 16) << 20 != win or not org or int(org.group(1), 16) != win:
         fails.append(f'[const] the window: fw_cpu_sys decodes {dec and dec.group(1)}/{decd and decd.group(1)} '
                      f'(byte {win and hex(win)}), link.ld XMEM ORIGIN {org and org.group(1)}')
-    # XDATA: the window's 512 KiB less the read-only image's 64
-    if not ro or not xd or not win or int(xd.group(1), 16) != win + 0x10000 or int(xd.group(2)) != 448:
-        fails.append(f'[const] XDATA: link.ld {xd and xd.groups()}, want ({win and hex(win + 0x10000)}, 448), '
+    # XDATA: the window's 1 MiB less the read-only image's 64 KiB and the top 64, which is past the audio window
+    if not ro or not xd or not win or int(xd.group(1), 16) != win + 0x10000 or int(xd.group(2)) != 896:
+        fails.append(f'[const] XDATA: link.ld {xd and xd.groups()}, want ({win and hex(win + 0x10000)}, 896), '
                      f'and the image read-only (d_xro {bool(ro)})')
     xbytes = num(param(xp, xm, 'XBYTES'))
     cap = num(param(sp, spu, 'SPU_CAP'))
@@ -148,7 +148,7 @@ def check(p):
     if magic is None or not mm or magic != int(mm.group(1), 16):
         fails.append(f'[const] the magic: fw_xmem {magic and hex(magic)}, fw_mif.py {mm and mm.group(1)}')
     base, cbase = num(param(xp, xm, 'DDR_BASE')), num(param(cp, cbm, 'CB_BASE'))
-    if base is None or cbase is None or base < cbase + 8192 or base + (512 << 10) // 8 > 0x6120000:
+    if base is None or cbase is None or base < cbase + 8192 or base + (960 << 10) // 8 > 0x6120000:
         fails.append(f'[const] the DDR3 region: fw_xmem DDR_BASE {base and hex(base)} overlaps the codebooks '
                      f'(CB_BASE {cbase and hex(cbase)} + 8192 rows) or XDATA leaves the retired audio window (byte 0x30900000)')
 
@@ -184,7 +184,7 @@ RED = [  # (name, file key, regex, replacement, arm that must fail)
     ('x_ack',    'emu',  r'\.x_ack    \(xm_ack\)', '.x_ack    (xm_stb)', '[cpu]'),
     ('x_we',     'emu',  r'\.x_we     \(xm_we\)', ".x_we     ()", '[cpu]'),
     ('xdata',    'ld',   r'ORIGIN = 0x40010000', 'ORIGIN = 0x40000000', '[const]'),
-    ('xdro',     'sys',  r"d_adr\[16:14\] == 3'd0", "d_adr[16:14] == 3'd7", '[const]'),
+    ('xdro',     'sys',  r"d_adr\[17:14\] == 4'd0", "d_adr[17:14] == 4'd5", '[const]'),
     ('window',   'ld',   r'ORIGIN = 0x40000000', 'ORIGIN = 0x10000000', '[const]'),
     ('size',     'ld',   r'LENGTH = 53244', 'LENGTH = 53248', '[const]'),
     ('magic',    'mif',  r'MAGIC = 0xF1A5C0DE', 'MAGIC = 0xF1A5C0DF', '[const]'),

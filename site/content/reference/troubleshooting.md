@@ -101,11 +101,11 @@ at that moment would stall the launch), but it is always written to `/tmp/dvd_cu
 
 ### A DVD recorder disc does not play
 
-Recorder discs in VR mode are read by the custom Main, so check `MiSTer_DVDcss` is
-installed and selected (the same three checks as
-[a physical disc](#the-core-loads-but-a-physical-disc-does-nothing)). With it in place:
+An image plays with any Main. A disc in the drive needs `MiSTer_DVDcss` installed and
+selected (the same three checks as
+[a physical disc](#the-core-loads-but-a-physical-disc-does-nothing)). With that in place:
 
-- **`DVD-VR disc` / `All recordings are copy-protected (CPRM)`** — every recording on the
+- **`PROTECTED nn` that stays up, or `DVD-VR disc` / `All recordings are copy-protected (CPRM)`** — every recording on the
   disc was made with copy protection. Nothing on the core can play those.
 - **No message, and the disc still does not play** — it is probably a DVD-R recorded in
   VR mode, or a packet-written DVD-RW, which use a filesystem layout the reader does not

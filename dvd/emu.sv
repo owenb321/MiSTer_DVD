@@ -356,6 +356,9 @@ wire [31:0] fw_vw_rdata;
 wire        fw_hw_stb, fw_hw_ack;
 wire [31:0] fw_hw_rdata;
 wire        hli_ovr;          // sticky: an HLI commit the firmware had not taken was overwritten
+wire        rd_toc_w;         // a DVD-VR image's track table, one word a strobe (its data: fw_rw_wdata)
+wire [2:0]  rd_toc_wk;        // which word (dvd/toc_store.sv; 4 = recordings left out, prot_n)
+wire [1:0]  rd_lin_asp;       // its recording's aspect, in step with the stream (dvd/seq_aspect.sv)
 wire        rd_fw_bad;        // the reader's sticky job protocol violation (word 26 [5])
 wire        smap_ovr;         // seek_map: a program-map write lost (sticky), word 26 [6]
 wire        toc_err;          // the track table (dvd/fw/toc.h): a skip dropped or a table
@@ -2791,6 +2794,9 @@ toc_store toc_store_inst (
     .ioctl_addr     (ioctl_addr),
     .ioctl_dout     (ioctl_dout),
     .ioctl_index    (ioctl_index),
+    .fw_w           (rd_toc_w && !rd_toc_wk[2]),   // the firmware's table: a DVD-VR image
+    .fw_wk          (rd_toc_wk[1:0]),              // (docs/firmware_model.md 4q)
+    .fw_wdata       (fw_rw_wdata),
     .mount          (start_streaming),   // a table belongs to ONE disc
     .toc_valid      (cdda_toc_valid_w),
     .kind           (toc_kind_w),
@@ -4077,6 +4083,9 @@ dvd_iso_reader dvd_iso_reader_inst (
     .rw_rdata       (fw_rw_rdata),
     .fw_open        (),
     .fw_bad         (rd_fw_bad),
+    .toc_w          (rd_toc_w),
+    .toc_wk         (rd_toc_wk),
+    .lin_asp        (rd_lin_asp),
 
     .start          (start_streaming | stop_restart),
     .file_size      (current_file_size),
@@ -4571,6 +4580,23 @@ wire aud_unsupported = (iso_mode_w & nav_ready_w & aud_dec_en & ~css_scrambled &
 // self-evident and the P1 "Title VTS" override becomes discoverable. Gating it
 // this way keeps the notice off the default path, where it would just be noise
 // over the disc's own menu. One pulse per mount.
+// (D) A DVD recorder disc's copy-protected recordings (CPRM), which the firmware leaves out
+// (dvd/fw/rd_vr.h). With nothing else to play it ends the mount as an ISO image with an error
+// (iso_mode), so the message stays up; a disc that plays is a linear stream and shows it once.
+reg [6:0] prot_n;
+reg       prot_evt_r;
+always @(posedge clk_sys or negedge reset_n)
+    if (!reset_n) begin
+        prot_n <= 7'd0; prot_evt_r <= 1'b0;
+    end else begin
+        prot_evt_r <= 1'b0;
+        if (start_streaming) prot_n <= 7'd0;
+        else if (rd_toc_w && rd_toc_wk == 3'd4) begin
+            prot_n     <= (fw_rw_wdata > 32'd99) ? 7'd99 : fw_rw_wdata[6:0];
+            prot_evt_r <= (fw_rw_wdata != 32'd0);
+        end
+    end
+
 reg  nav_ready_q, vts_evt_r;
 always @(posedge clk_sys or negedge reset_n) begin
     if (!reset_n) begin
@@ -4847,7 +4873,7 @@ wire [15:0] xm_h_raddr, xm_h_waddr;
 wire  [7:0] xm_h_q;
 wire [31:0] xm_sum;                       // what the copy summed (not in telemetry: full)
 wire        xm_stb, xm_we, xm_ack;
-wire [18:2] xm_addr;
+wire [19:2] xm_addr;
 wire [31:0] xm_data, xm_wdata;
 wire  [3:0] xm_sel;
 fw_xmem #(.DDR_BASE(29'h0610_2000), .XBYTES(53248)) fw_xmem_inst (
@@ -5719,11 +5745,20 @@ always @(posedge clk_sys)
 wire [7:0] tf_byte;
 wire       tf_mark, tf_valid, tf_ready;
 wire [15:0] tf_skip_n, tf_pair_n;
+wire [7:0] sa_byte;
+seq_aspect seq_aspect_inst (
+    .clk       (clk_sys),
+    .rst_n     (pipe_rst_n),
+    .force_asp (rd_lin_asp),
+    .in_byte   (ps_vid_byte),
+    .take      (ps_vid_valid & ps_vid_ready),
+    .out_byte  (sa_byte)
+);
 trick_es_filter trick_es_filter_inst (
     .clk       (clk_sys),
     .rst_n     (pipe_rst_n),
     .en        (trick_hold),
-    .in_byte   (ps_vid_byte),
+    .in_byte   (sa_byte),
     .in_mark   (ps_vid_mark),
     .in_valid  (ps_vid_valid),
     .in_ready  (ps_vid_ready),
@@ -7940,6 +7975,9 @@ transport_hud #(.HUD_QX_ADJ(5)) transport_hud_inst (
     .img_warn     (img_unplayable),  // persistent "UNSUPPORTED IMAGE" popup
     .busy_warn    (drive_busy_w),    // "DRIVE BUSY" while the Main says so (host_flags)
     .aud_warn     (aud_unsupported), // persistent "AUDIO UNSUPPORTED" popup
+    .prot_evt     (prot_evt_r),      // "PROTECTED nn": a recorder disc's CPRM recordings...
+    .prot_hold    (prot_n != 7'd0 && iso_mode_w),   // ...and that is all it holds
+    .prot_no      (prot_n),
     .vts_evt      (vts_evt_r),       // one-shot "TITLE VTS nn" (menus-off only)
     .link_evt     (vm_link_fail),    // failed menu link (menu-exempt popup)
     .link_pgcn    (vm_link_fail_pgcn),

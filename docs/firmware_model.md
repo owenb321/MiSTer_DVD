@@ -15,6 +15,7 @@ Phase 4 did the same to the DVD VM (§4m) and the menu buttons (§4n), and phase
 | phase 4, 2 | the menu buttons' decisions (`nav_pci`, §4n) | fit done (§4p); HIL ⏳ |
 | phase 5 | telemetry's and the snapshot's register copies (§4o) | sim; fit and HIL ⏳ |
 | phase 6, 1 | (new) writable DDR3 for the CPU, and all 891 title VOBs in it (§4q) | sim; fit and HIL ⏳ |
+| phase 6, 2 | (new) DVD-VR images read by the core itself: UDF, the VR index, a mapped linear stream (§4q) | sim; fit and HIL ⏳ |
 
 With job 9, no parsing is left in the reader's RTL: what remains is the pump. The maintainer approved phase 3 on
 2026-12-25 after phase 2's numbers (40,925 ALMs, 548 M10K). The plan was written 2026-12-23 at the
@@ -1992,7 +1993,7 @@ run of sectors from LBA 0. Three jobs:
 
 **Job 1: writable DDR3 (XDATA), and the title VOBs' table in it.**
 
-- **The window.** CPU bytes `0x4001_0000`–`0x4007_FFFF` (448 KiB) are read/write DDR3, straight after the code image's
+- **The window.** CPU bytes `0x4001_0000`–`0x4007_FFFF` (448 KiB; job 2 made it 896 KiB, to `0x400E_FFFF`) are read/write DDR3, straight after the code image's
   64 KiB in the same window, served by the same `fw_xmem` (ram2 bytes `0x3082_0000`–`0x3088_FFFF`, inside the
   retired audio window that ends at `0x3090_0000`). Code and data share the port and the line buffer.
   - A write is one 64-bit beat with the store's byte enables, acked when the command register takes it. One port, one
@@ -2017,6 +2018,7 @@ run of sectors from LBA 0. Three jobs:
   - Nothing is flushed at a join. The 16 KB cache holds ~13 ms at 10 Mbit/s; the firmware answers in under 1 ms.
   - It is §3's rule kept: a run is up to 1 GiB. A disc has a few to a few hundred.
   - With `map_on` = 0 the path is today's, bit for bit.
+  - (As built: no `{delta, end}` registers of its own. Extent 0 is the map; see the result below.)
 - **The virtual size** replaces `total_blocks` while `map_on`.
 - **UDF** (`dvd/fw/rd_udf.h`): the scope and the refusals of `dvd_udf.cpp`, which stays the reference: Type-1 or
   Sparable, short/long descriptors, continuations, unrecorded extents, deleted entries skipped. Entered from
@@ -2047,6 +2049,36 @@ run of sectors from LBA 0. Three jobs:
   store to the image included), `check_fw_xmem_wiring.py --red`, and the reader regression with no output change.
 - ⚠ A bench trap: a slave model smaller than the window aliases its top onto whatever sits at the bottom. The first
   run "failed" the DTS master for that reason.
+
+**Job 2 result (2026-12-26, sim).** Built as written above, with these choices made on the way.
+
+- **The parse is a coroutine** (`dvd/fw/coro.h`), not a state machine. The reader's other jobs keep an explicit state
+  and return at each sector read. A filesystem walk is several calls deep when it needs a sector, so it runs on its
+  own 1 KiB stack and yields there, and once per slice. There is one, it never nests, and nothing preempts it. A mark
+  in the stack's last word is checked at every return: an overflow is a fault and ends the mount.
+- **Tables** (XDATA, 896 KiB now): the index 512 KiB, 1,024 programs, 4,096 marks, 8,192 runs, 8,192 extents of the
+  open file, 4,096 spared packets. DVD-VR's own maxima are 99 programs and 999 marks a disc. The others have no stated
+  maximum known to us; passing any of them raises the firmware fault or refuses the disc, never a shorter disc in silence.
+- **The pump.** `ext_mem[0]` is the map: its start is the run's *offset* and its length the *virtual stream's*, so the
+  read address and every end-of-stream test stay the ones the linear path had. New are `map_on`, `map_ok` and `map_end`.
+  JOB bit 29 asks for a run while no job is open. The firmware's last write names the block it looked up, and the pump
+  takes the run only if that is still the block it wants: a seek can land between the two.
+- **Aspect.** The run carries the aspect, the reader hands it out as `lin_asp` when the cache has given out the last
+  byte of the run before, and `dvd/seq_aspect.sv` puts it into `00 00 01 B3`'s fourth byte after `ps_demux`.
+  It can lead by the 16 bytes of `ps_stream_fifo`. That is exact in effect, because a recording never ends within 16
+  bytes of a sequence header.
+- **The track table** goes through `toc_store`'s download registers, one strobe a word. A download in progress wins.
+- **What a refusal does.** UDF alone and not a recorder's disc: the image streams flat, as it always did. An ISO9660
+  disc with no `VIDEO_TS`: an error, as it always was. All recordings protected: an error and `PROTECTED nn` for as long
+  as the disc is in. Some protected: `PROTECTED nn` once, and the rest plays.
+- **Cost:** a mount of the fixture disc takes 11 ms of parse. A flat file never pays a read for this. Cold code +9 KB
+  (38.6 of 53.2 KB used); TCM +1.1 KB, which is the coroutine's stack.
+- **Gates:** `run_vr_fw.sh --red` (the parse on the host against the Main's own code *and* the fixtures' manifests;
+  11 fixtures, a bridge disc, two real recorder images; 19 mutants), `run_vr_map.sh --red` (the reader, the CPU, the
+  demux, the patch and the table together: played end to end, and 48 seeks a disc, a third of them cut short),
+  `check_vr_map_wiring.py --red`, `transport_hud_tb` T25i–k.
+- ⚠ A bench trap: the CPU's clock in the reader benches runs only while a job is open, so the first run stalled at the
+  first join. `fw_open` now also covers a wanted run.
 
 **Oracles:** `tools/vr_fixture.py`'s images and `expected.bin`; `dvd_udf.cpp`/`dvd_vr.cpp` compiled for the host beside the
 firmware C over the same images; the real D1–D3 images. **Gate:** on the custom Main no change against v0.12.0,

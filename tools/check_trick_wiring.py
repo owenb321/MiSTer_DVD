@@ -222,7 +222,11 @@ def check(emu_src, qsf_src):
                            ('vid_mark', 'in_mark', 'out_mark', 'in_mark'),
                            ('vid_valid', 'in_valid', 'out_valid', 'in_valid'),
                            ('vid_ready', 'in_ready', 'out_ready', 'in_ready')):
-        want(port(pd, dp) == port(tf, fi), f'ps_demux .{dp} ({port(pd, dp)!r}) != trick_es_filter .{fi} ({port(tf, fi)!r})')
+        if dp == 'vid_byte':          # the byte alone goes through dvd/seq_aspect.sv first
+            sa = inst(src, 'seq_aspect')
+            want(sa and port(sa, 'in_byte') == port(pd, dp) and port(sa, 'out_byte') == port(tf, fi),
+                 'ps_demux .vid_byte -> seq_aspect -> trick_es_filter .in_byte is broken')
+        else: want(port(pd, dp) == port(tf, fi), f'ps_demux .{dp} ({port(pd, dp)!r}) != trick_es_filter .{fi} ({port(tf, fi)!r})')
         want(port(tf, fo) == port(sh, sp), f'trick_es_filter .{fo} ({port(tf, fo)!r}) != es_stuff .{sp} ({port(sh, sp)!r})')
 
     # the cadence: trick_hold, two flops into clk_dec
