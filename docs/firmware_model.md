@@ -2136,6 +2136,11 @@ whose ISO9660 leaves the directory out.
   a VOB of exactly 1 GiB (two pressed discs), whose length spills into the type bits, read as empty; and an empty file raised the fault.
 - No commercial or library image is UDF-only (0 of the library census), so the rig test is a converted disc.
 
+**A bound lost in the port (2026-12-27, found by reading the parsers against hostile input).** `dvd_vr.cpp` checks a chapter cell's
+length as a 64-bit product; the C did it in 32, so a damaged table whose entry count times stride passes 2^32 was
+accepted and read outside the index. The bound is a division now. `tools/vr_fixture.py --variant wrapmark`,
+`run_vr_fw.sh --red` R20. The gate's build (`a3fc52c9`) lacks it; no undamaged disc takes that path.
+
 **HIL of jobs 2 and 3 on stock Main (2026-12-27, `DVD_fwspike_20261227_0506.rbf`, functional only: see the fit above).** Two recorder images
 (6 and 5 recordings, 480- and 240-line) through one key script (Next ×4, Prev, a D-pad seek) on stock Main, then on the
 custom Main, which does the parsing itself: every recording count, total, popup, raster and seek the same, with sound. The

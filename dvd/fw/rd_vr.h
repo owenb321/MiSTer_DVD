@@ -175,7 +175,8 @@ FW_XMEM static void vr_marks(void)
             if (next - cell < 18u || body % nep || body / nep < 7u) { vr.bad++; continue; }
             stride = st = body / nep;
         }
-        if (st > vr.len || !vr_in(cell + 18u, st * nep) || vob < 1u || vob > vr.nprog) { vr.bad++; continue; }
+        /* st * nep may pass 2^32 on a damaged table, so its bound is a division */
+        if (st > vr.len / nep || !vr_in(cell + 18u, st * nep) || vob < 1u || vob > vr.nprog) { vr.bad++; continue; }
         for (e = 0; e < nep; e++) vr_mark(&cur, vob - 1u, i32(cell + 19u + st * e));
     }
 }

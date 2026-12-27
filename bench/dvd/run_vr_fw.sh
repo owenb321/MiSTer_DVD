@@ -9,7 +9,7 @@ set -u
 cd "$(dirname "$0")/../.."
 OUT=.sim/vrfw; mkdir -p "$OUT"; fail=0; rc=0
 source bench/dvd/par_arms.sh
-V="basic longad efe aed anchor_end deleted videots sparable spared vat allcprm"
+V="basic longad efe aed anchor_end deleted videots sparable spared vat allcprm wrapmark"
 T="$OUT/tree"; mkdir -p "$T/support/dvd"          # Main's includes, stubbed (main/tests does the same)
 cp main/support/dvd/*.cpp main/support/dvd/*.h "$T/support/dvd/"
 for h in user_io menu video cfg hardware osd file_io spi audio charrom; do : > "$T/$h.h"; done
@@ -48,15 +48,16 @@ if [ "${1:-}" = "--red" ]; then
     par red R8_first_copy "spared" rd_udf.h 's/seq > bseq/seq < bseq/'
     par red R9_vat "vat" rd_udf.h 's/if (type == 2u \&\& !spar) { d->bad = UE_MAP; break; }/if (0) break;/;s/if (d->mapn) { d->bad = UE_MAP; break; }//'
     par red R10_videots "videots" rd_vr.h 's/if (uv_dir(VRN_VTS, 8, \&icb))  /if (0)  /'
-    par red R11_serves_cprm "$P allcprm" rd_vr.h 's/xd_ifo\[267\] \&\& vr_scrambled(p)/0/'
-    par red R12_size_mask "$P allcprm" rd_vr.h 's/sec += w \& 0x3FFu; fld += w >> 10;/sec += w; fld += w >> 10;/'
-    par red R13_adjacent "$P" rd_vr.h 's/((i16(v) \& 0x80u) ? 12u : 0u)/0u/'
-    par red R14_mpeg1_aspect "$P" rd_vr.h 's/if (va >> 14 == 1u \&\& asp <= 1u)/if (asp <= 1u)/'
-    par red R15_mark_start "$P" rd_vr.h 's/if (c->at == 0) return;.*$//'
-    par red R16_mark_sectors "$P" rd_vr.h 's/c->at = c->sec; c->cum += w >> 10;/c->at = c->sec; c->cum += w \& 0x3FFu;/'
-    par red R17_cell_order "$P" rd_vr.h 's/vr_mark(\&cur, vob - 1u,/vr_mark(\&cur, c < vr.nprog ? c : 0u,/'
+    par red R11_serves_cprm "$P allcprm wrapmark" rd_vr.h 's/xd_ifo\[267\] \&\& vr_scrambled(p)/0/'
+    par red R12_size_mask "$P allcprm wrapmark" rd_vr.h 's/sec += w \& 0x3FFu; fld += w >> 10;/sec += w; fld += w >> 10;/'
+    par red R13_adjacent "$P wrapmark" rd_vr.h 's/((i16(v) \& 0x80u) ? 12u : 0u)/0u/'
+    par red R14_mpeg1_aspect "$P wrapmark" rd_vr.h 's/if (va >> 14 == 1u \&\& asp <= 1u)/if (asp <= 1u)/'
+    par red R15_mark_start "$P wrapmark" rd_vr.h 's/if (c->at == 0) return;.*$//'
+    par red R16_mark_sectors "$P wrapmark" rd_vr.h 's/c->at = c->sec; c->cum += w >> 10;/c->at = c->sec; c->cum += w \& 0x3FFu;/'
+    par red R17_cell_order "$P wrapmark" rd_vr.h 's/vr_mark(\&cur, vob - 1u,/vr_mark(\&cur, c < vr.nprog ? c : 0u,/'
     par red R18_stride "$P" rd_vr.h 's/stride = st = body/st = body/;s/stride = 7;/stride = 8;/'
-    par red R19_run_join "$P" rd_vr.h 's/n = xd_fx\[i\].n - off;/n = left;/'
+    par red R20_stride_wraps "wrapmark" rd_vr.h 's/st > vr.len \/ nep/st > vr.len/'
+    par red R19_run_join "$P wrapmark" rd_vr.h 's/n = xd_fx\[i\].n - off;/n = left;/'
     join
 fi
 [ $fail = 0 ] && echo "run_vr_fw: ALL PASS" || { echo "run_vr_fw: FAILURES"; exit 1; }
