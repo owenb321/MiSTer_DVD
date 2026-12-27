@@ -99,8 +99,6 @@ know. It is not an endorsement of the approach — draw your own conclusions.
 - **The bare `.rbf` plays decrypted images only.** Physical discs and CSS-encrypted images
   need `MiSTer_DVDcss` plus a user-supplied libdvdcss — as do the Eject and Volume
   buttons, which the core cannot service by itself.
-- **ISO9660 only** — UDF-only DVD-Video images report `UNSUPPORTED IMAGE`. DVD recorder
-  discs are the exception: `MiSTer_DVDcss` reads their UDF itself.
 - **DTS decodes as its core stream only** — extensions (DTS-ES 6.1, 96/24) reach a receiver
   through passthrough.
 - **Bitstream passthrough over HDMI needs `MiSTer_DVDcss`**; over optical S/PDIF the

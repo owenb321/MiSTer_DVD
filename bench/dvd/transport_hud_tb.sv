@@ -698,7 +698,7 @@ module transport_hud_tb;
         ttl_evt = 1; @(posedge clk); ttl_evt = 0;
         check_popup("T25j title popup after it", "TITLE  3/ 6~~~~~~~~~~~~~~~~~~~~~");
         wait (dut.pop_tmr == 27'd0); prot_no = 7'd1; prot_hold = 1;
-        repeat (4) begin @(posedge clk); wait (dut.pop_tmr < 27'd3); @(posedge clk); end
+        repeat (5000) @(posedge clk);             // well past SHOW_TICKS
         check_popup("T25k held while nothing plays", "PROTECTED 01~~~~~~~~~~~~~~~~~~~~");
         prot_hold = 0; wait (dut.pop_tmr == 27'd0); @(posedge clk);
         ttl_mode = 0; cur_pgm = 8'd3; nr_pgm = 8'd12; @(posedge clk);

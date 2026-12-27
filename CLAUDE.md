@@ -504,7 +504,7 @@ otherwise; `--red` runs its mutation arms).
 
 - ❌ HD output (720p/1080p): fixed 27 MHz SD dot clock.
 - ⏳ Audio dead until a reboot after ~25 core loads in one boot, v0.10.0 too (`dts_ok` 0, cause unknown; `standard_convert.md`). `dts_ok` 0 voids a HIL run.
-- ❌ UDF-only images, parental control.
+- ❌ Parental control.
 - ⏳ 3rd-ed. audit tail (1–8 and 10b shipped): `docs/roadmap.md` "2026-10-01 spec-audit".
 - ⚠ `lates` counts one per refresh while a PGC still is held, so boot/menu windows
   over-report (`docs/decode_pacing.md` §2c). Real lates are 0 on the census set since F1 +

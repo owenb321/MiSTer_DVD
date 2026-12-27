@@ -203,6 +203,7 @@ static inline __attribute__((always_inline)) uint32_t sh32(const rd_t *r, uint32
 #include "rd_tmap.h"
 #include "coro.h"
 #include "rd_udf.h"
+#include "rd_uvts.h"
 #include "rd_vr.h"
 
 /* Once a pass: find the open job, claim it, run a slice. */

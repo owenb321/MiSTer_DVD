@@ -40,8 +40,7 @@ when the file is on a network share that takes a moment to wake. See
 
 ### `UNSUPPORTED IMAGE`
 
-Either the image is not ISO9660 — a **UDF-only** DVD-Video image will not load — or the
-file is not a playable stream at all. Check you ripped a whole-disc DVD-Video image rather
+The file is not a DVD image the core can read, and not a playable stream either. Check you ripped a whole-disc DVD-Video image rather
 than a transcode. See [Compatibility](compatibility.md).
 
 If the image is of a **DVD recorder disc** (it has a `DVD_RTAV` folder), see the next

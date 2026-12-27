@@ -66,8 +66,8 @@ if [ "${1:-}" = "--red" ]; then
     par redrtl M2_seek_keeps "basic:seek" $RD 's/^\( *\)map_ok    <= 1.b0;          \/\/ a mapped stream asks.*$//'
     # a read goes out before the run is there
     par redrtl M3_no_wait "$PL" $RD 's/ \&\& (!map_on || map_ok)) begin/) begin/'
-    # the aspect changes when the run is written, not when its bytes leave
-    par redrtl M4_early_aspect "$PL" $RD 's/asp_pend \&\& rd_ptr == asp_at/asp_pend/'
+    # the aspect changes when the run is written, not when its bytes leave (a seek flushes the cache, so it cannot tell)
+    par redrtl M4_early_aspect "basic:play spared:play" $RD 's/asp_pend \&\& rd_ptr == asp_at/asp_pend/'
     par redrtl M5_no_patch "$PL" $SA 's/cnt == 3.d4 \&\& force_asp/cnt == 3'"'"'d5 \&\& force_asp/'
     # an aspect that outlives its recording
     par redfw M6_aspect_stays "$PL" rd_vr.h 's/RD_W(W_MAP_ASP) = xd_run\[i\].asp;/if (xd_run[i].asp) RD_W(W_MAP_ASP) = xd_run[i].asp;/'

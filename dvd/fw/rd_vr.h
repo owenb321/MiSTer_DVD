@@ -4,7 +4,7 @@
  * is dvd-vr's reading of VR_MANGR.IFO plus the chapter marks. JOB_MOUNT comes here where it
  * used to give up: sector 16 holds a UDF volume's "BEA01" instead of "CD001".
  *
- *   recognise   UDF, no VIDEO_TS, DVD_RTAV/VR_MANGR.IFO and VR_MOVIE.VRO
+ *   recognise   UDF, no VIDEO_TS (with one it is a DVD: rd_uvts.h), DVD_RTAV/VR_MANGR.IFO and VR_MOVIE.VRO
  *   the index   VR_MANGR.IFO copied to DDR3, its programs and chapter marks parsed
  *   CPRM        a scrambled recording is left out (its packets are looked at, not the flag)
  *   the map     the playable recordings end to end are one virtual linear stream; xd_run says
@@ -50,7 +50,7 @@ typedef struct {
     uint32_t res;                              /* the parse's verdict (VR_*) */
 } vr_t;
 static vr_t vr;
-enum { VR_BUSY, VR_NOT, VR_PLAY, VR_NONE };    /* NONE: a VR disc with nothing to play */
+enum { VR_BUSY, VR_NOT, VR_PLAY, VR_NONE, VR_DVD };    /* NONE: a VR disc with nothing to play; DVD: rd_uvts.h took it */
 
 /* the IFO in DDR3: big-endian, any alignment. Offsets are checked by the caller (vr_in). */
 FW_XMEM static uint32_t i16(uint32_t o) { return (uint32_t)xd_ifo[o] << 8 | xd_ifo[o + 1u]; }
@@ -248,7 +248,8 @@ FW_XMEM static uint32_t vr_open(void)
     vr.nprog = vr.nmark = vr.nrun = vr.total = vr.nprot = vr.bad = 0;
     if (!uv_mount()) return VR_NOT;
     if (!uv_open(uv.root)) return VR_NOT;
-    if (uv_dir(VRN_VTS, 8, &icb)) return VR_NOT;         /* DVD-Video first: the menus are there */
+    if (uv_dir(VRN_VTS, 8, &icb))              /* DVD-Video first: the menus are there */
+        return uv_open(icb) && vt_walk() ? VR_DVD : VR_NOT;
     if (!uv_dir(VRN_RTAV, 8, &rtav)) return VR_NOT;
     if (!vr_file(VRN_IFO, 12, rtav)) return VR_NOT;
     if (uv.size_hi || uv.size < 512u) return VR_NOT;
@@ -331,10 +332,25 @@ FW_XMEM static void vr_co(void)
     vr.res = vr_open();
     for (;;) co_yield();
 }
+/* rd_uvts.h's files, into the tables rd_mount.h's walk fills */
+static rd_t *vr_rd;
+FW_XMEM static void vt_put(uint32_t set, uint32_t what, uint32_t lba, uint32_t blocks, uint32_t bytes)
+{
+    mount_t *m = &vr_rd->m;
+    sel_t *s = &vr_rd->s;
+    if (!set) {
+        if (what == VT_IFO) { s->vmgi = lba; RD_W(W_VMGI) = 1u; }
+        else if (what == VT_BUP) s->vmgi_bup = lba;
+        else if (what == VT_MENU) { s->vmgm = lba; s->vmgm_blk = blocks; }
+    } else if (what == VT_IFO) { m->pend_ifo = lba; m->pend_ifo_vts = set; }
+    else if (what == VT_BUP) { m->pend_bup = lba; m->pend_bup_vts = set; }
+    else if (what == VT_MENU) { m->pend_mnu = lba; m->pend_mblk = blocks; m->pend_mnu_vts = set; }
+    else mount_title(vr_rd, set, lba, blocks, bytes);
+}
 /* JOB_MOUNT, sector 16 says UDF: one turn of the parse. 1: the job has ended. */
 FW_XMEM static int vr_step(rd_t *r, int first)
 {
-    vr_t0 = r->t0;
+    vr_t0 = r->t0; vr_rd = r;
     if (first) {
         uint32_t lo = RD_R(R_SIZE_LO), hi = RD_R(R_SIZE_HI);
         uv.total = (hi << 21) + (lo >> 11);
@@ -343,6 +359,7 @@ FW_XMEM static int vr_step(rd_t *r, int first)
     }
     if (!co_resume()) { RD_W(W_FAULT) = 1u; vr.res = VR_NONE; }
     if (vr.res == VR_BUSY) return 0;
+    if (vr.res == VR_DVD) { RD_W(W_ISO) = 1u; mount_close(r); sl_mounted(r); return 1; }
     if (vr.res == VR_PLAY) { RD_W(W_ISO) = 0u; vr_ext(xd_run[0].delta); RD_W(W_MAP_ON) = 1u; RD_GO = GO_FLAT; }
     else if (vr.res == VR_NOT && r->m.walk == WALK_NONE) RD_GO = GO_FLAT;   /* as it always was */
     else { RD_W(W_ISO) = 3u; RD_GO = GO_ERROR; }

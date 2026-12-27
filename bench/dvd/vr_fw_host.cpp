@@ -2,6 +2,7 @@
 // the Main's (main/support/dvd/dvd_udf.cpp, dvd_vr.cpp), on the host, over the same image.
 //
 //   vr_fw_host <image> [<fixture dir>]
+//   vr_fw_host <image> -dvd <list of VIDEO_TS's files>     (dvd/fw/rd_uvts.h; tools/udf_dvd_fixture.py)
 //
 // Scored: the claim, the number of protected recordings, every virtual sector's place on the
 // disc (or "reads as zeros") and the aspect it forces, and the track table, entry by entry.
@@ -57,7 +58,13 @@ static void uv_poll(void) {}
 static void uv_w(uint32_t k, uint32_t v);
 static int uv_rd(uint32_t lba);
 #include "rd_udf.h"
+#include "rd_uvts.h"
 #include "rd_vr.h"
+static std::string vt_log;                              // rd_uvts.h's files, in the order given
+static void vt_put(uint32_t set, uint32_t what, uint32_t lba, uint32_t blocks, uint32_t bytes)
+{
+	char b[80]; snprintf(b, sizeof b, "%u %u %u %u %u\n", set, what, lba, blocks, bytes); vt_log += b;
+}
 static int uv_rd(uint32_t lba)
 {
 	if (uv.res == lba + 1u) return 1;
@@ -110,6 +117,15 @@ int main(int argc, char **argv)
 	if (fw::img < 0 || fstat(fw::img, &st)) { printf("  FAIL cannot open %s\n", argv[1]); return 1; }
 	fw::uv.total = (uint32_t)(st.st_size / 2048);
 	uint32_t res = fw::vr_open();
+	if (argc > 3 && !strcmp(argv[2], "-dvd")) {             // VIDEO_TS: against a list of its files
+		std::string want = slurp(argv[3]);
+		if (res != fw::VR_DVD || fw::faults || want.empty() || fw::vt_log != want) {
+			printf("  FAIL %s: verdict %u (why %u), %d fault(s), files:\n%s", argv[1], res, fw::uv.why, fw::faults, fw::vt_log.c_str());
+			return 1;
+		}
+		printf("  PASS %s: DVD-Video, the files of %s, %u reads\n", argv[1], argv[3], fw::reads);
+		return 0;
+	}
 
 	int claim = dvd_vr_open_image(argv[1]);
 	if ((res == fw::VR_PLAY) != claim) BAD("claim: firmware %u (why %u), Main %d", res, fw::uv.why, claim);

@@ -145,6 +145,26 @@ FW_XMNT static void mount_close(rd_t *r)
     }
 }
 
+/* A title VOB (or a piece of one: UDF only): the set's group, opened by its first, and an
+ * entry in the table. The pending records are the ones named before it. */
+FW_XMNT static void mount_title(rd_t *r, uint32_t vts, uint32_t extlba, uint32_t blocks, uint32_t datalen)
+{
+    mount_t *m = &r->m;
+    if (m->all_n >= MAXEXT || (vts == m->grp_vts && m->all_n - m->grp_base >= SETMAX)) { RD_W(W_FAULT) = 1u; return; }
+    if (vts != m->grp_vts) {
+        mount_close(r);
+        m->grp_base = m->all_n; m->grp_total = datalen; m->grp_vts = vts; m->grp_valid = 1;
+        m->grp_ifo  = m->pend_ifo_vts == vts ? m->pend_ifo : 0;
+        m->grp_bup  = m->pend_bup_vts == vts ? m->pend_bup : 0;
+        m->grp_mnu  = m->pend_mnu_vts == vts ? m->pend_mnu : 0;
+        m->grp_mblk = m->pend_mnu_vts == vts ? m->pend_mblk : 0;
+    } else
+        m->grp_total += datalen;
+    xd_ext[m->all_n].lba = extlba;
+    xd_ext[m->all_n].blocks = blocks;
+    m->all_n++;
+}
+
 /* One VIDEO_TS record (S_WALK_VTS's rec_ok arm, before its advance). Masks and
  * compares, not shifts (rd.h: the shifter is one bit a cycle). */
 FW_XMNT static void mount_vts_rec(rd_t *r)
@@ -175,30 +195,12 @@ FW_XMNT static void mount_vts_rec(rd_t *r)
     if (vmgi_pfx && ext == C4(0,'I','F','O')) { r->s.vmgi = extlba; RD_W(W_VMGI) = 1u; }
     if (vmgi_pfx && ext == C4(0,'V','O','B')) { r->s.vmgm = extlba; r->s.vmgm_blk = blocks; }
     if (vmgi_pfx && ext == C4(0,'B','U','P')) r->s.vmgi_bup = extlba;
-    /* the pending records: read below by this record's own group open with their OLD
-     * values (nonblocking in the RTL); a record cannot be both one of these and a title
-     * VOB, so assigning them first changes nothing */
-    uint32_t o_ifo = m->pend_ifo, o_ifo_vts = m->pend_ifo_vts;
-    uint32_t o_bup = m->pend_bup, o_bup_vts = m->pend_bup_vts;
-    uint32_t o_mnu = m->pend_mnu, o_mblk = m->pend_mblk, o_mnu_vts = m->pend_mnu_vts;
+    /* a record is one of these or a title VOB, never both, so the group a title opens
+     * reads the pending records as they were before it (they were nonblocking in the RTL) */
     if (zero && ext == C4(0,'I','F','O')) { m->pend_ifo = extlba; m->pend_ifo_vts = vts; }
     if (zero && ext == C4(0,'B','U','P')) { m->pend_bup = extlba; m->pend_bup_vts = vts; }
     if (vob && part == 0) { m->pend_mnu = extlba; m->pend_mblk = blocks; m->pend_mnu_vts = vts; }
-    if (vob && part >= 1 && part <= 9) {
-        if (m->all_n >= MAXEXT || (vts == m->grp_vts && m->all_n - m->grp_base >= SETMAX)) { RD_W(W_FAULT) = 1u; return; }
-        if (vts != m->grp_vts) {
-            mount_close(r);
-            m->grp_base = m->all_n; m->grp_total = datalen; m->grp_vts = vts; m->grp_valid = 1;
-            m->grp_ifo  = o_ifo_vts == vts ? o_ifo : 0;
-            m->grp_bup  = o_bup_vts == vts ? o_bup : 0;
-            m->grp_mnu  = o_mnu_vts == vts ? o_mnu : 0;
-            m->grp_mblk = o_mnu_vts == vts ? o_mblk : 0;
-        } else
-            m->grp_total += datalen;
-        xd_ext[m->all_n].lba = extlba;
-        xd_ext[m->all_n].blocks = blocks;
-        m->all_n++;
-    }
+    if (vob && part >= 1 && part <= 9) mount_title(r, vts, extlba, blocks, datalen);
 }
 
 /* Read the next directory sector, or end the directory (S_WALK_*'s !rec_ok arm).

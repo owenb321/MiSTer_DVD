@@ -16,6 +16,7 @@ Phase 4 did the same to the DVD VM (§4m) and the menu buttons (§4n), and phase
 | phase 5 | telemetry's and the snapshot's register copies (§4o) | sim; fit and HIL ⏳ |
 | phase 6, 1 | (new) writable DDR3 for the CPU, and all 891 title VOBs in it (§4q) | sim; fit and HIL ⏳ |
 | phase 6, 2 | (new) DVD-VR images read by the core itself: UDF, the VR index, a mapped linear stream (§4q) | sim; fit and HIL ⏳ |
+| phase 6, 3 | (new) DVD-Video images with no ISO9660 file system (§4q) | sim; fit and HIL ⏳ |
 
 With job 9, no parsing is left in the reader's RTL: what remains is the pump. The maintainer approved phase 3 on
 2026-12-25 after phase 2's numbers (40,925 ALMs, 548 M10K). The plan was written 2026-12-23 at the
@@ -2079,6 +2080,25 @@ run of sectors from LBA 0. Three jobs:
   `check_vr_map_wiring.py --red`, `transport_hud_tb` T25i–k.
 - ⚠ A bench trap: the CPU's clock in the reader benches runs only while a job is open, so the first run stalled at the
   first join. `fw_open` now also covers a wanted run.
+
+**Job 3 result (2026-12-26, sim).** `dvd/fw/rd_uvts.h`: `VIDEO_TS` read from UDF, for an image without ISO9660 or one
+whose ISO9660 leaves the directory out.
+
+- The mount's walk depends on name order (a set's IFO and menu come before its titles), which ISO9660 guarantees and
+  UDF does not. So the names go into a table with one place per possible file (12 a set, 1,200), and the files are
+  opened in that order. No sort.
+- Each file goes into the same tables the walk fills (`mount_title` was split out of it), and the rest of the mount
+  is the same code.
+- DVD-Video wants every file in one piece. A title VOB in several is taken piece by piece. Any other file in several, or
+  one that cannot be read, is left out and raises the firmware fault.
+- Behaviour change: an ISO9660 disc with no `VIDEO_TS` used to be an error at once. It is now one only after UDF has none
+  either.
+- Cost: a UDF mount of the fixture (28 files) takes 24 ms of simulated time against 7 ms through ISO9660, because UDF
+  needs a read per file.
+- **Gate:** `run_uvts.sh --red`: one disc written by `genisoimage` with both file systems, then with the ISO9660 removed
+  or hidden, the UDF directory reversed, and a VOB in two pieces. After the directory walk, every sector read must be the
+  one the ISO9660 mount reads.
+- ⏳ No commercial or library image is UDF-only (0 of the library census), so the rig test is a converted disc.
 
 **Oracles:** `tools/vr_fixture.py`'s images and `expected.bin`; `dvd_udf.cpp`/`dvd_vr.cpp` compiled for the host beside the
 firmware C over the same images; the real D1–D3 images. **Gate:** on the custom Main no change against v0.12.0,

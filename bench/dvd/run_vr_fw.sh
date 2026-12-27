@@ -28,7 +28,7 @@ for v in $V; do timeout 60 "$OUT/host" "$OUT/$v/disc.img" "$OUT/$v" 2>&1 | head 
 for f in ${DVD_VR_IMAGES:-}; do timeout 300 "$OUT/host" "$f" 2>&1 | head -20; [ "${PIPESTATUS[0]}" = 0 ] || fail=1; done
 red() { # name, variants that must fail, file, sed
     local n=$1 want=$2 got="" v; mkdir -p "$OUT/$n.fw"
-    cp dvd/fw/rd_udf.h dvd/fw/rd_vr.h "$OUT/$n.fw/"; sed -i -e "$4" "$OUT/$n.fw/$3"
+    cp dvd/fw/rd_udf.h dvd/fw/rd_uvts.h dvd/fw/rd_vr.h "$OUT/$n.fw/"; sed -i -e "$4" "$OUT/$n.fw/$3"
     cmp -s "dvd/fw/$3" "$OUT/$n.fw/$3" && { echo "  FAIL $n: the sed matched nothing"; fail=1; return; }
     build "$n" "$OUT/$n.fw" || { fail=1; return; }
     for v in $V; do [ $v = bridge ] && continue
@@ -47,7 +47,7 @@ if [ "${1:-}" = "--red" ]; then
     par red R7_no_remap "spared" rd_udf.h 's/if (o == pkt) {/if (0) {/'
     par red R8_first_copy "spared" rd_udf.h 's/seq > bseq/seq < bseq/'
     par red R9_vat "vat" rd_udf.h 's/if (type == 2u \&\& !spar) { d->bad = UE_MAP; break; }/if (0) break;/;s/if (d->mapn) { d->bad = UE_MAP; break; }//'
-    par red R10_videots "videots" rd_vr.h 's/if (uv_dir(VRN_VTS, 8, \&icb)) return VR_NOT;//'
+    par red R10_videots "videots" rd_vr.h 's/if (uv_dir(VRN_VTS, 8, \&icb))  /if (0)  /'
     par red R11_serves_cprm "$P allcprm" rd_vr.h 's/xd_ifo\[267\] \&\& vr_scrambled(p)/0/'
     par red R12_size_mask "$P allcprm" rd_vr.h 's/sec += w \& 0x3FFu; fld += w >> 10;/sec += w; fld += w >> 10;/'
     par red R13_adjacent "$P" rd_vr.h 's/((i16(v) \& 0x80u) ? 12u : 0u)/0u/'

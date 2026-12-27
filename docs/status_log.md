@@ -27,7 +27,10 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
   as one linear stream whose sectors the firmware maps run by run (`firmware_model.md` §4q "Job 2 result"). Track
   table, per-recording aspect and CPRM skipping are as in the Main, whose code is the reference on the host.
   New on screen: `PROTECTED nn`. Gates: `run_vr_fw.sh --red`, `run_vr_map.sh --red`, `check_vr_map_wiring.py --red`.
-  **Next:** the fit, HIL on stock Main with real recorder images, then job 3 (UDF-only DVD-Video).
+  **Next:** the fit and HIL on stock Main with real recorder images.
+- **Phase 6 job 3, DVD-Video images with no ISO9660 (2026-12-26, sim):** `VIDEO_TS` is found through UDF when
+  ISO9660 is missing or leaves it out, and fills the same tables (`dvd/fw/rd_uvts.h`; `firmware_model.md` §4q "Job 3
+  result"). Gate: `run_uvts.sh --red`. This closes the "UDF-only images" known gap. **Next:** a converted disc on the rig.
 - **Phase 6 job 1, writable DDR3 and all 891 title VOBs (2026-12-26, sim):** the CPU can now store to 448 KiB of
   DDR3 after its code image, through the same port (`firmware_model.md` §4q "Job 1 result"). The first table there is
   every title VOB on the disc, the spec's 891, where the RTL held 100 and dropped the rest silently. The pump

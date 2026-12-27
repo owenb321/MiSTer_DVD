@@ -316,37 +316,56 @@ FW_XMEM static uint32_t uv_fb(uint32_t off)
     return PB8(off & 2047u);
 }
 
-/* Find name (upper case, len bytes) in the open directory: 1 and its ICB block, 0 when it is
- * not there (or the directory is damaged: uv.why) */
-FW_XMEM static int uv_dir(const char *name, uint32_t len, uint32_t *icb)
+/* The open directory's next live entry from byte *p on (*p moves past it): 1; 0 at the end or
+ * when the directory is damaged (uv.why). name: upper case, zero filled; *len its characters, 0
+ * when it is none of ours (longer than 12, or not single-byte characters); *icb its entry's
+ * partition block, UDF_HOLE when that is in another partition. */
+FW_XMEM static int uv_fid(uint32_t *p, char name[12], uint32_t *len, uint32_t *icb)
 {
-    uint32_t p = 0, i;
+    uint32_t i;
     if (!uv.is_dir || uv.size_hi) UV_FAIL(UE_FID);
-    while (uv.size >= 38u && p <= uv.size - 38u) {
+    while (uv.size >= 38u && *p <= uv.size - 38u) {
         uint8_t h[38];
-        uint32_t s = 0, lfi, at, w, same;
-        for (i = 0; i < 38u; i++) { h[i] = (uint8_t)uv_fb(p + i); if (i < 16u && i != 4u) s += h[i]; }
+        uint32_t s = 0, lfi, at, w, n;
+        for (i = 0; i < 38u; i++) { h[i] = (uint8_t)uv_fb(*p + i); if (i < 16u && i != 4u) s += h[i]; }
         if ((uint8_t)s != h[4] || (h[0] | h[1] << 8) != TAG_FID) UV_FAIL(UE_FID);
-        lfi = h[19]; at = p + 38u + (h[36] | (uint32_t)h[37] << 8);
+        lfi = h[19]; at = *p + 38u + (h[36] | (uint32_t)h[37] << 8);
         if (at + lfi > uv.size) UV_FAIL(UE_FID);
+        *p = (at + lfi + 3u) - ((at + lfi - *p + 3u) & 3u);
+        uv_poll();
         /* 0x08 the parent, 0x04 deleted: a deleted entry keeps its name, and a re-recorded
          * file can leave one behind ahead of the live one */
-        w = lfi && !(h[18] & 0x0Cu) ? uv_fb(at) >> 3 : 0;      /* 8: bytes, 16: UCS-2 */
-        same = (w == 1u || w == 2u) && lfi == 1u + w * len;
-        for (i = 0; same && i < len; i++) {
-            uint32_t c = uv_fb(at + w * (i + 1u));             /* the low byte of the char */
-            if (w == 2u && uv_fb(at + 2u * i + 1u)) same = 0;
+        if (!lfi || (h[18] & 0x0Cu)) continue;
+        w = uv_fb(at) >> 3;                    /* 8: bytes, 16: UCS-2 */
+        n = w == 1u ? lfi - 1u : w == 2u && (lfi & 1u) ? (lfi - 1u) >> 1 : 0u;
+        if (n > 12u) n = 0;
+        for (i = 0; i < 12u; i++) name[i] = 0;
+        for (i = 0; i < n; i++) {
+            uint32_t c = uv_fb(at + 1u + (w == 2u ? 2u * i + 1u : i));     /* the low byte */
+            if (w == 2u && uv_fb(at + 1u + 2u * i)) { n = 0; break; }
             if (c >= 'a' && c <= 'z') c -= 32u;
-            if (c != (uint8_t)name[i]) same = 0;
+            name[i] = (char)c;
         }
-        if (same) {
-            if ((h[28] | (uint32_t)h[29] << 8) != uv.p_ref) UV_FAIL(UE_ICB);
-            *icb = h[24] | (uint32_t)h[25] << 8 | (uint32_t)h[26] << 16 | (uint32_t)h[27] << 24;
-            return 1;
-        }
-        p = (at + lfi + 3u) - ((at + lfi - p + 3u) & 3u);
-        uv_poll();
+        *len = n;
+        *icb = (h[28] | (uint32_t)h[29] << 8) != uv.p_ref ? UDF_HOLE :
+               h[24] | (uint32_t)h[25] << 8 | (uint32_t)h[26] << 16 | (uint32_t)h[27] << 24;
+        return 1;
     }
     uv.why = UE_NONE;
+    return 0;
+}
+/* Find name (upper case, len bytes) in the open directory: 1 and its ICB block, 0 when it is
+ * not there (uv.why UE_NONE) or the directory is damaged */
+FW_XMEM static int uv_dir(const char *name, uint32_t len, uint32_t *icb)
+{
+    char nm[12];
+    uint32_t p = 0, i, n;
+    while (uv_fid(&p, nm, &n, icb)) {
+        if (n != len) continue;
+        for (i = 0; i < len && nm[i] == name[i]; i++) ;
+        if (i < len) continue;
+        if (*icb == UDF_HOLE) UV_FAIL(UE_ICB);
+        return 1;
+    }
     return 0;
 }
