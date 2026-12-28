@@ -1308,6 +1308,10 @@ HIL on .149:
   same median (249–254 ms on both) but 5 firmware reps over 370 ms against none. The extra is one step, the last
   PGC to the first stream PTS (166 ms instead of 10), a read stall of the share: over the three discs' mounts it
   exceeds 150 ms in 18 of 88 base reps and 17 of 88 firmware reps, so it is not the build's.
+- **Again on the final build (2026-12-27), because the stream hold (§4n) touches menus.** Castle, I, Robot and Thayer's Quest,
+  12 reps a side: level, except I, Robot's first Menu at 197 against 218 ms median. A fresh 32 a side, order swapped each round:
+  208 against 214, p95 235 against 239, max 244 against 266. Inside the gate: v0.12.0's own three sets differ by 34 ms in
+  max. A small real cost is likely all the same: `parse` is ~9 ms up in the mean over the 44 reps, ~1 ms for each of the chain's hops.
 - **`hil_suite` quick tier** against the job 1 build: 14 checks, 0 regressions (Dragon's Lair
   2 and 20th, Mad Dog ×2, Thayer's Quest, Time Traveler, The Weakest Link; no picture-dead
   gaps on either arm).
