@@ -2486,6 +2486,34 @@ With one to three windows a side this shows the same behaviour, not an exact rat
 `disp_sched.sv` and `resample_addrgen.v` are unchanged since v0.12.0. A hysteresis on the due
 compare would remove it in both; that is a separate change.
 
+### 7c. What else can shrink (survey 2026-12-27; prototypes fitted, nothing built)
+
+Where the final build's 36,528 ALMs are: `mpeg2video` 10,480, the MiSTer framework 6,496 (`sys_top` less `emu`), audio decode
+4,235, the reader 2,932, the CPU with its registers and DDR3 port 1,712, `mem_shim_burst` 1,462, `emu.sv`'s own glue 1,234,
+`seek_bar` 1,160. The decoder, framework, audio, cache and `hps_io` are about 23,500 (56 %) of real-time or stock logic.
+
+**The overlays are the find.** They stayed in logic as "renderers", but most of each one is event-rate work. `seek_bar`
+holds a 512-bit notch register with its read and write muxes and a serial divider; `transport_hud` a string formatter and
+the popup arbiter. Prototypes with firmware-written registers, fitted alone (virtual pins, which inflate a standalone fit:
+`seek_bar` is 1,317 alone against 1,160 in the core). "Saving" is the in-core size less the inflated prototype:
+
+| Block | In the core | Prototype, alone | Saving |
+|---|---|---|---|
+| `seek_bar` + `transport_hud` as one renderer | 1,628 | 220 | ~1,400 ALMs, 3 M10K |
+| `idle_logo` | 339 | 114 | ~225 |
+| `pgc_palette` (firmware converts; one MLAB table) | 178 | 50 | ~125 |
+| `ovs_geom` (firmware computes the table) | 141 | 114 | ~30 ALMs, 3 M10K |
+
+The prototypes are area sketches: not simulated, and the CPU-side write port is not in them.
+
+**Estimates, not measured:** `nav_trace` + `vm_snap` + `dvd_telem` (750) behind one RAM mailbox, 350 to 500 ALMs and 2 M10K;
+`emu.sv`'s event-rate timers (chapter debounce, popup and watchdog timers), 200 to 300; `toc_store`'s table in XDATA, ~100
+ALMs and 5 M10K. Riskier: LPCM as a fourth audio-engine program, 250 to 300 ALMs and up to 16 M10K; `fw_xmem`'s line
+buffer and the 188-bit `mvec` skid buffer in MLABs, 150 to 250 (the second is on `clk_dec`); the reader's remaining
+event-rate states (cell load, angle pick, seek scan, stills), 400 to 900, where the decision-against-real-time races are.
+
+**Limits:** 22 M10K are free against a floor of 20, so nothing here may cost block RAM. TCM is nearly full, so the new code goes to XMEM.
+
 ## 8. Verification method
 
 The bench rules in `hw_budget_and_lessons.md` §4 and CLAUDE.md's cross-cutting lessons apply:
