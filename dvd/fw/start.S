@@ -6,7 +6,6 @@ _start:
      * and main's prologue saves callee-saved registers before writing them (the
      * bench saw X stores; the ISS starts at 0) */
     li    x1, 0
-    li    x2, 0
     li    x4, 0
     li    x5, 0
     li    x6, 0

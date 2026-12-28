@@ -147,7 +147,7 @@ FW_XOV static void hud_popup(ov_t *o)
     hud_fill(b, G_NONE);
     hud_text(b, hud_lbl[t], t == PT_SEEK || t == PT_ASP || t == PT_AB ? 0u : G_ACC);
 }
-FW_XOV static void hud_popup2(ov_t *o)
+FW_XOV FW_LINE static void hud_popup2(ov_t *o)
 {
     uint8_t *b = o->row;
     uint32_t t = o->pr, lv = FW_IN(IN_HUD_LV), num = FW_IN(IN_HUD_NUM), w;

@@ -11,6 +11,9 @@
 #pragma once
 #include <stdint.h>
 #define FW_XDATA __attribute__((section(".xdata")))
+/* starts on an I-cache line. Where the overlay code sits in the 4 KB cache is worth 300 cycles of the worst
+ * pass (run_fw_hud.sh seed 2: 5,402 of 5,400 without, 5,083 with; 2026-12-28): the VCD code moved it */
+#define FW_LINE  __attribute__((aligned(32)))
 #define FW_XGP   __attribute__((section(".xdata.gp")))    /* small, much used, by large code: within gp's reach (link.ld) */
 
 /* The spec's most title VOBs: 99 title sets of 9 parts. */

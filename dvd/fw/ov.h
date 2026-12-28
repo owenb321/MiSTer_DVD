@@ -115,7 +115,7 @@ typedef void (*ov_turn_t)(ov_t *);
 #include "logo.h"
 
 /* the column of v: nine steps of long division, since delta <= span */
-FW_XOV static uint32_t ov_col(uint32_t v)
+FW_XOV FW_LINE static uint32_t ov_col(uint32_t v)
 {
     uint32_t first = FW_IN(IN_T_FIRST), last = FW_IN(IN_T_LAST), ts, te;
     if (ov_trk(&ts, &te)) { first = ts; if (te < last) last = te; }
