@@ -37,6 +37,10 @@
 #define FW_EV_STAMP(k) (*(volatile uint32_t *)(0x30000380u + 4u * (k)))  /* k < FW_NEVS */
 #define FW_EV_DAT(k)   (*(volatile uint32_t *)(0x300003C0u + 4u * (k)))  /* k < FW_NDAT */
 
+/* dvd/ov_draw.sv's and dvd/logo_draw.sv's window; write only (the maps: ov.h, logo.h) */
+#define FW_OV(a)     (*(volatile uint32_t *)(0x2000C000u + 4u * (a)))
+#define OV_PAL       0x70u        /* 16 palette entries, R G B */
+
 /* ---- IN slots ---- */
 /* IN 0 and 1 were lin_rate's lin_blk and total_blk. The firmware forms both now from
  * IN_TOC_LIN, IN_T_LAST and the track bounds: player.c read_lin_in. EV_DAT 2 is still
@@ -45,8 +49,12 @@
                           *     its checksum; never call into the window while it is low */
 #define SYS_XOK      0x01u
 #define fw_xok()     (FW_IN(IN_SYS) & SYS_XOK)
-#define IN_OV_GEO    1   /* overlays: [11:0] the box's width, [23:12] its height (act_w_eff,
+#define IN_OV_GEO    1   /* overlays: [10:0] the box's width, [22:12] its height (act_w_eff,
                           *           act_h_eff or the overscan picture), then OVG_* */
+#define OVG_WH       0x7ffu
+#define OVG_H_SH     12
+#define OVG_LOGO     (1u << 11)   /* logo_base: the idle logo may show */
+#define OVG_TICK     (1u << 23)   /* flips at every refresh (av_refresh_tick) while it may */
 #define OVG_MENU     (1u << 24)   /* menus on and a menu up: no bar, no status line */
 #define OVG_PAUSE    (1u << 25)   /* pause_q, the state */
 #define OVG_TRICK    (1u << 26)   /* trick_active: the bar and the line stay up */
@@ -128,7 +136,14 @@
 #define IN_HUD_AUD   32  /*      [15:0] language [18:16] track, 0-based [22:19] count
                           *      [26:23] angle [30:27] angles */
 #define IN_HUD_SUB   33  /*      [15:0] language [20:16] track, 0-based [26:21] count */
-#define FW_NIN       34
+#define IN_LOGO      34  /* logo: the last boot.rom's header as dvd/logo_draw.sv stored it: [7:0]
+                          *       width [15:8] height [16] format 1, then LGH_*, [27:20] the
+                          *       16-byte units after it, less one */
+#define LGH_FIX      (1u << 17)   /* a fixed colour */
+#define LGH_1X       (1u << 18)   /* drawn at 1x */
+#define LGH_GOOD     (1u << 19 | 1u << 28)   /* magic and format; whole units, not past the bitmap */
+#define IN_LOGO_COL  35  /*       [23:0] its colour [31:24] its speeds */
+#define FW_NIN       36
 
 #define TRK_F_FF     0x1u
 #define TRK_F_REW    0x2u
@@ -283,8 +298,9 @@
 #define EV_DISP       0x10000000u /* display_edge */
 #define EV_PERSIST    0x20000000u /* cdda_rise: a source with no picture starts with the line up */
 #define EV_LOAD       0x40000000u /* start_streaming again: EV_MOUNT is the clock's to clear */
-#define EV_OVCTL      (EV_SHOW | EV_DISP | EV_PERSIST | EV_LOAD)
+#define EV_NUDGE      0x80000000u /* Angle with no disc in: a notch on the logo's course */
+#define EV_OVCTL      (EV_SHOW | EV_DISP | EV_PERSIST | EV_LOAD | EV_NUDGE)
 #define EV_OV_SH      15          /* every event from here up is the overlays' */
-#define FW_NEV        31
+#define FW_NEV        32
 #define FW_NEVS       4
 #define FW_NDAT       3

@@ -30,7 +30,6 @@
 #include <stdint.h>
 #include "xdata.h"
 
-#define FW_OV(a)     (*(volatile uint32_t *)(0x2000C000u + 4u * (a)))   /* write only */
 /* dvd/ov_draw.sv's map */
 #define OV_NOTCH     0x40u
 #define OV_FLAGS     0x60u
@@ -64,6 +63,8 @@ typedef struct {
     uint8_t  back;                  /* the turn a notch step followed */
     uint8_t  geo;                   /* the raster's size changed */
     uint8_t  skip;                  /* turns given up in a row */
+    uint8_t  lg, lgt, nud;          /* logo.h: 0 after a reset, 1 waiting out LG_DLY, 2 shown; a
+                                     * refresh, an Angle press to act on */
     /* hud.h: the status line and the popup */
     uint8_t  svis, pvis;            /* each is wanted on screen */
     uint8_t  persist, show;         /* Display's toggle; a transport event's 2.5 s */
@@ -75,21 +76,23 @@ typedef struct {
 } ov_t;
 /* a round of turns, in this order; the ones with nothing to do are left out */
 #define OV_S_CTL     0u
-#define OV_S_GEO     1u             /* a new raster size or chapter list, only then */
-#define OV_S_SLOT    2u
-#define OV_S_HIDE    3u             /* what is no longer wanted goes at once */
-#define OV_S_POP     4u             /* the popup row, first: it answers a press. Two parts, */
-#define OV_S_POP2    5u
-#define OV_S_POPE    6u             /* then on screen */
-#define OV_S_FILL    7u
-#define OV_S_CURS    8u
-#define OV_S_STAT    9u             /* the status line: four parts, then on screen */
-#define OV_S_STAT1   10u
-#define OV_S_STAT2   11u
-#define OV_S_STAT3   12u
-#define OV_S_STATE   13u
-#define OV_S_FLAGS   14u            /* the bar's */
-#define OV_S_TICKS   15u
+#define OV_S_LOGO    1u             /* a refresh's move, soon after it: two parts */
+#define OV_S_LOGO2   2u
+#define OV_S_GEO     3u             /* a new raster size or chapter list, only then */
+#define OV_S_SLOT    4u
+#define OV_S_HIDE    5u             /* what is no longer wanted goes at once */
+#define OV_S_POP     6u             /* the popup row, first: it answers a press. Two parts, */
+#define OV_S_POP2    7u
+#define OV_S_POPE    8u             /* then on screen */
+#define OV_S_FILL    9u
+#define OV_S_CURS    10u
+#define OV_S_STAT    11u             /* the status line: four parts, then on screen */
+#define OV_S_STAT1   12u
+#define OV_S_STAT2   13u
+#define OV_S_STAT3   14u
+#define OV_S_STATE   15u
+#define OV_S_FLAGS   16u             /* the bar's */
+#define OV_S_TICKS   17u
 #define OV_FR_FILL   1u
 #define OV_FR_CURS   2u
 #define OV_FR_STAT   4u
@@ -109,6 +112,7 @@ static scrub_t scr;                            /* player.c's (scrub.h) */
 static uint32_t ov_trk(uint32_t *s, uint32_t *e);
 typedef void (*ov_turn_t)(ov_t *);
 #include "hud.h"
+#include "logo.h"
 
 /* the column of v: nine steps of long division, since delta <= span */
 FW_XOV static uint32_t ov_col(uint32_t v)
@@ -156,7 +160,7 @@ FW_XOV static void ov_ticks(ov_t *o)
 
 FW_XOV static void ov_geo(ov_t *o)
 {
-    uint32_t w = o->g & 0xfffu, h = (o->g >> 12) & 0xfffu;
+    uint32_t w = o->g & OVG_WH, h = (o->g >> OVG_H_SH) & OVG_WH;
     uint32_t bw = w >= 544u ? 512u : 256u, x0 = ((w - bw) & 0xfffu) >> 1;
     o->geo = 0;
     FW_OV(OV_BOX)    = x0 | ((x0 + bw) & 0xfffu) << 12;
@@ -201,7 +205,7 @@ static inline uint32_t ov_unwanted(const ov_t *o)      /* OV_FR_* */
  * hidden, so it never shows a stale value. */
 FW_XOV static void ov_flags(ov_t *o)
 {
-    uint32_t g = o->g, fl = (g & 0xfffu) >= 544u ? OV_F_WIDE : 0u;
+    uint32_t g = o->g, fl = (g & OVG_WH) >= 544u ? OV_F_WIDE : 0u;
     uint32_t f = o->fresh & ~ov_unwanted(o);
     o->fresh = (uint8_t)f;
     if ((f & 3u) == 3u)
@@ -220,7 +224,9 @@ FW_XOV static void ov_ctl(ov_t *o)
     if (ev) FW_EVENTS = ev;
     if (ev & EV_SHOW) { o->pop = 1; o->pop_t0 = now; }
     else if (o->pop && now - o->pop_t0 >= OV_POP) o->pop = 0;
-    if ((g ^ o->g) & 0xffffffu) o->geo = 1;
+    if ((g ^ o->g) & (OVG_WH | OVG_WH << OVG_H_SH)) o->geo = 1;
+    if ((g ^ o->g) & OVG_TICK) o->lgt = 1;
+    if (ev & EV_NUDGE) o->nud = 1;
     o->g = g;
     hud_vis(o, ev, g, ba, now);
     o->up = !(g & OVG_MENU) && (o->pop || ba || o->pshow || (g & OVG_TRICK)
@@ -234,10 +240,10 @@ FW_XOV static void ov_pope(ov_t *o)  { hud_emit(o, 1); ov_flags(o); }
 /* One turn: ONE piece of work, so the pass that carries it stays inside its budget. Each is
  * about a thousand cycles, a good part of it fetching its own code from DDR3, which is why the
  * dispatch is a table: as a chain of tests over three functions it cost ~500. An update is seen
- * after a round of fifteen turns at most (~2.5 ms), or twice that while notches are built: a
+ * after a round of seventeen turns at most (~2.5 ms), or twice that while notches are built: a
  * fraction of a video frame. In DDR3: call only with fw_xok(). */
 FW_XSTR ov_turn_t ov_turn[OV_S_TICKS + 1u] = {              /* by OV_S_* */
-    ov_ctl, ov_geo, hud_slot, ov_flags, hud_popup, hud_popup2, ov_pope, ov_fill, ov_curs,
+    ov_ctl, ov_logo, ov_logo2, ov_geo, hud_slot, ov_flags, hud_popup, hud_popup2, ov_pope, ov_fill, ov_curs,
     hud_stat, hud_stat1, hud_stat2, hud_stat3, ov_state, ov_flags, ov_ticks };
 /* the next turn with something to do, and a notch step in between each while a set is built. An
  * event starts the round again: a press must find the popup slot as the last one left it, and a
@@ -249,6 +255,7 @@ FW_XOV static void ov_next(ov_t *o)
     if (o->ph && s != OV_S_TICKS) { o->back = (uint8_t)s; o->step = OV_S_TICKS; return; }
     if (s == OV_S_TICKS) s = o->back;
     s++;
+    if (s == OV_S_LOGO && !o->lgt) s = OV_S_GEO;
     if (s == OV_S_GEO && !o->geo && !(FW_EVENTS & EV_PGC)) s = OV_S_SLOT;
     if (s == OV_S_HIDE && !(o->fresh & ov_unwanted(o))) s = OV_S_POP;
     if (s == OV_S_POP && !o->pvis) s = OV_S_FILL;

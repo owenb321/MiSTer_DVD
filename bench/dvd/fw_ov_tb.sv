@@ -56,7 +56,8 @@ module fw_ov_tb;
     reg  [31:0] toc_q;  always @(posedge clk) toc_q <= toc_t[ta[3:0]];
     wire [31:0] playhead = toc ? lin : cur;
     // the firmware's IN_T_*: emu opens the span to the disc during a skip; the disc here
-    wire [34*32-1:0] in_flat = {
+    wire [36*32-1:0] in_flat = {
+        32'd0, 32'd0,                                            // 35, 34: the logo's
         {5{32'd0}},                                              // 33..29: the text's (fw_hud_tb)
         cur, 32'd0, 32'd0,                                       // 28..26
         24'd0, nr,                                               // 25 IN_OV
@@ -82,7 +83,7 @@ module fw_ov_tb;
         .x_stb(x_stb), .x_addr(x_addr), .x_ack(x_ack), .x_data(x_data),
         .x_we(x_we), .x_wdata(x_wdata), .x_sel(x_sel));
     wire io_rw_stb, io_vw_stb, io_hw_stb, ov_we;  wire [13:2] rw_addr;  wire [31:0] rw_wdata;
-    fw_io #(.NIN(34), .NOUT(22), .NEV(31), .NPULSE(16), .NCAP(2), .NEVS(4), .NDAT(3), .RW_EN(1)) io (
+    fw_io #(.NIN(36), .NOUT(22), .NEV(32), .NPULSE(16), .NCAP(2), .NEVS(4), .NDAT(3), .RW_EN(1)) io (
         .rw_stb(io_rw_stb), .rw_we(), .rw_addr(rw_addr), .rw_wdata(rw_wdata), .rw_ack(io_rw_stb), .rw_rdata(32'd0),
         .vw_stb(io_vw_stb), .vw_ack(io_vw_stb), .vw_rdata(32'h8000_0000),
         .hw_stb(io_hw_stb), .hw_ack(io_hw_stb), .hw_rdata(32'h8000_0000),
@@ -91,7 +92,7 @@ module fw_ov_tb;
         .io_addr(io_addr), .io_wdata(io_wdata), .io_sel(io_sel), .io_we(io_we),
         .io_stb(io_stb), .io_ack(io_ack), .io_rdata(io_rdata), .in_flat(in_flat),
         .out_flat(out_flat),
-        .ev_pulse({14'd0, pgc, show, 13'd0, mount, 1'b0}),
+        .ev_pulse({15'd0, pgc, show, 13'd0, mount, 1'b0}),
         .pulse_out(pulse), .ev_dat(96'd0), .cap_in(want), .io_err(io_err));
     wire smap_ovr;
     seek_map smap (.clk(clk), .rst_n(~rst), .pm_we(pm_we), .pm_waddr(pm_a), .pm_wdata(pm_d),

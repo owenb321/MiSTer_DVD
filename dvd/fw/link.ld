@@ -18,7 +18,8 @@ SECTIONS {
     .data : { *(.data*) *(.sdata*) } > TCM
     .bss  : { __bss_start = .; *(.bss*) *(.sbss*) *(COMMON) . = ALIGN(4); __bss_end = .; } > TCM
     /* tables in DDR3 (xdata.h): no contents in the image, none at reset */
-    .xdata (NOLOAD) : { *(.xdata.cf) *(.xdata) } > XDATA   /* xd_cfirst first: 0x4001_0000, the benches' address */
+    .xdata (NOLOAD) : { *(.xdata.cf) *(.xdata.lg) *(.xdata) } > XDATA   /* xd_cfirst first, at 0x4001_0000, then
+                                               * the logo's state, 0x4001_0400: the benches' addresses */
     /* the DVD VM's state (vm.h): the top 96 bytes, a fixed address for the benches, and not
      * in .bss, so vm_init zeroes it, not the C runtime. The stack starts below it. */
     .vmstate 0x3FA0 (NOLOAD) : { *(.vmstate) } > TCM

@@ -139,6 +139,7 @@ def main():
     # ov_ah, which IS act_h_eff whenever Overscan is off.
     n_act = len(re.findall(r"\.act_h_i *\( *ov_ah *\)", src))
     n_act += (ov_geo(strip_comments(raw)) or {}).get('act_h') == 'ov_ah'          # the seek bar's (dvd/fw/ov.h)
+    n_act += (ov_geo(strip_comments(raw)) or {}).get('act_h') == 'ov_ah'          # the logo's, the same word (dvd/fw/logo.h)
     if n_act != 3:
         fails.append("act_h_i: %d of 3 overlays take ov_ah (transport_hud, the seek bar, "
                      "idle_logo must all bottom-anchor to the real active height; "

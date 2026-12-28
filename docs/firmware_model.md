@@ -2580,7 +2580,31 @@ outlast the lag allowed before the comparison.
 **Gate:** `bench/dvd/run_fw_hud.sh --red` (eight seeds beside `transport_hud`: visibility, every text cell, the step pulses, every
 pixel of both rows; 12 mutants; floors on every popup type). The checkers that read `transport_hud`'s ports now read the same
 facts out of `IN_HUD_*` through `check_fw_io_wiring.with_hud()`.
-⏳ Neither overlay is fitted or on the rig yet.
+
+**The idle logo and the palette** (`dvd/idle_logo.sv`, `dvd/pgc_palette.sv` retired from the core).
+
+- `dvd/logo_draw.sv` keeps the bitmap, the `boot.rom` receiver and the three pixel stages. It hands the header over as it came
+  (`IN_LOGO`, `IN_LOGO_COL`); `dvd/fw/logo.h` judges it, moves the logo, bounces it and picks its colours, once a refresh.
+- The refresh reaches the firmware as a level, `OVG_TICK`, that flips while the logo may show. A hidden logo costs the CPU nothing.
+  `logo_base` also blanks the pixels directly, so a mount hides the logo in the same cycle.
+- It is **two turns** (where it goes, then colours and registers). As one it made a 5,458-cycle pass; worst is now ~4,900.
+- `dvd/fw/pal.h` converts each palette entry once, as the PGC walk loads it, and `ov_draw` holds the 16 results in one MLAB.
+  A mount writes the grey ramp. Nothing else clears it: subtitles after a seek went white once, when a flush did.
+
+What differs from `idle_logo`, deliberately:
+- **★ a file's speeds are used.** `idle_logo` decoded `tools/idle_logo.py --speed`'s byte and never read it, so the option only
+  stopped the re-roll at the walls. The manual always described what happens now;
+- the logo stands still while hidden, instead of moving unseen;
+- a second download with a bad header gives the default logo; `idle_logo` kept the previous one. Main sends one file, at core load;
+- the 1.2 s before the first show counts from the reset alone, not again from a download.
+
+**Gate:** `bench/dvd/run_fw_logo.sh --red` (four seeds beside `idle_logo`, every pixel; `pal_rgb` compiled for the host against
+`pgc_palette` on 57,600 entries; 13 mutants; floors on walls, corners, presses, files). `reader_fwbox.sv` checks each palette entry
+the firmware writes in every reader bench. `check_fw_io_wiring.py` `[logo]` has the emu.sv side.
+
+**Left in logic: the overscan table** (`dvd/ovs_geom.sv`). It would save ~30 ALMs. Every video-mode change would then show at least
+one frame drawn with the old geometry until the firmware caught up, and the table is combinational today.
+⏳ None of the overlays is fitted or on the rig yet.
 
 ## 8. Verification method
 

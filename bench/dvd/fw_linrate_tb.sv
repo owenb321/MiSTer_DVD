@@ -74,14 +74,14 @@ module fw_linrate_tb;
     // answered at once with 0, so JOB reads "no job" and rd_pass does nothing.
     wire io_rw_stb;
     wire io_vw_stb, io_hw_stb;
-    fw_io #(.NIN(34), .NOUT(22), .NEV(31), .NPULSE(16), .NCAP(2), .NEVS(4), .NDAT(3), .RW_EN(1)) io (
+    fw_io #(.NIN(36), .NOUT(22), .NEV(32), .NPULSE(16), .NCAP(2), .NEVS(4), .NDAT(3), .RW_EN(1)) io (
         .rw_stb(io_rw_stb), .rw_we(), .rw_addr(), .rw_wdata(), .rw_ack(io_rw_stb), .rw_rdata(32'd0),
         .vw_stb(io_vw_stb), .vw_ack(io_vw_stb), .vw_rdata(32'h8000_0000),   // the VM: claimed, idle
         .hw_stb(io_hw_stb), .hw_ack(io_hw_stb), .hw_rdata(32'h8000_0000),   // the HLI window: the same
         .clk(clk), .rst(rst),
         .io_addr(io_addr), .io_wdata(io_wdata), .io_sel(io_sel), .io_we(io_we),
-        .io_stb(io_stb), .io_ack(io_ack), .io_rdata(io_rdata), .in_flat({{5{32'd0}} /* 33..29: the status line's */, in_flat}),
-        .out_flat(out_flat), .ev_pulse({16'd0 /* the overlays' */, 10'd0, 1'b0, tick, flush, mount, pv}), .pulse_out(pulse),
+        .io_stb(io_stb), .io_ack(io_ack), .io_rdata(io_rdata), .in_flat({{7{32'd0}} /* 35..29: the status line's and the logo's */, in_flat}),
+        .out_flat(out_flat), .ev_pulse({17'd0 /* the overlays' */, 10'd0, 1'b0, tick, flush, mount, pv}), .pulse_out(pulse),
         .cap_in(2'b00), .ev_dat({lin_blk, 31'd0, pts[32], pts[31:0]}), .io_err(io_err));
     wire [31:0] f_lin = out_flat[8*32 +: 32], f_tot = out_flat[9*32 +: 32];
 
@@ -90,7 +90,7 @@ module fw_linrate_tb;
     always @(posedge clk) if (!rst) begin
         cyc <= cyc + 1;
         if (io_err !== 1'b0 && !f_ioerr) begin f_ioerr = 1; $display("fw_linrate_tb: [ioerr] unmapped access"); end
-        if (io.ev_ovr !== 31'd0) $fatal(1, "fw_linrate_tb: bench invalid -- event overrun %b at cycle %0d", io.ev_ovr, cyc);
+        if (io.ev_ovr !== 32'd0) $fatal(1, "fw_linrate_tb: bench invalid -- event overrun %b at cycle %0d", io.ev_ovr, cyc);
     end
 
     // ---- [outputs] / [bcd]: the firmware's value is one the RTL held in the last LAG cycles

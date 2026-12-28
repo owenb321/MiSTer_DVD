@@ -227,6 +227,8 @@ FW_XMNT static void mount_step(rd_t *r)
     mount_t *m = &r->m;
     switch (m->ph) {
     case M_START:
+        for (uint32_t i = 0; i < 16u; i++)     /* until a PGC's palette comes: a grey ramp */
+            FW_OV(OV_PAL + i) = pal_rgb((i ? 16u + 15u * i : 0u) << 16 | 0x8080u);
         m->ph = M_BYTE0;
         RD_READ = 0u;
         return;

@@ -55,7 +55,8 @@ module fw_hud_tb;
         else begin act_q <= trk; trk_ok_q <= trk_ok; end
     wire bar_active = out_flat[7*32 + 18];                       // OUT_SCRUB
     wire uevt = show | pulse[4] | pulse[0] | pulse[8] | pulse[9];
-    wire [34*32-1:0] in_flat = {
+    wire [36*32-1:0] in_flat = {
+        32'd0, 32'd0,                                            // 35, 34: the logo's
         5'd0, s_cnt, s_sel, s_lang,                              // 33
         1'b0, g_cnt, g_no, a_cnt, a_log, a_lang,                 // 32
         4'd0, total[27:8], pgcn,                                 // 31
@@ -80,7 +81,7 @@ module fw_hud_tb;
         .x_stb(x_stb), .x_addr(x_addr), .x_ack(x_ack), .x_data(x_data),
         .x_we(x_we), .x_wdata(x_wdata), .x_sel(x_sel));
     wire io_rw_stb, io_vw_stb, io_hw_stb, ov_we;  wire [13:2] rw_addr;  wire [31:0] rw_wdata;
-    fw_io #(.NIN(34), .NOUT(22), .NEV(31), .NPULSE(16), .NCAP(2), .NEVS(4), .NDAT(3), .RW_EN(1)) io (
+    fw_io #(.NIN(36), .NOUT(22), .NEV(32), .NPULSE(16), .NCAP(2), .NEVS(4), .NDAT(3), .RW_EN(1)) io (
         .rw_stb(io_rw_stb), .rw_we(), .rw_addr(rw_addr), .rw_wdata(rw_wdata), .rw_ack(io_rw_stb), .rw_rdata(32'd0),
         .vw_stb(io_vw_stb), .vw_ack(io_vw_stb), .vw_rdata(32'h8000_0000),
         .hw_stb(io_hw_stb), .hw_ack(io_hw_stb), .hw_rdata(32'h8000_0000),
@@ -89,7 +90,7 @@ module fw_hud_tb;
         .io_addr(io_addr), .io_wdata(io_wdata), .io_sel(io_sel), .io_we(io_we),
         .io_stb(io_stb), .io_ack(io_ack), .io_rdata(io_rdata), .in_flat(in_flat),
         .out_flat(out_flat),
-        .ev_pulse({load, pset, disp, pulse[13], asp, pulse[4], vts, ttl, prot, chap, ang, sub, aud, link,
+        .ev_pulse({1'b0, load, pset, disp, pulse[13], asp, pulse[4], vts, ttl, prot, chap, ang, sub, aud, link,
                    1'b0, uevt, act_q & trk_ok_q & ~trk_ok, 1'b0, ab, 1'b0, 2'b00, dp_lf, dp_rt, 1'b0, dsi,
                    pulse[3], sec, 1'b0, load, 1'b0}),
         .pulse_out(pulse), .ev_dat(96'd0), .cap_in(want), .io_err(io_err));

@@ -1,6 +1,7 @@
 // ============================================================================
-// dvd/ov_draw.sv -- the seek bar and the status line / popup row, DRAWING ONLY
-// (docs/firmware_model.md 7c "the overlays").
+// dvd/ov_draw.sv -- the seek bar and the status line / popup row, DRAWING ONLY, and
+// the subpicture palette
+// (docs/firmware_model.md 7d).
 //
 // dvd/seek_bar.sv and dvd/transport_hud.sv did two jobs each: work that happens at
 // event rate (positions to columns through a serial divider, chapter notches, string
@@ -18,6 +19,11 @@
 //   0x62        [11:0] status row top, [23:12] bar top
 //   0x63        [11:0] popup row top
 //   0x64        [9:0] played columns (0..512), [19:10] cursor column (0..512)
+//   0x65..0x67  dvd/logo_draw.sv's
+//   0x70..0x7F  palette entry k, {R, G, B}: the PGC's 16 subpicture and highlight colours,
+//               converted by the firmware (dvd/fw/rd_walk.h; the old converter,
+//               dvd/pgc_palette.sv, is the bench oracle). Not reset: a mount writes the
+//               grey ramp first, and an entry stays through every seek.
 // Reset: everything hidden. The plane and the notch words are not reset: nothing reads
 // them while their flag is low, and the firmware writes them before it raises it.
 //
@@ -45,6 +51,9 @@ module ov_draw #(
     input  wire  [6:0] waddr,
     input  wire [31:0] wdata,
 
+    input  wire  [3:0] pal_idx,             // combinational; the caller registers it
+    output wire [23:0] pal_rgb,
+
     output reg         bar_on,
     output reg  [23:0] bar_rgb,
     output reg   [3:0] bar_alpha,
@@ -58,11 +67,14 @@ module ov_draw #(
     reg  [9:0] fill_px, curs_px;
     reg  [6:0] plane [0:63];
     (* ramstyle = "MLAB, no_rw_check" *) reg [15:0] notch [0:31];
+    (* ramstyle = "MLAB, no_rw_check" *) reg [23:0] pal [0:15];
+    assign pal_rgb = pal[pal_idx];
     reg [15:0] font_rom [0:1023];           // {glyph, row} -> 8 px x 2 bpp (tools/hud_font.py)
     initial $readmemh("dvd/hud_font.mem", font_rom);
 
     always @(posedge clk) begin
         if (we && !waddr[6])            plane[waddr[5:0]] <= wdata[6:0];
+        if (we && waddr[6:4] == 3'b111) pal[waddr[3:0]]   <= wdata[23:0];
         if (we && waddr[6:5] == 2'b10)  notch[waddr[4:0]] <= wdata[15:0];
     end
     always @(posedge clk or negedge rst_n) begin

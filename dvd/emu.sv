@@ -401,7 +401,7 @@ wire fields_eff = interlaced_eff & ~p240_eff;
 // to it. transport_hud / seek_bar / idle_logo each used to derive `pal_mode ? 576 : 480`
 // privately; on the 240p raster that is 2x too tall and puts the status line, the seek bar
 // and the logo's bounce box off the bottom of the screen.
-// ⚠ idle_logo is NOT an idle-only consumer any more: logo_vis is
+// ⚠ idle_logo is NOT an idle-only consumer any more: logo_base is
 // `saver_on_w || stopped_w || (!media_seen && ...)`, so the SCREENSAVER and STOP both show
 // the logo over a mounted, playing title -- i.e. over a SIF disc in 240p. Two ordinary,
 // reachable states, not just the boot screen.
@@ -812,7 +812,7 @@ parameter CONF_STR = {
     // has 75 VTS). Bits [31:28] are left DEAD one release so stale per-core
     // saved status can't re-arm a title override (the O[14] retirement pattern).
     // Subtitle: DVD subpicture overlay (dvd/spu_decode.sv + dvd/subpic_blend.sv),
-    // authored IFO palette (dvd/pgc_palette.sv). Phase-10: on/off + track are now
+    // authored IFO palette (dvd/fw/pal.h). Phase-10: on/off + track are now
     // the gamepad Subtitle (B8) cycle button (off -> track 0..N-1 -> off), bounded
     // by the IFO subpicture-stream count. Bits O[15] and O[26:24] are freed.
     // Player Language: one setting drives the DVD player's three language
@@ -4233,7 +4233,7 @@ dvd_iso_reader dvd_iso_reader_inst (
     .stream_valid   (stream_valid),
     .busy           (reader_busy),        // FIFO backpressure + menu VBUF cap (below)
 
-    .pal_we         (pgc_pal_we),         // PGC palette stream -> pgc_palette
+    .pal_we         (pgc_pal_we),         // the raw palette stream: the benches' (the core's is OV_PAL)
     .pal_waddr      (pgc_pal_waddr),
     .pal_wdata      (pgc_pal_wdata),
     .pgc_ctl_we     (pgc_ctl_we),         // PGC subp/audio control stream (shared bus)
@@ -7099,23 +7099,11 @@ wire [3:0] hl_ci, hl_a;                 // hl_compose: the highlight's, for this
 wire       hl_use;                      // hl_compose: the highlight owns this pixel
 wire [3:0] sp_sel_col = hl_use ? hl_ci : sp_spu_col;
 wire [7:0] pal_r, pal_g, pal_b;
-pgc_palette pgc_palette_inst (
-    .clk     (clk_sys),
-    // NOT pipe_rst_n: the PGC palette is title-level state that must SURVIVE a
-    // cell seek. pipe_rst_n pulses on seek_ack (load_flush), which would reset the
-    // palette to its grayscale default — and the reader only streams the palette
-    // during the initial PGC parse, never after a seek, so post-seek subtitles
-    // showed the default (white). Use the hard reset; the reader overwrites all 16
-    // entries on each new title's PGC parse. (This was the MiB white-subtitle bug.)
-    .rst_n   (reset_n),
-    .pal_we  (pgc_pal_we),
-    .pal_waddr (pgc_pal_waddr),
-    .pal_wdata (pgc_pal_wdata),
-    .idx     (sp_sel_col),
-    .rgb_r   (pal_r),
-    .rgb_g   (pal_g),
-    .rgb_b   (pal_b)
-);
+// The 16 entries live in dvd/ov_draw.sv, written in RGB by the firmware as it walks the PGC
+// (dvd/fw/pal.h; dvd/pgc_palette.sv converted them here and is the bench oracle). ★ They are
+// title-level state that must SURVIVE a cell seek: nothing but a mount (the grey ramp) or a
+// PGC load writes them. They were once reset by load_flush, and post-seek subtitles went
+// white (the MiB white-subtitle bug): the palette only comes with a PGC.
 
 
 // =========================================================================
@@ -7651,6 +7639,10 @@ wire [5:0] hud_lv      = {aud_unsupported, img_unplayable, css_scrambled,
 wire       hud_chap_ev = (chnext_edge | chprev_edge) && (cell_ready || toc_nav_on) && !menu_active;
 wire [5:0] hud_sub_cnt = sp_tbl_ok ? ({1'b0, subp_last_decl} + 6'd1) : subp_ntracks_w;
 
+wire        logo_base;                        // the idle logo may show (its section, below)
+reg         logo_tt = 1'b0;                   // flips at each refresh while it may
+wire [31:0] logo_hdr, logo_hdr_col;           // boot.rom's header as received (dvd/logo_draw.sv)
+
 fw_cpu_sys #(.FW_HEX("dvd/fw/player.hex")) fw_cpu_inst (
     .clk      (clk_sys),
     .reset    (fw_rst | xm_cpu_hold),     // held until the XMEM image is in DDR3
@@ -7671,7 +7663,7 @@ fw_cpu_sys #(.FW_HEX("dvd/fw/player.hex")) fw_cpu_inst (
     .x_data   (xm_data)
 );
 
-fw_io #(.NIN(34), .NOUT(22), .NEV(31), .NPULSE(16), .NCAP(2), .NEVS(4), .NDAT(3), .RW_EN(1)) fw_io_inst (
+fw_io #(.NIN(36), .NOUT(22), .NEV(32), .NPULSE(16), .NCAP(2), .NEVS(4), .NDAT(3), .RW_EN(1)) fw_io_inst (
     .clk      (clk_sys),
     .rst      (fw_rst),
     .io_addr  (fw_io_addr),
@@ -7681,8 +7673,10 @@ fw_io #(.NIN(34), .NOUT(22), .NEV(31), .NPULSE(16), .NCAP(2), .NEVS(4), .NDAT(3)
     .io_stb   (fw_io_stb),
     .io_ack   (fw_io_ack),
     .io_rdata (fw_io_rdata),
-    // IN[33..0] (io.h, highest slot first)
-    .in_flat  ({5'd0, hud_sub_cnt, sp_sel, attr_s_lang_w,        // 33 IN_HUD_SUB
+    // IN[35..0] (io.h, highest slot first)
+    .in_flat  ({logo_hdr_col,                                    // 35 IN_LOGO_COL
+                logo_hdr,                                        // 34 IN_LOGO
+                5'd0, hud_sub_cnt, sp_sel, attr_s_lang_w,        // 33 IN_HUD_SUB
                 1'b0, angle_count, cur_angle,                    // 32 IN_HUD_AUD
                 audio_ntracks_w, aud_log, attr_a_lang_w,
                 4'd0, pgc_playback_time_w[27:8],                 // 31 IN_HUD_TOT
@@ -7729,15 +7723,17 @@ fw_io #(.NIN(34), .NOUT(22), .NEV(31), .NPULSE(16), .NCAP(2), .NEVS(4), .NDAT(3)
                 cdda_mode_w, !step_paused, hud_dbg, |hud_lv,     //  1 IN_OV_GEO: OVG_CDDA, SEED, DBG, WARN,
                 cdda_mode_w | toc_nav_on, trick_active,          //    OVG_NOTICK, OVG_TRICK,
                 pause_q, menus_on && menu_active,                //    OVG_PAUSE, OVG_MENU,
-                ov_ah, ov_aw,                                    //    the box's height and width
+                logo_tt, ov_ah[10:0],                            //    OVG_TICK, the box's height,
+                logo_base, ov_aw[10:0],                          //    OVG_LOGO, its width
                 31'd0, xm_xok}),                                 //  0 IN_SYS: [0] the XMEM image verified
     .out_flat (fw_out_flat),
-    // EV_LOAD, EV_PERSIST, EV_DISP, EV_ABPOP, EV_ASP, EV_SKPOP, EV_VTS, EV_TTL, EV_PROT, EV_CHAP, EV_ANG, EV_SUB,
+    // EV_NUDGE, EV_LOAD, EV_PERSIST, EV_DISP, EV_ABPOP, EV_ASP, EV_SKPOP, EV_VTS, EV_TTL, EV_PROT, EV_CHAP, EV_ANG, EV_SUB,
     // EV_AUD, EV_LINK, EV_PGC, EV_SHOW, EV_TRK_BRK, EV_AB_CXL, EV_AB, EV_TOC_SKIP, EV_DN, EV_UP, EV_LF, EV_RT, EV_CANCEL, EV_DSI,
     // EV_JUMP, EV_SEC, EV_FLUSH, EV_MOUNT, EV_PTS (the last four stamped). ⚠ rst is
     // reset_n's, and a flush restarts only lin_rate's measurement WINDOW: on pipe_rst_n the
     // estimate would be wiped by the very seek it enabled.
-    .ev_pulse ({start_streaming, cdda_rise, display_edge, ab_evt_w, aspct_evt_w, dpad_pend_evt, vts_evt_r,
+    .ev_pulse ({angle_edge && !media_seen,
+                start_streaming, cdda_rise, display_edge, ab_evt_w, aspct_evt_w, dpad_pend_evt, vts_evt_r,
                 toc_rec_chg && toc_vr, prot_evt_r, hud_chap_ev, angle_edge && (angle_count != 4'd0),
                 sub_edge, audio_edge, vm_link_fail,
                 pgc_loaded, hud_user_evt, trick_brk_ev, ab_cxl_ev, ab_edge, toc_skip_ev, dpad_dn_ev, dpad_up_ev, dpad_lf_ev, dpad_rt_ev, dpad_cancel_ev, dsi_commit,
@@ -7933,6 +7929,8 @@ ov_draw #(.BAR_QX_ADJ(4), .HUD_QX_ADJ(5)) ov_draw_inst (
     .we         (fw_ov_we),
     .waddr      (fw_rw_addr[8:2]),
     .wdata      (fw_rw_wdata),
+    .pal_idx    (sp_sel_col),
+    .pal_rgb    ({pal_r, pal_g, pal_b}),
     .bar_on     (bar_on_w),
     .bar_rgb    ({bar_r_w, bar_g_w, bar_b_w}),
     .bar_alpha  (bar_alpha_w),
@@ -7943,7 +7941,8 @@ ov_draw #(.BAR_QX_ADJ(4), .HUD_QX_ADJ(5)) ov_draw_inst (
 
 // ---------------------------------------------------------------------------
 // IDLE LOGO (launch-feedback, 2026-08-26): bouncing logo while no disc is
-// mounted -- see dvd/idle_logo.sv + docs/idle_screen.md. Priority-muxed into
+// mounted -- see dvd/logo_draw.sv (the bitmap and the pixels), dvd/fw/logo.h (the motion and
+// the colours) + docs/idle_screen.md. Priority-muxed into
 // the SAME register stage below (no new blend); alpha is a constant 15 there
 // (opaque passthrough). User bitmap = /media/fat/games/DVD/boot.rom (ioctl
 // index 0, the framework's zero-CONF_STR boot.rom convention -- the ioctl_*
@@ -7954,20 +7953,12 @@ ov_draw #(.BAR_QX_ADJ(4), .HUD_QX_ADJ(5)) ov_draw_inst (
 // video_live_s2/img_streaming catch the OSD-Reset-while-mounted case
 // (reset_n clears media_seen but the HPS does not re-pulse img_mounted);
 // img_unplayable yields to the UNSUPPORTED IMAGE popup; ioctl_download
-// hides a half-rewritten bank; logo_boot_dly kills the flash of the
-// DEFAULT logo between core load and Main's boot.rom push (also re-armed
-// by any later download). ⚠ HW round 3: do NOT gate on OSD_STATUS -- the
+// hides a half-rewritten bank; the firmware's LG_DLY (~1.2 s from the reset, dvd/fw/logo.h)
+// kills the flash of the DEFAULT logo between core load and Main's boot.rom push. ⚠ HW round 3: do NOT gate on OSD_STATUS -- the
 // framework OSD covers only part of the screen and the logo bouncing
 // BEHIND the file browser is the intended (and README-promised) look; the
 // original OSD gate made the logo vanish the moment the startup popup
 // opened.
-
-reg [24:0] logo_boot_dly;   // ~1.2 s @ 27 MHz
-always @(posedge clk_sys or negedge reset_n) begin
-    if (!reset_n)                  logo_boot_dly <= 25'h1FFFFFF;
-    else if (ioctl_download)       logo_boot_dly <= 25'h1FFFFFF;
-    else if (logo_boot_dly != 25'd0) logo_boot_dly <= logo_boot_dly - 25'd1;
-end
 
 // DVD-remote screensaver AND Stop: both sit OUTSIDE the !media_seen group on
 // purpose. A paused or stopped title still has live video and a mounted image,
@@ -7990,36 +7981,36 @@ end
 // so a stale mode can never strand the display on its own.
 wire cd_screen = cdda_mode_w && media_seen;
 wire logo_hold = saver_on_w || stopped_w;
-wire logo_vis = (logo_hold || cd_screen ||
+assign logo_base = (logo_hold || cd_screen ||
                  (!media_seen && !video_live_s2 && !img_streaming)) &&
-                !img_unplayable && !ioctl_download &&
-                (logo_boot_dly == 25'd0);
+                !img_unplayable && !ioctl_download;
+// The firmware's refresh tick (IN_OV_GEO's OVG_TICK): it flips at each refresh, but only while
+// the logo may show, so a hidden logo costs the CPU nothing.
+always @(posedge clk_sys)
+    if (!reset_n) logo_tt <= 1'b0;             // as the firmware starts from
+    else if (av_refresh_tick && logo_base) logo_tt <= ~logo_tt;
 
 
 wire       logo_on_w;
 wire [7:0] logo_r_w, logo_g_w, logo_b_w;
-idle_logo #(.LOGO_QX_LEAD(12'd12)) idle_logo_inst (
+logo_draw #(.LOGO_QX_LEAD(12'd12)) logo_draw_inst (
     .clk            (clk_sys),
     .rst_n          (reset_n),
     .h_pos          (ov_hx),
     .v_pos          (ov_vy),
-    .pal_mode       (ov_pal),
-    .act_h_i        (ov_ah),
-    .act_w_i        (ov_aw),
-    .il_mode        (il_eff),
-    .frame_tick     (av_refresh_tick),
-    .vis            (logo_vis),
-    .entropy        (entropy_ctr),
-    .nudge          (angle_edge && !media_seen),
+    .vis            (logo_base),
+    .we             (fw_ov_we),
+    .waddr          (fw_rw_addr[8:2]),
+    .wdata          (fw_rw_wdata),
     .ioctl_download (ioctl_download),
     .ioctl_wr       (ioctl_wr),
     .ioctl_addr     (ioctl_addr),
     .ioctl_dout     (ioctl_dout),
     .ioctl_index    (ioctl_index),
+    .hdr            (logo_hdr),
+    .hdr_col        (logo_hdr_col),
     .logo_on        (logo_on_w),
-    .logo_r         (logo_r_w),
-    .logo_g         (logo_g_w),
-    .logo_b         (logo_b_w)
+    .logo_rgb       ({logo_r_w, logo_g_w, logo_b_w})
 );
 
 

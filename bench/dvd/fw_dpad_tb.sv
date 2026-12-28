@@ -136,7 +136,7 @@ module fw_dpad_tb;
 
     // ---- the firmware (emu.sv's wiring, io.h's slots) ----
     wire [31:0] io_addr, io_wdata, io_rdata;  wire [3:0] io_sel;  wire io_we, io_stb, io_ack;
-    wire [15:0] pulse;  wire io_err;  wire [30:0] ev_ovr;
+    wire [15:0] pulse;  wire io_err;  wire [31:0] ev_ovr;
     wire [31:0] cur_rbn = dvd ? f_nv : lin_blk;
     wire [31:0] lin_ctl = {15'd0, en_l, host_l};
     wire [29*32-1:0] in_flat = {
@@ -160,15 +160,15 @@ module fw_dpad_tb;
     // answered at once with 0, so JOB reads "no job" and rd_pass does nothing.
     wire io_rw_stb;
     wire io_vw_stb, io_hw_stb;
-    fw_io #(.NIN(34), .NOUT(22), .NEV(31), .NPULSE(16), .NCAP(2), .NEVS(4), .NDAT(3), .RW_EN(1)) io (
+    fw_io #(.NIN(36), .NOUT(22), .NEV(32), .NPULSE(16), .NCAP(2), .NEVS(4), .NDAT(3), .RW_EN(1)) io (
         .rw_stb(io_rw_stb), .rw_we(), .rw_addr(), .rw_wdata(), .rw_ack(io_rw_stb), .rw_rdata(32'd0),
         .vw_stb(io_vw_stb), .vw_ack(io_vw_stb), .vw_rdata(32'h8000_0000),   // the VM: claimed, idle
         .hw_stb(io_hw_stb), .hw_ack(io_hw_stb), .hw_rdata(32'h8000_0000),   // the HLI window: the same
         .clk(clk), .rst(rst),
         .io_addr(io_addr), .io_wdata(io_wdata), .io_sel(io_sel), .io_we(io_we),
-        .io_stb(io_stb), .io_ack(io_ack), .io_rdata(io_rdata), .in_flat({{5{32'd0}} /* 33..29: the status line's */, in_flat}),
+        .io_stb(io_stb), .io_ack(io_ack), .io_rdata(io_rdata), .in_flat({{7{32'd0}} /* 35..29: the status line's and the logo's */, in_flat}),
         .out_flat(out_flat),
-        .ev_pulse({16'd0 /* the overlays' */, 4'd0, dn, up, lf, rt, cancel, f_commit, 1'b0, 1'b0, flush, mount, 1'b0}),
+        .ev_pulse({17'd0 /* the overlays' */, 4'd0, dn, up, lf, rt, cancel, f_commit, 1'b0, 1'b0, flush, mount, 1'b0}),
         .pulse_out(pulse), .ev_dat({lin_blk, 64'd0}), .cap_in({1'b0, want}), .io_err(io_err));
     assign ev_ovr = io.ev_ovr;
     assign f_ra = out_flat[13*32 +: 6];
@@ -279,7 +279,7 @@ module fw_dpad_tb;
             end
         end
         r_pw_d <= r_pw;
-        if (ev_ovr !== 31'd0) $fatal(1, "fw_dpad_tb: bench invalid -- event overrun %b", ev_ovr);
+        if (ev_ovr !== 32'd0) $fatal(1, "fw_dpad_tb: bench invalid -- event overrun %b", ev_ovr);
     end
 
     // ---- [hud]: a ring of the last 32 RTL values per output (see fw_scrub_tb) ----

@@ -111,7 +111,7 @@ module fw_toc_tb;
         .secs3(17'd0), .bcd0(lb0), .bcd1(lb1), .bcd2(lb2), .bcd3(lb3));
 
     wire [31:0] io_addr, io_wdata, io_rdata;  wire [3:0] io_sel;  wire io_we, io_stb, io_ack;
-    wire        io_err;  wire [30:0] ev_ovr;
+    wire        io_err;  wire [31:0] ev_ovr;
     wire [29*32-1:0] in_flat = {
         {4{32'd0}},                                              // 28..25: trick idle (IN_TRICK 0), 25 unused
         lin,                                                     // 24 IN_TOC_LIN
@@ -133,16 +133,16 @@ module fw_toc_tb;
     // answered at once with 0, so JOB reads "no job" and rd_pass does nothing.
     wire io_rw_stb;
     wire io_vw_stb, io_hw_stb;
-    fw_io #(.NIN(34), .NOUT(22), .NEV(31), .NPULSE(16), .NCAP(2), .NEVS(4), .NDAT(3), .RW_EN(1)) io (
+    fw_io #(.NIN(36), .NOUT(22), .NEV(32), .NPULSE(16), .NCAP(2), .NEVS(4), .NDAT(3), .RW_EN(1)) io (
         .rw_stb(io_rw_stb), .rw_we(), .rw_addr(), .rw_wdata(), .rw_ack(io_rw_stb), .rw_rdata(32'd0),
         .vw_stb(io_vw_stb), .vw_ack(io_vw_stb), .vw_rdata(32'h8000_0000),   // the VM: claimed, idle
         .hw_stb(io_hw_stb), .hw_ack(io_hw_stb), .hw_rdata(32'h8000_0000),   // the HLI window: the same
         .clk(clk), .rst(rst),
         .io_addr(io_addr), .io_wdata(io_wdata), .io_sel(io_sel), .io_we(io_we),
-        .io_stb(io_stb), .io_ack(io_ack), .io_rdata(io_rdata), .in_flat({{5{32'd0}} /* 33..29: the status line's */, in_flat}),
+        .io_stb(io_stb), .io_ack(io_ack), .io_rdata(io_rdata), .in_flat({{7{32'd0}} /* 35..29: the status line's and the logo's */, in_flat}),
         .out_flat(out_flat),
         // EV_TOC_SKIP .. EV_PTS; EV_CANCEL is jump_ack | chap_pulse in emu
-        .ev_pulse({16'd0 /* the overlays' */, 3'd0, toc_skip_ev, 4'd0, chap, 1'b0, jmp_fire, 1'b0, 1'b0, mount, 1'b0}),
+        .ev_pulse({17'd0 /* the overlays' */, 3'd0, toc_skip_ev, 4'd0, chap, 1'b0, jmp_fire, 1'b0, 1'b0, mount, 1'b0}),
         .pulse_out(pulse), .ev_dat(96'd0), .cap_in(2'd0), .io_err(io_err));
     assign ev_ovr = io.ev_ovr;
     wire fw_ack = pulse[2];
@@ -285,7 +285,7 @@ module fw_toc_tb;
         if (io_stb && io_ack && io_we && io_addr == 32'h3000_0140) n_lookup <= n_lookup + 1;
         o_cur_d <= o_cur;
         if (o_cur != o_cur_d && o_cur != 0 && o_cur_d != 0) n_rec_chg <= n_rec_chg + 1;
-        if (ev_ovr !== 31'd0) $fatal(1, "fw_toc_tb: bench invalid -- event overrun %b", ev_ovr);
+        if (ev_ovr !== 32'd0) $fatal(1, "fw_toc_tb: bench invalid -- event overrun %b", ev_ovr);
     end
 
     // ---- helpers ----

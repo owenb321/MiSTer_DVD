@@ -86,7 +86,10 @@ from check_hl_btnn_wiring import strip_comments  # noqa: E402
 SLOTS_IN = {
     'IN_SYS': ["31'd0", 'xm_xok'],
     'IN_OV_GEO': ['cdda_mode_w', '!step_paused', 'hud_dbg', '|hud_lv', 'cdda_mode_w|toc_nav_on',
-                  'trick_active', 'pause_q', 'menus_on&&menu_active', 'ov_ah', 'ov_aw'],
+                  'trick_active', 'pause_q', 'menus_on&&menu_active',
+                  'logo_tt', 'ov_ah[10:0]', 'logo_base', 'ov_aw[10:0]'],
+    'IN_LOGO': ['logo_hdr'],
+    'IN_LOGO_COL': ['logo_hdr_col'],
     # the status line and popups (dvd/fw/hud.h); the levels in hud_lv are HUD_LV below
     'IN_HUD_LV': ["9'd0", 'prot_n', "2'd0", 'dpad_hold', 'lin_mode_w', 'toc_vr',
                   "toc_nav_on&&(toc_kind_w!=2'd1)", 'sub_on_eff', 'aspct_evt_analog_w',
@@ -123,8 +126,8 @@ SLOTS_IN = {
 # IN slots no port uses (io.h's RESERVED RANGES, returned): tied to 0
 RESERVED_IN = {}
 # IN_OV_GEO's elements, as ov_geo() names them, and io.h's bit for each flag
-OV_GEO = ('cdda', 'seed', 'dbg', 'warn', 'notick', 'trick', 'pause', 'menu', 'act_h', 'act_w')
-OV_GEO_BITS = {'OVG_MENU': 24, 'OVG_PAUSE': 25, 'OVG_TRICK': 26, 'OVG_NOTICK': 27, 'OVG_WARN': 28,
+OV_GEO = ('cdda', 'seed', 'dbg', 'warn', 'notick', 'trick', 'pause', 'menu', 'tick', 'act_h', 'logo', 'act_w')
+OV_GEO_BITS = {'OVG_LOGO': 11, 'OVG_TICK': 23, 'OVG_MENU': 24, 'OVG_PAUSE': 25, 'OVG_TRICK': 26, 'OVG_NOTICK': 27, 'OVG_WARN': 28,
                'OVG_DBG': 29, 'OVG_SEED': 30, 'OVG_CDDA': 31}
 # IN_HUD_LV's fields: io.h's value for each, as the concatenation above places them
 HUD_LV_BITS = {'HLV_ASP_SH': 6, 'HLV_ASP_AN': 1 << 8, 'HLV_SUB': 1 << 9, 'HLV_TR': 1 << 10,
@@ -193,7 +196,16 @@ EVENTS = {'EV_PTS': 'ps_vid_pts_valid', 'EV_MOUNT': 'start_streaming', 'EV_FLUSH
           'EV_CHAP': 'hud_chap_ev', 'EV_PROT': 'prot_evt_r', 'EV_TTL': 'toc_rec_chg&&toc_vr',
           'EV_VTS': 'vts_evt_r', 'EV_SKPOP': 'dpad_pend_evt', 'EV_ASP': 'aspct_evt_w',
           'EV_ABPOP': 'ab_evt_w', 'EV_DISP': 'display_edge', 'EV_PERSIST': 'cdda_rise',
-          'EV_LOAD': 'start_streaming'}
+          'EV_LOAD': 'start_streaming', 'EV_NUDGE': 'angle_edge&&!media_seen'}
+# the idle logo (dvd/logo_draw.sv draws, dvd/fw/logo.h moves it): port -> net. Its raster
+# position is the overlays' (ov_hx / ov_vy: the overscan box), its vis the ungated level,
+# so a logo that must go goes in the same cycle, not at the firmware's next turn.
+LOGO_DRAW = {'clk': 'clk_sys', 'rst_n': 'reset_n', 'h_pos': 'ov_hx', 'v_pos': 'ov_vy', 'vis': 'logo_base',
+             'ioctl_download': 'ioctl_download', 'ioctl_wr': 'ioctl_wr', 'ioctl_addr': 'ioctl_addr',
+             'ioctl_dout': 'ioctl_dout', 'ioctl_index': 'ioctl_index', 'hdr': 'logo_hdr',
+             'hdr_col': 'logo_hdr_col', 'logo_on': 'logo_on_w', 'logo_rgb': '{logo_r_w,logo_g_w,logo_b_w}'}
+LOGO_BASE = ('(logo_hold||cd_screen||(!media_seen&&!video_live_s2&&!img_streaming))&&!img_unplayable&&'
+             '!ioctl_download')
 # EVENT bits no port uses (returned): a zero literal in ev_pulse
 RESERVED_EV = {}
 # A-B repeat's event wires, as ab_repeat_inst's ports were (whitespace-free); its
@@ -251,7 +263,12 @@ def ov_geo(src):
     if not el or el.count('bar_tgt_rbn_w') != 1:
         return None
     i = el.index('bar_tgt_rbn_w') + 1
-    return dict(zip(OV_GEO, el[i:i + 10])) if len(el) >= i + 10 else None
+    if len(el) < i + len(OV_GEO):
+        return None
+    geo = dict(zip(OV_GEO, el[i:i + len(OV_GEO)]))
+    # 11 bits hold every raster; the net is what the callers compare
+    geo.update((k, re.sub(r'\[10:0\]$', '', geo[k])) for k in ('act_h', 'act_w'))
+    return geo
 
 
 def wire_rhs(src, name):
@@ -272,7 +289,10 @@ def with_hud(src):
     el = split_concat(conn(ios[0][1], 'in_flat') or '') or []
     ev = split_concat(conn(ios[0][1], 'ev_pulse') or '') or []
     geo = ov_geo(src)
-    # IN 33..29, the first elements: SUB 4, AUD 6, TOT 3, NUM 4, LV 11
+    if el[:2] != ['logo_hdr_col', 'logo_hdr'] or ev[:1] != [EVENTS['EV_NUDGE']]:
+        return src
+    el, ev = el[2:], ev[1:]          # the logo's, ahead of the status line's
+    # IN 33..29, the next elements: SUB 4, AUD 6, TOT 3, NUM 4, LV 11
     if len(el) < 28 or len(ev) < 17 or geo is None or el[27] != 'hud_lv':
         return src
     lv = split_concat(wire_rhs(src, 'hud_lv'))
@@ -386,13 +406,40 @@ def check(emu_p, ioh_p, qsf_p, sys_p, make_p, toc_p, pc_p, th_p):
         iob = io0[0][1] if io0 else ''
         for p, w in (('clk', 'clk_sys'), ('rst_n', 'reset_n'), ('h_pos', 'ov_hx'), ('v_pos', 'ov_vy'),
                      ('we', conn(iob, 'ov_we')), ('waddr', (conn(iob, 'rw_addr') or '') + '[8:2]'),
-                     ('wdata', conn(iob, 'rw_wdata')), ('bar_on', 'bar_on_w'),
+                     ('wdata', conn(iob, 'rw_wdata')),
+                     ('pal_idx', 'sp_sel_col'), ('pal_rgb', '{pal_r,pal_g,pal_b}'), ('bar_on', 'bar_on_w'),
                      ('bar_rgb', '{bar_r_w,bar_g_w,bar_b_w}'), ('bar_alpha', 'bar_alpha_w'),
                      ('hud_on', 'hud_on_w'), ('hud_rgb', '{hud_r_w,hud_g_w,hud_b_w}'), ('hud_alpha', 'hud_alpha_w')):
             if not w or conn(dr[0][1], p) != w:
                 fails.append(f'[ov] ov_draw .{p}({conn(dr[0][1], p)}), want {w}')
         if conn(iob, 'ov_we') and not re.search(r'\bwire\s+' + re.escape(conn(iob, 'ov_we')) + r'\s*;', emu):
             fails.append('[ov] fw_io .ov_we drives an undeclared net')
+        # [logo] the same window, three addresses of it, and the logo's own nets
+        lo = instances(emu, 'logo_draw')
+        if len(lo) != 1:
+            fails.append(f'[logo] want one logo_draw in emu.sv, found {len(lo)}')
+        else:
+            want = dict(LOGO_DRAW, we=conn(iob, 'ov_we'), waddr=(conn(iob, 'rw_addr') or '') + '[8:2]',
+                        wdata=conn(iob, 'rw_wdata'))
+            for p, w in want.items():
+                if not w or conn(lo[0][1], p) != w:
+                    fails.append(f'[logo] logo_draw .{p}({conn(lo[0][1], p)}), want {w}')
+    flat = re.sub(r'\s+', '', emu)
+    if flat.count('assignlogo_base=' + LOGO_BASE + ';') != 1:
+        fails.append('[logo] logo_base is not ' + LOGO_BASE)
+    if flat.count("always@(posedgeclk_sys)if(!reset_n)logo_tt<=1'b0;"
+                  "elseif(av_refresh_tick&&logo_base)logo_tt<=~logo_tt;") != 1:
+        fails.append('[logo] logo_tt does not flip once per refresh while logo_base, from 0 at reset_n')
+    if 'LGH_GOOD(1u<<19|1u<<28)' not in re.sub(r'\s+', '', ioh):
+        fails.append('[logo] io.h LGH_GOOD is not logo_draw hdr bits 19 and 28')
+    for f, b in (('LGH_FIX', 17), ('LGH_1X', 18)):
+        if d.get(f) != 1 << b:
+            fails.append(f'[logo] io.h {f} is {d.get(f)}, want bit {b}')
+    if d.get('OV_PAL') != 0x70 or d.get('OVG_H_SH') != 12 or d.get('OVG_WH') != 0x7ff:
+        fails.append('[ov] io.h OV_PAL / OVG_H_SH / OVG_WH are not 0x70 / 12 / 0x7ff')
+    for f in ('ov_draw', 'logo_draw'):
+        if not re.search(r'(?m)^\s*set_global_assignment\s+-name\s+SYSTEMVERILOG_FILE\s+dvd/' + f + r'\.sv\s*$', qsf):
+            fails.append(f'[ov] DVD.qsf does not compile dvd/{f}.sv')
     for f, b in OV_GEO_BITS.items():
         if d.get(f) != 1 << b:
             fails.append(f'[ov] io.h {f} is {d.get(f)}, want bit {b}')
@@ -767,7 +814,7 @@ def check(emu_p, ioh_p, qsf_p, sys_p, make_p, toc_p, pc_p, th_p):
             fails.append(f'[err] toc_err is not dts_flags bit 7 ({flags})')
     # [retired]
     for m in ('secs_bcd', 'scrub_ctrl', 'lin_rate', 'dpad_seek', 'seek_time', 'trick_ctrl', 'cdda_toc', 'ab_repeat',
-              'seek_bar', 'transport_hud'):
+              'seek_bar', 'transport_hud', 'idle_logo', 'pgc_palette'):
         if instances(emu, m):
             fails.append(f'[retired] {m} is still instantiated: two drivers on what the firmware drives')
     return fails
@@ -852,7 +899,7 @@ RED = [  # (name, file key, regex, replacement, arm that must fail)
     ('tk_flag',  'emu',  r"28'd0, trick_edge_w, trick_allowed,", "28'd0, trick_allowed, trick_edge_w,", '[map]'),
     ('tk_ioh',   'ioh',  r'#define TRK_F_EDGE   0x8u', '#define TRK_F_EDGE   0x10u', '[map]'),
     ('ov_notick', 'emu', r'cdda_mode_w \| toc_nav_on, trick_active,', 'cdda_mode_w, trick_active,', '[map]'),
-    ('tk_nin',   'emu',  r'\.NIN\(34\)', '.NIN(33)', '[map]'),
+    ('tk_nin',   'emu',  r'\.NIN\(36\)', '.NIN(35)', '[map]'),
     ('tk_field', 'emu',  r'assign trick_rev        = fw_out_flat\[642\]', 'assign trick_rev = fw_out_flat[643]', '[map]'),
     ('tk_rel',   'ioh',  r'#define TRK_O_REL    3', '#define TRK_O_REL    4', '[map]'),
     ('tk_rbn',   'emu',  r'assign trick_seek_rbn   = fw_out_flat\[703:672\]', 'assign trick_seek_rbn = fw_out_flat[671:640]', '[map]'),
@@ -864,10 +911,21 @@ RED = [  # (name, file key, regex, replacement, arm that must fail)
     ('tk_ev',    'emu',  r'hud_user_evt, trick_brk_ev, ab_cxl_ev, ab_edge, toc_skip_ev,', "hud_user_evt, ab_cxl_ev, ab_edge, trick_brk_ev, toc_skip_ev,", '[map]'),
     ('tk_evres', 'emu',  r'hud_user_evt, trick_brk_ev, ab_cxl_ev, ab_edge, toc_skip_ev,', "hud_user_evt, trick_brk_ev, 1'd0, ab_edge, toc_skip_ev,", '[map]'),
     ('ov_evswap', 'emu', r'pgc_loaded, hud_user_evt,', 'hud_user_evt, pgc_loaded,', '[map]'),
-    ('ov_box',   'emu',  r'ov_ah, ov_aw,  ', 'act_h_eff, act_w_eff,  ', '[map]'),
+    ('ov_box',   'emu',  r'logo_tt, ov_ah\[10:0\],', 'logo_tt, act_h_eff[10:0],', '[map]'),
     ('ov_we',    'emu',  r'\.we         \(fw_ov_we\)', '.we         (fw_rw_we)', '[ov]'),
     ('ov_addr',  'emu',  r'fw_rw_addr\[8:2\]', 'fw_rw_addr[9:3]', '[ov]'),
-    ('tk_nev',   'emu',  r'\.NEV\(31\)', '.NEV(30)', '[map]'),
+    ('tk_nev',   'emu',  r'\.NEV\(32\)', '.NEV(31)', '[map]'),
+    ('pal_idx',  'emu',  r'\.pal_idx    \(sp_sel_col\)', '.pal_idx    (sp_spu_col)', '[ov]'),
+    ('pal_ioh',  'ioh',  r'#define OV_PAL       0x70u', '#define OV_PAL       0x60u', '[ov]'),
+    ('lg_retired', 'emu', r'// LINEAR-MODE RATE \+ CLOCK', 'pgc_palette v (.clk(clk_sys));\n// LINEAR-MODE RATE + CLOCK', '[retired]'),
+    ('lg_vis',   'emu',  r'\.vis            \(logo_base\)', '.vis            (1\'b1)', '[logo]'),
+    ('lg_box',   'emu',  r'(logo_draw_inst \([\s\S]*?)\.h_pos          \(ov_hx\)', r'\1.h_pos          (ov_h_gen)', '[logo]'),
+    ('lg_unpl',  'emu',  r'!img_unplayable && !ioctl_download;', '!ioctl_download;', '[logo]'),
+    ('lg_tick',  'emu',  r'else if \(av_refresh_tick && logo_base\) logo_tt', 'else if (av_refresh_tick) logo_tt', '[logo]'),
+    ('lg_ioh',   'ioh',  r'1u << 19 \| 1u << 28', '1u << 19 | 1u << 27', '[logo]'),
+    ('lg_qsf',   'qsf',  r'(?m)^.*dvd/logo_draw\.sv$', '', '[ov]'),
+    ('lg_nudge', 'emu',  r'\{angle_edge && !media_seen,', '{angle_edge,', '[map]'),
+    ('lg_hdr',   'emu',  r'\(\{logo_hdr_col,( +)// 35 IN_LOGO_COL\n( +)logo_hdr,', r'({logo_hdr,\1// 35 IN_LOGO_COL\n\2logo_hdr_col,', '[map]'),
     ('tk_held',  'emu',  r'wire        trick_held_ff  = pad_ff_held  \| kbd_ff_held;', 'wire        trick_held_ff  = pad_ff_held;', '[map]'),
     ('tk_raw',   'emu',  r'wire        trick_held_rew = pad_rew_held \| kbd_rew_held;', 'wire        trick_held_rew = joy_rew | kbd_rew_held;', '[map]'),
     ('tk_brk',   'emu',  r'wire        trick_brk_ev = trick_active & ', 'wire        trick_brk_ev = ', '[map]'),
@@ -938,7 +996,7 @@ def main():
     with tempfile.TemporaryDirectory() as td:
         for name, key, rx, rep, arm in RED:
             src = open(paths[key]).read()
-            new, n = re.subn(rx, lambda _m: rep, src, count=1)
+            new, n = re.subn(rx, lambda _m: _m.expand(rep) if '\\1' in rep else rep, src, count=1)
             if n != 1:
                 print(f'  red {name}: mutation matched nothing')
                 bad = 1

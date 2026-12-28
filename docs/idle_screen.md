@@ -17,11 +17,12 @@ corner hit. Users can replace the artwork by dropping a `boot.rom` file in
 
 | Piece | Where |
 |---|---|
-| RTL | `dvd/idle_logo.sv` (~210 ALM / 1 M10K / 0 DSP) |
+| RTL | `dvd/logo_draw.sv`: the bitmap, the `boot.rom` receiver, the pixels |
+| Firmware | `dvd/fw/logo.h` (2026-12-28, `docs/firmware_model.md` §7d): the motion, the walls, the colours, the file check. `dvd/idle_logo.sv`, which did both jobs, is the bench oracle; the notes below that name it describe the behaviour both share |
 | Default art + converter | `tools/idle_logo.py` → `dvd/idle_logo.mem`, `tools/idle_logo_preview.png` |
-| emu glue | `dvd/emu.sv`: `idle_logo_inst`, `logo_vis`, widened overlay priority mux |
+| emu glue | `dvd/emu.sv`: `logo_draw_inst`, `logo_base`, widened overlay priority mux |
 | Shown over a mounted title | by the **screensaver** and **Stop** — which layers go dark with the picture is `docs/screensaver.md` |
-| Tests | `bench/dvd/idle_logo_tb.sv` (18 scenarios), `bench/dvd/idle_frame_tb.sv` (pixel-exact frames), fixture `bench/dvd/idle_logo_user.hex` |
+| Tests | `bench/dvd/run_fw_logo.sh` (the firmware beside the RTL), `bench/dvd/idle_logo_tb.sv` (18 scenarios), `bench/dvd/idle_frame_tb.sv` (pixel-exact frames), fixture `bench/dvd/idle_logo_user.hex` |
 
 ## Design decisions
 

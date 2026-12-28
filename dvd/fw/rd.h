@@ -194,6 +194,7 @@ static inline __attribute__((always_inline)) uint32_t sh32(const rd_t *r, uint32
 }
 #define C4(a, b, c, d) ((uint32_t)(a) | (uint32_t)(b) << 8 | (uint32_t)(c) << 16 | (uint32_t)(d) << 24)
 
+#include "pal.h"
 #include "rd_mount.h"
 #include "rd_walk.h"
 #include "rd_look.h"
