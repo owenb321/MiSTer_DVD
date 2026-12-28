@@ -20,7 +20,7 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
 
 ---
 
-## VCD and SVCD as a player: 🔧 simulation, not merged (2026-12-28; `feature/vcd-player`, on the firmware model)
+## VCD and SVCD as a player: ✅ HW from images, not merged (2026-12-28; `feature/vcd-player`, on the firmware model)
 
 - **What:** the disc's own menus, stills, entry points, both audio streams with a channel choice, and SVCD/CVD subtitles, all read
   and run by the player firmware. A whole-disc `.bin` has everything on a stock Main. Design: [`vcd_svcd.md`](vcd_svcd.md) §3d and §3e,
@@ -34,8 +34,19 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
     arithmetic; only the CPU bench shows the cost. DDR3 state and I-cache reloads were the whole of it (§3e).
   - `spu_decode` holds one waiting unit, so two sent close together lost the first. Only the end-to-end bench could see it.
   - A scaled test clock (`PB_TICK`) shorter than a main-loop pass made the menu bench drift against its model.
-- **Code space is used up:** 8 bytes of the 64 KB XMEM window left, and `-fno-move-loop-invariants` was needed to fit. The next firmware
-  feature needs room first.
+  - **The menu's lit box was armed and never seen.** The blend paints only where `ov_on` is high, which was a DVD subpicture's area alone, and a
+    VCD menu has none. I first blamed the claim of the highlight registers; `hli_pass` makes it on every disc. The host test had passed
+    all along: it checks the registers, not the pixels. Its corners were in 720x480 too, where the overlay asks in decoded pixels.
+  - A still after a film showed black, then half pictures: `vcd_svcd.md` §3d "A menu's still after a film".
+  - Freeing code space moved the overlays in the I-cache and put one HUD pass 5 % over budget; two functions now start on a cache line.
+- **Code space is used up:** about 120 bytes of the 64 KB XMEM window left, after `-fno-move-loop-invariants` and `gp` (`firmware_model.md` §4c).
+  The next firmware feature needs room first.
+- **On a 240 or 288 line raster the HUD has a DVD's proportions** (`ov_draw.short_h`; `transport_hud.md`). The idle logo is unchanged, still tall there.
+- **Fit:** 34,442 ALMs (82 %), 528 M10K, 80 DSP, SEED 7, clk_dec 95.92/91.85, clk_mem 101.08/102.1: +185 ALM, +0 M10K on the firmware model.
+- **HW:** `vcd_svcd.md` §3d, §3e. 23.976 fps VCDs needed nothing: 23.975 frames a second, 0 lates, on the control too.
+- **DVD against the firmware model's own build:** `smoke_matrix` 76 checks, 0 regressions; `hil_suite` quick 0 FAIL. Mad Dog's two capture rows were
+  NODATA once (0.8 s of the scene aligned) and PASS on a repeat with a control.
+- **Left:** a physical disc in the drive, a real disc with subtitles, by eye on a CRT and by ear.
 - **Gates:** `run_vcd_fw.sh --red`, `run_vcd_player.sh --red`, `run_vcd_sub.sh --red`, `run_item.sh --red`, `check_vcd_wiring.py --red`.
 
 ## Firmware model: ✅ HW, merge gate closed, not merged (2026-12-23/28; local branch)

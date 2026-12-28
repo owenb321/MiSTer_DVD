@@ -52,7 +52,7 @@ disc starts at its menu, and it is worked like this:
 | Back to the disc's first screen | Title | ++"T"++ |
 
 Pressing Select before choosing a number takes the disc's own default, if it has one. Some
-menus go on by themselves after a while, as the disc's author set. On discs whose menus say where their choices are on
+menus go on by themselves after a while, as the disc's author set; any menu key starts that time again. On discs whose menus say where their choices are on
 the screen, the chosen one is highlighted and the arrows move by position.
 
 With **Disc Menus** Off, or on a disc without menus, the films play one after another.

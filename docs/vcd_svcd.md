@@ -648,7 +648,23 @@ stream falls back to the first after 2 s.
 
 **Verified in simulation:** the C against `tools/vcd_model.py`, an independent reading of the format, over random discs of eleven kinds with
 random keys, and over four real ones (`run_vcd_fw.sh --red`); reader, table store and CPU together (`run_vcd_player.sh --red`);
-the `emu.sv` seams (`tools/check_vcd_wiring.py --red`, `check_fw_io_wiring.py`). ⏳ Not yet on hardware.
+the `emu.sv` seams (`tools/check_vcd_wiring.py --red`, `check_fw_io_wiring.py`).
+
+**A menu's still after a film** (`dvd/mode_realign.sv`, `dvd/pal_detect.sv`, `dvd/resample_addrgen.v`). QG0012's menu is 704x480 and its films
+352x240, so each step between them changes the analog raster, and the change came late enough to flush the only picture a still has.
+- After a jump the decoder is still blocked on the old item's pictures. They show first, so "the first picture" is the film's, and only then is the
+  still's header read. The window that suppresses the re-align therefore runs 0.3 s (`ITEM_TAIL`) past it, under a 0.15 s blank.
+- With the reader parked at an item's end a raster change never flushes: there is nothing to refill from.
+- A held picture is repeated in the form the raster scans now, not the one it was first shown in (`held_raster_tb`).
+- ⚠ A Video Output change within 0.3 s of a menu choice gets no re-align.
+
+**✅ On hardware (2026-12-28, images, scored from screenshots and HDMI capture):** QG0012's menu by number, digits, arrows and Select, its
+box lit and exactly inside the frames drawn on the picture, on 480i and Progressive; timeout, Return, Next, Menu; seeking inside a film; Disc Menus Off.
+CSVCD (PAL SVCD): the 7-item menu and both streams. A PAL VCD 1.1: its 7 chapters. An authored SVCD with four tones: all six
+Audio choices play the right channel of the right stream, and the popup names it. An authored disc of stills
+(`vcdxbuild`): a menu that times out into a slideshow of both sizes, 4 s each; the slide with sound plays all 6.0 s of it, then waits its 4.
+On a stock Main too: QG0012's menu, box and chapters, and CSVCD's menu and films.
+⏳ A physical disc, and by eye on a CRT.
 
 ## 3e. Subtitles: SVCD (OGT) and CVD (firmware, 2026-12-28)
 
@@ -673,7 +689,7 @@ ps_demux (0x70 + stream, or 0x00-0x03) -> cd_sub.sv, one byte -> pbsub.h: ring, 
   Three earlier shapes were too slow: state in DDR3 (36,000 to 64,000 cycles a visit), state copied to the stack each visit (one byte a visit),
   and a slice of 1,500 cycles (four pixels' codes a visit).
 - **Cost:** 84 of the TCM's last 112 bytes, 150 KB of XDATA (a DVD-VR table's room is shared), and nearly all the code space:
-  **8 bytes of XMEM are left.** The next firmware feature has to make room first.
+  **about 120 bytes of XMEM are left** (8 before `gp`, `firmware_model.md` §4c). The next firmware feature has to make room first.
 - **Bounds.** Pictures up to 65,535 bytes and 720x576. ⚠ One that is longer than 52 KB as a DVD unit (`spu_decode`'s memory) is left out
   and raises the firmware fault. Only a screenful of noise is: 480x400 random pixels. Subtitles are a few KB.
 
@@ -682,6 +698,8 @@ which were themselves reverse engineered. Not done: OGT's palette-change command
 
 **Verified in simulation** (`run_vcd_sub.sh --red`, 16 mutants): random units of both kinds, whole, damaged and too big, against an
 independent writer and `tools/spu_ref.py`; and reader, demux, mailbox, CPU and `spu_decode` together, bitmap for bitmap.
+
+**✅ On hardware, an authored SVCD (2026-12-28):** both streams, their colours and times, on 480i and Progressive.
 
 ## 4. Tests
 
