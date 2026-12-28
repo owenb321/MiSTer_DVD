@@ -1934,6 +1934,8 @@ both halves of the handshake in `emu.sv` (`check_fw_reader_wiring.py` [hli]). Th
 131,072 cycles (4.9 ms): a CPU that never answers costs a dropped commit, which the flag reports, and
 never the picture. A deeper queue was the alternative; it needs more banks, and the store is 4 M10K
 full at five. Bench: `fw_hli_tb` step kind 15 and [ovr], mutants `hold_dead` and `hold_ever`.
+**On the rig (2026-12-27):** `fw_io_err` 0 a minute into 11 launches (Atmosfear three times, menus, DTS, a
+recorder disc, a UDF-only image, an SVCD) and after the `nav_diff` runs; Atmosfear raised it on every start before.
 
 **Not a cycle match.** The highlight, a press and a promotion are up to a pass late (~0.1 ms, 0.5 ms beside
 a reader job's slice). Everything else must be the RTL's: which button, which window, which command, in
@@ -2450,7 +2452,7 @@ deleted. `tools/check_vr_oracles.py` and `tools/lin_toc_ref.py` become the firmw
 |---|---|
 | A timing-clean fit of the final tree, headroom floor met (≤ 90 % ALMs, ≥ 20 M10K free) | ✅ (§4p: 87 %, 22 free) |
 | Every bench gate and its `--red` arm on the final tree, the four that timed out under load included | ✅ 2026-12-27: 139 gates in the sweep, plus `run_field_order --red` and `run_field_parity` (its `--red` only replays a historical build), and every `tools/check_*.py`. Nine gates had a stale arm and were fixed (tests, not the core), one of them blind: `vm_ab --mutate` set a global that Python 3.14's forkserver workers never see |
-| `hil_suite` quick and full tiers against v0.12.0 | ✅ 2026-12-27: 17 checks, 0 regressions, jump times level (`hil_jumps`); Mad Dog's two capture checks are NODATA on both, as before |
+| `hil_suite` quick and full tiers against v0.12.0 | ✅ 2026-12-27, on the final tree: 17 checks, build FAIL 0. Mad Dog's two capture checks read NODATA in one run of each build and PASS in the others: the aligner swaps cells 1 and 22, whose pictures match, so a "REGRESSION" there needs a rerun |
 | `fw_bench` latency, interleaved with v0.12.0: mount | ✅ (§4e) |
 | `fw_bench` latency, interleaved: chapter skip, time seek | ✅ (§4e) |
 | `fw_bench` latency, interleaved: menu entry, button jump | ✅ (§4e) |
