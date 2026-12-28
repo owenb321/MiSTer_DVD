@@ -2457,7 +2457,9 @@ deleted. `tools/check_vr_oracles.py` and `tools/lin_toc_ref.py` become the firmw
 | `fw_bench` latency, interleaved: chapter skip, time seek | ✅ (§4e) |
 | `fw_bench` latency, interleaved: menu entry, button jump | ✅ (§4e) |
 | Save states: `sstate_stress.py`, and a state saved by v0.12.0 loaded here | ✅ 2026-12-27: Toy Story 2 (40 ops, 9 loads) and Scooby-Doo 2 (30 ops, 12 loads), 0 fails; states cross both ways, every register equal |
-| `nav_offline --library` and `nav_diff` on the rig | ⏳ on the final tree |
+| `nav_offline --library` against libdvdnav | ✅ 2026-12-27: 1,597 images, **0 differences**: 1,535 agree (541 of them only boot, their script finds nothing to press), 31 use random numbers, 22 libdvdnav cannot navigate, 3 stop at the search cap or without a landing. The other 6 have no table the tool can read: 4 without ISO9660, one bad test image, and Vantage Point (an incomplete rip whose menu table points past the image; it plays the same on both builds, `ifo_nogood` set on both) |
+| `nav_offline --library --ab`, the C against the microcode | ⏳ running: 543 images, 0 differences |
+| `nav_diff` on the rig | ✅ 2026-12-27: 30 button landings on 13 discs, all libdvdnav's. Not compared: Toy Story 2 (a button there plays trailers, no menu to land on; the path is v0.12.0's) and Simpsons Christmas 2 (no confirmed menu in 300 s) |
 | Stock Main: recorder disc, UDF-only disc | ✅ (§4q) |
 | Stock Main: a flat file's total | ✅ two SVCD `.mpg` files: 3:32 and 4:07 from the first frame, as on the custom Main; v0.12.0 there starts at 3:41 and 4:16 and drifts down |
 | Release smoke's format matrix (`.claude/skills/release-smoke`) | ✅ 2026-12-27: `tools/smoke_matrix.py`, 20 entries against v0.12.0, all pass. One Progressive film run had 2 lates and 1 drop; v0.12.0 does the same (see "Lates at the midpoint" below) |
