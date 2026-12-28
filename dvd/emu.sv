@@ -3826,6 +3826,7 @@ wire       sw_blank;                    // hold the picture black across a mode 
 // docs/single_raster_analog.md §6.5 describes: if hardware still freezes, gate il_out on
 // ~realign_pend so the modeline walk and the flush land together on the VOBU boundary.
 // Keeping it out of the netlist now is the point -- one behavioural delta per HW round.
+wire       item_win;                    // a play item's first picture is still to come
 wire       realign_pend;                // an arm is open (see above)
 wire load_flush, aud_flush, aud_resync, seek_flush, mount_flush, soft_flush;
 reg  aud_disc_rephase;   // content PTS jump -> audio-only re-phase (driven below, beside the anchor CDC)
@@ -3875,6 +3876,7 @@ mode_realign mode_realign_i (
     .seek_rbn_pulse  (seek_rbn_pulse),  // -> dvd_iso_reader (arbitrated)
     .seek_rbn        (seek_rbn),
     .mode_switch     (mode_switch),
+    .item_win        (item_win),        // -> pal_detect, so a still's raster is right before it shows
     .realign_pend    (realign_pend),
     .sw_blank        (sw_blank)
 );
@@ -6448,6 +6450,8 @@ always @(posedge clk_dec) begin
     mnt_arm_s1  <= mount_flush;
     mnt_arm_dec <= mnt_arm_s1;
 end
+reg         item_win_s1, item_win_dec;      // a level, thousands of cycles long
+always @(posedge clk_dec) begin item_win_s1 <= item_win; item_win_dec <= item_win_s1; end
 wire        pal_detect_dec;
 // DVD-FORK (native 240p): the SIF-height verdict rides the SAME debounce, deliberately.
 // ⛔ Do NOT drive the raster from the raw sif_v_dec tap below. That tap is behind only a
@@ -6462,6 +6466,7 @@ pal_detect pal_detect_i (
     .clk       (clk_dec),               // the domain vertical_size is parsed in
     .rst_n     (reset_n),
     .mount_arm (mnt_arm_dec),
+    .fresh     (item_win_dec),
     .vsize     (core_vertical_size),
     .pal       (pal_detect_dec),
     .sif       (sif_detect_dec),

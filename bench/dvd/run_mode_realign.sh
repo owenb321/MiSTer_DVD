@@ -74,18 +74,26 @@ PYEOF
   mw_fail=0
   # [10] also fails under W2/W4, rightly: it runs straight after [9]'s mount with
   # video_live held HIGH, so it is a second stuck-HIGH case besides [20].
-  mw_red "W1 the window never opens" "[18a] [21]" \
+  mw_red "W1 the window never opens" "[18a] [21] [22]" \
     "mount_win <= 1'b1;" "mount_win <= 1'b0;"
-  mw_red "W2 the first picture does not close it" "[10a] [10b] [19a] [19b] [20]" \
+  mw_red "W2 the first picture does not close it" "[10a] [10b] [19a] [19b] [20] [22]" \
     "else if (video_live)    mount_win <= 1'b0;" "else if (1'b0)          mount_win <= 1'b0;"
-  mw_red "W3 no settle time (the old content's stale HIGH closes it)" "[18a] [21]" \
+  mw_red "W3 no settle time (the old content's stale HIGH closes it)" "[18a] [21] [22]" \
     "mw_settle <= MOUNT_SETTLE;" "mw_settle <= 16'd0;"
   mw_red "W4 closes only after a drop (a stuck HIGH holds it open)" "[10a] [10b] [20]" \
     "reg  [15:0] mw_settle;" "reg  [15:0] mw_settle; reg mw_low = 1'b0;
 always @(posedge clk) if (start_streaming) mw_low <= 1'b0; else if (~video_live) mw_low <= 1'b1;" \
     "else if (video_live)    mount_win <= 1'b0;" "else if (video_live && mw_low) mount_win <= 1'b0;"
-  mw_red "W5 a play item does not open it" "[21]" \
+  mw_red "W5 a play item does not open it" "[21] [22]" \
     "if (start_streaming || item_start) begin" "if (start_streaming) begin"
+  mw_red "W6 a mount raises item_win too" "[22]" \
+    "mw_item   <= ~start_streaming;" "mw_item   <= 1'b1;"
+  # the verdict waits half a second at a play item too: the still's picture is flushed (rig, 2026-12-28)
+  sed 's/else if (fresh) begin/else if (1'"'"'b0) begin/' dvd/pal_detect.sv > "$md/pd.sv"
+  cmp -s dvd/pal_detect.sv "$md/pd.sv" && { echo "  FAIL PD: mutation did not apply"; mw_fail=1; }
+  iverilog -g2012 -o "$md/pd" "$md/pd.sv" bench/dvd/pal_detect_tb.sv; vvp "$md/pd" > "$md/pdlog" 2>&1 || true
+  if [ "$(grep -oE '\[[0-9]+[a-z]\]' "$md/pdlog" | sort -u | tr '\n' ' ')" = "[14c] " ]; then echo "  PASS PD fresh ignored (failed exactly [14c])"
+  else echo "  FAIL PD fresh ignored:"; grep -i fail "$md/pdlog"; mw_fail=1; fi
   rm -rf "$md"
   [ "$mw_fail" = "0" ] || { echo "run_mode_realign.sh: RED mount-window FAILURES"; exit 1; }
 fi

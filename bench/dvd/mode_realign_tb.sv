@@ -53,8 +53,9 @@ module mode_realign_tb;
   // the DUT counts ticks: one every 4 clocks here, so the clock figures above hold to +-4
   reg tick = 0; integer td = 0;
   always @(posedge clk) begin td <= (td == 3) ? 0 : td + 1; tick <= (td == 0); end
+  wire item_win;
   mode_realign #(.WDOG(WDOG/4), .BLANK_MAX(BLANK_MAX/4), .MOUNT_SETTLE(SETTLE)) dut (
-    .item_start(item_start),
+    .item_start(item_start), .item_win(item_win),
     .clk(clk), .rst_n(rst_n), .tick(tick),
     .mode_edge(mode_edge),
     .in_title(in_title), .dvd_mode(dvd_mode), .lin_mode(lin_mode),
@@ -433,12 +434,21 @@ module mode_realign_tb;
     item_start = 1; wait_n(1); item_start = 0;
     wait_n(5); video_live = 0;
     wait_n(SETTLE + 20);
+    if (item_win !== 1'b1) fail("[22] item_win must be high until the item's first picture");
     edge_pulse;
     wait_n(WDOG + 40);
     chk_counts(0, 0, "[21] an edge before a play item's first picture must not re-align");
     video_live = 1; wait_n(4);
 
-    if (errors == 0) $display("mode_realign_tb: ALL TESTS PASSED (21 scenarios)");
+    // ============================================================= [22]
+    // item_win lets pal_detect skip its debounce: a play item's window only, never a mount's.
+    if (item_win !== 1'b0) fail("[22] item_win must fall with the first picture");
+    start_streaming = 1; wait_n(1); start_streaming = 0;
+    video_live = 0; wait_n(SETTLE + 20);
+    if (item_win !== 1'b0) fail("[22] a mount must not raise item_win");
+    video_live = 1; wait_n(4);
+
+    if (errors == 0) $display("mode_realign_tb: ALL TESTS PASSED (22 scenarios)");
     else begin
       $display("mode_realign_tb: %0d FAILURE(S)", errors);
       $fatal(1, "mode_realign_tb FAILED");

@@ -41,6 +41,7 @@ module pal_detect_tb;
   reg         clk = 0;
   reg         rst_n = 0;
   reg         mount_arm = 0;
+  reg         fresh = 0;                 // a play item's first picture is still to come
   reg  [13:0] vsize = 14'd0;
 
   wire        dut_pal;
@@ -51,6 +52,7 @@ module pal_detect_tb;
     .clk       (clk),
     .rst_n     (rst_n),
     .mount_arm (mount_arm),
+    .fresh     (fresh),
     .vsize     (vsize),
     .pal       (dut_pal),
     .sif       (dut_sif)
@@ -358,7 +360,24 @@ module pal_detect_tb;
       end
     end
 
-    if (errors == 0) $display("pal_detect_tb: ALL TESTS PASSED (13 scenarios)");
+    // ================================================================ [14]
+    // A play item whose first picture is not on screen yet (VCD menu still after a film): the
+    // height that comes is believed at once, and the OLD one still in the register is no verdict.
+    fresh = 0; mount;
+    hdr(14'd240, GOP);
+    sif_edges_clr;
+    fresh = 1; hdr(14'd240, GOP);    // the film's height, until the still's header is parsed
+    chk_sif(1'b1, "[14a] the old height alone changes nothing");
+    chk_sif_edges(0, "[14b] ... and kicks nothing");
+    hdr(14'd480, 3);
+    chk_sif(1'b0, "[14c] the still's height must be believed before its picture shows");
+    fresh = 0; hdr(14'd480, HOLD + GOP);
+    chk_sif_edges(1, "[14d] one edge in all");
+    sif_edges_clr;
+    hdr(14'd240, 4); hdr(14'd480, GOP);
+    chk_sif_edges(0, "[14e] on screen, a stray header is debounced as before");
+
+    if (errors == 0) $display("pal_detect_tb: ALL TESTS PASSED (14 scenarios)");
     else begin
       $display("pal_detect_tb: %0d FAILURE(S)", errors);
       $fatal(1, "pal_detect_tb FAILED");

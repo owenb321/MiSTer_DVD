@@ -182,6 +182,8 @@ module mode_realign #(
     output wire        seek_rbn_pulse,   // -> dvd_iso_reader (the arbitrated port)
     output wire [31:0] seek_rbn,
     output reg         mode_switch,      // -> flush_ctl: THE IN-PLACE FALLBACK ONLY
+    output wire        item_win,         // level: a play item's first picture is not on screen yet, so a
+                                         // raster change costs nothing now -> pal_detect .fresh
     output wire        realign_pend,     // level: an arm is open (debug readout / gating)
     output wire        sw_blank          // level: hold the picture black (RGB only!)
 );
@@ -214,12 +216,16 @@ wire        ack_done = (seek_ack || jump_ack) && ~keep_vbuf;
 // THE MOUNT WINDOW (header): open from a mount (or a play item's start) until its first picture is on screen.
 reg         mount_win;
 reg  [15:0] mw_settle;            // counts down; video_live is not believed until 0
+reg         mw_item;              // it was a play item that opened it, not a mount
+assign      item_win = mount_win && mw_item;
 always @(posedge clk) begin
     if (~rst_n) begin
         mount_win <= 1'b0;
+        mw_item   <= 1'b0;
         mw_settle <= 16'd0;
     end else if (start_streaming || item_start) begin
         mount_win <= 1'b1;
+        mw_item   <= ~start_streaming;
         mw_settle <= MOUNT_SETTLE;
     end else if (mount_win) begin
         if (mw_settle != 16'd0) mw_settle <= mw_settle - 16'd1;

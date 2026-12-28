@@ -432,7 +432,7 @@ module mode_realign_chain_tb;
     // screen"), so the mount window (dvd/mode_realign.sv header) closes once the settle
     // time has run -- this bench's edge is a MID-TITLE switch, long after that.
     mode_realign #(.WDOG(20000), .MOUNT_SETTLE(16'd64)) mr (
-        .item_start(1'b0),
+        .item_start(1'b0), .item_win(),
         .clk(clk), .rst_n(rst_n), .tick(1'b1),
         .mode_edge(mode_edge),
         .in_title(cell_ready), .dvd_mode(cell_ready), .lin_mode(1'b0),
