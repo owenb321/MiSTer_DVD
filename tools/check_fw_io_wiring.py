@@ -413,6 +413,7 @@ def check(emu_p, ioh_p, qsf_p, sys_p, make_p, toc_p, pc_p, th_p):
         io0 = instances(emu, 'fw_io')
         iob = io0[0][1] if io0 else ''
         for p, w in (('clk', 'clk_sys'), ('rst_n', 'reset_n'), ('h_pos', 'ov_hx'), ('v_pos', 'ov_vy'),
+                     ('short_h', "act_h_eff<=12'd288?ov_ah:12'd0"),
                      ('we', conn(iob, 'ov_we')), ('waddr', (conn(iob, 'rw_addr') or '') + '[8:2]'),
                      ('wdata', conn(iob, 'rw_wdata')),
                      ('pal_idx', 'sp_sel_col'), ('pal_rgb', '{pal_r,pal_g,pal_b}'), ('bar_on', 'bar_on_w'),
@@ -931,6 +932,7 @@ RED = [  # (name, file key, regex, replacement, arm that must fail)
     ('tk_evres', 'emu',  r'hud_user_evt, trick_brk_ev, ab_cxl_ev, ab_edge, toc_skip_ev,', "hud_user_evt, trick_brk_ev, 1'd0, ab_edge, toc_skip_ev,", '[map]'),
     ('ov_evswap', 'emu', r'pgc_loaded, hud_user_evt,', 'hud_user_evt, pgc_loaded,', '[map]'),
     ('ov_box',   'emu',  r'logo_tt, ov_ah\[10:0\],', 'logo_tt, act_h_eff[10:0],', '[map]'),
+    ('ov_short', 'emu',  r'\.short_h    \(act_h_eff <= 12.d288 \? ov_ah : 12.d0\)', ".short_h    (12'd0)", '[ov]'),
     ('ov_we',    'emu',  r'\.we         \(fw_ov_we\)', '.we         (fw_rw_we)', '[ov]'),
     ('ov_addr',  'emu',  r'fw_rw_addr\[8:2\]', 'fw_rw_addr[9:3]', '[ov]'),
     ('tk_nev',   'emu',  r'\.NEV\(32\)', '.NEV(31)', '[map]'),

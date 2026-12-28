@@ -24,6 +24,13 @@
 //               converted by the firmware (dvd/fw/rd_walk.h; the old converter,
 //               dvd/pgc_palette.sv, is the bench oracle). Not reset: a mount writes the
 //               grey ramp first, and an entry stays through every seek.
+// ★ A SHORT PICTURE (a VCD's 240 or 288 lines, on the 240p raster or as the progressive window)
+// keeps the proportions it has on a DVD (2026-12-28, user request; it was twice as tall for its
+// width). Its lines are counted by two up from its bottom (v = 2 * line - short_h), so a row is
+// 16 lines high instead of 32: each of the font's 16 rows once, none lost. The firmware's
+// layout is measured from the bottom too and does not change. The logo is not here: it is the
+// right shape on a 352-wide window already.
+//
 // Reset: everything hidden. The plane and the notch words are not reset: nothing reads
 // them while their flag is low, and the firmware writes them before it raises it.
 //
@@ -46,6 +53,7 @@ module ov_draw #(
     input  wire        rst_n,
     input  wire [11:0] h_pos,               // boxed coordinates (emu's ov_hx / ov_vy)
     input  wire [11:0] v_pos,
+    input  wire [11:0] short_h,             // the picture's height if 288 lines or less, else 0
 
     input  wire        we,
     input  wire  [6:0] waddr,
@@ -95,12 +103,15 @@ module ov_draw #(
         end
     end
 
+    wire        dbl = |short_h;
+    wire [11:0] v   = dbl ? {v_pos[10:0], 1'b0} - short_h : v_pos;
+
     // ---- the bar -------------------------------------------------------------
     localparam [11:0] BAR_H = 12'd10;
     wire [11:0] bq   = h_pos + BAR_QX_ADJ[11:0];
     wire [11:0] bx   = bq - x0;
     wire        binx = (bq >= x0) && (bq < x1);
-    wire [11:0] by   = v_pos - y_bar;           // wraps past BAR_H above the bar
+    wire [11:0] by   = v - y_bar;               // wraps past BAR_H above the bar
     wire  [9:0] bcol = wide ? bx[9:0] : {bx[8:0], 1'b0};
 
     reg         s_in, s_edge, s_low, s_wide;
@@ -116,7 +127,7 @@ module ov_draw #(
             bar_on <= 1'b0; bar_rgb <= 24'd0; bar_alpha <= 4'd0;
         end else begin
             s_in   <= bar_vis && binx && (by < BAR_H);
-            s_edge <= (by == 12'd0) || (by == BAR_H - 12'd1) || (bx == 12'd0) ||
+            s_edge <= (by == 12'd0) || (by == BAR_H - 12'd1) || (dbl && by == BAR_H - 12'd2) || (bx == 12'd0) ||
                       (bx == (wide ? 12'd511 : 12'd255));
             s_low  <= (by >= BAR_H/2);
             s_wide <= wide;
@@ -146,8 +157,8 @@ module ov_draw #(
     wire [11:0] tq   = h_pos + HUD_QX_ADJ[11:0];
     wire [11:0] tx   = tq - x0;
     wire        tinx = (tq >= x0) && (tq < x1);
-    wire [11:0] ys   = v_pos - y_stat;
-    wire [11:0] yp   = v_pos - y_pop;
+    wire [11:0] ys   = v - y_stat;
+    wire [11:0] yp   = v - y_pop;
     wire        in_s = stat_vis && (ys < ROW_H);
     wire        in_p = pop_vis  && (yp < ROW_H);
 

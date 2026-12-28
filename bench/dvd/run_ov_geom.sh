@@ -48,6 +48,10 @@ if [ "${1:-}" != "--red" ]; then
   run "hud_frame_tb      (480x480, SVCD)"                 vvp "$SIM.hf" +act_w=480
   run "hud_frame_tb      (352x240, VCD)"                  vvp "$SIM.hf" +act_w=352 +act_h=240
 
+  echo "== a short picture (VCD): the DVD's text and bar at half the lines =="
+  iverilog -g2012 -o "$SIM.sh" dvd/ov_draw.sv bench/dvd/ov_short_tb.sv
+  run "ov_short_tb       (240 and 288 lines)" vvp "$SIM.sh"
+
   echo "== the seek bar: same box, and the 0..511 column space re-sampled =="
   iverilog -g2012 -o "$SIM.bar" dvd/seek_bar.sv bench/dvd/seek_bar_tb.sv
   # ⚠ ONE invocation on purpose: T1..T11 are full-width arms and T12 drives the narrow
@@ -219,6 +223,10 @@ emu_red "M9 act_h_eff back to the raster resolution" \
 
 # M10 — the firmware's overlays lose the box's width (IN_OV_GEO). The idle logo is picked deliberately: it is the one a reader is most likely
 #       to think of as idle-only and therefore exempt.
+# (dvd/ov_draw.sv, a VCD's picture; bench/dvd/ov_short_tb.sv)
+EXTRA="" rtl_red "S1 text and bar twice as tall on a short picture" dvd/ov_draw.sv "s/wire        dbl = |short_h;/wire        dbl = 1'b0;/" bench/dvd/ov_short_tb.sv
+EXTRA="" rtl_red "S2 the bar loses its bottom border" dvd/ov_draw.sv "s/ (dbl \&\& by == BAR_H - 12'd2) ||//" bench/dvd/ov_short_tb.sv
+EXTRA="" rtl_red "S3 counted from the top" dvd/ov_draw.sv "s/1'b0} - short_h/1'b0}/" bench/dvd/ov_short_tb.sv
 emu_red "M10 the logo's box loses its width" \
   "s|logo_base, ov_aw\[10:0\],|logo_base, 11'd0,     |"
 

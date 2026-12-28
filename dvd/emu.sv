@@ -8025,6 +8025,7 @@ ov_draw #(.BAR_QX_ADJ(4), .HUD_QX_ADJ(5)) ov_draw_inst (
     .rst_n      (reset_n),
     .h_pos      (ov_hx),
     .v_pos      (ov_vy),
+    .short_h    (act_h_eff <= 12'd288 ? ov_ah : 12'd0),   // a VCD: half the lines, the same shape
     .we         (fw_ov_we),
     .waddr      (fw_rw_addr[8:2]),
     .wdata      (fw_rw_wdata),

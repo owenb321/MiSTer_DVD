@@ -101,7 +101,7 @@ module fw_ov_tb;
 
     reg  [11:0] h_pos = 0, v_pos = 0;
     wire        f_on, f_hon;  wire [23:0] f_rgb, f_hrgb;  wire [3:0] f_a, f_ha;
-    ov_draw #(.BAR_QX_ADJ(4), .HUD_QX_ADJ(5)) dut (.clk(clk), .rst_n(~rst), .h_pos(h_pos), .v_pos(v_pos),
+    ov_draw #(.BAR_QX_ADJ(4), .HUD_QX_ADJ(5)) dut (.clk(clk), .rst_n(~rst), .h_pos(h_pos), .v_pos(v_pos), .short_h(12'd0),
         .we(ov_we), .waddr(rw_addr[8:2]), .wdata(rw_wdata),
         .bar_on(f_on), .bar_rgb(f_rgb), .bar_alpha(f_a), .hud_on(f_hon), .hud_rgb(f_hrgb), .hud_alpha(f_ha));
 

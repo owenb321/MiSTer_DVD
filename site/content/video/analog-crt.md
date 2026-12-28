@@ -241,8 +241,7 @@ to everything else.
 !!! note "What you may notice"
     Switching in and out of the mode is a brief interruption, like a chapter skip, because
     the raster itself changes. In practice a disc settles on one raster as it loads and stays
-    there. The status line and the seek bar sit lower on the screen and look proportionally
-    larger, because the picture is half as tall while the text stays the same size.
+    there.
 
 !!! info "New in v0.6.0"
 

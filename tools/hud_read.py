@@ -327,6 +327,20 @@ def decode_row(frame, y_top, masks, tol=8, xrange=24, yrange=2, hint=None):
 
 
 def decode(frame, tol=8):
+    """A picture of 288 lines or less (a VCD) has the HUD at half height (dvd/ov_draw.sv
+    short_h), so it is read with its lines doubled; a build from before 2026-12-28 as it is."""
+    if frame.h <= 288:
+        n = frame.w * 3
+        rows = [bytes(frame.buf[y * n:(y + 1) * n]) for y in range(frame.h)]
+        out = _decode(Frame(frame.w, frame.h * 2, b''.join(r + r for r in rows)), tol)
+        if out['hud_visible']:
+            out['height'] = frame.h
+            out['standard'] = 'PAL' if frame.h > 240 else 'NTSC'
+            return out
+    return _decode(frame, tol)
+
+
+def _decode(frame, tol=8):
     active_h = frame.h
     masks = fill_masks(load_font())
     status = decode_row(frame, active_h + STATUS_DY, masks, tol)

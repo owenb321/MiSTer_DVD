@@ -718,8 +718,8 @@ goldens against `ffmpeg -c copy` at generation time. Plus: `crt_ov_map_tb`,
   presents a 352×240 window and an SVCD a 480×480 one, while the HUD, the seek bar and the
   idle logo were all authored against a fixed 720×480. Interlaced was unaffected (the SIF
   fills restore a 720-wide line there). Consequence to know: below a 544-wide window the
-  status line renders at the **1x glyph pitch**, so its text is half as wide relative to
-  the picture as on a DVD. Detail: `docs/transport_hud.md` "The window is not the raster",
+  status line renders at the **1x glyph pitch**, so an SVCD's text is narrower than a DVD's
+  (a VCD's has a DVD's shape: its rows are half as high too since 2026-12-28). Detail: `docs/transport_hud.md` "The window is not the raster",
   gate `bench/dvd/run_ov_geom.sh`.
 - **Bare `.m2v` is still linear-only** — and structurally so, not by policy: no packs
   means `ps_demux.saw_pack` never asserts, so `lin_seek_ok` is 0 and neither the D-pad
