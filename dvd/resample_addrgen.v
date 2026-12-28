@@ -1263,6 +1263,8 @@ module resample_addrgen (
       disp_y_sat <= (image == FRAME) ? ((disp_y_sat == 2'd2) ? 2'd2 : disp_y_sat + 2'd1) : 2'd2;
     else disp_y_sat <= disp_y_sat;
 
+  wire to_frame = deinterlace && ~interlaced;   // the raster scans frames: a held picture is shown as one
+
   /* one output frame may have to be shown up to three times (par. 7.12) */
   always @(posedge clk)
     if (~rst)
@@ -1370,6 +1372,10 @@ module resample_addrgen (
        * Repeat last shown image.
        * If last shown image was a frame, show frame.
        * If last shown image was a field image, show both fields.
+       * DVD-FORK (VCD menus, 2026-12-28): unless the raster has changed shape since. A held
+       * picture (a menu still) is then shown the way the raster now scans: a frame's lines
+       * on an interlaced raster put its top half in one field and its bottom half in the
+       * other, for as long as it is held.
        *
        * DVD-FORK (field-parity corrector, hold arm, 2026-09-04): on par_hold_ins the
        * pair is emitted in the OTHER ORDER for this one visit. The junction then repeats
@@ -1389,18 +1395,18 @@ module resample_addrgen (
         case (last_image)
           FRAME:
             begin
-              image_0 <= FRAME;
-              image_1 <= NO_OUTPUT;
+              image_0 <= interlaced ? TOP    : FRAME;
+              image_1 <= interlaced ? BOTTOM : NO_OUTPUT;
             end
           TOP:
             begin
-              image_0 <= par_hold_ins ? TOP    : BOTTOM;
-              image_1 <= par_hold_ins ? BOTTOM : TOP;
+              image_0 <= to_frame ? FRAME     : par_hold_ins ? TOP    : BOTTOM;
+              image_1 <= to_frame ? NO_OUTPUT : par_hold_ins ? BOTTOM : TOP;
             end
           BOTTOM:
             begin
-              image_0 <= par_hold_ins ? BOTTOM : TOP;
-              image_1 <= par_hold_ins ? TOP    : BOTTOM;
+              image_0 <= to_frame ? FRAME     : par_hold_ins ? BOTTOM : TOP;
+              image_1 <= to_frame ? NO_OUTPUT : par_hold_ins ? TOP    : BOTTOM;
             end
           NO_OUTPUT:
             begin

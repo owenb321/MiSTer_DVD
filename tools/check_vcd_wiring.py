@@ -49,6 +49,7 @@ def run(emu, pbc):
     for need, what in ((r'\.vid_sid \(vcd_vid_sid\)', '[sid] the demux is not given the item\'s stream'),
                        (r'pause_q <= 1\'b0;', None),
                        (r'jump_ack \|\| it_start_w|jump_ack \| it_start_w', '[item] an item does not end a pause'),
+                       (r'\.parked +\(it_end_w\)', '[item] a raster change flushes a held still away'),
                        (r'\.fresh +\(item_win_dec\)', '[item] a still after a film changes the raster only once it shows'),
                        (r'vbuf_empty, aud_drained_w,', '[dry] IN_SCR_FLAGS is not {vbuf_empty, aud_drained_w, ...}')):
         if what and not re.search(need, e):
@@ -88,6 +89,7 @@ RED = [('key', EMU, r"ret_edge \? 5'd17", "ret_edge ? 5'd18"),
        ('sub', EMU, r'\.sp_ready( +)\(ps_sp_ready\)', r".sp_ready\1(1'b1)"),
        ('sub', EMU, r'\.sp_byte( +)\(sd_sp_byte\)', r'.sp_byte\1(ps_sp_byte)'),
        ('item', EMU, r'jump_ack \|\|? it_start_w', 'jump_ack'),
+       ('item', EMU, r'\.parked( +)\(it_end_w\)', r".parked\1(1'b0)"),
        ('item', EMU, r'\.fresh( +)\(item_win_dec\)', r".fresh\1(1'b0)"),
        ('dry', EMU, r'vbuf_empty, aud_drained_w,', "vbuf_empty, 1'b1,")]
 

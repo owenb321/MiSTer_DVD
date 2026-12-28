@@ -3857,7 +3857,8 @@ mode_realign mode_realign_i (
     .in_title        ((cell_ready || lin_seek_ok_w) && !menu_active),
     .dvd_mode        (cell_ready),
     .lin_mode        (lin_mode_w),
-    .still_active    (still_active | it_end_w),    // parked on a still, or a VCD play item's end: nothing to re-align
+    .still_active    (still_active),    // parked on a still: nothing to re-align
+    .parked          (it_end_w),        // a VCD play item's end: nothing to re-align, and nothing to flush
     .hold_freeze     (hold_freeze),
     .nav_flush       (load_flush),      // clears nav_dsi => the playhead goes stale
     .dsi_commit      (dsi_commit),

@@ -53,9 +53,9 @@ module mode_realign_tb;
   // the DUT counts ticks: one every 4 clocks here, so the clock figures above hold to +-4
   reg tick = 0; integer td = 0;
   always @(posedge clk) begin td <= (td == 3) ? 0 : td + 1; tick <= (td == 0); end
-  wire item_win;
-  mode_realign #(.WDOG(WDOG/4), .BLANK_MAX(BLANK_MAX/4), .MOUNT_SETTLE(SETTLE)) dut (
-    .item_start(item_start), .item_win(item_win),
+  wire item_win;  reg parked = 0;
+  mode_realign #(.WDOG(WDOG/4), .BLANK_MAX(BLANK_MAX/4), .MOUNT_SETTLE(SETTLE), .ITEM_TAIL(8), .ITEM_BLANK(5)) dut (
+    .item_start(item_start), .item_win(item_win), .parked(parked),
     .clk(clk), .rst_n(rst_n), .tick(tick),
     .mode_edge(mode_edge),
     .in_title(in_title), .dvd_mode(dvd_mode), .lin_mode(lin_mode),
@@ -438,7 +438,17 @@ module mode_realign_tb;
     edge_pulse;
     wait_n(WDOG + 40);
     chk_counts(0, 0, "[21] an edge before a play item's first picture must not re-align");
-    video_live = 1; wait_n(4);
+    video_live = 1; wait_n(8);
+
+    // ============================================================= [23]
+    // The first pictures on screen are the LAST item's; this one's header is parsed after them.
+    clr;
+    if (item_win !== 1'b1) fail("[23] item_win must outlast the first video_live");
+    edge_pulse;
+    if (sw_blank !== 1'b1) fail("[23] the switch must blank");
+    wait_n(28);
+    if (sw_blank !== 1'b0) fail("[23] ... briefly: video_live is up and will not fall again");
+    chk_counts(0, 0, "[23] an edge just after the first video_live must not re-align");
 
     // ============================================================= [22]
     // item_win lets pal_detect skip its debounce: a play item's window only, never a mount's.
@@ -448,7 +458,17 @@ module mode_realign_tb;
     if (item_win !== 1'b0) fail("[22] a mount must not raise item_win");
     video_live = 1; wait_n(4);
 
-    if (errors == 0) $display("mode_realign_tb: ALL TESTS PASSED (22 scenarios)");
+    // ============================================================= [24]
+    // The reader stands at a play item's end (a menu still is up): neither a seek nor a flush.
+    wait_n(40); clr;
+    parked = 1; edge_pulse;
+    wait_n(28);
+    if (sw_blank !== 1'b0) fail("[24] a held still must come back from the blank at once");
+    wait_n(WDOG + 40);
+    chk_counts(0, 0, "[24] a flush at an item's end would lose the still's only picture");
+    parked = 0; wait_n(4);
+
+    if (errors == 0) $display("mode_realign_tb: ALL TESTS PASSED (24 scenarios)");
     else begin
       $display("mode_realign_tb: %0d FAILURE(S)", errors);
       $fatal(1, "mode_realign_tb FAILED");

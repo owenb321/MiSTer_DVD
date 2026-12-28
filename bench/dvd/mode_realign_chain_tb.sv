@@ -436,7 +436,7 @@ module mode_realign_chain_tb;
         .clk(clk), .rst_n(rst_n), .tick(1'b1),
         .mode_edge(mode_edge),
         .in_title(cell_ready), .dvd_mode(cell_ready), .lin_mode(1'b0),
-        .still_active(1'b0), .hold_freeze(1'b0),
+        .still_active(1'b0), .parked(1'b0), .hold_freeze(1'b0),
         .nav_flush(load_flush), .dsi_commit(ph_cmt), .dsi_stream(1'b0),
         .dsi_nv_pck_lbn(ph_lbn), .lin_blk(32'd0),
         .seek_ack(seek_ack), .jump_ack(1'b0), .keep_vbuf(keep_vbuf),
