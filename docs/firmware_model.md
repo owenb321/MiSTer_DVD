@@ -18,7 +18,7 @@ Phase 4 did the same to the DVD VM (§4m) and the menu buttons (§4n), and phase
 | phase 6, 2 | (new) DVD-VR images read by the core itself: UDF, the VR index, a mapped linear stream (§4q) | HIL on stock Main done; timing-clean fit done (§4p) |
 | phase 6, 3 | (new) DVD-Video images with no ISO9660 file system (§4q) | HIL on stock Main done; timing-clean fit done (§4p) |
 | phase 6, 4 | (new) a plain `.mpg`/`.VOB`'s exact running time, worked out by the core (§4q) | fit and HIL done (§7b) |
-| §7d | the overlays' decisions (seek bar, status line, logo, palette); slow timers on one tick | fit done (82 % ALMs); HIL ⏳ |
+| §7d | the overlays' decisions (seek bar, status line, logo, palette); slow timers on one tick | ✅ fit (82 % ALMs) and HIL |
 
 With job 9, no parsing is left in the reader's RTL: what remains is the pump. The maintainer approved phase 3 on
 2026-12-25 after phase 2's numbers (40,925 ALMs, 548 M10K). The plan was written 2026-12-23 at the
@@ -2469,7 +2469,11 @@ deleted. `tools/check_vr_oracles.py` and `tools/lin_toc_ref.py` become the firmw
 | Stock Main: a flat file's total | ✅ two SVCD `.mpg` files: 3:32 and 4:07 from the first frame, as on the custom Main; v0.12.0 there starts at 3:41 and 4:16 and drifts down |
 | Release smoke's format matrix (`.claude/skills/release-smoke`) | ✅ 2026-12-27: `tools/smoke_matrix.py`, 20 entries against v0.12.0, all pass. One Progressive film run had 2 lates and 1 drop; v0.12.0 does the same (see "Lates at the midpoint" below) |
 
-`nav_trace` moves into RAM only after this (§4o).
+The overlays and slow timers (§7d) came after these rows. The rig checks they touch were repeated on the 2026-12-28 build, all
+passing (§7d); `nav_offline`, `nav_diff` and the stock-Main rows were not, because no navigation decision changed
+(the reader's walk only gained two stores, the palette and the seek bar's cell starts).
+
+`nav_trace` stays in logic (§7d).
 
 **Lates at the midpoint (2026-12-27): v0.12.0 has them too.** THE_OFFICE on Progressive showed
 2 lates and 1 drop on a start whose pictures fell due exactly halfway between two refreshes
@@ -2657,6 +2661,25 @@ By entity, in ALMs:
 overscan, PAL, a menu, subtitles on, Stop): bar, notches, clock, every popup, subtitle and highlight colours, and the logo
 match. ⚠ A 480i screenshot can pair two fields from different frames: the moving logo then combs by ~5 px. Both builds do it
 (1 shot in 10, 2 in 10), so judge a moving overlay on several shots.
+
+The merge checks these changes touch, repeated on that build (2026-12-28): `hil_suite` quick tier 14 of 14, no regression; firmware
+fault 0; `sstate_stress.py` 21 loads on two discs, 0 fails; trick play held and tapped lands within 3 s of v0.12.0 at every step,
+the disc's start included; the smoke matrix as before (`test_pal.vob` and `test_mpeg1.vob` last 60 s and need `--seconds 20`:
+at the default they have ended before the second shot, on either build); the two recorder images, the UDF-only image and the
+SVCD `.cue`, 0 lates and 0 drops each.
+
+**Menu latency on that build** (12 reps a side, interleaved with v0.12.0 plus the bench events; median / max, ms, base then build):
+
+| first picture after | Castle in the Sky | I, Robot | Thayer's Quest |
+|---|---|---|---|
+| mount | 220 / 244, 221 / 255 | 443 / 600, 449 / 553 | 252 / 521, 262 / 481 |
+| the first Menu | 200 / 207, 186 / 218 | 218 / 247, 211 / 261 | |
+| Menu again | 97 / 134, 96 / 142 | 98 / 164, 100 / 155 | |
+| a button jump | 17 / 112, 23 / 76 | 23 / 40, 16 / 27 | 4 jumps, 18-131 / 145, 9-105 / 125 |
+
+A highlight move and a button's action stay inside the 1 ms resolution. Inside the gate everywhere. The one row that looked
+worse, Thayer's mount `parse` (max 248 against 306), is the disc's own spread: over all 48 mounts a side in the three
+interleaved sets the median is 211 against 216 and the max 354 against 367, and a permutation test finds no shift (p ≥ 0.13).
 
 ## 8. Verification method
 
