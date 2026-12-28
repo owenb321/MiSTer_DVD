@@ -2292,7 +2292,7 @@ wire        menu_nav = menus_on && menu_active && hl_btns_armed;
 // / PCI forwarding is O[1]-gated) and menu_active must be OFF (this is the title,
 // not a menu). hl_btns_armed only asserts on VOBUs that actually carry HLI, so
 // normal titles (no in-title button) are unaffected.
-wire        in_title_hli = menus_on && !menu_active && hl_btns_armed;
+wire        in_title_hli = menus_on && !menu_active && hl_btns_armed && !vcd_menu;   // a VCD list's box: pbc.h has its keys
 
 // IN-TITLE MULTI-BUTTON MENU (DVD-game discs, e.g. Scene It). Unlike the white
 // rabbit (a lone auto-selected button riding a movie), these are full menus
@@ -2671,7 +2671,7 @@ end
 // Numpad entry is live only when a menu HLI is armed (menu-domain menu OR in-title
 // HLI menu - both set hl_btns_armed). Out-of-range button numbers are dropped by
 // nav_pci, so no menu-side range gate is needed here.
-wire num_input_en = menus_on && hl_btns_armed;
+wire num_input_en = menus_on && hl_btns_armed && !vcd_menu;
 
 always @(posedge clk_sys or negedge reset_n) begin
     if (!reset_n) begin
@@ -8196,7 +8196,7 @@ always @(posedge clk_sys) begin
     sp_alpha_q <= hud_on_e ? hud_alpha_w : bar_on_e ? bar_alpha_w : logo_on_w ? 4'd15
                            : (hl_use_e ? hl_a : sp_spu_alpha); // HLI contrast for a recoloured pixel
     sp_idx_q   <= sp_q_idx;
-    sp_on_q    <= hud_on_e | bar_on_e | logo_on_w | sp_on_e;
+    sp_on_q    <= hud_on_e | bar_on_e | logo_on_w | sp_on_e | (hl_use_e & vcd_menu);   // a VCD's box has no subpicture under it
     sp_force_q <= hud_on_e | bar_on_e | logo_on_w | hl_use_e; // + logo: bypass the idx0 key
 end
 

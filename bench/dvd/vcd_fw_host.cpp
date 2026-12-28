@@ -16,6 +16,7 @@
 #define FW_HOST
 #define FW_XMEM
 #define FW_XDATA
+#define FW_XGP
 #define FW_XOV
 #define W_FAULT 0x17u
 #define W_TOC_START 0x18u

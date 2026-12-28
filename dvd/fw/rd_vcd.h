@@ -35,7 +35,7 @@ typedef struct {
     uint32_t psd, mult;                        /* the PSD's bytes in xd_ifo, 0: no menus; its offsets' unit */
     uint32_t svcd, pal;                        /* pal: the first film is */
 } vcd_t;
-static FW_XDATA vcd_t vc;
+static FW_XGP vcd_t vc;
 
 /* n bytes of a sector (o: from its first, sync included; user data starts at 24) */
 FW_XMEM static int vc_rd(uint32_t s, uint32_t o, uint8_t *d, uint32_t n)

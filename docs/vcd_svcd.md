@@ -629,7 +629,13 @@ from `EXT/PSD_X.VCD` (an SVCD's PSD holds its button areas itself). Sized to the
 
 **Menus** (`dvd/fw/pbc.h`, the rules at its top). Up/Down steps a number, Select takes it, digits work directly (a second digit
 within 1.5 s when the list has that many), Next/Prev/Return follow the disc's links, Menu goes to the last selection list and Title to the
-first. A list with button areas (an extended list) gets its choice lit through the DVD highlight registers, and the arrows go by position.
+first. A key starts the list's wait again, so stepping through a menu never runs into its timeout.
+A list with button areas (an extended list) gets its choice lit through the DVD highlight registers, and the arrows go by position:
+the nearest box within two across for one along, else the numbers are stepped. The boxes of one row are seldom level to the line (QG0012's
+differ by a line or two), so without that cone Up walked along the row. Two things the box needs that a DVD's does not:
+- it draws with **no subpicture under it** (`sp_on_q` takes `hl_use_e & vcd_menu`). `subpic_blend` paints only where `ov_on` is high, which was
+  the subpicture's area alone, so on a VCD the box was armed and never seen (first HW round);
+- its corners are **the decoded picture's pixels** (352x240, 480x480, 704x480 and PAL's), as `crt_ov_map` maps the raster back to them, not 720x480.
 `Disc Menus` Off plays straight through; switched while a film plays, the film goes on. Three choices that are ours:
 - a silent still is shown once however many loops the list asks for;
 - a play list's own play time ends an item only when more than three seconds are left, because discs write the item's length there, rounded down;

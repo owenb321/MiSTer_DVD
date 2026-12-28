@@ -389,8 +389,10 @@ class Player:
         if not self.lit:
             return 'none'
         x1, y1, x2, y2 = self.lit
-        h = 576 if self.pal else 480
-        return '%d-%d,%d-%d' % (x1 * 720 // 256, x2 * 720 // 256, y1 * h // 256, y2 * h // 256)
+        # in the decoded picture's own pixels
+        w, h = (704, 480) if self.sid == 2 else (480, 480) if self.d.svcd else (352, 240)
+        h = h * 6 // 5 if self.pal else h
+        return '%d-%d,%d-%d' % (x1 * w // 256, x2 * w // 256, y1 * h // 256, y2 * h // 256)
 
     def arrow(self, k):
         l = self.list
@@ -405,11 +407,13 @@ class Player:
                 continue
             dx, dy = mid(a)[0] - x, mid(a)[1] - y
             along, across = {self.UP: (-dy, dx), self.DOWN: (dy, dx), self.LEFT: (-dx, dy), self.RIGHT: (dx, dy)}[k]
-            if along > 0:
+            if 2 * along > abs(across):
                 found.append((along + 2 * abs(across), n))
         if found and min(found)[1]:
             self.shown = min(found)[1]
             self.pop()
+        else:
+            self.number(k in (self.UP, self.RIGHT))
 
     def number(self, up):
         l = self.list
@@ -454,7 +458,14 @@ class Player:
                 self.goto(0)
         elif not self.in_list('select'):
             return
-        elif k < 10:
+        else:
+            if self.state == 'waits':
+                self.left = wait_ticks(l.wait)       # a key starts the wait again
+            self.menu_key(k)
+
+    def menu_key(self, k):
+        l = self.list
+        if k < 10:
             if l.dflt == 0xfffd:
                 return
             if self.first is not None:

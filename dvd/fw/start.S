@@ -7,7 +7,6 @@ _start:
      * bench saw X stores; the ISS starts at 0) */
     li    x1, 0
     li    x2, 0
-    li    x3, 0
     li    x4, 0
     li    x5, 0
     li    x6, 0
@@ -37,6 +36,10 @@ _start:
     li    x30, 0
     li    x31, 0
     la    sp, __stack_top
+    .option push
+    .option norelax
+    la    gp, __global_pointer$   /* link.ld: the VCD player's data */
+    .option pop
     la    t0, __bss_start
     la    t1, __bss_end
 1:  bgeu  t0, t1, 2f

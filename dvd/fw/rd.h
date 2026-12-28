@@ -199,7 +199,7 @@ static inline __attribute__((always_inline)) uint32_t sh32(const rd_t *r, uint32
 static uint32_t vcd_on;                        /* TCM, zero at reset: 1 a raw CD image has just been mounted, 2 with
                                                 * tables and playing by them (pbc.h), 3 without */
 static uint32_t vcd_t0;                        /* pbc.h's last visit */
-static FW_XDATA uint32_t vc_ok;                /* the tables are this disc's (rd_vcd.h) */
+static FW_XGP uint32_t vc_ok;                /* the tables are this disc's (rd_vcd.h) */
 static void vc_step(rd_t *r, int first);
 #include "rd_mount.h"
 #include "rd_walk.h"

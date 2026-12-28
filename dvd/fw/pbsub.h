@@ -51,7 +51,7 @@ typedef struct {
     uint32_t base, o2, hg, ox, oy, odd;        /* the image, its odd lines; its height, its place; xd_spu's odd lines */
     uint32_t dur, cal[4], set, pv, s, sent;        /* duration, colours, the palette half, sending: next byte, count */
 } sb_t;
-static FW_XDATA sb_t sb;
+static FW_XGP sb_t sb;
 static FW_XDATA uint8_t xd_spu[SB_CAP];
 
 #define SB_U (&sb.q[sb.r % SB_Q])

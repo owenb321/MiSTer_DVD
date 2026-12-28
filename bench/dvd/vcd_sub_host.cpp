@@ -14,6 +14,7 @@
 #include <vector>
 #define FW_HOST
 #define FW_XDATA
+#define FW_XGP
 #include "xmem.h"
 #undef FW_XMEM
 #define FW_XMEM

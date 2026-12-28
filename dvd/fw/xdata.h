@@ -11,6 +11,7 @@
 #pragma once
 #include <stdint.h>
 #define FW_XDATA __attribute__((section(".xdata")))
+#define FW_XGP   __attribute__((section(".xdata.gp")))    /* small, much used, by large code: within gp's reach (link.ld) */
 
 /* The spec's most title VOBs: 99 title sets of 9 parts. */
 #define MAXEXT 891u

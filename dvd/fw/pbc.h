@@ -53,13 +53,13 @@ typedef struct {
     uint32_t pal, box;                         /* the item's lines are PAL's; a number's box is drawn */
     uint32_t t10, key, out, rnd, on;           /* bookkeeping: tick, key and output words, Disc Menus */
 } pbc_t;
-static FW_XDATA pbc_t pb;
+static FW_XGP pbc_t pb;
 #ifndef PB_NO_SUB                              /* bench/dvd/vcd_fw_host.cpp: the menus alone */
 #include "pbsub.h"
 #endif
 
-FW_XMEM static uint32_t p16(uint32_t o) { return o + 2u <= vc.psd ? i16(o) : PB_OFF; }
-FW_XMEM static uint32_t p8(uint32_t o) { return o < vc.psd ? xd_ifo[o] : 0u; }
+FW_XMEM static __attribute__((noinline)) uint32_t p16(uint32_t o) { return o + 2u <= vc.psd ? i16(o) : PB_OFF; }
+FW_XMEM static __attribute__((noinline)) uint32_t p8(uint32_t o) { return o < vc.psd ? xd_ifo[o] : 0u; }
 #define PB_SEL (pb.type == 0x18u || pb.type == 0x1Au)
 
 /* Audio: the stream as recorded, its left channel alone, its right, then the same of a second
@@ -130,9 +130,11 @@ FW_XMEM static int pb_item(uint32_t id)
     }
     return 0;
 }
-FW_XMEM static uint32_t pb_wait(uint32_t w)    /* the disc's wait byte, in ticks */
+FW_XMEM static __attribute__((noinline)) void pb_wait(void)   /* the list's wait byte; 255 is for ever */
 {
-    return (w <= 60u ? w : (w - 60u) * 10u + 60u) * 100u;
+    uint32_t w = p8(pb.o + (PB_SEL ? 16u : 12u));
+    pb.wait = (w <= 60u ? w : (w - 60u) * 10u + 60u) * 100u;
+    if (w != 255u) pb.st = PS_WAIT;
 }
 /* a still without sound: showing it again changes nothing */
 FW_XMEM static int pb_still(uint32_t id)
@@ -149,15 +151,21 @@ FW_XMEM static uint32_t pb_area(uint32_t n)
     if (!PB_SEL || n >= nos || (pb.type == 0x18u && !(vc.svcd && (p8(pb.o + 1u) & 1u))) || o + 4u > vc.psd) return 0;
     return p8(o + 2u) > p8(o) && p8(o + 3u) > p8(o + 1u) ? o : 0u;
 }
+/* a side pair of the box at o: its two ends, times m / 2^s; and its middle, twice */
+FW_XMEM static __attribute__((noinline)) uint32_t pb_ends(uint32_t o, uint32_t m, uint32_t s) { return (p8(o) * m >> s) << 12 | p8(o + 2u) * m >> s; }
+FW_XMEM static __attribute__((noinline)) int32_t pb_mid(uint32_t o) { return (int32_t)(p8(o) + p8(o + 2u)); }
 /* the number shown gets its box lit, through the menu highlight (hli.h's registers): white at a
- * third on whatever is there. A list's start has flushed the last one away already */
+ * third on whatever is there. Its corners are pixels of the decoded picture, as crt_ov_map asks for
+ * them: 704 wide with every line for a high-resolution still, else 480 on an SVCD, and 352 with
+ * half the lines on a VCD. A list's start has flushed the last one away already */
 FW_XMEM static void pb_box(void)
 {
-    uint32_t a = pb.num ? pb_area(pb.num) : 0u, m = pb.pal ? 18u : 15u;
+    uint32_t a = pb.num ? pb_area(pb.num) : 0u, m = pb.pal ? 18u : 15u, hi = pb.sid == 2u, w = vc.svcd && !hi ? 15u : 11u, s = hi ? 2u : 3u;
     if (a) {
         FW_OV(OV_PAL + 1u) = 0xFFFFFFu;
-        HL_W(HW_X, (p8(a) * 45u >> 4) << 20 | (p8(a + 2u) * 45u >> 4) << 8);
-        HL_W(HW_Y, (p8(a + 1u) * m >> 3) << 12 | p8(a + 3u) * m >> 3);
+        HL_W(HW_X, pb_ends(a, w, s) << 8);
+        s = hi | vc.svcd ? 3u : 4u;
+        HL_W(HW_Y, pb_ends(a + 1u, m, s));
         HL_W(HW_COLI, 0x11115555u);
     }
     if (a || pb.box) HL_W(HW_STATE, (uint32_t)(a != 0) << 12);
@@ -261,11 +269,8 @@ FW_XMEM static void pb_ended(void)
     pb.st = PS_HOLD;
     if (pb.mode != PB_LIST) return;
     if (pb.pend != PB_OFF) { w = pb.pend; pb.pend = PB_OFF; if (pb_goto(w)) return; }
-    if (!PB_SEL) { w = p8(pb.o + 12u); pb.wait = pb_wait(w); if (w != 255u) pb.st = PS_WAIT; return; }
-    if (pb.loops != 1u) { if (pb.loops) pb.loops--; if (pb_item(p16(pb.o + 18u))) return; }
-    w = p8(pb.o + 16u);
-    pb.wait = pb_wait(w);
-    if (w != 255u) pb.st = PS_WAIT;
+    if (PB_SEL && pb.loops != 1u) { if (pb.loops) pb.loops--; if (pb_item(p16(pb.o + 18u))) return; }
+    pb_wait();
 }
 /* the wait is over */
 FW_XMEM static void pb_timeout(void)
@@ -304,34 +309,40 @@ FW_XMEM static void pb_num(uint32_t up)
         if (c < 100u && pb_numofs(c) < PB_MULTIN) { pb.num = c; pb_pop(); return; }
     }
 }
-/* the nearest number's box in the arrow's direction; a list without boxes steps its numbers */
+/* the nearest number's box in the arrow's direction: within two across for one along, for a row's
+ * boxes are seldom level to the line. Where there is none, or no boxes, the numbers are stepped */
 FW_XMEM static void pb_arrow(uint32_t k)
 {
-    uint32_t a = pb.num ? pb_area(pb.num) : 0u, b = p8(pb.o + 3u), n, c, best = VC_NONE, to = 0;
+    uint32_t a = pb.num ? pb_area(pb.num) : 0u, n, c, best = VC_NONE, to = 0;
     int32_t x, y, t;
-    if (!a) { pb_num(k == K_UP || k == K_RT); return; }
-    x = (int32_t)(p8(a) + p8(a + 2u)); y = (int32_t)(p8(a + 1u) + p8(a + 3u));
-    for (n = p8(pb.o + 2u), c = b; n; n--, c++) {
-        uint32_t q = pb_area(c);
-        int32_t dx, dy;
-        if (!q || c == pb.num || c > 99u || pb_numofs(c) >= PB_MULTIN) continue;
-        dx = (int32_t)(p8(q) + p8(q + 2u)) - x; dy = (int32_t)(p8(q + 1u) + p8(q + 3u)) - y;
-        if (k == K_UP || k == K_DN) { t = dx; dx = dy; dy = t; }
-        if (k == K_UP || k == K_LF) dx = -dx;
-        if (dx <= 0) continue;
-        dx += 2 * (dy < 0 ? -dy : dy);
-        if ((uint32_t)dx < best) { best = (uint32_t)dx; to = c; }
+    if (a) {
+        x = pb_mid(a); y = pb_mid(a + 1u);
+        for (n = p8(pb.o + 2u), c = p8(pb.o + 3u); n; n--, c++) {
+            uint32_t q = pb_area(c);
+            int32_t dx, dy;
+            if (!q || c > 99u || pb_numofs(c) >= PB_MULTIN) continue;
+            dx = pb_mid(q) - x; dy = pb_mid(q + 1u) - y;
+            if (k == K_UP || k == K_DN) { t = dx; dx = dy; dy = t; }
+            if (k == K_UP || k == K_LF) dx = -dx;
+            if (dy < 0) dy = -dy;
+            dx *= 2;
+            if (dx <= dy) continue;                            /* behind, abreast, or itself */
+            dx += 4 * dy;
+            if ((uint32_t)dx < best) { best = (uint32_t)dx; to = c; }
+        }
     }
-    if (to) { pb.num = to; pb_pop(); }
+    if (to) { pb.num = to; pb_pop(); } else pb_num(k == K_UP || k == K_RT);
 }
+/* the viewer's number is final */
+FW_XMEM static __attribute__((noinline)) void pb_pick(void) { pb.dig = 0; if (!pb_go(pb_numofs(pb.num))) pb.num = 0; }
 FW_XMEM static void pb_digit(uint32_t d)
 {
     uint32_t max = p8(pb.o + 2u) + p8(pb.o + 3u);              /* one past the last number */
     if (pb_link(12u) == PB_MULTIN) return;
-    if (pb.dig) { d += 10u * (pb.dig - 1u); pb.dig = 0; }
+    if (pb.dig) d += 10u * (pb.dig - 1u);
     else if (d * 10u < max) { pb.dig = d + 1u; pb.digt = PB_DIGIT; pb.num = d; pb_pop(); return; }
     pb.num = d; pb_pop();
-    if (!pb_go(pb_numofs(d))) pb.num = 0;
+    pb_pick();
 }
 FW_XMEM static void pb_key(uint32_t k, uint32_t n)
 {
@@ -349,18 +360,18 @@ FW_XMEM static void pb_key(uint32_t k, uint32_t n)
         return;
     }
     if (!sel) return;
+    if (pb.st == PS_WAIT) pb_wait();                           /* a viewer who is choosing has the whole wait again */
     if (k < 10u) pb_digit(k);
     else if (k == K_SEL) {
-        uint32_t d = pb.num;
         pb.dig = 0;
-        if (!d) { if (pb_go(pb_default())) return; pb_num(1); d = pb.num; }
-        if (!pb_go(pb_numofs(d))) pb.num = 0;
+        if (!pb.num) { if (pb_go(pb_default())) return; pb_num(1); }
+        pb_pick();
     } else { pb.dig = 0; pb_arrow(k); }
 }
 /* one 10 ms tick. fl: IN_SCR_FLAGS; job: the reader's JOB word */
 FW_XMEM static void pb_tick(uint32_t fl, uint32_t job)
 {
-    if (pb.dig && !--pb.digt) { uint32_t d = pb.num; pb.dig = 0; if (!pb_go(pb_numofs(d))) pb.num = 0; }
+    if (pb.dig && !--pb.digt) pb_pick();
     pb.rnd = (pb.rnd * 5u + 1u) & 255u;
     if (!(job & JOB_ITEM)) {
         if (pb.st != PS_PLAY && pb.mode != PB_STOP && pb.trk) pb.st = PS_PLAY;   /* the viewer went back into the film */

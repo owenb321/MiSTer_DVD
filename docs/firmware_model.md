@@ -989,6 +989,9 @@ Built because §4a's condition was met (above). The pieces, each with its own be
   `fw_xmem`'s port, data first, owner held to its ack; a write there is acked and dropped.
 - **Toolchain** (`dvd/fw/xmem.h`, `link.ld`, `tools/fw_mif.py --xhex/--xmem`): `FW_XMEM` puts a
   function in `.xtext`, linked at the window (65,532 bytes: the image less the balancing word).
+- **`gp` points at the VCD player's structs** (`FW_XGP`, `.xdata.gp`, `__global_pointer$` in `link.ld`; 2026-12-28). `pb`, `sb` and `vc` are
+  in DDR3 and used all through the player's code, a `lui` and an access each time; within 2 KB of `gp` the linker drops the `lui`. That gave
+  276 bytes of a full image back. gcc never uses `gp` itself, and `start.S` sets it at every reset. Use it for more state before cutting code.
   objcopy splits each ELF into the TCM `.hex` and the `.xtext` image; `fw_mif.py` pads it,
   appends the word that balances the sum, and writes `xmem.mif` byte-wide with zero runs
   compressed (144 bytes). TCM↔XMEM calls are auipc+jalr. The benches get the image's XMEM half

@@ -4,6 +4,7 @@
 emu.sv has no bench, and bench/dvd/vcd_player_tb.sv is handed these values:
   [key]    the key mailbox: every menu key and digit bumps the sequence, each has pbc.h's code
   [menu]   a selection list up: it owns the D-pad (no scrub, no D-pad seek) and hides the HUD
+  [box]    its number's box draws without a subpicture, and is no DVD button
   [item]   a play item's end and start reach the demux, the raster logic and the pause
   [dry]    the firmware's two "played out" flags are the audio's and the decoder's own
   [sid]    the item's video stream reaches the demux
@@ -46,6 +47,11 @@ def run(emu, pbc):
         bad.append('[menu] a selection list does not own the D-pad')
     if '(menus_on && menu_active) | vcd_menu' not in e:
         bad.append('[menu] OVG_MENU does not know a selection list')
+    for need, what in (('hl_btns_armed && !vcd_menu; wire', 'a press on its box is a DVD button too'),
+                       ('num_input_en = menus_on && hl_btns_armed && !vcd_menu;', 'a digit is a DVD button too'),
+                       ('sp_on_e | (hl_use_e & vcd_menu);', 'its box needs a subpicture under it')):
+        if need not in e:
+            bad.append('[box] ' + what)
     for need, what in ((r'\.vid_sid \(vcd_vid_sid\)', '[sid] the demux is not given the item\'s stream'),
                        (r'pause_q <= 1\'b0;', None),
                        (r'jump_ack \|\| it_start_w|jump_ack \| it_start_w', '[item] an item does not end a pause'),
@@ -76,7 +82,10 @@ def run(emu, pbc):
     return bad
 
 
-RED = [('key', EMU, r"ret_edge \? 5'd17", "ret_edge ? 5'd18"),
+RED = [('box', EMU, r'sp_on_e \| \(hl_use_e & vcd_menu\)', 'sp_on_e'),
+       ('box', EMU, r'hl_btns_armed && !vcd_menu;( +//)', r'hl_btns_armed;\1'),
+       ('box', EMU, r'num_input_en = menus_on && hl_btns_armed && !vcd_menu', 'num_input_en = menus_on && hl_btns_armed'),
+       ('key', EMU, r"ret_edge \? 5'd17", "ret_edge ? 5'd18"),
        ('key', EMU, r'\(vcd_digit \| up_edge', '(vcd_digit'),
        ('key', PBC, r'K_RET = 17', 'K_RET = 16'),
        ('menu', EMU, r'&& !in_title_menu && !vcd_menu;', '&& !in_title_menu;'),
