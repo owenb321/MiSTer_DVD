@@ -10,14 +10,15 @@ Phase 4 did the same to the DVD VM (§4m) and the menu buttons (§4n), and phase
 | Jobs | What left the reader | State |
 |---|---|---|
 | 1–3 | the mount walk, the PGC walker, the PGC lookup | fit and HIL done |
-| 4–9 | the title chain, a jump's hops, the PGC chain, the time-map seek, the title sets and header gate, the byte-0 probe | fit done (§4p); HIL ⏳ |
-| phase 4, 1 | the DVD VM's sequencer (`nav_seq`) | fit done (§4p); HIL ⏳ |
-| phase 4, 2 | the menu buttons' decisions (`nav_pci`, §4n) | fit done (§4p); HIL ⏳ |
-| phase 5 | telemetry's and the snapshot's register copies (§4o) | fit done (§4p); HIL ⏳ |
-| phase 6, 1 | (new) writable DDR3 for the CPU, and all 891 title VOBs in it (§4q) | fit done (§4p); mounts on the rig, rest of HIL ⏳ |
+| 4–9 | the title chain, a jump's hops, the PGC chain, the time-map seek, the title sets and header gate, the byte-0 probe | fit (§4p) and HIL (§7b) done |
+| phase 4, 1 | the DVD VM's sequencer (`nav_seq`) | fit (§4p) and HIL (§7b) done |
+| phase 4, 2 | the menu buttons' decisions (`nav_pci`, §4n) | fit (§4p) and HIL (§7b) done |
+| phase 5 | telemetry's and the snapshot's register copies (§4o) | fit (§4p) and HIL (§7b) done |
+| phase 6, 1 | (new) writable DDR3 for the CPU, and all 891 title VOBs in it (§4q) | fit (§4p) and HIL (§7b) done |
 | phase 6, 2 | (new) DVD-VR images read by the core itself: UDF, the VR index, a mapped linear stream (§4q) | HIL on stock Main done; timing-clean fit done (§4p) |
 | phase 6, 3 | (new) DVD-Video images with no ISO9660 file system (§4q) | HIL on stock Main done; timing-clean fit done (§4p) |
 | phase 6, 4 | (new) a plain `.mpg`/`.VOB`'s exact running time, worked out by the core (§4q) | fit and HIL done (§7b) |
+| §7d | the overlays' decisions (seek bar, status line, logo, palette); slow timers on one tick | fit done (82 % ALMs); HIL ⏳ |
 
 With job 9, no parsing is left in the reader's RTL: what remains is the pump. The maintainer approved phase 3 on
 2026-12-25 after phase 2's numbers (40,925 ALMs, 548 M10K). The plan was written 2026-12-23 at the
@@ -2454,7 +2455,7 @@ deleted. `tools/check_vr_oracles.py` and `tools/lin_toc_ref.py` become the firmw
 
 | Check | State |
 |---|---|
-| A timing-clean fit of the final tree, headroom floor met (≤ 90 % ALMs, ≥ 20 M10K free) | ✅ (§4p: 87 %, 22 free) |
+| A timing-clean fit of the final tree, headroom floor met (≤ 90 % ALMs, ≥ 20 M10K free) | ✅ (§7d: 82 %, 25 free) |
 | Every bench gate and its `--red` arm on the final tree, the four that timed out under load included | ✅ 2026-12-27: 139 gates in the sweep, plus `run_field_order --red` and `run_field_parity` (its `--red` only replays a historical build), and every `tools/check_*.py`. Nine gates had a stale arm and were fixed (tests, not the core), one of them blind: `vm_ab --mutate` set a global that Python 3.14's forkserver workers never see |
 | `hil_suite` quick and full tiers against v0.12.0 | ✅ 2026-12-27, on the final tree: 17 checks, build FAIL 0. Mad Dog's two capture checks read NODATA in one run of each build and PASS in the others: the aligner swaps cells 1 and 22, whose pictures match, so a "REGRESSION" there needs a rerun |
 | `fw_bench` latency, interleaved with v0.12.0: mount | ✅ (§4e) |
@@ -2490,7 +2491,7 @@ With one to three windows a side this shows the same behaviour, not an exact rat
 `disp_sched.sv` and `resample_addrgen.v` are unchanged since v0.12.0. A hysteresis on the due
 compare would remove it in both; that is a separate change.
 
-### 7c. What else can shrink (survey 2026-12-27; being built, §7d)
+### 7c. What else can shrink (survey 2026-12-27; built or decided, §7d)
 
 Where the final build's 36,528 ALMs are: `mpeg2video` 10,480, the MiSTer framework 6,496 (`sys_top` less `emu`), audio decode
 4,235, the reader 2,932, the CPU with its registers and DDR3 port 1,712, `mem_shim_burst` 1,462, `emu.sv`'s own glue 1,234,
@@ -2604,7 +2605,6 @@ the firmware writes in every reader bench. `check_fw_io_wiring.py` `[logo]` has 
 
 **Left in logic: the overscan table** (`dvd/ovs_geom.sv`). It would save ~30 ALMs. Every video-mode change would then show at least
 one frame drawn with the old geometry until the firmware caught up, and the table is combinational today.
-⏳ None of the overlays is fitted or on the rig yet.
 
 **The slow timers** (2026-12-28, logic, no firmware). §7c counted `emu.sv`'s event-rate timers as firmware work. Read closely, their
 area was width: a dozen counters of 24 to 30 bits stepping at 27 MHz to time tenths of a second. They count one shared 10 ms
@@ -2627,6 +2627,31 @@ mailbox. It is not:
 - `vm_snap` (253) did hold copies. A load's format, length, sum and target were staged in 96 flops and the target copied again.
   They are judged as the words arrive. One rule changed: **another load, even one that is refused, abandons the previous
   load's pending exact landing** (up to ~3 s after it). Wire format unchanged. Gate: `run_vm_snap.sh --red`, S40 to S42 new.
+
+**The track table in DDR3: not built.** After the fit below it would buy 5 M10K (25 free, floor 20) and ~100 ALMs (0.2 %).
+`toc_store`'s RAM exists because Main sends a table faster than a firmware pass can take it, up to 8 KB in one download. Moving
+it means a byte FIFO that holds `ioctl_wait` when full. That line stalls Main itself, so a CPU held in reset or stuck would
+hang the whole machine, not just the core. A safe version needs a timeout and a refused-table path, which spends part of
+the saving. If M10K ever runs short, this is a known 5.
+
+**The fit (2026-12-28, `DVD_fwspike_20261228_0909`, SEED 7, `clock_check` PASS):**
+
+| | v0.12.0 | Before §7d (build 2137) | After |
+|---|---|---|---|
+| ALMs needed (of 41,910) | 41,337 (99 %) | 36,528 (87 %) | **34,257 (82 %)** |
+| M10K (of 553) | 528 | 531 | 528 |
+| DSP (of 112) | 86 | 84 | 80 |
+| `clk_mem` worst corner | | | 103.4 MHz (needs 90) |
+
+By entity, in ALMs:
+
+| Change | Before | After |
+|---|---|---|
+| seek bar, status line, logo, palette | 2,145 | `ov_draw` 165 + `logo_draw` 89 |
+| `fw_io` (the new inputs and events) | 587 | 725 |
+| `emu.sv`'s own glue (timers, retired wiring) | 1,234 | 903 |
+| `kbd_hold` ×2, `mode_realign`, `aspect_ctl`, `host_flags` | 277 | 127 |
+| `vm_snap` | 253 | 240 |
 
 ## 8. Verification method
 
