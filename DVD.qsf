@@ -200,6 +200,8 @@ set_global_assignment -name SYSTEMVERILOG_FILE dvd/bcd_time_add.sv
 # What stays in logic is its store: the ioctl capture, the 1024-entry RAM and its commit
 # checks, read through a firmware window, plus the output stage (dvd/toc_store.sv).
 set_global_assignment -name SYSTEMVERILOG_FILE dvd/toc_store.sv
+# a VCD/SVCD's subtitles between the demux, the firmware and spu_decode (docs/vcd_svcd.md 3e)
+set_global_assignment -name SYSTEMVERILOG_FILE dvd/cd_sub.sv
 set_global_assignment -name SYSTEMVERILOG_FILE dvd/dvd_vm.sv
 # DVD-FORK (frame-drop governor O[19]): catch-up credit controller. See
 # dvd/frame_drop_ctl.sv / docs/motcomp_throughput.md.

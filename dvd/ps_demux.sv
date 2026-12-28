@@ -94,6 +94,12 @@ module ps_demux (
     // title, and reachable now that menus resolve to non-zero physical ids.
     input  wire  [4:0]  sp_track,
     input  wire         sp_enable,
+    // A VCD/SVCD (docs/vcd_svcd.md 3e): its subtitles are other substreams, and they go to the
+    // firmware, a byte at a time, so the demux waits for sp_ready. sp_track[4] picks the kind: 1 the
+    // SVCD's, 0x70 with the stream in the next byte (all of them; the firmware keeps one), 0 a CVD's,
+    // 0x00 plus sp_track[1:0]. sp_cd 0 and sp_ready 1 are the DVD path, unchanged.
+    input  wire         sp_cd,
+    input  wire         sp_ready,
 
     // Output: video elementary stream → MPEG-2 decoder
     output logic [7:0]  vid_byte,
@@ -138,6 +144,7 @@ module ps_demux (
     output logic        sp_frame_start,
     output logic [32:0] sp_pts,
     output logic        sp_pts_valid,
+    output logic        sp_last,        // this PES's last byte
 
     // PCI (NAV pack) output -> dvd/nav_pci.sv (Phase-3 disc-menu buttons).
     // private_stream_2 (0xBF) uses SYSTEM-stream syntax: NO PES optional
@@ -389,7 +396,8 @@ always_comb begin
         S_AUDIO_DATA: in_ready = aud_ready;
         // Subpicture: spu_decode writes to a BRAM with no backpressure, so accept
         // always (in_ready=1) — never stall the shared stream on subtitle data.
-        S_SP_DATA:    in_ready = 1'b1;
+        // A VCD's go to the firmware (sp_ready).
+        S_SP_DATA:    in_ready = sp_ready;
         S_JN_WAIT:    in_ready = 1'b0;
         // the cycle a found junction diverts into its filler takes no byte
         S_HUNT:       in_ready = !(jn_pend && !jn_fill);
@@ -519,6 +527,7 @@ assign sp_valid       = (state == S_SP_DATA) && in_valid;
 assign sp_frame_start = (state == S_SP_DATA) && in_valid && first_sp_byte;
 assign sp_pts         = aud_pts;
 assign sp_pts_valid   = aud_pes_has_pts;
+assign sp_last        = (pes_length == 16'd1);
 
 // PCI outputs (accept-always sink like the subpicture: nav_pci writes a BRAM
 // with no backpressure - never stall the shared stream on nav data).
@@ -876,6 +885,10 @@ always_ff @(posedge clk or negedge rst_n) begin
                         bytes_remaining <= pes_length - 16'd1;
                         state           <= S_DISCARD;
                     end
+                end else if (sp_cd && sp_enable && (sp_track[4] ? (in_byte == 8'h70)
+                                                                : (in_byte == {6'd0, sp_track[1:0]}))) begin
+                    first_sp_byte <= 1'b1;
+                    state         <= S_SP_DATA;
                 end else if (aud_drop || in_byte[2:0] != aud_track) begin
                     // Not the selected audio track. A DVD interleaves several audio
                     // substreams (e.g. Matrix AC-3 0x80/0x81/0x82); forwarding all of

@@ -316,7 +316,7 @@ RED = [
      'wire        seek_any_pulse = scrub_seek_pulse | rst_seek_pulse | trick_seek_pulse;',
      'wire        seek_any_pulse = scrub_seek_pulse | rst_seek_pulse;'),
     ('R4 audio not dropped', '.aud_drop     (trick_hold),', ".aud_drop     (1'b0),"),
-    ('R5 subtitles over trick frames', '.sp_enable    (sp_route_en & ~trick_hold),', '.sp_enable    (sp_route_en),'),
+    ('R5 subtitles over trick frames', '.sp_enable    (sp_en & ~trick_hold),', '.sp_enable    (sp_en),'),
     ('R6 buttons over trick frames', '.pci_enable       (menus_on & ~trick_hold),', '.pci_enable       (menus_on),'),
     ('R27 no tail: the exit seek plays unfiltered until its flush', 'wire        trick_hold = trick_active | trick_tail;',
      'wire        trick_hold = trick_active;'),

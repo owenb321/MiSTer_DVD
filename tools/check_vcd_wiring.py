@@ -9,6 +9,7 @@ emu.sv has no bench, and bench/dvd/vcd_player_tb.sv is handed these values:
   [sid]    the item's video stream reaches the demux
   [aud]    on a raw disc the firmware picks the audio stream; the streams met go back to it
   [ch]     one channel for both sides: nothing but the select itself reads the decoder's own pair
+  [sub]    a raw disc's subtitles: demux -> cd_sub -> firmware -> spu_decode, and its choice of stream
 --red: one mutation a check, each failing exactly its own."""
 import re, sys
 
@@ -62,6 +63,14 @@ def run(emu, pbc):
     for port in ('it_end', 'it_start'):
         if not re.search(r'\.%s\w* \(%s_w\)' % (port, port), e):
             bad.append(f'[item] {port}_w is not wired')
+    for need, what in (("wire sp_en = raw_mode_w ? vcd_sub_on : sp_route_en;", 'the enable'),
+                       ('.sp_enable (sp_en &', 'the demux\'s enable'), ('.enable (sp_en)', 'spu_decode\'s enable'),
+                       ('.sp_cd (raw_mode_w)', 'the demux\'s kind'), ('.sp_ready (ps_sp_ready)', 'the demux does not wait'),
+                       ('.cd (raw_mode_w)', 'cd_sub\'s kind'), ('.in_sub (cd_sub_in)', 'the byte to the firmware'),
+                       ('.out_sub (fw_out_flat[747:736])', 'OUT_SUB'), ('.out_pts (fw_out_flat[799:768])', 'OUT_SUB_PTS'),
+                       ('.sp_byte (sd_sp_byte)', 'spu_decode\'s bytes'), ('.sp_pts (sd_sp_pts)', 'spu_decode\'s time')):
+        if need not in e:
+            bad.append('[sub] ' + what)
     return bad
 
 
@@ -74,6 +83,9 @@ RED = [('key', EMU, r"ret_edge \? 5'd17", "ret_edge ? 5'd18"),
        ('aud', EMU, r"2'b00, vcd_aud1\}", "3'd0}"),
        ('aud', EMU, r'\.strm_seen( +)\(ps_strm_seen\)', r'.strm_seen\1()'),
        ('ch', EMU, r'vcd_ch\[1\] \? dec_raw_r', 'vcd_ch[0] ? dec_raw_r'),
+       ('sub', EMU, r'raw_mode_w \? vcd_sub_on : sp_route_en', 'sp_route_en'),
+       ('sub', EMU, r'\.sp_ready( +)\(ps_sp_ready\)', r".sp_ready\1(1'b1)"),
+       ('sub', EMU, r'\.sp_byte( +)\(sd_sp_byte\)', r'.sp_byte\1(ps_sp_byte)'),
        ('item', EMU, r'jump_ack \|\|? it_start_w', 'jump_ack'),
        ('dry', EMU, r'vbuf_empty, aud_drained_w,', "vbuf_empty, 1'b1,")]
 

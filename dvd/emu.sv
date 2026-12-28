@@ -1583,6 +1583,10 @@ wire        ps_sp_valid;
 wire        ps_sp_frame_start;
 wire [32:0] ps_sp_pts;
 wire        ps_sp_pts_valid;
+wire        ps_sp_last, ps_sp_ready;
+wire        vcd_sub_on;                  // OUT_VCD [6]: a VCD/SVCD's subtitles are on
+wire  [2:0] vcd_skind;                   //         [9:7]: their stream (dvd/fw/pbsub.h)
+wire [31:0] cd_sub_in;                   // cd_sub_inst's byte for the firmware
 // audio_ring status (aud_frames_avail feeds telemetry)
 wire [15:0] aud_frames_avail;
 // dvd/aud_drain.sv -> dvd_iso_reader.aud_drained. Declared here, ahead of the
@@ -2044,6 +2048,7 @@ wire hud_dbg   = status[2];                         // O[2]: HUD shows reader PG
 wire dpad_seek_en = status[45];                     // O[45]: D-pad fixed-time seek
 // effective subpicture routing/decode enable: subtitles OR a menu is up
 wire sp_route_en;                                  // (assigned at the SPU block)
+wire sp_en = raw_mode_w ? vcd_sub_on : sp_route_en; // a VCD/SVCD: the firmware's OUT_VCD [6]
 // =========================================================================
 // KEYBOARD / TV-REMOTE TRANSPORT (2026-09-03, issue #35)
 // =========================================================================
@@ -4345,12 +4350,12 @@ ps_demux ps_demux_inst (
 
     // Subpicture (subtitle) substream select: O[15] enable, O[26:24] track (0x20+trk).
     // Routes the selected 0x20-0x3F substream out to spu_decode (dvd/subpicture.md).
-    .sp_track     (sp_track_eff),    // Phase 4: SetSTN (SPRM2) wins when set
+    .sp_track     (raw_mode_w ? {vcd_skind[0], 2'd0, vcd_skind[2:1]} : sp_track_eff),    // Phase 4: SetSTN (SPRM2) wins when set
     // HW round 1: this DEMUX-level gate also had to learn the menu force-
     // enable - with subtitles Off it discarded the button subpicture PES
     // before spu_decode ever saw it (highlight only appeared if subs were on
     // at menu load). sp_en = O[15] | menu-up, defined at the transport block.
-    .sp_enable    (sp_route_en & ~trick_hold),     // no subtitle units over trick frames
+    .sp_enable    (sp_en & ~trick_hold),     // no subtitle units over trick frames
 
     // Video ES -> decoder-clock CDC FIFO (vidfeed_dc below). The decoder now runs
     // on clk_dec (81 MHz) while ps_demux is on clk_sys (27 MHz), so the ES byte
@@ -4398,6 +4403,9 @@ ps_demux ps_demux_inst (
     .sp_frame_start   (ps_sp_frame_start),
     .sp_pts           (ps_sp_pts),
     .sp_pts_valid     (ps_sp_pts_valid),
+    .sp_last          (ps_sp_last),
+    .sp_cd            (raw_mode_w),       // a VCD/SVCD's subtitles: to the firmware (cd_sub_inst)
+    .sp_ready         (ps_sp_ready),
 
     // LPCM word length (sub-header byte +5) -> dvd_audio_decode/lpcm_unpack.
     // Track-stable, so wired live (not threaded through the ring): settles well
@@ -6936,7 +6944,6 @@ end
 // fs_route adds the FORCED-ONLY route for the title with subtitles off -- the
 // decoder then shows only FSTA_DSP units (.forced_only below).
 assign sp_route_en = ~sp_user_absent & ( sp_disp_on | fs_route );
-wire       sp_en = sp_route_en;
 wire [1:0] sp_q_idx;
 wire       sp_q_inside;
 wire [3:0] sp_a0, sp_a1, sp_a2, sp_a3;
@@ -7073,6 +7080,30 @@ sub_anchor sub_anchor_i (
     .ey    (sp_area_ey),
     .off   (sp_y_off)
 );
+// A VCD/SVCD's subtitles pass through the firmware, which makes DVD units of them; a DVD's go straight in
+wire  [7:0] sd_sp_byte;
+wire        sd_sp_valid, sd_sp_first, sd_sp_pts_valid;
+wire [32:0] sd_sp_pts;
+cd_sub cd_sub_inst (
+    .clk         (clk_sys),
+    .rst_n       (pipe_rst_n),
+    .cd          (raw_mode_w),
+    .d_byte      (ps_sp_byte),
+    .d_valid     (ps_sp_valid),
+    .d_first     (ps_sp_frame_start),
+    .d_last      (ps_sp_last),
+    .d_pts       (ps_sp_pts),
+    .d_pts_valid (ps_sp_pts_valid),
+    .d_ready     (ps_sp_ready),
+    .in_sub      (cd_sub_in),
+    .out_sub     (fw_out_flat[747:736]),          // OUT_SUB
+    .out_pts     (fw_out_flat[799:768]),          // OUT_SUB_PTS
+    .s_byte      (sd_sp_byte),
+    .s_valid     (sd_sp_valid),
+    .s_first     (sd_sp_first),
+    .s_pts       (sd_sp_pts),
+    .s_pts_valid (sd_sp_pts_valid)
+);
 spu_decode spu_decode_inst (
     .clk        (clk_sys),
     .h_own      (xm_h_own),               // spubuf hosts the firmware's XMEM image (fw_xmem)
@@ -7103,11 +7134,11 @@ spu_decode spu_decode_inst (
     // Dog's purple blip). A menu-domain menu and Force 4:3 Subpics stay windowless.
     .title_menu (sp_menu_early && !force_43_subp),
     .interlaced (fields_eff),              // interlaced raster: v_pos = absolute frame line, +2/field-line (240p: progressive, +1)
-    .sp_byte        (ps_sp_byte),
-    .sp_valid       (ps_sp_valid),
-    .sp_frame_start (ps_sp_frame_start),
-    .sp_pts         (ps_sp_pts),
-    .sp_pts_valid   (ps_sp_pts_valid),
+    .sp_byte        (sd_sp_byte),
+    .sp_valid       (sd_sp_valid),
+    .sp_frame_start (sd_sp_first),
+    .sp_pts         (sd_sp_pts),
+    .sp_pts_valid   (sd_sp_pts_valid),
     .stc        (av_stc),                 // video-referenced STC for show/hide timing
     .q_x        (ov_qx),                  // per-pixel query (lead-compensated + CRT-aspect inverse-mapped)
     .q_y        (ov_qy),
@@ -7636,7 +7667,7 @@ wire       fw_rst = fw_rst_q[1];
 wire [31:0] fw_io_addr, fw_io_wdata, fw_io_rdata;
 wire  [3:0] fw_io_sel;
 wire        fw_io_we, fw_io_stb, fw_io_ack;   // fw_io_err: declared by ovs_bad (telemetry)
-wire [735:0] fw_out_flat;                 // NOUT * 32 (tools/check_fw_io_wiring.py [map])
+wire [799:0] fw_out_flat;                 // NOUT * 32 (tools/check_fw_io_wiring.py [map])
 // lin_rate's position inputs. ★ On an audio CD the CLOCK is TRACK-relative -- a CD
 // player counts within the track -- and so is the seek bar (per-track since
 // 2026-09-10): lin_rate's MEASUREMENT is bypassed in cdda mode (the fixed-rate arm),
@@ -7716,7 +7747,7 @@ fw_cpu_sys #(.FW_HEX("dvd/fw/player.hex")) fw_cpu_inst (
     .x_data   (xm_data)
 );
 
-fw_io #(.NIN(37), .NOUT(23), .NEV(32), .NPULSE(16), .NCAP(2), .NEVS(4), .NDAT(3), .RW_EN(1)) fw_io_inst (
+fw_io #(.NIN(39), .NOUT(25), .NEV(32), .NPULSE(16), .NCAP(2), .NEVS(4), .NDAT(3), .RW_EN(1)) fw_io_inst (
     .clk      (clk_sys),
     .rst      (fw_rst),
     .io_addr  (fw_io_addr),
@@ -7726,8 +7757,10 @@ fw_io #(.NIN(37), .NOUT(23), .NEV(32), .NPULSE(16), .NCAP(2), .NEVS(4), .NDAT(3)
     .io_stb   (fw_io_stb),
     .io_ack   (fw_io_ack),
     .io_rdata (fw_io_rdata),
-    // IN[36..0] (io.h, highest slot first)
-    .in_flat  ({13'd0, ps_strm_seen, menus_on, vcd_seq, vcd_key, // 36 IN_VCD
+    // IN[38..0] (io.h, highest slot first)
+    .in_flat  ({ps_sp_pts[31:0],                                 // 38 IN_SUB_PTS
+                cd_sub_in[31:28], 8'd0, hsz_s2[10:0], cd_sub_in[8:0],     // 37 IN_SUB
+                av_stc[23:11], ps_strm_seen, menus_on, vcd_seq, vcd_key, // 36 IN_VCD
                 logo_hdr_col,                                    // 35 IN_LOGO_COL
                 logo_hdr,                                        // 34 IN_LOGO
                 5'd0, hud_sub_cnt, sp_sel, attr_s_lang_w,        // 33 IN_HUD_SUB
@@ -7864,6 +7897,8 @@ assign trick_entries_w  = fw_out_flat[671:656];                  //           [3
 assign trick_seek_rbn   = fw_out_flat[703:672];                  // OUT_TRK_RBN
 assign vcd_vid_sid      = fw_out_flat[705:704];                  // OUT_VCD [1:0]
 assign vcd_aud1         = fw_out_flat[707] & raw_mode_w;         //         [3]
+assign vcd_sub_on       = fw_out_flat[710] & raw_mode_w;         //         [6]
+assign vcd_skind        = fw_out_flat[713:711];                  //         [9:7]
 assign vcd_ch           = fw_out_flat[709:708] & {2{raw_mode_w}}; //         [5:4]
 assign vcd_menu         = fw_out_flat[706] & raw_mode_w;         //         [2] (a level: it must not outlive the disc)
 wire   trick_enter_p    = fw_pulse[8];                           // PULSE_TRK_ENTER

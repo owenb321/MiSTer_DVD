@@ -54,7 +54,7 @@ module iso_reader_vr_tb;
     always @(posedge clk) vr <= ($random & 3) != 0;
     ps_stream_fifo fifo (.clk(clk), .rst_n(pipe_rst_n), .wr_data(stream_data), .wr_en(stream_valid),
         .almost_full(fifo_af), .out_byte(fb), .out_valid(fv), .out_ready(fr));
-    ps_demux dmx (.it_end(1'b0), .vid_sid(2'd0),
+    ps_demux dmx (.it_end(1'b0), .vid_sid(2'd0), .sp_cd(1'b0), .sp_ready(1'b1),
     .clk(clk), .rst_n(pipe_rst_n), .in_byte(fb), .in_valid(fv), .in_ready(fr),
         .aud_track(3'd0), .aud_drop(1'b0), .aud_realign(1'b0), .sp_track(5'd0), .sp_enable(1'b0),
         .aud_ready(1'b1), .pci_enable(1'b0), .dsi_enable(1'b0), .jn_en(1'b0), .jn_go(1'b0),
@@ -63,7 +63,7 @@ module iso_reader_vr_tb;
         .take(vv & vr), .out_byte(sb));
     // ---- the reference: expected.bin from the same place through a demux of its own
     wire [7:0] rb;  wire rr, rv;  integer rp = 0;
-    ps_demux ref_dmx (.it_end(1'b0), .vid_sid(2'd0),
+    ps_demux ref_dmx (.it_end(1'b0), .vid_sid(2'd0), .sp_cd(1'b0), .sp_ready(1'b1),
     .clk(clk), .rst_n(pipe_rst_n), .in_byte(exp[rp]), .in_valid(rp < exp_n), .in_ready(rr),
         .aud_track(3'd0), .aud_drop(1'b0), .aud_realign(1'b0), .sp_track(5'd0), .sp_enable(1'b0),
         .aud_ready(1'b1), .pci_enable(1'b0), .dsi_enable(1'b0), .jn_en(1'b0), .jn_go(1'b0),

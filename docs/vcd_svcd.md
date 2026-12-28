@@ -644,6 +644,39 @@ stream falls back to the first after 2 s.
 random keys, and over four real ones (`run_vcd_fw.sh --red`); reader, table store and CPU together (`run_vcd_player.sh --red`);
 the `emu.sv` seams (`tools/check_vcd_wiring.py --red`, `check_fw_io_wiring.py`). ⏳ Not yet on hardware.
 
+## 3e. Subtitles: SVCD (OGT) and CVD (firmware, 2026-12-28)
+
+An SVCD can carry four subtitle streams, a CVD four of another kind. Both are 2-bit bitmaps in 0xBD packets, close to a DVD's but
+coded differently. The firmware writes each one again as a DVD subtitle unit, so `spu_decode` and everything after it (palette, scaling,
+overlay geometry) is the DVD's, unchanged.
+
+```
+ps_demux (0x70 + stream, or 0x00-0x03) -> cd_sub.sv, one byte -> pbsub.h: ring, convert, send -> cd_sub.sv -> spu_decode
+```
+
+- **The path is a one-byte mailbox** (`dvd/cd_sub.sv`), and the demux waits for it. No block RAM. The firmware takes about 70 cycles a
+  byte, 250 KB/s when nothing else is converting, against the whole disc's 325 KB/s.
+- **The Subtitle button** steps over the streams met so far (`strm_seen`), then off; off at every mount.
+- **A unit is sent up to 91 ms ahead of its PTS and never before the one before it is due:** `spu_decode` holds one waiting unit, and a
+  second one overwrote it (found by the end-to-end bench, two pictures 100 ms apart).
+- **A CVD's picture is 352 wide and its text up to 704:** a box that does not fit the picture is halved across.
+- **⚠ Visits are long on purpose.** The firmware's main loop evicts the converter from the 4 KB instruction cache, and loading it back
+  costs ~1,000 cycles a visit. Visits of 5,000 cycles waste a fifth, visits of 1,000 half. So **while a unit is on its way a pass is
+  up to ~10,000 cycles (0.4 ms), not 5,400** (`firmware_model.md` §4b). The limit comes from the overlays, which reload in 1.2 ms; an overlay
+  drawn meanwhile makes one pass 15,500. With no unit on its way a visit costs ~500 cycles, once a millisecond.
+  Three earlier shapes were too slow: state in DDR3 (36,000 to 64,000 cycles a visit), state copied to the stack each visit (one byte a visit),
+  and a slice of 1,500 cycles (four pixels' codes a visit).
+- **Cost:** 84 of the TCM's last 112 bytes, 150 KB of XDATA (a DVD-VR table's room is shared), and nearly all the code space:
+  **8 bytes of XMEM are left.** The next firmware feature has to make room first.
+- **Bounds.** Pictures up to 65,535 bytes and 720x576. ⚠ One that is longer than 52 KB as a DVD unit (`spu_decode`'s memory) is left out
+  and raises the firmware fault. Only a screenful of noise is: 480x400 random pixels. Subtitles are a few KB.
+
+⚠ **No real disc has been tried.** Neither format has a public description; both follow VLC's decoders (`svcdsub.c`, `cvdsub.c`),
+which were themselves reverse engineered. Not done: OGT's palette-change commands and CVD's highlight commands, which VLC skips too.
+
+**Verified in simulation** (`run_vcd_sub.sh --red`, 16 mutants): random units of both kinds, whole, damaged and too big, against an
+independent writer and `tools/spu_ref.py`; and reader, demux, mailbox, CPU and `spu_decode` together, bitmap for bitmap.
+
 ## 4. Tests
 
 One entry point: **`bench/dvd/run_vcd.sh`** (raw reader TB + MPEG-1 demux TB + full

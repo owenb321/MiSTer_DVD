@@ -53,7 +53,7 @@ module aud_extract_tb;
 
     wire [7:0] ab; wire av; wire [1:0] at; wire afs;
     ps_demux dut (
-        .it_end(1'b0), .vid_sid(2'd0),
+        .it_end(1'b0), .vid_sid(2'd0), .sp_cd(1'b0), .sp_ready(1'b1),
         .clk(clk), .rst_n(rst_n),
         .in_byte(inb), .in_valid(inv), .in_ready(inr), .aud_drop(1'b0), .aud_track(track[2:0]), .aud_realign(1'b0),
         .vid_byte(), .vid_valid(), .vid_ready(1'b1),

@@ -148,7 +148,16 @@
 #define VCD_I_MENUS  9   /*        Disc Menus is On */
 #define VCD_I_SEEN   10  /*        [18:10] streams met since the last flush: audio 0xC1; then SVCD
                           *        subtitles 0-3, CVD subtitles 0-3 (ps_demux.sv) */
-#define FW_NIN       37
+#define VCD_I_STC    19  /*        [31:19] the clock pictures are shown by, 90 kHz / 2048 */
+#define IN_SUB       37  /* dvd/cd_sub.sv, a VCD's subtitles: [7:0] a byte, and */
+#define SUB_I_PTS32  8   /*        bit 32 of its packet's PTS */
+#define SUB_I_HSZ    9   /*        [19:9] the picture's width */
+#define SUB_I_LAST   0x10000000u /* it is its packet's last */
+#define SUB_I_PTS    0x20000000u /* the packet has a PTS */
+#define SUB_I_FIRST  0x40000000u /* it is its packet's first */
+#define SUB_I_FULL   0x80000000u /* it is there */
+#define IN_SUB_PTS   38  /*        the PTS, [31:0] */
+#define FW_NIN       39
 
 #define TRK_F_FF     0x1u
 #define TRK_F_REW    0x2u
@@ -237,7 +246,15 @@
 #define VCD_O_MENU   2   /*        a menu is up: the D-pad is its */
 #define VCD_O_AUD    3   /*        the MPEG audio stream, 0xC0 + this */
 #define VCD_O_CH     4   /*        [5:4] 0 both channels, 1 the left on both sides, 2 the right */
-#define FW_NOUT      23
+#define VCD_O_SUB    6   /*        subtitles on */
+#define VCD_O_SKIND  7   /*        [7] 1: SVCD's (0xBD 0x70), 0: CVD's; [9:8] a CVD's stream */
+#define OUT_SUB      23  /* cd_sub: [7:0] a byte for spu_decode; the bits below */
+#define SUB_O_FIRST  8   /*        it is the unit's first */
+#define SUB_O_PUSH   0x200u /*     changes: take this byte */
+#define SUB_O_POP    0x400u /*     changes: IN_SUB's byte has been read */
+#define SUB_O_PTS32  11
+#define OUT_SUB_PTS  24  /*        the unit's PTS, [31:0] */
+#define FW_NOUT      25
 
 /* ---- PULSE bits (fw_io NPULSE) ---- */
 #define PULSE_SEEK    0x1u   /* scrub_seek_pulse */

@@ -17,7 +17,7 @@ The first screen of the OSD: what you need to start a disc, and the pages below.
 
 | Setting | Options | What it does |
 |---|---|---|
-| **Disc Menus** | **On** / Off | On boots the disc's authored First Play chain and runs its menus, like a set-top player. Off skips navigation entirely and auto-plays the main feature. |
+| **Disc Menus** | **On** / Off | On boots the disc's authored First Play chain and runs its menus, like a set-top player. Off skips navigation entirely and auto-plays the main feature. It covers a [Video CD's menus](../formats/vcd-svcd.md#menus) too. |
 | **Player Language** | **English** / 15 others | The player's language preference for menus, audio and subtitles, like a set-top player's setup screen. Discs use it to pick a default track. |
 
 ### Reset

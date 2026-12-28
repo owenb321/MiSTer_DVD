@@ -83,7 +83,7 @@ FW_XOV static void hud_two(uint8_t *b, uint32_t v, uint32_t lead)
     uint32_t t = 0;
     while (v >= 10u && t < 9u) { v -= 10u; t++; }
     b[0] = (uint8_t)(t ? t : lead);
-    b[1] = (uint8_t)(v & 15u);
+    b[1] = (uint8_t)(v > 9u ? 9u : v);                         /* 100 and up shows 99 */
 }
 FW_XOV static void hud_time(uint8_t *b, uint32_t bcd)
 {
@@ -188,9 +188,11 @@ FW_XOV static void hud_popup2(ov_t *o)
             n = a + 1u; nn = pb_naud(); lang = 0;
         }
     } else if (t == PT_SUB) {
-        if (!(lv & HLV_SUB)) { hud_text(b + 6, "OFF", 0); return; }
-        w = FW_IN(IN_HUD_SUB);
-        n = ((w >> 16) & 31u) + 1u; nn = (w >> 21) & 63u; lang = w;
+        if (vcd_on) {
+            pb_nsub(&n, &nn);
+            if (!n) { hud_text(b + 6, "OFF", 0); return; }
+        } else if (!(lv & HLV_SUB)) { hud_text(b + 6, "OFF", 0); return; }
+        else { w = FW_IN(IN_HUD_SUB); n = ((w >> 16) & 31u) + 1u; nn = (w >> 21) & 63u; lang = w; }
     } else if (t == PT_ANG) {
         w = FW_IN(IN_HUD_AUD);
         n = (w >> 23) & 15u; nn = (w >> 27) & 15u;
@@ -222,7 +224,7 @@ FW_XOV static void hud_slot(ov_t *o)
     if (o->pt_on && now - o->pt_t0 >= OV_POP) o->pt_on = 0;
     if (o->pt_on && !menu) {                                   /* show first, then change */
         if ((ev & EV_AUD) && o->pt == PT_AUD) { if (vcd_on) pb_audio(); else pul |= PULSE_AUD_STEP; }
-        if ((ev & EV_SUB) && o->pt == PT_SUB) pul |= PULSE_SUB_STEP;
+        if ((ev & EV_SUB) && o->pt == PT_SUB) { if (vcd_on) pb_subt(); else pul |= PULSE_SUB_STEP; }
         if (pul) FW_PULSE = pul;
     }
     if (o->pt_on && o->pt == PT_PROT) ev &= ~EV_TTL;           /* it stays readable */

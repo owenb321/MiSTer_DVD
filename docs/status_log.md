@@ -20,6 +20,24 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
 
 ---
 
+## VCD and SVCD as a player: 🔧 simulation, not merged (2026-12-28; `feature/vcd-player`, on the firmware model)
+
+- **What:** the disc's own menus, stills, entry points, both audio streams with a channel choice, and SVCD/CVD subtitles, all read
+  and run by the player firmware. A whole-disc `.bin` has everything on a stock Main. Design: [`vcd_svcd.md`](vcd_svcd.md) §3d and §3e,
+  the reader's contract `firmware_model.md` §4r. It supersedes the November idea of a PBC engine in Main (`experiments.md`).
+- **Decided (maintainer):** Up/Down steps a number and Select takes it; the start follows `Disc Menus`; CD audio tracks of a mixed
+  disc stay out.
+- **RTL:** a *play item* in the reader and demux (exact first and last sector), the video stream select, the output channel select, and
+  the one-byte subtitle mailbox `dvd/cd_sub.sv`. No block RAM.
+- **What went wrong on the way, worth keeping:**
+  - The converter passed 300 random host runs and was unusable on the CPU: 36,000 to 64,000 cycles a visit. Host tests prove the
+    arithmetic; only the CPU bench shows the cost. DDR3 state and I-cache reloads were the whole of it (§3e).
+  - `spu_decode` holds one waiting unit, so two sent close together lost the first. Only the end-to-end bench could see it.
+  - A scaled test clock (`PB_TICK`) shorter than a main-loop pass made the menu bench drift against its model.
+- **Code space is used up:** 8 bytes of the 64 KB XMEM window left, and `-fno-move-loop-invariants` was needed to fit. The next firmware
+  feature needs room first.
+- **Gates:** `run_vcd_fw.sh --red`, `run_vcd_player.sh --red`, `run_vcd_sub.sh --red`, `run_item.sh --red`, `check_vcd_wiring.py --red`.
+
 ## Firmware model: ✅ HW, merge gate closed, not merged (2026-12-23/28; local branch)
 
 - **The slow timers count one 10 ms tick, and `vm_snap` lost its staged load header (2026-12-28; `firmware_model.md` §7d).**

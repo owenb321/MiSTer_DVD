@@ -29,7 +29,7 @@
 static int img = -1;
 static uint8_t pbuf[2048];
 static uint32_t fault = 0, commits = 0, tocn = 0, toc_s[2048], toc_e[2048], toc_tot, toc_hdr;
-static uint32_t rdw[64], RD_JOB = 0, vcd_on = 0, vc_ok = 0, FW_EVENTS_, now_, reads;
+static uint32_t rdw[64], RD_JOB = 0, vcd_on = 0, vc_ok = 0, vcd_t0 = 0, FW_EVENTS_, now_, reads;
 static uint32_t in_lin, in_ctl = 1u << 17, in_vcd = 0, in_flags = 0, in_geo = 0;
 #define IN_LIN_CTL 12
 #define LIN_C_RAW (1u << 17)
@@ -46,6 +46,8 @@ static uint32_t in_lin, in_ctl = 1u << 17, in_vcd = 0, in_flags = 0, in_geo = 0;
 #define VCD_I_SEEN 10
 #define VCD_O_AUD 3
 #define VCD_O_CH 4
+#define VCD_O_SUB 6
+#define VCD_O_SKIND 7
 #define IN_SCR_FLAGS 4
 #define IN_OV_GEO 1
 #define OVG_PAUSE (1u << 25)
@@ -101,6 +103,8 @@ static void vt_put(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t) {}
 #include "rd_uvts.h"
 #include "rd_vr.h"
 #include "rd_vcd.h"
+#define PB_NO_SUB
+static uint32_t sb_pass(uint32_t) { return 0; }
 #include "pbc.h"
 static uint32_t lastlba = VC_NONE;
 static int uv_rd(uint32_t lba)

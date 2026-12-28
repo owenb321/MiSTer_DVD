@@ -83,9 +83,9 @@ if [ "${1:-}" = "--red" ]; then
     red "M5 parks without the still-frame filler" dvd/ps_demux.sv \
         "            flush_cnt <= VID_FLUSH_LEN;
             state     <= S_VID_FLUSH;
-        end else if (consume) begin" \
+        end else if (state == S_HUNT && it_go) begin" \
         "            state     <= S_JN_WAIT;
-        end else if (consume) begin" "fail:[1] [9]"
+        end else if (state == S_HUNT && it_go) begin" "fail:[1] [9]"
     red "M6 a parked demux takes input" dvd/ps_demux.sv \
         "S_JN_WAIT:    in_ready = 1'b0;" "S_JN_WAIT:    in_ready = 1'b1;" "fail:[1] [3] [9]"
     red "M8 a bare 0xB9 parks (the CD-i channel end)" dvd/ps_demux.sv \

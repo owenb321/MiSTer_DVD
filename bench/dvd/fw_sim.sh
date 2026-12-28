@@ -63,7 +63,7 @@ fw_ov_xspan() {
     python3 - "$1" <<'P'
 import re, sys
 f = sorted((int(m[1], 16), m[2]) for m in (re.match(r'^([0-9a-f]{8}) <(\S+)>:', l) for l in open(sys.argv[1])) if m)
-ov = [i for i, (a, n) in enumerate(f) if re.match(r'(ov|hud)_', n) and not re.match(r'(hud_(lbl|asp|ab|evt|lv[tm])|ov_turn)$', n)
+ov = [i for i, (a, n) in enumerate(f) if re.match(r'(ov|hud)_', n) and not re.match(r'(hud_(lbl|asp|ab|ch|evt|lv[tm])|ov_turn)$', n)
       and a >= 0x40000000]
 bad = [n for a, n in f if re.match(r'(ov|hud)_(?!(trk|unwanted|fill|wanted)\b)', n) and a < 0x40000000]
 sys.exit(0 if len(ov) >= 20 and not bad and ov[-1] - ov[0] == len(ov) - 1 else 1)

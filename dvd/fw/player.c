@@ -36,7 +36,6 @@ static uint32_t tk_outw;               /* OUT_TRICK as last written (OUT resets 
 static toc_t tc;                       /* ... and cdda_toc's walk (toc.h) */
 static uint32_t sk_out;                /* OUT_SEEK_PREV as last written */
 static uint32_t dp_hud;                /* OUT_DPAD as last written (OUT resets to 0) */
-static uint32_t vcd_t0;                /* pbc.h's last visit */
 static uint32_t cap_overruns;          /* two want edges inside one pass (a bounce) */
 
 /* nav_dsi's one table read port. Its RAM answers one cycle after the address; the

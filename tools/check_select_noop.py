@@ -176,6 +176,11 @@ def main():
                 and 'still_off_ok' in t and 'nav_act_p' not in t):
             still_off_readers += 1
             continue
+        # A VCD/SVCD's key mailbox (dvd/fw/pbc.h): it carries every menu key's code, and the
+        # firmware reads it only while a raw CD image is mounted, which has no DVD menu.
+        if (re.search(r'\bvcd_seq\s*<=\s*vcd_seq\b', chunk) or re.search(r'\bvcd_key\s*<=\s*vcd_digit\b', chunk)) \
+                and not re.search(r'\b(?!vcd_)\w+\s*<=', chunk):
+            continue
         readers += 1
         if 'nav_act_p' not in t:
             fails.append('sel_edge has a second consumer: `%s`'

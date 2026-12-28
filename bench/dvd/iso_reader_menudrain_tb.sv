@@ -256,7 +256,7 @@ module iso_reader_menudrain_tb;
     wire        vid_valid;
     reg         vid_ready = 1'b1;
     ps_demux demux (
-        .it_end(1'b0), .vid_sid(2'd0),
+        .it_end(1'b0), .vid_sid(2'd0), .sp_cd(1'b0), .sp_ready(1'b1),
         .clk(clk), .rst_n(pipe_rst_n_w),
         .in_byte(fifo_byte), .in_valid(fifo_valid), .in_ready(demux_in_ready),
         .aud_drop(1'b0), .aud_track(3'd0), .aud_realign(1'b0),

@@ -27,7 +27,7 @@ module ps_demux_item_tb;
         if (val && rdy) begin fed <= fed + 1; gap <= gapmax == 0 ? 0 : (fed * 7) % (gapmax + 1); end
     end
     ps_demux d (.clk(clk), .rst_n(rst_n), .in_byte(s[fed]), .in_valid(val), .in_ready(rdy),
-        .it_end(it_end), .vid_sid(sid), .aud_track(3'd0), .aud_drop(1'b0), .aud_realign(1'b0),
+        .it_end(it_end), .vid_sid(sid), .sp_cd(1'b0), .sp_ready(1'b1), .aud_track(3'd0), .aud_drop(1'b0), .aud_realign(1'b0),
         .sp_track(5'd0), .sp_enable(1'b0), .aud_ready(1'b1), .pci_enable(1'b0), .dsi_enable(1'b0),
         .jn_en(1'b1), .jn_go(1'b0), .vid_byte(vb), .vid_valid(vv), .vid_ready(1'b1));
     int nb [0:3];  int nz, other, first_z;  logic [31:0] head;

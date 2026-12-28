@@ -21,7 +21,7 @@ module spu_chain_col_tb;
     reg [4:0] sp_track = 5'd0;
 
     ps_demux dmx (
-        .it_end(1'b0), .vid_sid(2'd0),
+        .it_end(1'b0), .vid_sid(2'd0), .sp_cd(1'b0), .sp_ready(1'b1),
         .clk(clk), .rst_n(rst_n),
         .in_byte(in_byte), .in_valid(in_valid), .in_ready(in_ready),
         .aud_drop(1'b0), .aud_track(3'd0), .aud_realign(1'b0), .sp_track(sp_track), .sp_enable(1'b1),

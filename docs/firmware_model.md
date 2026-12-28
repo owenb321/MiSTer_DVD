@@ -410,7 +410,9 @@ starts in step), and `lin_events` returns at once when no event is pending. **An
 1,539 cycles (57 µs); one with a conversion is 2,365.** The update bound in `fw_xform_tb` is
 now 5,400 cycles (200 µs), a sixth of the HUD's ~1.2 ms reload. The old 2,700 bound (100 µs)
 had no consumer behind it, and every module ported into the loop lengthens the pass. The rule
-for the next modules is the same: do work when an input changed, never every pass.
+for the next modules is the same: do work when an input changed, never every pass. **One exception (2026-12-28):** while a
+VCD/SVCD subtitle is on its way a pass may reach ~10,000 cycles, 15,500 with an overlay drawn in it: still half the HUD's
+reload, and shorter visits lose their time to I-cache reloads (`vcd_svcd.md` §3e).
 
 **The fit after `lin_rate`** (SEED 13, the seed the scrub sweep left pinned, no sweep; first
 recorded here as SEED 9 by mistake, corrected from the build's `.rbf.json`): **41,382 ALMs needed (99 %),

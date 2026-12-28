@@ -88,7 +88,9 @@ SLOTS_IN = {
     'IN_OV_GEO': ['cdda_mode_w', '!step_paused', 'hud_dbg', '|hud_lv', 'cdda_mode_w|toc_nav_on',
                   'trick_active', 'pause_q', '(menus_on&&menu_active)|vcd_menu',
                   'logo_tt', 'ov_ah[10:0]', 'logo_base', 'ov_aw[10:0]'],
-    'IN_VCD': ["13'd0", 'ps_strm_seen', 'menus_on', 'vcd_seq', 'vcd_key'],
+    'IN_SUB_PTS': ['ps_sp_pts[31:0]'],
+    'IN_SUB': ['cd_sub_in[31:28]', "8'd0", 'hsz_s2[10:0]', 'cd_sub_in[8:0]'],
+    'IN_VCD': ['av_stc[23:11]', 'ps_strm_seen', 'menus_on', 'vcd_seq', 'vcd_key'],
     'IN_LOGO': ['logo_hdr'],
     'IN_LOGO_COL': ['logo_hdr_col'],
     # the status line and popups (dvd/fw/hud.h); the levels in hud_lv are HUD_LV below
@@ -219,7 +221,7 @@ DPAD_EV = {'dpad_rt_ev': '(dpad_seek_en&rt_edge)|kbd_ff_jump|pad_ff_jump',
            'dpad_up_ev': 'dpad_seek_en&up_edge', 'dpad_dn_ev': 'dpad_seek_en&dn_edge',
            'dpad_cancel_ev': 'jump_ack|chap_pulse'}
 # fields of OUT_VCD
-VCD_FIELDS = {'vcd_vid_sid': ('VCD_O_SID', 2), 'vcd_aud1': ('VCD_O_AUD', 1), 'vcd_ch': ('VCD_O_CH', 2), 'vcd_menu': ('VCD_O_MENU', 1)}   # vcd_menu: only while the disc is in
+VCD_FIELDS = {'vcd_vid_sid': ('VCD_O_SID', 2), 'vcd_aud1': ('VCD_O_AUD', 1), 'vcd_ch': ('VCD_O_CH', 2), 'vcd_sub_on': ('VCD_O_SUB', 1), 'vcd_skind': ('VCD_O_SKIND', 3), 'vcd_menu': ('VCD_O_MENU', 1)}   # vcd_menu: only while the disc is in
 # fields of OUT_DPAD: wire -> (io.h bit name, width)
 DPAD_FIELDS = {'dpad_pend': ('DPAD_O_PEND', 1), 'dpad_pend_dir': ('DPAD_O_DIR', 1),
                'dpad_jump_dir': ('DPAD_O_JDIR', 1)}
@@ -293,6 +295,8 @@ def with_hud(src):
     el = split_concat(conn(ios[0][1], 'in_flat') or '') or []
     ev = split_concat(conn(ios[0][1], 'ev_pulse') or '') or []
     geo = ov_geo(src)
+    if 'logo_hdr_col' in el:
+        el = el[el.index('logo_hdr_col'):]      # the slots above are a VCD's
     if el[:2] != ['logo_hdr_col', 'logo_hdr'] or ev[:1] != [EVENTS['EV_NUDGE']]:
         return src
     el, ev = el[2:], ev[1:]          # the logo's, ahead of the status line's
@@ -854,7 +858,7 @@ RED = [  # (name, file key, regex, replacement, arm that must fail)
     ('cap',      'emu',  r'\{scrub_want_bwd, scrub_want_fwd\}', '{scrub_want_fwd, scrub_want_bwd}', '[map]'),
     ('latch',    'emu',  r'scrub_jump_base <= jmp_base;', 'scrub_jump_base <= dpad_jump_base;', '[map]'),
     ('cd_window', 'emu', r"else if \(fw_jump_ack\)    cdda_skip_hold <= 1'b0;", "else                     cdda_skip_hold <= 1'b0;", '[map]'),
-    ('nout',     'emu',  r'\.NOUT\(23\)', '.NOUT(22)', '[map]'),
+    ('nout',     'emu',  r'\.NOUT\(25\)', '.NOUT(24)', '[map]'),
     ('dp_ev',    'emu',  r'wire dpad_up_ev  = dpad_seek_en & up_edge;', 'wire dpad_up_ev  = up_edge;', '[map]'),
     ('dp_tap',   'emu',  r'\| kbd_ff_jump  \| pad_ff_jump;', '| kbd_ff_jump;', '[map]'),
     ('dp_cancel', 'emu', r'wire dpad_cancel_ev = jump_ack \| chap_pulse;', 'wire dpad_cancel_ev = chap_pulse;', '[map]'),
@@ -910,7 +914,7 @@ RED = [  # (name, file key, regex, replacement, arm that must fail)
     ('tk_flag',  'emu',  r"28'd0, trick_edge_w, trick_allowed,", "28'd0, trick_allowed, trick_edge_w,", '[map]'),
     ('tk_ioh',   'ioh',  r'#define TRK_F_EDGE   0x8u', '#define TRK_F_EDGE   0x10u', '[map]'),
     ('ov_notick', 'emu', r'cdda_mode_w \| toc_nav_on, trick_active,', 'cdda_mode_w, trick_active,', '[map]'),
-    ('tk_nin',   'emu',  r'\.NIN\(37\)', '.NIN(36)', '[map]'),
+    ('tk_nin',   'emu',  r'\.NIN\(39\)', '.NIN(38)', '[map]'),
     ('tk_field', 'emu',  r'assign trick_rev        = fw_out_flat\[642\]', 'assign trick_rev = fw_out_flat[643]', '[map]'),
     ('tk_rel',   'ioh',  r'#define TRK_O_REL    3', '#define TRK_O_REL    4', '[map]'),
     ('tk_rbn',   'emu',  r'assign trick_seek_rbn   = fw_out_flat\[703:672\]', 'assign trick_seek_rbn = fw_out_flat[671:640]', '[map]'),
@@ -921,7 +925,7 @@ RED = [  # (name, file key, regex, replacement, arm that must fail)
     ('vcd_mraw', 'emu',  r'fw_out_flat\[706\] & raw_mode_w', 'fw_out_flat[706]', '[map]'),
     ('vcd_mbox', 'emu',  r'menus_on, vcd_seq, vcd_key', 'menus_on, vcd_key, vcd_seq', '[map]'),
     ('vcd_sid',  'emu',  r'= fw_out_flat\[705:704\];', '= fw_out_flat[706:705];', '[map]'),
-    ('outw',     'emu',  r'wire \[735:0\] fw_out_flat;', 'wire [511:0] fw_out_flat;', '[map]'),
+    ('outw',     'emu',  r'wire \[799:0\] fw_out_flat;', 'wire [511:0] fw_out_flat;', '[map]'),
     ('pulw',     'emu',  r'wire \[15:0\] fw_pulse;', 'wire [13:0] fw_pulse;', '[map]'),
     ('tk_ev',    'emu',  r'hud_user_evt, trick_brk_ev, ab_cxl_ev, ab_edge, toc_skip_ev,', "hud_user_evt, ab_cxl_ev, ab_edge, trick_brk_ev, toc_skip_ev,", '[map]'),
     ('tk_evres', 'emu',  r'hud_user_evt, trick_brk_ev, ab_cxl_ev, ab_edge, toc_skip_ev,', "hud_user_evt, trick_brk_ev, 1'd0, ab_edge, toc_skip_ev,", '[map]'),

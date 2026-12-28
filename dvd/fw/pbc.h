@@ -49,10 +49,14 @@ typedef struct {
     uint32_t num, dig, digt;                   /* the number shown; a first digit, and its time left */
     uint32_t pop, popped, shown;               /* counts: the number changed; hud.h has shown it; the number */
     uint32_t aud, seen;                        /* Audio's choice, stream * 3 + channels; streams met in this film */
+    uint32_t sub;                              /* Subtitle's: 0 off, 1-4 an SVCD's streams, 5-8 a CVD's */
     uint32_t pal, box;                         /* the item's lines are PAL's; a number's box is drawn */
     uint32_t t10, key, out, rnd, on;           /* bookkeeping: tick, key and output words, Disc Menus */
 } pbc_t;
 static FW_XDATA pbc_t pb;
+#ifndef PB_NO_SUB                              /* bench/dvd/vcd_fw_host.cpp: the menus alone */
+#include "pbsub.h"
+#endif
 
 FW_XMEM static uint32_t p16(uint32_t o) { return o + 2u <= vc.psd ? i16(o) : PB_OFF; }
 FW_XMEM static uint32_t p8(uint32_t o) { return o < vc.psd ? xd_ifo[o] : 0u; }
@@ -66,11 +70,26 @@ FW_XMEM static void pb_audio(void)
 {
     pb.aud = pb.aud == 5u || (pb.aud == 2u && !(pb.seen & 1u)) ? 0u : pb.aud + 1u;
 }
+/* Subtitle: off, then every stream met. *n of *nn: the choice's place among them */
+FW_XMEM static void pb_nsub(uint32_t *n, uint32_t *nn)
+{
+    *n = *nn = 0;
+    for (uint32_t i = 1; i <= 8u; i++) {
+        if (!(pb.seen >> i & 1u) && i != pb.sub) continue;
+        ++*nn;
+        if (i == pb.sub) *n = *nn;
+    }
+}
+FW_XMEM static void pb_subt(void)
+{
+    do pb.sub = pb.sub == 8u ? 0u : pb.sub + 1u; while (pb.sub && !(pb.seen >> pb.sub & 1u));
+}
 FW_XMEM static void pb_out(void)
 {
     uint32_t w = pb.sid | (uint32_t)(pb.mode == PB_LIST && PB_SEL) << VCD_O_MENU, a = pb.aud;
     if (a >= 3u) { a -= 3u; if ((pb.seen & 1u) || pb.t < PB_LOOK) w |= 1u << VCD_O_AUD; }
     w |= a << VCD_O_CH;
+    if (pb.sub) w |= 1u << VCD_O_SUB | (uint32_t)(pb.sub <= 4u) << VCD_O_SKIND | ((pb.sub - 1u) & 3u) << (VCD_O_SKIND + 1u);
     if (w != pb.out) { FW_OUT(OUT_VCD) = w; pb.out = w; }
 }
 FW_XMEM static void pb_end(void)               /* the block after the one with the item's last byte */
@@ -392,6 +411,7 @@ FW_XMEM static uint32_t vcd_pass(uint32_t now, uint32_t ev)
     }
     pb.seen |= k >> VCD_I_SEEN & 0x1FFu;
     pb_out();
+    if (sb_pass(k)) vcd_t0 = now - PB_TICK / 10u;              /* the main loop comes back in its next pass */
     if (vcd_on == 3u) return ev;
     hdr = FW_IN(IN_TOC_HDR);
     /* the Main's own table for this disc came after ours: it knows the films' starts only */

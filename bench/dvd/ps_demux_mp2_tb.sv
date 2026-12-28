@@ -41,7 +41,7 @@ module ps_demux_mp2_tb;
     wire        aud_frame_pts_valid;
 
     ps_demux dut (
-        .it_end(1'b0), .vid_sid(2'd0),
+        .it_end(1'b0), .vid_sid(2'd0), .sp_cd(1'b0), .sp_ready(1'b1),
         .clk(clk), .rst_n(rst_n),
         .in_byte(in_byte), .in_valid(in_valid), .in_ready(in_ready),
         .aud_drop(1'b0), .aud_track(aud_track), .aud_realign(1'b0),

@@ -477,10 +477,11 @@ With **Disc Menus** off, Next on the last chapter does nothing, and Prev on the 
 restarts it.
 
 On discs without DVD chapters, B2/B3 step whatever the disc does have, with the same
-counting and the same restart rule: tracks on an [audio CD](../formats/physical-discs.md#audio-cds)
-or a multi-movie [Video CD](../formats/vcd-svcd.md) (`TR n/N`), and recordings plus the
+counting and the same restart rule: tracks on an [audio CD](../formats/physical-discs.md#audio-cds),
+films and entry points on a [Video CD](../formats/vcd-svcd.md) (`TR n/N`), and recordings plus the
 recorder's chapter marks on a [DVD recorder disc](../formats/dvd-vr.md), where the
-status line counts titles (`TT n/N`) rather than stops. These need `MiSTer_DVDcss`.
+status line counts titles (`TT n/N`) rather than stops. An audio CD needs `MiSTer_DVDcss`.
+In a Video CD's [menu](../formats/vcd-svcd.md#menus), B2/B3 turn its pages.
 
 ### Chapter menu
 
