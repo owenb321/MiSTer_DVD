@@ -12,6 +12,9 @@
 //           this feature (all zeros): spu_decode bounds its reads by SPU_CAP, not by a
 //           unit's own size, so a malformed unit can read bytes it never wrote, and must
 //           never find firmware bytes there.
+// The image has two hosts: its first HBYTES in spubuf (a byte per address), the rest in the
+// first entries of spu_decode's 2-bit bitmap (four per byte, low bits first), which adds the
+// room without a block RAM. They share h_raddr / h_waddr, each with its own data and enable.
 // Both flags have NO reset term (D4 rule 1): only a configuration clears them. A second
 // copy would copy the zeros of pass 2. ⚠ Confirm their power-up value in the netlist.
 // The CPU is held in reset until `copied`, the SPU decoder until `scrubbed`.
@@ -35,7 +38,8 @@
 
 module fw_xmem #(
     parameter [28:0] DDR_BASE  = 29'h0610_2000,   // ram2 word (64-bit) address: byte 0x3081_0000
-    parameter integer XBYTES   = 53248,           // the host's size (spubuf, SPU_CAP)
+    parameter integer XBYTES   = 65536,           // the image: the window's read-only 64 KiB
+    parameter integer HBYTES   = 53248,           // of it in the first host (spubuf, SPU_CAP)
     parameter [31:0] SUM_MAGIC = 32'hF1A5_C0DE
 ) (
     input  wire        clk,
@@ -45,7 +49,9 @@ module fw_xmem #(
     output wire        h_own,             // the copier owns the host (spu_decode held)
     output reg  [15:0] h_raddr,
     input  wire  [7:0] h_q,
+    input  wire  [1:0] h_q2,              // the second host's entry at h_raddr
     output reg         h_we,
+    output reg         h_we2,
     output reg  [15:0] h_waddr,
 
     output wire        cpu_hold,          // hold the CPU in reset
@@ -92,13 +98,19 @@ module fw_xmem #(
     // ---- pass 1 and pass 2 ----
     reg  [16:0] i = 0;                    // the byte being addressed
     reg   [1:0] ph = 0;                   // pass 1's phase within a byte
+    reg  [15:0] e2 = 0;                   // the second host's entry (its low 2 bits: within the byte)
+    reg   [5:0] p2 = 0;                   // the byte being gathered from it
     reg  [63:0] acc = 0;                  // the beat being assembled
     reg   [2:0] nb = 0;                   // bytes in acc
     reg         wpend = 0;                // a full beat waiting for the port
     reg  [31:0] s = 0;                    // running sum
     reg  [31:0] w32 = 0;                  // the word being assembled for the sum
-    reg  [12:0] beat = 0;                 // beats written
+    reg  [13:0] beat = 0;                 // beats written
     localparam integer NBEAT = XBYTES / 8;
+    localparam integer H2ENT = (XBYTES - HBYTES) * 4;            // the second host's entries
+    localparam integer NSCR  = HBYTES > H2ENT ? HBYTES : H2ENT;  // pass 2 clears both at once
+    wire        two = i >= HBYTES;
+    wire  [7:0] hb  = two ? {h_q2, p2} : h_q;
 
     // ---- the line buffer (no reset) ----
     reg  [14:0] tag = 0;                  // c_addr[19:5]
@@ -113,13 +125,13 @@ module fw_xmem #(
     wire        cmd_free = !(ddr_write || ddr_read) || !ddr_busy;   // no command left waiting
 
     initial begin
-        h_raddr = 0; h_we = 0; h_waddr = 0; c_ack = 0; c_data = 0;
+        h_raddr = 0; h_we = 0; h_we2 = 0; h_waddr = 0; c_ack = 0; c_data = 0;
         ddr_addr = 0; ddr_burstcnt = 8'd1; ddr_read = 0; ddr_write = 0; ddr_wdata = 0; ddr_be = 8'hFF;
     end
 
     always @(posedge clk) begin
         c_ack <= 1'b0;
-        h_we  <= 1'b0;
+        h_we  <= 1'b0; h_we2 <= 1'b0;
         // a command retires when accepted, reset or not
         if (ddr_write && !ddr_busy) ddr_write <= 1'b0;
         if (ddr_read  && !ddr_busy) ddr_read  <= 1'b0;
@@ -132,40 +144,44 @@ module fw_xmem #(
         end
 
         if (srst) begin
-            i <= 17'd0; ph <= 2'd0; nb <= 3'd0; wpend <= 1'b0; s <= 32'd0; beat <= 13'd0;
+            i <= 17'd0; ph <= 2'd0; nb <= 3'd0; wpend <= 1'b0; s <= 32'd0; beat <= 14'd0; e2 <= 16'd0;
         end else if (!copied) begin
-            // pass 1, one byte per three cycles (boot only: ~6 ms for 53 KB): ph 0 sets
+            // pass 1, one byte per three cycles, twelve in the second host
+            // (boot only: ~11 ms for 64 KB): ph 0 sets
             // h_raddr, ph 1 lets the host's registered read take it, ph 2 captures h_q.
             // Two edges of latency, the host's own read path; nothing is in flight while
             // a full beat waits for the port.
             if (wpend) begin
                 if (cmd_free) begin
                     ddr_write <= 1'b1; ddr_burstcnt <= 8'd1;
-                    ddr_addr  <= DDR_BASE + {16'd0, beat};
-                    ddr_wdata <= acc; ddr_be <= 8'hFF; wpend <= 1'b0; beat <= beat + 13'd1;
+                    ddr_addr  <= DDR_BASE + {15'd0, beat};
+                    ddr_wdata <= acc; ddr_be <= 8'hFF; wpend <= 1'b0; beat <= beat + 14'd1;
                 end
             end else if (i < XBYTES) begin
                 case (ph)
-                    2'd0: begin h_raddr <= i[15:0]; ph <= 2'd1; end
+                    2'd0: begin h_raddr <= two ? e2 : i[15:0]; ph <= 2'd1; end
                     2'd1: ph <= 2'd2;
-                    default: begin
-                        acc <= {h_q, acc[63:8]};
-                        w32 <= {h_q, w32[31:8]};
-                        if (nb[1:0] == 2'd3) s <= s + {h_q, w32[31:8]};
+                    default: if (two && e2[1:0] != 2'd3) begin
+                        p2 <= {h_q2, p2[5:2]}; e2 <= e2 + 16'd1; ph <= 2'd0;
+                    end else begin
+                        if (two) e2 <= e2 + 16'd1;
+                        acc <= {hb, acc[63:8]};
+                        w32 <= {hb, w32[31:8]};
+                        if (nb[1:0] == 2'd3) s <= s + {hb, w32[31:8]};
                         nb  <= nb + 3'd1;
                         if (nb == 3'd7) wpend <= 1'b1;
                         i <= i + 17'd1; ph <= 2'd0;
                     end
                 endcase
-            end else if (cmd_free && beat == NBEAT[12:0]) begin
+            end else if (cmd_free && beat == NBEAT[13:0]) begin
                 copied <= 1'b1; sum <= s; xok <= (s == SUM_MAGIC);
                 i <= 17'd0;
             end
         end else begin
             if (!scrubbed) begin
-                // pass 2: zero the host
-                if (i < XBYTES) begin
-                    h_we <= 1'b1; h_waddr <= i[15:0]; i <= i + 17'd1;
+                // pass 2: zero the hosts
+                if (i < NSCR) begin
+                    h_we <= i < HBYTES; h_we2 <= i < H2ENT; h_waddr <= i[15:0]; i <= i + 17'd1;
                 end else scrubbed <= 1'b1;
             end
             // ---- CPU accesses (only once the image is in DDR3) ----

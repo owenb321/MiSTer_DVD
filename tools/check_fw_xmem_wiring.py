@@ -15,13 +15,13 @@ What is checked:
   [arb]   one ram2_arb on clk_sys: master A is dts_cb_mem's ddr_* nets, master B fw_xmem's,
           its ddr_* side the DDRAM2_* pins; DDRAM2_CLK = clk_sys; nothing else in emu.sv
           names a DDRAM2_ pin (one driver)
-  [host]  spu_decode's h_own/h_raddr/h_q/h_we/h_waddr are fw_xmem's same-named nets, and its
-          spubuf's ram_init_file is the dvd/fw/xmem.mif DVD.qsf names and the Makefile builds
-          from the TCM image
+  [host]  spu_decode's h_* are fw_xmem's same-named nets, and its spubuf's and bitmap's
+          ram_init_files are the dvd/fw/xmem.mif and xmem2.mif DVD.qsf names and the Makefile
+          builds from the TCM image
   [cpu]   fw_cpu_sys .reset ORs fw_xmem's cpu_hold; its x_* are fw_xmem's c_*
   [const] the window (fw_cpu_sys's decode = link.ld's XMEM ORIGIN = xmem.h's comment), the
-          host size (fw_xmem XBYTES = spu_decode SPU_CAP = fw_mif.py XBYTES = link.ld's XMEM
-          LENGTH + 4), the magic (fw_xmem SUM_MAGIC = fw_mif.py MAGIC), and the DDR3 region
+          image size (fw_xmem XBYTES = fw_mif.py XBYTES = link.ld's XMEM LENGTH + 4), its split
+          (HBYTES = SPU_CAP, the rest within the bitmap), the magic (fw_xmem SUM_MAGIC = fw_mif.py MAGIC), and the DDR3 region
           (fw_xmem DDR_BASE at or above dts_cb_mem's CB_BASE + its 8192 rows)
   [fault] fw_fault ORs the failed sum (~cpu_hold & ~xok) and ram2_arb's own_ovr, and is
           telemetry word 26's bit-5 element; DVD.qsf compiles fw_xmem.sv and ram2_arb.sv
@@ -102,16 +102,20 @@ def check(p):
                      f'want {len(PIN)} (ram2_arb only)')
 
     # [host]
-    for q in ('h_own', 'h_raddr', 'h_q', 'h_we', 'h_waddr'):
+    for q in ('h_own', 'h_raddr', 'h_q', 'h_q2', 'h_we', 'h_we2', 'h_waddr'):
         if conn(sb, q) is None or conn(sb, q) != conn(xb, q):
             fails.append(f'[host] spu_decode .{q}({conn(sb, q)}) is not fw_xmem .{q}({conn(xb, q)})')
     ri = re.search(r'ram_init_file\s*=\s*"([^"]+)"[^;]*?\breg\s*\[7:0\]\s*spubuf\b', spu)
     if not ri or ri.group(1) != 'dvd/fw/xmem.mif':
         fails.append(f'[host] spubuf ram_init_file is {ri and ri.group(1)}, want dvd/fw/xmem.mif')
-    if not re.search(r'(?m)^\s*set_global_assignment\s+-name\s+MIF_FILE\s+dvd/fw/xmem\.mif\s*$', qsf):
-        fails.append('[host] DVD.qsf does not name dvd/fw/xmem.mif')
-    if not re.search(r'(?m)^xmem\.mif:\s*\$\(TCM_IMAGE\)\.xhex\b', mk):
-        fails.append('[host] the Makefile does not build xmem.mif from $(TCM_IMAGE).xhex')
+    rb = re.search(r'ram_init_file\s*=\s*"([^"]+)"[^;]*?\breg\s*\[1:0\]\s*bmp\b', spu)
+    if not rb or rb.group(1) != 'dvd/fw/xmem2.mif':
+        fails.append(f'[host] bmp ram_init_file is {rb and rb.group(1)}, want dvd/fw/xmem2.mif')
+    for f in ('xmem', 'xmem2'):
+        if not re.search(r'(?m)^\s*set_global_assignment\s+-name\s+MIF_FILE\s+dvd/fw/' + f + r'\.mif\s*$', qsf):
+            fails.append(f'[host] DVD.qsf does not name dvd/fw/{f}.mif')
+        if not re.search(r'(?m)^' + f + r'\.mif:\s*\$\(TCM_IMAGE\)\.xhex\b', mk):
+            fails.append(f'[host] the Makefile does not build {f}.mif from $(TCM_IMAGE).xhex')
 
     # [cpu]
     hold = conn(xb, 'cpu_hold')
@@ -141,9 +145,18 @@ def check(p):
     cap = num(param(sp, spu, 'SPU_CAP'))
     mb = re.search(r'(?m)^XBYTES\s*=\s*(\d+)', mif)
     mm = re.search(r'(?m)^MAGIC\s*=\s*(0x[0-9a-fA-F]+)', mif)
-    if not (xbytes and cap and mb and org) or not (xbytes == cap == int(mb.group(1)) == int(org.group(2)) + 4):
-        fails.append(f'[const] the host size: fw_xmem XBYTES {xbytes}, spu_decode SPU_CAP {cap}, fw_mif.py '
-                     f'{mb and mb.group(1)}, link.ld XMEM LENGTH {org and org.group(2)} (+4 for the balance word)')
+    if not (xbytes and mb and org) or not (xbytes == int(mb.group(1)) == int(org.group(2)) + 4 == 65536):
+        fails.append(f'[const] the image size: fw_xmem XBYTES {xbytes}, fw_mif.py {mb and mb.group(1)}, '
+                     f'link.ld XMEM LENGTH {org and org.group(2)} (+4 for the balance word), want 65536')
+    hbytes = num(param(xp, xm, 'HBYTES'))
+    mh = re.search(r'(?m)^HBYTES\s*=\s*(\d+)', mif)
+    if not (hbytes and cap and mh) or not (hbytes == cap == int(mh.group(1))):
+        fails.append(f'[const] the first host: fw_xmem HBYTES {hbytes}, spu_decode SPU_CAP {cap}, fw_mif.py {mh and mh.group(1)}')
+    bn = num(param(sp, spu, 'BMP_N'))
+    mn = re.search(r'(?m)^BMP_N\s*=\s*(\d+)', mif)
+    if not (bn and mn and xbytes and hbytes) or bn != int(mn.group(1)) or (xbytes - hbytes) * 4 > min(bn, 65536):
+        fails.append(f'[const] the second host: spu_decode BMP_N {bn}, fw_mif.py {mn and mn.group(1)}, entries '
+                     f'{xbytes and hbytes and (xbytes - hbytes) * 4}')
     magic = num(param(xp, xm, 'SUM_MAGIC'))
     if magic is None or not mm or magic != int(mm.group(1), 16):
         fails.append(f'[const] the magic: fw_xmem {magic and hex(magic)}, fw_mif.py {mm and mm.group(1)}')
@@ -178,6 +191,9 @@ RED = [  # (name, file key, regex, replacement, arm that must fail)
                          '.ddr_busy     (1\'b0),\n    .ddr_rdata    (DDRAM2_DOUT),\n    .ddr_rvalid   (DDRAM2_DOUT_READY),\n    .own_ovr', '[arb]'),
     ('direct',   'emu',  r'    \.ddr_addr     \(cb_ddr_addr\),', '    .ddr_addr     (DDRAM2_ADDR),', '[arb]'),
     ('h_we',     'emu',  r'\.h_we       \(xm_h_we\),', ".h_we       (1'b0),", '[host]'),
+    ('h_we2',    'emu',  r'\.h_we2      \(xm_h_we2\)', '.h_we2      (xm_h_we)', '[host]'),
+    ('init2',    'spu',  r'ram_init_file = "dvd/fw/xmem2\.mif"', 'ram_init_file = "dvd/fw/xmem.mif"', '[host]'),
+    ('split',    'emu',  r'\.HBYTES\(53248\)', '.HBYTES(49152)', '[const]'),
     ('init',     'spu',  r'ram_init_file = "dvd/fw/xmem\.mif"', 'ram_init_file = "dvd/fw/tcm.mif"', '[host]'),
     ('qsf_mif',  'qsf',  r'(?m)^set_global_assignment -name MIF_FILE dvd/fw/xmem\.mif\n', '', '[host]'),
     ('hold',     'emu',  r'\.reset    \(fw_rst \| xm_cpu_hold\)', '.reset    (fw_rst)', '[cpu]'),
@@ -186,7 +202,7 @@ RED = [  # (name, file key, regex, replacement, arm that must fail)
     ('xdata',    'ld',   r'ORIGIN = 0x40010000', 'ORIGIN = 0x40000000', '[const]'),
     ('xdro',     'sys',  r"d_adr\[17:14\] == 4'd0", "d_adr[17:14] == 4'd5", '[const]'),
     ('window',   'ld',   r'ORIGIN = 0x40000000', 'ORIGIN = 0x10000000', '[const]'),
-    ('size',     'ld',   r'LENGTH = 53244', 'LENGTH = 53248', '[const]'),
+    ('size',     'ld',   r'LENGTH = 65532', 'LENGTH = 65536', '[const]'),
     ('magic',    'mif',  r'MAGIC = 0xF1A5C0DE', 'MAGIC = 0xF1A5C0DF', '[const]'),
     ('base',     'emu',  r"\.DDR_BASE\(29'h0610_2000\)", ".DDR_BASE(29'h0610_1000)", '[const]'),
     ('f_sum',    'emu',  r'\(~xm_cpu_hold & ~xm_xok\) \| ', '', '[fault]'),

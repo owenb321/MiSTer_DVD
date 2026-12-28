@@ -21,15 +21,17 @@ LDFLAGS  = $(ARCH) -nostdlib -nostartfiles -Wl,--gc-sections,-T,link.ld,--build-
 # firmware. 4096 words = the 16 KiB TCM.
 TCM_IMAGE ?= player
 
-all: selftest.hex selftest.host.trace bench_pgc.hex bench_pgc.host bench_pgc_x.hex player.hex player_b1000.hex player_ov.hex tcm.mif xmem.mif test
+all: selftest.hex selftest.host.trace bench_pgc.hex bench_pgc.host bench_pgc_x.hex player.hex player_b1000.hex player_ov.hex tcm.mif xmem.mif xmem2.mif test
 
 tcm.mif: $(TCM_IMAGE).hex $(ROOT)/tools/fw_mif.py
 	$(FW_MIF) $< $@ --words 4096
 
-# spubuf's power-up contents (dvd/spu_decode.sv's ram_init_file): the same image's .xtext,
-# padded to the host's 53,248 bytes, the last word balancing the sum (dvd/fw_xmem.sv)
+# the power-up contents of spu_decode's spubuf and of its bitmap (their ram_init_file): the
+# same image's .xtext, padded to 64 KiB, the last word balancing the sum (dvd/fw_xmem.sv)
 xmem.mif: $(TCM_IMAGE).xhex $(ROOT)/tools/fw_mif.py
 	$(FW_MIF) $< $@ --xmem
+xmem2.mif: $(TCM_IMAGE).xhex $(ROOT)/tools/fw_mif.py
+	$(FW_MIF) $< $@ --xmem2
 
 %.elf: start.S %.c mmio.h io.h xform.h scrub.h linrate.h dpad.h seek.h trick.h toc.h ab.h rd.h rd_mount.h rd_walk.h rd_look.h rd_pgc.h rd_vtsi.h rd_jump.h rd_sel.h rd_tmap.h coro.h rd_udf.h rd_uvts.h rd_vr.h rd_flat.h vm.h vm_map.h hli.h ov.h hud.h logo.h pal.h xmem.h xdata.h link.ld Makefile
 	$(CC) $(CFLAGS) -o $@ start.S $*.c $(LDFLAGS) -Wl,-Map,$*.map

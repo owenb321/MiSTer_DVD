@@ -4830,9 +4830,10 @@ dts_cb_mem dts_cb_mem_inst (
 );
 
 // ---- The player firmware's cold code in DDR3 (docs/firmware_model.md 4c). The image
-// (dvd/fw/xmem.mif) is the power-up contents of spu_decode's spubuf; fw_xmem copies it
+// (dvd/fw/xmem.mif, xmem2.mif) is the power-up contents of spu_decode's spubuf and of the
+// start of its bitmap; fw_xmem copies it
 // ONCE per configuration through spubuf's own read port to ram2 byte 0x30810000 (after the
-// codebooks' 64 KB: the retired HPS audio ring's region), checks its sum, zeroes spubuf,
+// codebooks' 64 KB: the retired HPS audio ring's region), checks its sum, zeroes both,
 // then serves the CPU's XMEM window from a line buffer. The CPU is held in reset until
 // the copy is done (~6 ms), spu_decode until the scrub is. ram2 now has two masters:
 // ram2_arb, round robin, responses routed in order. Never silent: a failed sum (xm_xok
@@ -4866,21 +4867,24 @@ ram2_arb ram2_arb_inst (
 );
 assign DDRAM2_CLK = clk_sys;
 
-wire        xm_h_own, xm_h_we, xm_cpu_hold, xm_xok;
+wire        xm_h_own, xm_h_we, xm_h_we2, xm_cpu_hold, xm_xok;
 wire [15:0] xm_h_raddr, xm_h_waddr;
 wire  [7:0] xm_h_q;
+wire  [1:0] xm_h_q2;
 wire [31:0] xm_sum;                       // what the copy summed (not in telemetry: full)
 wire        xm_stb, xm_we, xm_ack;
 wire [19:2] xm_addr;
 wire [31:0] xm_data, xm_wdata;
 wire  [3:0] xm_sel;
-fw_xmem #(.DDR_BASE(29'h0610_2000), .XBYTES(53248)) fw_xmem_inst (
+fw_xmem #(.DDR_BASE(29'h0610_2000), .XBYTES(65536), .HBYTES(53248)) fw_xmem_inst (
     .clk          (clk_sys),
     .rst_n        (reset_n),
     .h_own        (xm_h_own),
     .h_raddr      (xm_h_raddr),
     .h_q          (xm_h_q),
+    .h_q2         (xm_h_q2),
     .h_we         (xm_h_we),
+    .h_we2        (xm_h_we2),
     .h_waddr      (xm_h_waddr),
     .cpu_hold     (xm_cpu_hold),
     .xok          (xm_xok),
@@ -7038,7 +7042,9 @@ spu_decode spu_decode_inst (
     .h_own      (xm_h_own),               // spubuf hosts the firmware's XMEM image (fw_xmem)
     .h_raddr    (xm_h_raddr),
     .h_q        (xm_h_q),
+    .h_q2       (xm_h_q2),                // the image's last 12 KB: the bitmap's power-up contents
     .h_we       (xm_h_we),
+    .h_we2      (xm_h_we2),
     .h_waddr    (xm_h_waddr),
     .new_cell   (sp_new_cell),            // opens the menu re-send guard across a PTS restart
     .newcell_load (sp_newcell_load),

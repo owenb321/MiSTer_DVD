@@ -959,6 +959,15 @@ Built because §4a's condition was met (above). The pieces, each with its own be
   The CPU side is a one-line buffer (32 bytes = a 4-beat burst) that acks each word as soon as
   its beat arrives, so an I-cache refill streams. The image is read-only; the line is never
   invalidated.
+  **Two hosts since 2026-12-28** (`feature/vcd-player`): the image is the window's whole
+  read-only 64 KiB. Its first 53,248 bytes are `spubuf` (`xmem.mif`); the last 12,288 are the
+  first 49,152 entries of `spu_decode`'s 2-bit bitmap (`xmem2.mif`, four entries a byte, low
+  bits first), which had no contents to lose and costs no block RAM. The two share the
+  `h_raddr`/`h_waddr` nets, with their own data (`h_q2`) and scrub enable (`h_we2`); the copy
+  takes ~11 ms (twelve cycles a byte there). Zeroed after it like `spubuf`: the bitmap also
+  powered up as zeros. Quartus 17 infers both init files (`Inferred altsyncram`, `DVD.map.rpt`).
+  The read-only window is now full by construction: more code needs a wider `d_xro` and a
+  third host.
   Bench modes: normal, host all zeros, reset mid-copy, reset mid-scrub, one corrupt byte; arms
   `copy` (DDR3 = image, byte for byte), `sum`, `scrub` (host zero; CPU held; no ack before the
   copy, including a read posted from reset), `read` (I-cache-like refills and scattered reads),
@@ -977,7 +986,7 @@ Built because §4a's condition was met (above). The pieces, each with its own be
   images' MMIO). Instruction refills and data reads share one outstanding request into
   `fw_xmem`'s port, data first, owner held to its ack; a write there is acked and dropped.
 - **Toolchain** (`dvd/fw/xmem.h`, `link.ld`, `tools/fw_mif.py --xhex/--xmem`): `FW_XMEM` puts a
-  function in `.xtext`, linked at the window (53,244 bytes: the host less the balancing word).
+  function in `.xtext`, linked at the window (65,532 bytes: the image less the balancing word).
   objcopy splits each ELF into the TCM `.hex` and the `.xtext` image; `fw_mif.py` pads it,
   appends the word that balances the sum, and writes `xmem.mif` byte-wide with zero runs
   compressed (144 bytes). TCM↔XMEM calls are auipc+jalr. The benches get the image's XMEM half

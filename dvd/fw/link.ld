@@ -1,9 +1,9 @@
 /* link.ld -- the TCM at 0 (16 KiB), and XMEM at 0x4000_0000: cold code in DDR3
- * (dvd/fw/xmem.h, docs/firmware_model.md 4c). XMEM is 53,248 bytes (spubuf, its host) less
+ * (dvd/fw/xmem.h, docs/firmware_model.md 4c). XMEM is 64 KiB (its hosts, spubuf and the bitmap) less
  * the last word, which tools/fw_mif.py fills to balance the image's sum to 0xF1A5C0DE. */
 ENTRY(_start)
 MEMORY { TCM (rwx) : ORIGIN = 0x00000000, LENGTH = 16K
-         XMEM (rx) : ORIGIN = 0x40000000, LENGTH = 53244
+         XMEM (rx) : ORIGIN = 0x40000000, LENGTH = 65532
          XDATA (rw) : ORIGIN = 0x40010000, LENGTH = 896K }
 SECTIONS {
     /* Cold code (FW_COLD: .text.unlikely*) first, then the hot code in one contiguous run:

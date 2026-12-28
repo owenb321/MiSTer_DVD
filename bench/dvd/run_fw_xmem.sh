@@ -4,7 +4,7 @@
 #   [copy] [sum] [scrub] [read] [xdata] [dts] [cmd]: bench/dvd/fw_xmem_tb.sv, in six modes:
 #   0 normal, 1 host all zeros (init file dropped), 2 reset mid-copy, 3 reset mid-scrub,
 #   4 one image byte corrupt, 5 core resets during line fills and stalled commands.
-#   Then modes 0 2 3 again with the real host, spu_decode's spubuf (-DSPU_HOST).
+#   Then modes 0 2 3 again with the real hosts, spu_decode's spubuf and bitmap (-DSPU_HOST).
 # Prints RESULT: PASS / FAIL. --red runs RTL mutations that must each fail EXACTLY their arms
 # (the union over the modes a mutant runs in). XDATA reads share the image's line buffer, so a
 # fault in the line or the copy fails [xdata] with [read].
@@ -47,19 +47,25 @@ mut() { local name=$1 expr=$2 want=$3 modes=$4 f=${5:-dvd/fw_xmem.sv} m="$R/$1"
     if [ "$got" = "$want" ]; then echo "  red $name: fails [$got] as expected"
     else echo "  red $name: FAILS [$got], expected [$want]"; bad=1; fi; }
 # one edge of host latency assumed (the first build's bug): every byte shifted by one
-mut lat1    's/h_raddr <= i\[15:0\]; ph <= 2'"'"'d1;/h_raddr <= i[15:0]; ph <= 2'"'"'d2;/' "copy sum read xdata" "0"
+mut lat1    's/h_raddr <= two ? e2 : i\[15:0\]; ph <= 2'"'"'d1;/h_raddr <= two ? e2 : i[15:0]; ph <= 2'"'"'d2;/' "copy sum read xdata" "0"
 # the sum taken big-endian
-mut endian  's/s <= s + {h_q, w32\[31:8\]};/s <= s + {w32[31:8], h_q};/' "sum" "0"
+mut endian  's/s <= s + {hb, w32\[31:8\]};/s <= s + {w32[31:8], hb};/' "sum" "0"
 # xok without the check: a dropped init file (all zeros) passes
 mut magic   's/xok <= (s == SUM_MAGIC);/xok <= 1'"'"'b1;/' "sum" "1 4"
 # no scrub: firmware bytes left where spu_decode can read them
-mut noscrub 's/h_we <= 1'"'"'b1; h_waddr <= i\[15:0\];/h_we <= 1'"'"'b0; h_waddr <= i[15:0];/' "scrub" "0"
+mut noscrub 's/h_we <= i < HBYTES;/h_we <= 1'"'"'b0;/' "scrub" "0"
+# the second host left holding firmware in the bitmap
+mut noscrb2 's/h_we2 <= i < H2ENT;/h_we2 <= 1'"'"'b0;/' "scrub" "0 s0"
+# its four entries gathered high bits first
+mut order2  's/p2 <= {h_q2, p2\[5:2\]};/p2 <= {p2[3:0], h_q2};/' "copy sum read xdata" "0"
+# the real bitmap's write port left with the decoder
+mut bmpwe   's/if (h_own ? h_we2 : bmp_we) bmp/if (bmp_we) bmp/' "scrub" "s0" dvd/spu_decode.sv
 # the CPU let out of reset before the copy
 mut hold    's/assign cpu_hold = ~copied;/assign cpu_hold = 1'"'"'b0;/' "scrub" "0"
 # (no mutant for "a CPU read served before the copy": the port lives inside the copied
 # branch, so it cannot be cut out by one edit; the early read in mode 0 still scores it)
 # a beat written one slot off
-mut beat    's/ddr_addr  <= DDR_BASE + {16'"'"'d0, beat};/ddr_addr  <= DDR_BASE + {16'"'"'d0, beat + 13'"'"'d1};/' "copy read xdata" "0"
+mut beat    's/ddr_addr  <= DDR_BASE + {15'"'"'d0, beat};/ddr_addr  <= DDR_BASE + {15'"'"'d0, beat + 14'"'"'d1};/' "copy read xdata" "0"
 # a beat's high word filed as its low word
 mut fillw   's/line\[{fbeat, 1'"'"'b1}\] <= ddr_rdata\[63:32\];/line[{fbeat, 1'"'"'b1}] <= ddr_rdata[31:0];/' "read xdata" "0"
 # a hit on the tag alone, before the word has arrived

@@ -35,7 +35,7 @@ module spu_decode_480i_tb;
 
     spu_decode dut (
         .new_cell(1'b0), .title_menu(1'b0),   // 2026-09-18: menu re-send guard opener (no NAV here)
-        .h_own(1'b0), .h_raddr(16'd0), .h_q(), .h_we(1'b0), .h_waddr(16'd0),
+        .h_own(1'b0), .h_raddr(16'd0), .h_q(), .h_q2(), .h_we(1'b0), .h_we2(1'b0), .h_waddr(16'd0),
         .clk(clk), .rst_n(rst_n), .enable(enable), .forced_only(1'b0), .interlaced(1'b1),
         .sp_byte(sp_byte), .sp_valid(sp_valid), .sp_frame_start(sp_frame_start),
         .sp_pts(sp_pts), .sp_pts_valid(sp_pts_valid),
