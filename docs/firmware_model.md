@@ -2653,6 +2653,11 @@ By entity, in ALMs:
 | `kbd_hold` ×2, `mode_realign`, `aspect_ctl`, `host_flags` | 277 | 127 |
 | `vm_snap` | 253 | 240 |
 
+**On the rig, against v0.12.0 (2026-12-28):** the same key walk on both builds, a shot per state (Progressive, Interlaced with 8 %
+overscan, PAL, a menu, subtitles on, Stop): bar, notches, clock, every popup, subtitle and highlight colours, and the logo
+match. ⚠ A 480i screenshot can pair two fields from different frames: the moving logo then combs by ~5 px. Both builds do it
+(1 shot in 10, 2 in 10), so judge a moving overlay on several shots.
+
 ## 8. Verification method
 
 The bench rules in `hw_budget_and_lessons.md` §4 and CLAUDE.md's cross-cutting lessons apply:
