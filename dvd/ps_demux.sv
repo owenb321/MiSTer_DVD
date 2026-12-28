@@ -210,6 +210,10 @@ module ps_demux (
     output logic        aud_ss_seen,   // pulse: an audio-class substream/stream id parsed
     output logic [2:0]  aud_ss_id,     // its low 3 bits (the track number)
     output logic        aud_pes_hit,   // pulse: that PES matched aud_track
+    // Streams met since the reset, for a VCD/SVCD's track lists (dvd/fw/pbc.h): [0] audio 0xC1,
+    // [4:1] SVCD subtitle streams 0-3 (0xBD substream 0x70, the stream in its next byte), [8:5]
+    // CVD ones (0xBD substream 0x00-0x03). The disc's own tables are not trusted with it.
+    output logic  [8:0] strm_seen,
 
     // Held: a 0xBA pack has been seen — this stream is a program/system stream
     // (not a raw ES). Gates the flat-file transport seek in emu: only a stream
@@ -468,6 +472,19 @@ always_ff @(posedge clk or negedge rst_n) begin
             aud_ss_id <= in_byte[2:0];       // holds the LAST seen id
         aud_pes_hit <= consume && (obs_bd_aud || obs_mp2) &&
                        (in_byte[2:0] == aud_track);
+    end
+end
+
+logic ogt_id;                              // the byte after a 0x70 comes next
+always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+        strm_seen <= 9'd0;
+        ogt_id    <= 1'b0;
+    end else if (consume) begin
+        ogt_id <= (state == S_SUBSTREAM_ID) && (in_byte == 8'h70) && (pes_length != 16'd1);
+        if ((state == S_HUNT) && start_code_detected && (in_byte == 8'hC1)) strm_seen[0] <= 1'b1;
+        if (ogt_id && (in_byte[7:2] == 6'd0))                               strm_seen[4'd1 + {2'b00, in_byte[1:0]}] <= 1'b1;
+        if ((state == S_SUBSTREAM_ID) && (in_byte[7:2] == 6'd0))            strm_seen[4'd5 + {2'b00, in_byte[1:0]}] <= 1'b1;
     end
 end
 

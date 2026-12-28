@@ -1327,7 +1327,8 @@ wire       map_wr   = map_on && !fw_on && rw_addr[12:6] == 7'h40 &&      // 11'h
 wire       map_go;                    // the firmware's run is taken (below strm_blk)
 // a play item is started between jobs: 11'h404 (go: its first block), 40C (map_end), 40F (raw_pos)
 wire       it_wr;                     // (below, with it_end_o)
-assign     toc_w    = rw_stb && !rw_ack && rw_we && fw_own && rw_addr[13] &&
+reg        raw_mode;                  // mounted image is raw 2352-byte CD sectors (the deblocker, below)
+assign     toc_w    = rw_stb && !rw_ack && rw_we && (fw_own || (raw_mode && !fw_on)) && rw_addr[13] &&
                       rw_addr[12:5] == 8'h83 && rw_addr[4:2] <= 3'd4;     // 11'h418..11'h41C
 assign     toc_wk   = rw_addr[4:2];
 // an owned register write this cycle (the cell block decodes its own labels from it)
@@ -1673,7 +1674,6 @@ assign     map_go   = rw_stb && !rw_ack && rw_we && rw_addr[13] && map_wr &&
 // header skip) drops the partial first sector and starts clean at the next
 // boundary. Golden model: tools/cd_deblock_ref.py (byte-exact contract).
 // =========================================================================
-reg        raw_mode;       // mounted image is raw 2352-byte CD sectors
 reg        raw_riff;       // ...behind a 44-byte RIFF/CDXA header
 reg [11:0] raw_pos;        // sector byte position (mod 2352) of the next byte
 reg        raw_m2;         // this sector's mode byte (@15) == 2

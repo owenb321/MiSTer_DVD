@@ -35,6 +35,7 @@
 #define M_BYTE0  3u
 #define M_VR     4u                             /* a UDF volume: rd_vr.h's coroutine has it */
 #define M_FLAT   5u                             /* a program stream: rd_flat.h's has it */
+#define M_VCD    6u                             /* a raw CD image: rd_vcd.h's has it */
 #define WALK_ROOT 0u
 #define WALK_VTS  1u
 #define WALK_NONE 2u                            /* there was no ISO9660 to walk */
@@ -105,12 +106,15 @@ FW_XMEM static int mount_flat(rd_t *r)
 {
     uint32_t w0, w8;
     r->fb = 0;
+    vcd_on = 0;
     (void)rd_fetch(r);
     w0 = sh32(r, 0); w8 = sh32(r, 8);
     if (w0 == 0xFFFFFF00u && sh32(r, 4) == 0xFFFFFFFFu && w8 == 0x00FFFFFFu && sh8(r, 15) == 2u)
-        RD_W(W_RAW) = 0;                       /* the CD sync and a mode-2 header */
-    else if (w0 == C4('R','I','F','F') && w8 == C4('C','D','X','A'))
-        RD_W(W_RAW) = 2352u - 44u;             /* its header counts as a sector's tail */
+    {                                          /* the CD sync and a mode-2 header */
+        RD_W(W_RAW) = 0;
+        if (!RD_R(R_SIZE_HI)) { r->m.ph = M_VCD; vc_step(r, 1); return 1; }    /* a whole VCD? (rd_vcd.h) */
+    } else if (w0 == C4('R','I','F','F') && w8 == C4('C','D','X','A'))
+        { RD_W(W_RAW) = 2352u - 44u; vc_ok = 0; vcd_on = 1; }    /* its header counts as a sector's tail */
     else if (w0 == C4('R','I','F','F') && w8 == C4('W','A','V','E')) {
         if (!mount_wav(r)) { RD_W(W_WAVBAD) = 1u; RD_GO = GO_ERROR; r->live = 0; return 1; }
     } else if (RD_R(R_SIZE_HI) != 0 || RD_R(R_SIZE_LO) > 16u * 2048u)
@@ -264,6 +268,9 @@ FW_XMNT static void mount_step(rd_t *r)
         return;
     case M_VR:
         (void)vr_step(r, 0);
+        return;
+    case M_VCD:
+        vc_step(r, 0);
         return;
     case M_FLAT:
         fl_step(r, 0);

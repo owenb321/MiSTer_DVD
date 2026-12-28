@@ -36,6 +36,7 @@ static uint32_t tk_outw;               /* OUT_TRICK as last written (OUT resets 
 static toc_t tc;                       /* ... and cdda_toc's walk (toc.h) */
 static uint32_t sk_out;                /* OUT_SEEK_PREV as last written */
 static uint32_t dp_hud;                /* OUT_DPAD as last written (OUT resets to 0) */
+static uint32_t vcd_t0;                /* pbc.h's last visit */
 static uint32_t cap_overruns;          /* two want edges inside one pass (a bounce) */
 
 /* nav_dsi's one table read port. Its RAM answers one cycle after the address; the
@@ -308,6 +309,7 @@ int main(void)
 
         uint32_t fl = FW_IN(IN_SCR_FLAGS);
         dpad_pass(ev, now, fl, scr.want, b10, b10ok);
+        if (vcd_on && (now - vcd_t0 >= PB_TICK / 10u || (ev & EV_TOC_SKIP))) { vcd_t0 = now; ev = vcd_pass(now, ev); }
         toc_pass(&tc, ev);                /* may leave a skip's PULSE_TOC_* in tc.pulse */
         /* A-B repeat (ab.h): after the D-pad, whose dp.fresh (this pass's commit/flush) it
          * shares; ab_repeat's in_title is cell_ready && !menu_active && !in_title_menu &&
@@ -353,11 +355,11 @@ int main(void)
                      | (ab.fire ? PULSE_AB_FIRE : 0u) | (ab.evt ? PULSE_AB_EVT : 0u)
                      | tk.pulse | tc.pulse;
         if (pul) {                        /* the strobe goes last */
-            if (scr.pulse) FW_OUT(OUT_SEEK_RBN) = scr.seek_rbn;
+            if (scr.pulse) vc_rbn(OUT_SEEK_RBN, scr.seek_rbn);
             /* one set of jump words: A-B's loop-back wins a pass both fire in, as it won
              * emu's old jmp mux (the D-pad's press is one the user can repeat) */
             if (ab.fire) { FW_OUT(OUT_DPAD_BASE) = ab.jump_base; FW_OUT(OUT_DPAD_OFF) = ab.jump_off; }
-            else if (dp.fire) { FW_OUT(OUT_DPAD_BASE) = dp.jump_base; FW_OUT(OUT_DPAD_OFF) = dp.jump_off; }
+            else if (dp.fire) { vc_rbn(OUT_DPAD_BASE, dp.jump_base); FW_OUT(OUT_DPAD_OFF) = dp.jump_off; }
             if (tk.pulse & (PULSE_TRK_ENTER | PULSE_TRK_EXIT)) FW_OUT(OUT_TRK_RBN) = tk.seek_rbn;
             FW_PULSE = pul;
             scr.pulse = 0; dp.fire = 0; dp.evt = 0; dp.fail = 0; tc.pulse = 0;

@@ -612,6 +612,38 @@ second is worked out by the core itself since the firmware model (`docs/firmware
   not timed wrongly: it keeps the measured model, logged. Real SVCD files match ffprobe to
   within 0.1 s. Tests: `dvd_flat_test`, arms `flat-*`.
 
+## 3d. Menus, chapters, audio streams (firmware, 2026-12-28)
+
+The disc's own tables, read by the player firmware at the mount. The Main needs to know nothing, so a whole-disc `.bin`
+has all of this on a stock Main; a lone "Track 2" `.bin` has no tables and stays linear. Contract with the reader and the
+demux: `docs/firmware_model.md` §4r.
+
+**Tables** (`dvd/fw/rd_vcd.h`): INFO at address 150, ENTRIES at 151, the menus' lists (PSD) from 184, and a VCD's extended lists
+from `EXT/PSD_X.VCD` (an SVCD's PSD holds its button areas itself). Sized to the White Book's most: 98 films, 500 entry points, 1,980 segments, 512 KB of lists.
+- **A sector's place in the file is not its address.** Rips in several files keep or drop pregaps, so each address is looked up by
+  the sector's own header. One that cannot be found refuses the tables, and the disc plays end to end as before.
+- **The entry points replace the Main's track table** (`TOC_FORCE`, `dvd/toc_store.sv`). The Main's has the films' starts only,
+  and it may arrive after ours, so the firmware checks and writes its own again.
+- **`TRACKS.SVD` is not used.** It exists in two layouts that nothing in the file tells apart (a real disc here has the older one).
+  Which streams a film has comes from the demux instead: `ps_demux.strm_seen`, streams met since the last jump.
+
+**Menus** (`dvd/fw/pbc.h`, the rules at its top). Up/Down steps a number, Select takes it, digits work directly (a second digit
+within 1.5 s when the list has that many), Next/Prev/Return follow the disc's links, Menu goes to the last selection list and Title to the
+first. A list with button areas (an extended list) gets its choice lit through the DVD highlight registers, and the arrows go by position.
+`Disc Menus` Off plays straight through; switched while a film plays, the film goes on. Three choices that are ours:
+- a silent still is shown once however many loops the list asks for;
+- a play list's own play time ends an item only when more than three seconds are left, because discs write the item's length there, rounded down;
+- after a scrub into another film, the list's item follows the viewer.
+
+**Audio.** The Audio button steps the stream as recorded, its left channel, its right, then the same of 0xC1 if the film has been
+seen to carry one. Left and right are always offered: a disc with a language a side is as a rule marked plain stereo.
+The channel is picked on the decoder's output in `emu.sv` (`vcd_ch`), ahead of every PCM consumer. A film without the chosen second
+stream falls back to the first after 2 s.
+
+**Verified in simulation:** the C against `tools/vcd_model.py`, an independent reading of the format, over random discs of eleven kinds with
+random keys, and over four real ones (`run_vcd_fw.sh --red`); reader, table store and CPU together (`run_vcd_player.sh --red`);
+the `emu.sv` seams (`tools/check_vcd_wiring.py --red`, `check_fw_io_wiring.py`). ⏳ Not yet on hardware.
+
 ## 4. Tests
 
 One entry point: **`bench/dvd/run_vcd.sh`** (raw reader TB + MPEG-1 demux TB + full

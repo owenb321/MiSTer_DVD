@@ -473,7 +473,12 @@ wire [11:0] ov_h_gen = il_eff ? {1'b0, core_h_pos[11:1]} : core_h_pos;
 // bitstream on S/PDIF; the receiver decodes AC-3/DTS). In passthrough the HDMI
 // PCM is muted (the receiver plays the S/PDIF stream). O7 flips the S/PDIF
 // payload byte order live (the classic "passthrough plays static" gotcha).
-wire signed [15:0] dec_audio_l, dec_audio_r;
+wire signed [15:0] dec_raw_l, dec_raw_r;           // the decoder's two channels
+// A VCD's Audio button also picks one channel for both sides (firmware: OUT_VCD, dvd/fw/pbc.h):
+// a disc with a language a side, or karaoke. Everything downstream takes the PCM from here.
+wire  [1:0] vcd_ch;                                // 0 both, 1 the left, 2 the right; 0 off a VCD
+wire signed [15:0] dec_audio_l = vcd_ch[1] ? dec_raw_r : dec_raw_l;
+wire signed [15:0] dec_audio_r = vcd_ch[0] ? dec_raw_l : dec_raw_r;
 // CD-DA/WAV mode taps (dvd_iso_reader, feature/wav-audio). Declared up here
 // because pass_mode just below is forced off for the whole session.
 //
@@ -1777,6 +1782,8 @@ wire       menu_active;      // level: a menu-domain PGC is loaded
 wire       still_active;     // level: reader holds a menu still (watchdog-suppress)
 wire       it_end_w;         // level: a VCD play item (or the stream) has ended, all of it handed out
 wire       it_start_w;       // one clk, with seek_ack: a VCD play item starts
+wire       vcd_menu;         // level: a VCD's selection list is up (firmware: OUT_VCD); the D-pad is its
+wire [8:0] ps_strm_seen;     // streams the demux has met (ps_demux.sv)
 wire [1:0] vcd_vid_sid;      // the item's video stream: 0xE0 + this
 wire [7:0] cur_vts;          // VTS of the playing title (resume target)
 wire [7:0] best_menu_vts;    // VTS with the largest menu VOB (fallback root menu)
@@ -2453,7 +2460,7 @@ always @(posedge clk_sys or negedge reset_n) begin
         else if (step_pause_go) pause_q <= 1'b1;
         // any VM jump / menu key resumes playback (a paused governor would
         // freeze the menu the VM is jumping to)
-        if (jump_ack)             pause_q <= 1'b0;
+        if (jump_ack || it_start_w) pause_q <= 1'b0;   // and a VCD's next play item
 
         // BUTTON NAV (Phase 3): with a menu up and an armed HLI, the D-pad
         // walks the disc's button link graph and Select activates (the
@@ -2677,6 +2684,23 @@ always @(posedge clk_sys or negedge reset_n) begin
     end
 end
 
+// VCD / SVCD MENU KEYS (docs/vcd_svcd.md): a White Book disc's menus run in the firmware
+// (dvd/fw/pbc.h), which reads the last key as a mailbox, IN_VCD: a code and a press count. The
+// codes are pbc.h's K_*. Next and Prev are not here: they reach it as EV_TOC_SKIP, debounced.
+reg  [4:0] vcd_key;
+reg  [3:0] vcd_seq;
+wire       vcd_digit = (ps2_key[10] ^ ps2_tgl_p) && ps2_key[9] && ps2_dv;
+always @(posedge clk_sys or negedge reset_n) begin
+    if (!reset_n) begin
+        vcd_key <= 5'd0;
+        vcd_seq <= 4'd0;
+    end else if (vcd_digit | up_edge | dn_edge | lf_edge | rt_edge | sel_edge | ret_edge | menu_edge | title_edge) begin
+        vcd_seq <= vcd_seq + 4'd1;
+        vcd_key <= vcd_digit ? {1'b0, ps2_digit} : sel_edge ? 5'd14 : ret_edge ? 5'd17 : menu_edge ? 5'd18 :
+                   title_edge ? 5'd19 : up_edge ? 5'd10 : dn_edge ? 5'd11 : lf_edge ? 5'd12 : 5'd13;
+    end
+end
+
 // =========================================================================
 // Phase 8a - HOLD-to-seek, SEEK-ON-RELEASE with a position indicator (scrub_ctrl)
 // =========================================================================
@@ -2894,7 +2918,7 @@ wire cdda_rise = cdda_mode_w & ~cdda_mode_q;
 wire        scrub_held_right = joy_ff  & ~trick_claim;   // B10 Fast Fwd = seek forward
 wire        scrub_held_left  = joy_rew & ~trick_claim;   // B11 Rewind   = seek backward
 // title OR linear (VCD/SVCD/.mpg) playback
-wire        scrub_in_title   = (cell_ready || lin_seek_ok_w) && !menu_active && !in_title_menu;
+wire        scrub_in_title   = (cell_ready || lin_seek_ok_w) && !menu_active && !in_title_menu && !vcd_menu;
 // The want vector, here and not in the firmware: hold_freeze pauses at once, and fw_io
 // stamps each edge of it (CAP_STAMP) so the firmware counts ticks and tiers from the
 // cycle the hold began, exactly as the RTL did.
@@ -3422,15 +3446,18 @@ always @(posedge clk_sys) begin
         endcase
     end
 end
-wire [2:0] aud_track_eff;
+wire [2:0] aud_track_map;
 aud_stream_map aud_stream_map_inst (
     .map_valid    (pgc_ctl_valid),          // 0 = no PGC parsed / linear -> identity
     .dom_tt       (pgc_dom_tt),             // menus/FP force logical 0 (vmget.c)
     .logical      (aud_log),
     .avail        (actl_avail),
     .phys_flat    (actl_phys),
-    .phys_streamN (aud_track_eff)
+    .phys_streamN (aud_track_map)
 );
+// a VCD/SVCD has no IFO: the firmware picks 0xC0 or 0xC1 from what the demux has met
+wire       vcd_aud1;                             // OUT_VCD [3]
+wire [2:0] aud_track_eff = raw_mode_w ? {2'b00, vcd_aud1} : aud_track_map;
 // Phase-10 HW follow-up (round 2): an audio-track switch changes which substream
 // ps_demux forwards, so the audio pipeline restarts at a new fill level while the
 // video STC keeps running — the audio playback phase (set at the PCM-FIFO exit) is
@@ -4392,6 +4419,7 @@ ps_demux ps_demux_inst (
     .jn_go            (dmx_jn_go),
     .jn_wait          (dmx_jn_wait),
     .it_end           (it_end_w),         // a VCD play item ended: bring its last picture out
+    .strm_seen        (ps_strm_seen),     // for the firmware's audio and subtitle lists
     .vid_sid          (vcd_vid_sid)       // White Book stills are 0xE1 / 0xE2 (firmware: OUT_VCD)
 );
 
@@ -5209,8 +5237,8 @@ dvd_audio_decode #(.CLK_HZ(27000000), .AUD_HZ(48000),
     .anchor_delta       (av_anchor_delta),
     .anchor_disc        (aud_anchor_disc),   // display CONTENT jump (not the first anchor) -> re-time step 8
     .av_ofs             (av_ofs),
-    .audio_l     (dec_audio_l),
-    .audio_r     (dec_audio_r),
+    .audio_l     (dec_raw_l),
+    .audio_r     (dec_raw_r),
     .ac3_synced  (ac3_synced_dbg),
     .ac3_err     (ac3_err_dbg),
     .dbg_ac3_resets    (),
@@ -7688,7 +7716,7 @@ fw_cpu_sys #(.FW_HEX("dvd/fw/player.hex")) fw_cpu_inst (
     .x_data   (xm_data)
 );
 
-fw_io #(.NIN(36), .NOUT(23), .NEV(32), .NPULSE(16), .NCAP(2), .NEVS(4), .NDAT(3), .RW_EN(1)) fw_io_inst (
+fw_io #(.NIN(37), .NOUT(23), .NEV(32), .NPULSE(16), .NCAP(2), .NEVS(4), .NDAT(3), .RW_EN(1)) fw_io_inst (
     .clk      (clk_sys),
     .rst      (fw_rst),
     .io_addr  (fw_io_addr),
@@ -7698,8 +7726,9 @@ fw_io #(.NIN(36), .NOUT(23), .NEV(32), .NPULSE(16), .NCAP(2), .NEVS(4), .NDAT(3)
     .io_stb   (fw_io_stb),
     .io_ack   (fw_io_ack),
     .io_rdata (fw_io_rdata),
-    // IN[35..0] (io.h, highest slot first)
-    .in_flat  ({logo_hdr_col,                                    // 35 IN_LOGO_COL
+    // IN[36..0] (io.h, highest slot first)
+    .in_flat  ({13'd0, ps_strm_seen, menus_on, vcd_seq, vcd_key, // 36 IN_VCD
+                logo_hdr_col,                                    // 35 IN_LOGO_COL
                 logo_hdr,                                        // 34 IN_LOGO
                 5'd0, hud_sub_cnt, sp_sel, attr_s_lang_w,        // 33 IN_HUD_SUB
                 1'b0, angle_count, cur_angle,                    // 32 IN_HUD_AUD
@@ -7748,7 +7777,7 @@ fw_io #(.NIN(36), .NOUT(23), .NEV(32), .NPULSE(16), .NCAP(2), .NEVS(4), .NDAT(3)
                 bar_tgt_rbn_w,                                   //  2 IN_PREV_RBN (raw)
                 cdda_mode_w, !step_paused, hud_dbg, |hud_lv,     //  1 IN_OV_GEO: OVG_CDDA, SEED, DBG, WARN,
                 cdda_mode_w | toc_nav_on, trick_active,          //    OVG_NOTICK, OVG_TRICK,
-                pause_q, menus_on && menu_active,                //    OVG_PAUSE, OVG_MENU,
+                pause_q, (menus_on && menu_active) | vcd_menu,                //    OVG_PAUSE, OVG_MENU,
                 logo_tt, ov_ah[10:0],                            //    OVG_TICK, the box's height,
                 logo_base, ov_aw[10:0],                          //    OVG_LOGO, its width
                 31'd0, xm_xok}),                                 //  0 IN_SYS: [0] the XMEM image verified
@@ -7834,6 +7863,9 @@ assign trick_need_rel   = fw_out_flat[643];                      //           [3
 assign trick_entries_w  = fw_out_flat[671:656];                  //           [31:16]
 assign trick_seek_rbn   = fw_out_flat[703:672];                  // OUT_TRK_RBN
 assign vcd_vid_sid      = fw_out_flat[705:704];                  // OUT_VCD [1:0]
+assign vcd_aud1         = fw_out_flat[707] & raw_mode_w;         //         [3]
+assign vcd_ch           = fw_out_flat[709:708] & {2{raw_mode_w}}; //         [5:4]
+assign vcd_menu         = fw_out_flat[706] & raw_mode_w;         //         [2] (a level: it must not outlive the disc)
 wire   trick_enter_p    = fw_pulse[8];                           // PULSE_TRK_ENTER
 wire   trick_exit_p     = fw_pulse[9];                           // PULSE_TRK_EXIT
 assign trick_go         = fw_pulse[10];                          // PULSE_TRK_GO

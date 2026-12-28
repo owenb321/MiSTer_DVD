@@ -33,7 +33,7 @@ xmem.mif: $(TCM_IMAGE).xhex $(ROOT)/tools/fw_mif.py
 xmem2.mif: $(TCM_IMAGE).xhex $(ROOT)/tools/fw_mif.py
 	$(FW_MIF) $< $@ --xmem2
 
-%.elf: start.S %.c mmio.h io.h xform.h scrub.h linrate.h dpad.h seek.h trick.h toc.h ab.h rd.h rd_mount.h rd_walk.h rd_look.h rd_pgc.h rd_vtsi.h rd_jump.h rd_sel.h rd_tmap.h coro.h rd_udf.h rd_uvts.h rd_vr.h rd_flat.h vm.h vm_map.h hli.h ov.h hud.h logo.h pal.h xmem.h xdata.h link.ld Makefile
+%.elf: start.S %.c mmio.h io.h xform.h scrub.h linrate.h dpad.h seek.h trick.h toc.h ab.h rd.h rd_mount.h rd_walk.h rd_look.h rd_pgc.h rd_vtsi.h rd_jump.h rd_sel.h rd_tmap.h coro.h rd_udf.h rd_uvts.h rd_vr.h rd_flat.h rd_vcd.h pbc.h vm.h vm_map.h hli.h ov.h hud.h logo.h pal.h xmem.h xdata.h link.ld Makefile
 	$(CC) $(CFLAGS) -o $@ start.S $*.c $(LDFLAGS) -Wl,-Map,$*.map
 	$(OBJDUMP) -d $@ > $*.lst
 
@@ -41,15 +41,15 @@ xmem2.mif: $(TCM_IMAGE).xhex $(ROOT)/tools/fw_mif.py
 # 1000, so a differential bench can run whole holds against dvd/scrub_ctrl.sv
 # (bench/dvd/fw_scrub_tb.sv), and trick play's by 100 (bench/dvd/fw_trick_tb.sv: at 1/1000
 # its 250 ms go would be 6,750 cycles, about one firmware pass, so go pulses would merge)
-player_b1000.elf: start.S player.c mmio.h io.h xform.h scrub.h linrate.h dpad.h seek.h trick.h toc.h ab.h rd.h rd_mount.h rd_walk.h rd_look.h rd_pgc.h rd_vtsi.h rd_jump.h rd_sel.h rd_tmap.h coro.h rd_udf.h rd_uvts.h rd_vr.h rd_flat.h vm.h vm_map.h hli.h ov.h hud.h logo.h pal.h xmem.h xdata.h link.ld Makefile
+player_b1000.elf: start.S player.c mmio.h io.h xform.h scrub.h linrate.h dpad.h seek.h trick.h toc.h ab.h rd.h rd_mount.h rd_walk.h rd_look.h rd_pgc.h rd_vtsi.h rd_jump.h rd_sel.h rd_tmap.h coro.h rd_udf.h rd_uvts.h rd_vr.h rd_flat.h rd_vcd.h pbc.h vm.h vm_map.h hli.h ov.h hud.h logo.h pal.h xmem.h xdata.h link.ld Makefile
 	$(CC) $(CFLAGS) -DSCRUB_SCALE=1000u -DTRICK_SCALE=100u -DHLI_FALLBACK=270000u -DHLI_FLASH=160000u -o $@ start.S player.c $(LDFLAGS) -Wl,-Map,player_b1000.map
 	$(OBJDUMP) -d $@ > player_b1000.lst
 
 # the overlays' bench image (bench/dvd/fw_ov_tb.sv): the popup's 2.5 s by ~200, the scrub's
 # constants by only 100. At 1000 a scrub tick lands in every pass, which no real pass sees,
 # and the overlays (which give way to a long pass) starve
-player_ov.elf: start.S player.c mmio.h io.h xform.h scrub.h linrate.h dpad.h seek.h trick.h toc.h ab.h rd.h rd_mount.h rd_walk.h rd_look.h rd_pgc.h rd_vtsi.h rd_jump.h rd_sel.h rd_tmap.h coro.h rd_udf.h rd_uvts.h rd_vr.h rd_flat.h vm.h vm_map.h hli.h ov.h hud.h logo.h pal.h xmem.h xdata.h link.ld Makefile
-	$(CC) $(CFLAGS) -DSCRUB_SCALE=100u -DTRICK_SCALE=100u -DOV_POP=350000u -DLG_DLY=400000u -o $@ start.S player.c $(LDFLAGS) -Wl,-Map,player_ov.map
+player_ov.elf: start.S player.c mmio.h io.h xform.h scrub.h linrate.h dpad.h seek.h trick.h toc.h ab.h rd.h rd_mount.h rd_walk.h rd_look.h rd_pgc.h rd_vtsi.h rd_jump.h rd_sel.h rd_tmap.h coro.h rd_udf.h rd_uvts.h rd_vr.h rd_flat.h rd_vcd.h pbc.h vm.h vm_map.h hli.h ov.h hud.h logo.h pal.h xmem.h xdata.h link.ld Makefile
+	$(CC) $(CFLAGS) -DSCRUB_SCALE=100u -DTRICK_SCALE=100u -DOV_POP=350000u -DLG_DLY=400000u -DPB_TICK=4000u -o $@ start.S player.c $(LDFLAGS) -Wl,-Map,player_ov.map
 	$(OBJDUMP) -d $@ > player_ov.lst
 
 # the bench image: bench_pgc with its parser in XMEM (run_fw_cpu.sh [xmem])

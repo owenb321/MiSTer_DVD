@@ -41,15 +41,17 @@
 #define PT_AB    12u
 #define PT_TTL   14u
 #define PT_PROT  15u
+#define PT_NUM   16u           /* a VCD menu's number (pbc.h) */
 
 #define FW_XSTR  static const __attribute__((section(".xtext.str")))
 /* the labels, by type. AUDIO/SUB/ANGLE/CH/TITLE: n/N follows at column 6 */
-FW_XSTR char hud_lbl[16][18] = {
+FW_XSTR char hud_lbl[17][18] = {
     "AUDIO", "SUB  ", "ANGLE", "CH   ", "CSS ENCRYPTED", "UNSUPPORTED IMAGE",
     "AUDIO UNSUPPORTED", "TITLE VTS ", "SEEK BACK ", "LINK FAIL ", "STOP",
-    "ASPECT ", "A-B  ", "DRIVE BUSY", "TITLE", "PROTECTED " };
+    "ASPECT ", "A-B  ", "DRIVE BUSY", "TITLE", "PROTECTED ", "SELECT " };
 FW_XSTR char hud_asp[8][10] = {
     "AUTO", "4:3", "16:9", "16:9", "AUTO", "FIT", "LETTERBOX", "CROP" };
+FW_XSTR char hud_ch[3][7] = { "STEREO", "LEFT", "RIGHT" };
 FW_XSTR char hud_ab[4][6] = { "OFF", "A SET", "ON", "OFF" };
 /* the popup events in EVENTS order (EV_LINK first): transport_hud's ranking */
 FW_XSTR uint8_t hud_evt[11] = { PT_LINK, PT_AUD, PT_SUB, PT_ANG, PT_CHAP, PT_PROT, PT_TTL,
@@ -57,7 +59,7 @@ FW_XSTR uint8_t hud_evt[11] = { PT_LINK, PT_AUD, PT_SUB, PT_ANG, PT_CHAP, PT_PRO
 /* the levels in IN_HUD_LV order: the type each raises, and the types it may push out */
 FW_XSTR uint8_t  hud_lvt[6] = { 10, 13, 15, 4, 5, 6 };
 FW_XSTR uint16_t hud_lvm[6] = { 1u << 10 | 0x70u, 1u << 13 | 0x70u, 1u << 15, 0x60u, 0x40u, 0u };
-#define PT_MENU_OK   (1u << 4 | 1u << 5 | 1u << 6 | 1u << PT_LINK | 1u << 13)
+#define PT_MENU_OK   (1u << 4 | 1u << 5 | 1u << 6 | 1u << PT_LINK | 1u << 13 | 1u << PT_NUM)
 
 /* player.c: the clock (lv: IN_HUD_LV) and the title's length, h:mm:ss in packed BCD; the icon:
  * 0 = the pause / play one, else the arrows, 2..5, | 8 for reverse */
@@ -99,6 +101,14 @@ static inline void hud_fill(uint8_t *b, uint32_t g)
     for (w_t *w = (w_t *)(void *)b, *e = w + 8; w < e; w++) *w = g * 0x01010101u;
 }
 
+/* a VCD of one film counts its chapters, not the one track (rd_vcd.h) */
+FW_XOV static uint32_t hud_film(uint32_t *n, uint32_t *nn)
+{
+    uint32_t past;
+    if (vcd_on != 2u || vc.ntrk != 1u || vc.nent < 2u) return 0;
+    *n = pb_entry(&past) + 1u; *nn = vc.nent;
+    return 1;
+}
 /* the status row, in four turns: the icon 0-4; the clock 6-12; '/' and CH n/N 22-29; the
  * title's length 14-20 (each time is ~800 cycles, digits included). Only hud_emit puts it on screen. */
 FW_XOV static void hud_stat(ov_t *o)
@@ -119,6 +129,7 @@ FW_XOV static void hud_stat2(ov_t *o)
     b[0] = 11u;
     if (!(o->g & OVG_DBG)) {
         if (!n || !nn) return;
+        if (hud_film(&n, &nn)) lv = 0;
     } else lv = 0;
     hud_text(b + 9, lv & HLV_TT ? "TT" : lv & HLV_TR ? "TR" : "CH", 0);
     hud_two(b + 12, n, G_SPACE);
@@ -161,12 +172,21 @@ FW_XOV static void hud_popup2(ov_t *o)
         hud_two(b + 10, w > 99u ? 99u : w, G_SPACE);
         return;
     }
+    if (t == PT_NUM) {
+        hud_two(b + 7, pb.shown, G_SPACE);
+        if (pb.dig) b[9] = 13u;                                /* '-': a second digit may come */
+        return;
+    }
     if (t > PT_CHAP && t != PT_TTL) return;                    /* a warning: the label is all */
     uint32_t n = num & 0xffu, nn = (num >> 8) & 0xffu, lang = 0;
     b[5] = G_SPACE;
     if (t == PT_AUD) {
         w = FW_IN(IN_HUD_AUD);
         n = ((w >> 16) & 7u) + 1u; nn = (w >> 19) & 15u; lang = w;
+        if (vcd_on) {
+            uint32_t a; n = pb.aud; a = n >= 3u; hud_text(b + 12, hud_ch[a ? n - 3u : n], 0);
+            n = a + 1u; nn = pb_naud(); lang = 0;
+        }
     } else if (t == PT_SUB) {
         if (!(lv & HLV_SUB)) { hud_text(b + 6, "OFF", 0); return; }
         w = FW_IN(IN_HUD_SUB);
@@ -174,7 +194,7 @@ FW_XOV static void hud_popup2(ov_t *o)
     } else if (t == PT_ANG) {
         w = FW_IN(IN_HUD_AUD);
         n = (w >> 23) & 15u; nn = (w >> 27) & 15u;
-    } else if (t == PT_CHAP && !(o->g & OVG_DBG) && (lv & (HLV_TT | HLV_TR)))
+    } else if (t == PT_CHAP && !(o->g & OVG_DBG) && !hud_film(&n, &nn) && (lv & (HLV_TT | HLV_TR)))
         hud_text(b, lv & HLV_TT ? "TT" : "TR", G_ACC);
     hud_two(b + 6, n, G_SPACE);
     b[8] = 11u;
@@ -201,7 +221,7 @@ FW_XOV static void hud_slot(ov_t *o)
     if (ev) FW_EVENTS = ev;
     if (o->pt_on && now - o->pt_t0 >= OV_POP) o->pt_on = 0;
     if (o->pt_on && !menu) {                                   /* show first, then change */
-        if ((ev & EV_AUD) && o->pt == PT_AUD) pul |= PULSE_AUD_STEP;
+        if ((ev & EV_AUD) && o->pt == PT_AUD) { if (vcd_on) pb_audio(); else pul |= PULSE_AUD_STEP; }
         if ((ev & EV_SUB) && o->pt == PT_SUB) pul |= PULSE_SUB_STEP;
         if (pul) FW_PULSE = pul;
     }
@@ -215,6 +235,7 @@ FW_XOV static void hud_slot(ov_t *o)
         if ((lv >> i & 1u) && (!o->pt_on || (hud_lvm[i] >> o->pt & 1u))) {
             o->pt = hud_lvt[i]; arm = 1; break;
         }
+    if (vcd_on > 1u && pb.pop != pb.popped) { pb.popped = pb.pop; o->pt = PT_NUM; arm = 1; }
     if (arm) { o->pt_on = 1; o->pt_t0 = now; }
     o->ld = 0;
     o->pvis = o->pt_on && (!menu || (PT_MENU_OK >> o->pt & 1u));

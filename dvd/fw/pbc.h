@@ -1,0 +1,419 @@
+/* pbc.h -- White Book playback control: the menus of a VCD 2.0 or an SVCD (docs/vcd_svcd.md).
+ *
+ * The disc is a graph of lists (rd_vcd.h has them in xd_ifo). A PLAY list plays its items one
+ * after the other, then goes on to its Next. A SELECTION list plays one item, a still or a short
+ * film, and waits for a number; it gives up after its time and goes to its Timeout. An END list
+ * stops the disc. An item is a film (2..99), an entry point in one, played TO THE END OF ITS FILM
+ * and not to the next entry (100..599), or a segment (1000..2979). Prev, Next, Return and the
+ * numbers are links, offsets of other lists; 0xFFFF is "nothing here".
+ *
+ * Without lists, or with Disc Menus off, the disc plays from its first film to its end and
+ * Prev/Next step over the entry points. That is also what Prev/Next do in a list that has no
+ * such link.
+ *
+ * The disc's rules kept on purpose: a selection made while a "delayed" list's item still plays
+ * waits for its end; a Timeout without a link picks a number at random; a wait of 255 is for
+ * ever; a loop count of 0 is for ever. Ours: a silent still is shown once however many loops it
+ * asks for (it would only be decoded again), and a play list's play time is taken as its item's
+ * end only when more than three seconds of the item are left, because discs write the item's own
+ * length there, rounded down.
+ */
+#pragma once
+#ifndef FW_HOST
+#include "hli.h"
+#endif
+#define PB_OFF    0xFFFFu
+#define PB_MULTI  0xFFFEu                      /* Default: the entry being played picks the number... */
+#define PB_MULTIN 0xFFFDu                      /* ...and there are no number keys */
+#ifndef PB_TICK                                /* a bench has its own */
+#define PB_TICK   270000u                      /* cycles: the timers count in 10 ms */
+#endif
+#define PB_DRY    30u                          /* the film is over this long after the buffers ran dry */
+#define PB_WD     500u                         /* or this long after its last byte (lin_junction.sv's numbers) */
+#define PB_LOOK   200u                         /* a film without the second stream the viewer chose shows it by then */
+#define PB_FRESH  10u
+#define PB_DIGIT  150u                         /* a second digit may follow for this long */
+
+enum { K_UP = 10, K_DN, K_LF, K_RT, K_SEL, K_RET = 17, K_MENU, K_TITLE, K_NEXT, K_PREV };
+enum { PB_LINEAR, PB_LIST, PB_STOP };          /* no lists; in one; past an end list */
+enum { PS_PLAY, PS_WAIT, PS_HOLD };            /* the item plays; its wait runs; nothing will happen */
+
+typedef struct {
+    uint32_t mode, st, o, type;                /* o: the list's byte in xd_ifo */
+    uint32_t i, n;                             /* the item, of how many */
+    uint32_t loops, wait;                      /* turns left (0: for ever), what is left of the wait */
+    uint32_t start, end, sid, trk;             /* what plays: file sectors, stream, film (0: a segment) */
+    uint32_t dry, wd, t, lim, cut;             /* end-of-item timers; ticks played; the play time's limit; past it */
+    uint32_t pend;                             /* a selection waiting for its item's end; PB_OFF: none */
+    uint32_t menu;                             /* the last selection list: where Menu goes */
+    uint32_t num, dig, digt;                   /* the number shown; a first digit, and its time left */
+    uint32_t pop, popped, shown;               /* counts: the number changed; hud.h has shown it; the number */
+    uint32_t aud, seen;                        /* Audio's choice, stream * 3 + channels; streams met in this film */
+    uint32_t pal, box;                         /* the item's lines are PAL's; a number's box is drawn */
+    uint32_t t10, key, out, rnd, on;           /* bookkeeping: tick, key and output words, Disc Menus */
+} pbc_t;
+static FW_XDATA pbc_t pb;
+
+FW_XMEM static uint32_t p16(uint32_t o) { return o + 2u <= vc.psd ? i16(o) : PB_OFF; }
+FW_XMEM static uint32_t p8(uint32_t o) { return o < vc.psd ? xd_ifo[o] : 0u; }
+#define PB_SEL (pb.type == 0x18u || pb.type == 0x1Au)
+
+/* Audio: the stream as recorded, its left channel alone, its right, then the same of a second
+ * stream if there is one. Always all three: a disc with a language a side, or a karaoke voice on
+ * one of them, is as a rule marked plain stereo. */
+FW_XMEM static uint32_t pb_naud(void) { return (pb.seen & 1u) || pb.aud >= 3u ? 2u : 1u; }
+FW_XMEM static void pb_audio(void)
+{
+    pb.aud = pb.aud == 5u || (pb.aud == 2u && !(pb.seen & 1u)) ? 0u : pb.aud + 1u;
+}
+FW_XMEM static void pb_out(void)
+{
+    uint32_t w = pb.sid | (uint32_t)(pb.mode == PB_LIST && PB_SEL) << VCD_O_MENU, a = pb.aud;
+    if (a >= 3u) { a -= 3u; if ((pb.seen & 1u) || pb.t < PB_LOOK) w |= 1u << VCD_O_AUD; }
+    w |= a << VCD_O_CH;
+    if (w != pb.out) { FW_OUT(OUT_VCD) = w; pb.out = w; }
+}
+FW_XMEM static void pb_end(void)               /* the block after the one with the item's last byte */
+{
+    RD_W(W_IT_END) = (((pb.end + 1u) * 2352u - 1u) >> 11) + 1u;
+}
+FW_XMEM static void pb_play(uint32_t s, uint32_t e, uint32_t sid, uint32_t trk)
+{
+    uint32_t b = s * 2352u, ph = b & 2047u;
+    if (!trk || trk != pb.trk) pb.seen = 0;
+    pb.start = s; pb.end = e; pb.sid = sid; pb.trk = trk;
+    pb.dry = pb.wd = pb.t = pb.cut = 0; pb.st = PS_PLAY;
+    pb_out();                                  /* the stream first: the go flushes what is in flight */
+    pb_end();
+    RD_W(W_IT_POS) = ph ? 2352u - ph : 0u;
+    RD_W(W_IT_GO) = b >> 11;
+}
+/* Play item `id`. 0: there is none (or "play nothing"): the picture stays and the list goes on */
+FW_XMEM static int pb_item(uint32_t id)
+{
+    pb.pal = vc.pal;
+    if (id >= 2u && id <= 99u && xd_vtrk[id].start != VC_NONE) {
+        pb_play(xd_vtrk[id].start, xd_vtrk[id].end, 0, id);
+        return 1;
+    }
+    if (id >= 100u && id - 100u < vc.nent) {
+        id -= 100u;
+        pb_play(xd_vent[id], xd_vtrk[xd_ventt[id]].end, 0, xd_ventt[id]);
+        return 1;
+    }
+    if (id >= 1000u && id - 1000u < vc.nseg) {
+        uint32_t k = id - 1000u, n = k + 1u, v = xd_vseg[k] >> 2 & 7u;
+        while (n < vc.nseg && (xd_vseg[n] & 0x20u)) n++;       /* it goes on in the next segments */
+        pb.pal = v & 4u;
+        k = vc.seg0 + 150u * k - vc.delta;
+        pb_play(k, vc.seg0 + 150u * n - 1u - vc.delta, v == 3u || v == 7u ? 0u : v & 3u, 0);
+        return 1;
+    }
+    return 0;
+}
+FW_XMEM static uint32_t pb_wait(uint32_t w)    /* the disc's wait byte, in ticks */
+{
+    return (w <= 60u ? w : (w - 60u) * 10u + 60u) * 100u;
+}
+/* a still without sound: showing it again changes nothing */
+FW_XMEM static int pb_still(uint32_t id)
+{
+    return id >= 1000u && id - 1000u < vc.nseg && !(xd_vseg[id - 1000u] & 3u) && (xd_vseg[id - 1000u] >> 2 & 3u) != 3u;
+}
+/* an extended list has a box for each number: four bytes, x1 y1 x2 y2 in 256ths of the picture,
+ * after four for its links. 0: this list, or this number, has none */
+FW_XMEM static uint32_t pb_area(uint32_t n)
+{
+    uint32_t nos = p8(pb.o + 2u), o;
+    n -= p8(pb.o + 3u);
+    o = pb.o + 36u + 2u * nos + 4u * n;
+    if (!PB_SEL || n >= nos || (pb.type == 0x18u && !(vc.svcd && (p8(pb.o + 1u) & 1u))) || o + 4u > vc.psd) return 0;
+    return p8(o + 2u) > p8(o) && p8(o + 3u) > p8(o + 1u) ? o : 0u;
+}
+/* the number shown gets its box lit, through the menu highlight (hli.h's registers): white at a
+ * third on whatever is there. A list's start has flushed the last one away already */
+FW_XMEM static void pb_box(void)
+{
+    uint32_t a = pb.num ? pb_area(pb.num) : 0u, m = pb.pal ? 18u : 15u;
+    if (a) {
+        FW_OV(OV_PAL + 1u) = 0xFFFFFFu;
+        HL_W(HW_X, (p8(a) * 45u >> 4) << 20 | (p8(a + 2u) * 45u >> 4) << 8);
+        HL_W(HW_Y, (p8(a + 1u) * m >> 3) << 12 | p8(a + 3u) * m >> 3);
+        HL_W(HW_COLI, 0x11115555u);
+    }
+    if (a || pb.box) HL_W(HW_STATE, (uint32_t)(a != 0) << 12);
+    pb.box = a;
+}
+FW_XMEM static void pb_ended(void);
+/* the stream ends here, a few blocks on: the end is an equality, so it must not be behind already */
+FW_XMEM static void pb_cut(void) { RD_W(W_IT_END) = RD_R(R_MAPBLK) + 4u; pb.cut = 1; }
+FW_XMEM static void pb_start(uint32_t id)
+{
+    if (pb_item(id)) return;
+    if (!(RD_JOB & JOB_ITEM)) pb_cut();        /* nothing to play: what plays now is over */
+    pb.trk = 0; pb_out();
+    pb_ended();
+}
+
+FW_XMEM static void pb_linear(uint32_t s)      /* from sector s to the end of the disc */
+{
+    pb.mode = PB_LINEAR; pb.type = 0; pb.num = pb.dig = 0; pb.pend = PB_OFF;
+    pb_play(s, xd_vtrk[vc.last].end, 0, 0);
+}
+/* go to the list at offset `ofs`. A damaged one: 0, and nothing changes */
+FW_XMEM static int pb_goto(uint32_t ofs)
+{
+    uint32_t o = ofs * vc.mult, t;
+    if (ofs >= PB_MULTIN || o >= vc.psd) return 0;
+    t = p8(o);
+    if (t != 0x10u && t != 0x18u && t != 0x1Au && t != 0x1Fu) return 0;
+    pb.o = o; pb.type = t; pb.mode = PB_LIST;
+    pb.i = pb.num = pb.dig = pb.lim = 0; pb.pend = PB_OFF;
+    if (t == 0x10u) {
+        pb.n = p8(o + 1u);
+        t = p16(o + 10u);                      /* 1/15 s, each item; and half a second to start */
+        if (t) pb.lim = t * 20u / 3u + 50u;
+        pb_start(pb.n ? p16(o + 14u) : 0u);
+    } else if (t == 0x1Fu) {
+        pb.mode = PB_STOP;
+        if (!vc.svcd || !pb_still(p16(o + 2u)) || !pb_item(p16(o + 2u))) { pb.st = PS_HOLD; pb_out(); }
+    } else {
+        pb.menu = ofs;
+        pb.n = 1; pb.loops = p8(o + 17u) & 0x7Fu;
+        t = p16(o + 18u);
+        if (pb_still(t)) pb.loops = 1;
+        pb_start(t);
+    }
+    return 1;
+}
+FW_XMEM static uint32_t pb_link(uint32_t k) { return pb.mode == PB_LIST ? p16(pb.o + k) : PB_OFF; }
+/* the target of number n in a selection list */
+FW_XMEM static uint32_t pb_numofs(uint32_t n)
+{
+    uint32_t b = p8(pb.o + 3u);
+    return n >= b && n - b < p8(pb.o + 2u) ? p16(pb.o + 20u + 2u * (n - b)) : PB_OFF;
+}
+FW_XMEM static int pb_go(uint32_t ofs)         /* a viewer's choice */
+{
+    if (ofs >= PB_MULTIN) return 0;
+    if (PB_SEL && pb.st == PS_PLAY && (p8(pb.o + 17u) & 0x80u)) { pb.pend = ofs; return 1; }
+    return pb_goto(ofs);
+}
+/* the entry playing, 0-based: the last that starts at or before the sector being read. For an
+ * item's first tenth of a second that is its start: the reader may still be on its way */
+FW_XMEM static uint32_t pb_entry(uint32_t *past)
+{
+    uint32_t b = pb.t < PB_FRESH ? pb.start * 2352u >> 11 : FW_IN(IN_TOC_LIN), lo = 0, hi = vc.nent;
+    while (hi - lo > 1u) {
+        uint32_t m = (lo + hi) >> 1;
+        if (xd_vent[m] * 2352u >> 11 <= b) lo = m; else hi = m;
+    }
+    *past = b >= (xd_vent[lo] * 2352u >> 11) + 258u;           /* toc.h's three seconds */
+    return lo;
+}
+/* the viewer may have gone into another film than the list's: it plays to its own end instead */
+FW_XMEM static void pb_aim(void)
+{
+    uint32_t past, t = xd_ventt[pb_entry(&past)];
+    if (t == pb.trk) return;
+    pb.trk = t; pb.end = xd_vtrk[t].end; pb.lim = 0;
+    pb_end();
+}
+/* Prev/Next by entry point: `n` steps, inside the film a list plays, anywhere without a list */
+FW_XMEM static void pb_step(uint32_t next, uint32_t n)
+{
+    uint32_t past, e = pb_entry(&past), t = xd_ventt[e];
+    if (pb.mode != PB_LINEAR) { if (!pb.trk) return; pb_aim(); t = pb.trk; }    /* nothing in a still */
+    for (; n; n--) {
+        if (next) {
+            if (e + 1u >= vc.nent || (pb.mode != PB_LINEAR && xd_ventt[e + 1u] != t)) break;
+            e++;
+        } else if (past) past = 0;
+        else if (e && (pb.mode == PB_LINEAR || xd_ventt[e - 1u] == t)) e--;
+    }
+    if (next && n) return;                                     /* past the last: as on a DVD, nothing */
+    pb.lim = 0;                                                /* the play time was from the item's start */
+    pb_play(xd_vent[e], pb.end, 0, pb.trk);
+}
+/* the item is over (or its loop is) */
+FW_XMEM static void pb_ended(void)
+{
+    uint32_t w;
+    pb.st = PS_HOLD;
+    if (pb.mode != PB_LIST) return;
+    if (pb.pend != PB_OFF) { w = pb.pend; pb.pend = PB_OFF; if (pb_goto(w)) return; }
+    if (!PB_SEL) { w = p8(pb.o + 12u); pb.wait = pb_wait(w); if (w != 255u) pb.st = PS_WAIT; return; }
+    if (pb.loops != 1u) { if (pb.loops) pb.loops--; if (pb_item(p16(pb.o + 18u))) return; }
+    w = p8(pb.o + 16u);
+    pb.wait = pb_wait(w);
+    if (w != 255u) pb.st = PS_WAIT;
+}
+/* the wait is over */
+FW_XMEM static void pb_timeout(void)
+{
+    uint32_t t, k, n;
+    pb.st = PS_HOLD;
+    if (!PB_SEL) {
+        if (++pb.i < pb.n) { pb_start(p16(pb.o + 14u + 2u * pb.i)); return; }
+        if (!pb_goto(p16(pb.o + 6u))) { pb.mode = PB_STOP; pb_out(); }
+        return;
+    }
+    if (pb_goto(p16(pb.o + 14u))) return;
+    n = p8(pb.o + 2u); t = p8(pb.o + 3u);
+    if (!n) return;
+    for (k = pb.rnd; k >= n; k -= n) ;
+    for (pb.i = 0; pb.i < n; pb.i++, k = k + 1u < n ? k + 1u : 0u)
+        if (pb_goto(pb_numofs(t + k))) return;
+}
+/* Default: a link, or by the entry playing */
+FW_XMEM static uint32_t pb_default(void)
+{
+    uint32_t d = pb_link(12u), past, e, k;
+    if (d != PB_MULTI && d != PB_MULTIN) return d;
+    e = pb_entry(&past);
+    for (k = 0; k < e && xd_ventt[e - k - 1u] == xd_ventt[e]; k++) ;
+    return k < p8(pb.o + 2u) ? p16(pb.o + 20u + 2u * k) : PB_OFF;
+}
+FW_XMEM static void pb_pop(void) { pb.shown = pb.num; pb.pop++; pb_box(); }    /* show it, though a list may start at once */
+/* the next number up (or down) that goes anywhere */
+FW_XMEM static void pb_num(uint32_t up)
+{
+    uint32_t b = p8(pb.o + 3u), n = p8(pb.o + 2u), k, c = pb.num;
+    for (k = 0; k < n; k++) {
+        if (up) c = c + 1u < b || c + 1u >= b + n || !(k | c) ? b : c + 1u;
+        else    c = !(k | c) || c <= b ? b + n - 1u : c - 1u;
+        if (c < 100u && pb_numofs(c) < PB_MULTIN) { pb.num = c; pb_pop(); return; }
+    }
+}
+/* the nearest number's box in the arrow's direction; a list without boxes steps its numbers */
+FW_XMEM static void pb_arrow(uint32_t k)
+{
+    uint32_t a = pb.num ? pb_area(pb.num) : 0u, b = p8(pb.o + 3u), n, c, best = VC_NONE, to = 0;
+    int32_t x, y, t;
+    if (!a) { pb_num(k == K_UP || k == K_RT); return; }
+    x = (int32_t)(p8(a) + p8(a + 2u)); y = (int32_t)(p8(a + 1u) + p8(a + 3u));
+    for (n = p8(pb.o + 2u), c = b; n; n--, c++) {
+        uint32_t q = pb_area(c);
+        int32_t dx, dy;
+        if (!q || c == pb.num || c > 99u || pb_numofs(c) >= PB_MULTIN) continue;
+        dx = (int32_t)(p8(q) + p8(q + 2u)) - x; dy = (int32_t)(p8(q + 1u) + p8(q + 3u)) - y;
+        if (k == K_UP || k == K_DN) { t = dx; dx = dy; dy = t; }
+        if (k == K_UP || k == K_LF) dx = -dx;
+        if (dx <= 0) continue;
+        dx += 2 * (dy < 0 ? -dy : dy);
+        if ((uint32_t)dx < best) { best = (uint32_t)dx; to = c; }
+    }
+    if (to) { pb.num = to; pb_pop(); }
+}
+FW_XMEM static void pb_digit(uint32_t d)
+{
+    uint32_t max = p8(pb.o + 2u) + p8(pb.o + 3u);              /* one past the last number */
+    if (pb_link(12u) == PB_MULTIN) return;
+    if (pb.dig) { d += 10u * (pb.dig - 1u); pb.dig = 0; }
+    else if (d * 10u < max) { pb.dig = d + 1u; pb.digt = PB_DIGIT; pb.num = d; pb_pop(); return; }
+    pb.num = d; pb_pop();
+    if (!pb_go(pb_numofs(d))) pb.num = 0;
+}
+FW_XMEM static void pb_key(uint32_t k, uint32_t n)
+{
+    uint32_t sel = pb.mode == PB_LIST && PB_SEL;
+    if (k == K_NEXT || k == K_PREV) {
+        if (!pb_go(pb_link(k == K_NEXT ? (sel ? 8u : 6u) : (sel ? 6u : 4u)))) pb_step(k == K_NEXT, n);
+        return;
+    }
+    if (!pb.on) return;
+    if (k == K_RET) { (void)pb_go(pb_link(sel ? 10u : 8u)); return; }
+    if (k == K_MENU || k == K_TITLE) {
+        if (!vc.psd) return;
+        if (k == K_MENU && !sel && pb.menu != PB_OFF && pb_goto(pb.menu)) return;
+        (void)pb_goto(0);
+        return;
+    }
+    if (!sel) return;
+    if (k < 10u) pb_digit(k);
+    else if (k == K_SEL) {
+        uint32_t d = pb.num;
+        pb.dig = 0;
+        if (!d) { if (pb_go(pb_default())) return; pb_num(1); d = pb.num; }
+        if (!pb_go(pb_numofs(d))) pb.num = 0;
+    } else { pb.dig = 0; pb_arrow(k); }
+}
+/* one 10 ms tick. fl: IN_SCR_FLAGS; job: the reader's JOB word */
+FW_XMEM static void pb_tick(uint32_t fl, uint32_t job)
+{
+    if (pb.dig && !--pb.digt) { uint32_t d = pb.num; pb.dig = 0; if (!pb_go(pb_numofs(d))) pb.num = 0; }
+    pb.rnd = (pb.rnd * 5u + 1u) & 255u;
+    if (!(job & JOB_ITEM)) {
+        if (pb.st != PS_PLAY && pb.mode != PB_STOP && pb.trk) pb.st = PS_PLAY;   /* the viewer went back into the film */
+        pb.dry = pb.wd = 0;
+        if (pb.mode != PB_LINEAR && pb.trk) pb_aim();
+        if (pb.st == PS_PLAY && ++pb.t >= pb.lim && pb.lim && !pb.cut
+            && FW_IN(IN_TOC_LIN) + 3u * 86u < pb.end * 2352u >> 11) pb_cut();
+        return;
+    }
+    if (pb.st == PS_PLAY) {
+        if ((fl & (SCR_F_AUD_DRY | SCR_F_VBUF_EMPTY)) == (SCR_F_AUD_DRY | SCR_F_VBUF_EMPTY)) pb.dry++;
+        else pb.dry = 0;
+        if (pb.dry >= PB_DRY || ++pb.wd >= PB_WD) pb_ended();
+    } else if (pb.st == PS_WAIT) {
+        if (pb.wait) pb.wait--; else pb_timeout();
+    }
+}
+/* the disc is in: its first list, or its first film */
+FW_XMEM static void pb_mount(uint32_t menus)
+{
+    uint32_t i;
+    for (i = 0; i < sizeof pb / 4u; i++) ((uint32_t *)&pb)[i] = 0;
+    pb.on = menus; pb.menu = pb.pend = PB_OFF; pb.out = VC_NONE; pb.rnd = FW_CYCLES & 255u;
+    vcd_on = vc_ok ? 2u : 3u;
+    if (!vc_ok) { pb_out(); return; }
+    if (!menus || !vc.psd || !pb_goto(0)) pb_linear(xd_vtrk[vc.first].start);
+}
+/* Disc Menus was switched while the disc plays: a film goes on, to the disc's end or its own */
+FW_XMEM static void pb_menus(uint32_t on)
+{
+    pb.on = on;
+    if (on || pb.mode == PB_LINEAR) return;
+    if (!pb.trk || (RD_JOB & JOB_ITEM)) { pb_linear(xd_vtrk[vc.first].start); return; }
+    pb.mode = PB_LINEAR; pb.type = pb.num = pb.dig = 0; pb.pend = PB_OFF; pb.trk = pb.lim = 0; pb.end = xd_vtrk[vc.last].end;
+    pb_end();
+    pb_out();
+}
+/* The main loop's visit, about once a millisecond and at every Next/Prev. Returns the events left. */
+FW_XMEM static uint32_t vcd_pass(uint32_t now, uint32_t ev)
+{
+    uint32_t c = FW_IN(IN_LIN_CTL), job = RD_JOB, k = FW_IN(IN_VCD), hdr;
+    if (job & JOB_ON) return ev;
+    if (!(c & LIN_C_RAW)) { vcd_on = 0; FW_OUT(OUT_VCD) = 0; return ev; }      /* the disc went */
+    if (vcd_on == 1u) {
+        pb_mount(k >> VCD_I_MENUS & 1u);
+        pb.key = k; pb.t10 = now;
+        return ev;
+    }
+    pb.seen |= k >> VCD_I_SEEN & 0x1FFu;
+    pb_out();
+    if (vcd_on == 3u) return ev;
+    hdr = FW_IN(IN_TOC_HDR);
+    /* the Main's own table for this disc came after ours: it knows the films' starts only */
+    if ((hdr & TOC_H_VALID) && FW_IN(IN_TOC_TOT) && (hdr & TOC_H_N) != vc.nent) vc_toc();
+    if ((k >> VCD_I_MENUS & 1u) != pb.on) pb_menus(k >> VCD_I_MENUS & 1u);
+    if (ev & EV_TOC_SKIP) {
+        FW_EVENTS = EV_TOC_SKIP;
+        ev &= ~EV_TOC_SKIP;
+        pb_key(hdr & TOC_H_DIR ? K_NEXT : K_PREV, hdr >> TOC_H_MAG_SH & 31u);
+    }
+    if ((k ^ pb.key) & (15u << VCD_I_SEQ)) pb_key(k & 31u, 1);
+    pb.key = k;
+    if (now - pb.t10 >= PB_TICK) {
+        pb.t10 = now - pb.t10 >= 8u * PB_TICK ? now : pb.t10 + PB_TICK;
+        if (!(FW_IN(IN_OV_GEO) & OVG_PAUSE)) pb_tick(FW_IN(IN_SCR_FLAGS), job);
+    }
+    if (pb.box && !pb.num) pb_box();
+    return pb.pop != pb.popped ? ev | EV_LINK : ev;            /* a bit that only wakes the overlays: they read EVENTS */
+}
+/* The reader turns a seek's block into a sector by a sum that comes out low, by three seconds at
+ * a full disc's end; this brings its error under half a second, still early. */
+FW_XMEM static __attribute__((noinline)) void vc_rbn(uint32_t slot, uint32_t b)
+{
+    FW_OUT(slot) = vcd_on ? b + (b >> 11) + (b >> 13) : b;
+}

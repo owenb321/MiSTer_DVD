@@ -143,7 +143,12 @@
 #define LGH_1X       (1u << 18)   /* drawn at 1x */
 #define LGH_GOOD     (1u << 19 | 1u << 28)   /* magic and format; whole units, not past the bitmap */
 #define IN_LOGO_COL  35  /*       [23:0] its colour [31:24] its speeds */
-#define FW_NIN       36
+#define IN_VCD       36  /* VCD/SVCD: the last menu key as a mailbox: [4:0] its code (pbc.h K_*), then */
+#define VCD_I_SEQ    5   /*        [8:5] counts presses */
+#define VCD_I_MENUS  9   /*        Disc Menus is On */
+#define VCD_I_SEEN   10  /*        [18:10] streams met since the last flush: audio 0xC1; then SVCD
+                          *        subtitles 0-3, CVD subtitles 0-3 (ps_demux.sv) */
+#define FW_NIN       37
 
 #define TRK_F_FF     0x1u
 #define TRK_F_REW    0x2u
@@ -229,6 +234,9 @@
 #define OUT_TRK_RBN  21  /*        the entry / exit seek's target, written before the strobe */
 #define OUT_VCD      22  /* VCD/SVCD (rd_vcd.h): the levels below */
 #define VCD_O_SID    0   /*        the video stream to decode, 0xE0 + this [1:0] */
+#define VCD_O_MENU   2   /*        a menu is up: the D-pad is its */
+#define VCD_O_AUD    3   /*        the MPEG audio stream, 0xC0 + this */
+#define VCD_O_CH     4   /*        [5:4] 0 both channels, 1 the left on both sides, 2 the right */
 #define FW_NOUT      23
 
 /* ---- PULSE bits (fw_io NPULSE) ---- */
