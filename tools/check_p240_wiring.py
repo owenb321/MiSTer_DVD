@@ -25,6 +25,9 @@ import os
 import re
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from check_fw_io_wiring import ov_geo  # noqa: E402
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 EMU = os.path.join(ROOT, "dvd", "emu.sv")
 
@@ -135,8 +138,9 @@ def main():
     # Overscan (docs/overscan.md) boxes the overlays into the shrunk picture: they take
     # ov_ah, which IS act_h_eff whenever Overscan is off.
     n_act = len(re.findall(r"\.act_h_i *\( *ov_ah *\)", src))
+    n_act += (ov_geo(strip_comments(raw)) or {}).get('act_h') == 'ov_ah'          # the seek bar's (dvd/fw/ov.h)
     if n_act != 3:
-        fails.append("act_h_i: %d of 3 overlays take ov_ah (transport_hud, seek_bar, "
+        fails.append("act_h_i: %d of 3 overlays take ov_ah (transport_hud, the seek bar, "
                      "idle_logo must all bottom-anchor to the real active height; "
                      "idle_logo shows over LIVE content via the screensaver and Stop)"
                      % n_act)

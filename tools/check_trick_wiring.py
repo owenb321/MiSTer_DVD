@@ -53,7 +53,7 @@ ROOT = os.path.join(HERE, '..')
 
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from check_fw_io_wiring import scrub_wire  # noqa: E402
+from check_fw_io_wiring import ov_geo, scrub_wire  # noqa: E402
 
 
 def strip_comments(src):
@@ -282,12 +282,11 @@ def check(emu_src, qsf_src):
              f"transport_hud .scrub_tier is not trick_tier in trick play: {port(th, 'scrub_tier')!r}")
         want((port(th, 'scrub_dir') or '').startswith('trick_active ? ~trick_rev'),
              f"transport_hud .scrub_dir is not ~trick_rev in trick play: {port(th, 'scrub_dir')!r}")
-    sb = inst(src, 'seek_bar')
-    if sb is not None:
-        want('trick' not in (port(sb, 'active') or port(sb, 'bar_active') or ''),
-             'seek_bar shows in trick play (it is the scrub\'s bar: base and target are stale)')
-        want(re.search(r'\|\s*trick_active\s*\)?\s*$', (port(sb, 'force_show') or '').strip()),
-             f"seek_bar .force_show lacks trick_active (no progress bar in trick play): {port(sb, 'force_show')!r}")
+    # the bar itself is firmware (dvd/fw/ov.h): its scrub half is scr_bar_active alone, so a
+    # trick gesture has no stale base or target; trick play forces the live-playhead bar up
+    fs = (ov_geo(src) or {}).get('force')
+    want(re.search(r'\|trick_active$', fs or ''),
+         f"IN_OV_GEO OVG_FORCE lacks trick_active (no progress bar in trick play): {fs!r}")
 
     # the HUD clock: cell start and cell-elapsed from the SAME NAV pack (latched
     # together at dsi_commit), else a cell crossing reads a cell ahead, then back
@@ -372,8 +371,8 @@ RED = [
     ('R20 the pair not latched at a NAV pack', 'if (dsi_commit) begin hud_cs_l <= cur_cell_start_w;',
      'if (1\'b0) begin hud_cs_l <= cur_cell_start_w;'),
     ('R21 the pair survives a flush', "if (!pipe_rst_n)     hud_pair_v <= 1'b0;", "if (1'b0)     hud_pair_v <= 1'b0;"),
-    ('R22 no progress bar in trick play', '.force_show ((cdda_mode_w && hud_persist_w) | trick_active),',
-     '.force_show ((cdda_mode_w && hud_persist_w)),'),
+    ('R22 no progress bar in trick play', '(cdda_mode_w && hud_persist_w) | trick_active,',
+     '(cdda_mode_w && hud_persist_w),'),
     ('R26 the OSD Trick Play option ignored', '!hl_btns_armed && !still_active && !stopped_w &&\n                       !status[30];',
      '!hl_btns_armed && !still_active && !stopped_w;'),
     ('R12 connection only in a comment', '.trick_go       (trick_go),', ".trick_go       (1'b0), // (trick_go)"),

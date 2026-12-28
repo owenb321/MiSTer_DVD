@@ -48,7 +48,7 @@
 #   N2  emu: step_session not inverted      -> A14
 #   N3  emu: session latched from step_edge -> A14
 #   Q1  emu: pause_seed not inverted        -> A15
-#   Q2  emu: seek_bar not given the shared latch -> A15
+#   Q2  emu: the seek bar not given the shared latch -> A15
 #   Q3  hud: paused vis ORs persist/show_tmr -> T6p-g/T6p-l (THE REPORTED DEFECT)
 #   P2  emu: step_paused cleared on pause_aud -> A15
 #   P3  emu: the PAUSE ICON fed the mask    -> A15
@@ -247,8 +247,8 @@ mut N3 "$E" "$TMP/N3.sv" "s/else if (step_tgl ^ step_tgl_q)       step_session <
 mut Q1 "$E" "$TMP/Q1.sv" "s/    .pause_seed   (!step_paused),/    .pause_seed   (step_paused),/" \
     && red_emu "Q1 pause_seed not inverted" "$TMP/Q1.sv" "transport_hud .pause_seed"
 
-mut Q2 "$E" "$TMP/Q2.sv" "s/    .pause_vis  (hud_pause_show_w),/    .pause_vis  (pause_q \&\& !step_paused),/" \
-    && red_emu "Q2 seek_bar given its own expression, not the shared latch" "$TMP/Q2.sv" "seek_bar .pause_vis"
+mut Q2 "$E" "$TMP/Q2.sv" "s/                hud_pause_show_w, menus_on/                pause_q \&\& !step_paused, menus_on/" \
+    && red_emu "Q2 the seek bar given its own expression, not the shared latch" "$TMP/Q2.sv" "seek bar OVG_PAUSE"
 
 mut P2 "$E" "$TMP/P2.sv" "s/        else if (~pause_q)                   step_paused  <= 1'b0;/        else if (~pause_aud) step_paused <= 1'b0;/" \
     && red_emu "P2 step_paused cleared on ~pause_aud" "$TMP/P2.sv" "the step_paused latch is not"

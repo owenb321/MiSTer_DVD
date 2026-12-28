@@ -106,7 +106,7 @@ def main():
     has('film24', "wire film24_eff = filmp_eff & ~pal_eff;", 'film24_eff follows the source')
     has('filmp', "wire filmp_eff = (film_want & ~interlaced_eff & (film_forced | ~analog_want)) | std_conv_film;",
         'the scaler path holds the film raster; the analog path must not')
-    for inst in ('transport_hud_inst', 'seek_bar_inst', 'idle_logo_inst'):
+    for inst in ('transport_hud_inst', 'idle_logo_inst'):
         port('overlay', inst, 'pal_mode', 'ov_pal', 'overlays are drawn on the raster after the scaler')
     has('act_vres', "wire [11:0] act_vres = p240_eff ? (ov_pal ? 12'd288 : 12'd240) : (ov_pal ? 12'd576 : 12'd480);",
         'the overlays\' active window is the raster\'s')

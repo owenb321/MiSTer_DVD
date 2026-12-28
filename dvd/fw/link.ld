@@ -13,12 +13,12 @@ SECTIONS {
     .text : { KEEP(*(.text.start)) *(.text.unlikely .text.unlikely.*)
               *(.text.startup .text.startup.*) *(.text .text.*)
               *(.rodata*) *(.srodata*) *(.rovol*) } > TCM
-    .xtext : { *(.xtext.hot) *(.xtext.mnt) *(.xtext.fet) *(.xtext.lk) *(.xtext.vm) *(.xtext.hli)
+    .xtext : { *(.xtext.hot) *(.xtext.mnt) *(.xtext.fet) *(.xtext.lk) *(.xtext.vm) *(.xtext.hli) *(.xtext.ov)
                *(.xtext .xtext.*) } > XMEM   /* FW_XHOT first (xmem.h) */
     .data : { *(.data*) *(.sdata*) } > TCM
     .bss  : { __bss_start = .; *(.bss*) *(.sbss*) *(COMMON) . = ALIGN(4); __bss_end = .; } > TCM
     /* tables in DDR3 (xdata.h): no contents in the image, none at reset */
-    .xdata (NOLOAD) : { *(.xdata) } > XDATA
+    .xdata (NOLOAD) : { *(.xdata.cf) *(.xdata) } > XDATA   /* xd_cfirst first: 0x4001_0000, the benches' address */
     /* the DVD VM's state (vm.h): the top 96 bytes, a fixed address for the benches, and not
      * in .bss, so vm_init zeroes it, not the C runtime. The stack starts below it. */
     .vmstate 0x3FA0 (NOLOAD) : { *(.vmstate) } > TCM

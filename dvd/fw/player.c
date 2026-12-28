@@ -21,6 +21,7 @@
 #include "rd.h"
 #include "vm.h"
 #include "hli.h"
+#include "ov.h"
 
 static scrub_t scr;                    /* .bss: all zero = scrub_ctrl's reset state */
 static lin_t lin;                      /* ... and lin_rate's */
@@ -30,6 +31,7 @@ static trick_t tk;                     /* ... and trick_ctrl's */
 static ab_t ab;                        /* ... and ab_repeat's */
 static hli_t hl;                       /* the menus' buttons (hli.h): unclaimed */
 static rd_t rd;                        /* the reader's parse jobs (rd.h): no job open */
+static ov_t ov;                        /* the overlays (ov.h): hidden, as ov_draw resets */
 static uint32_t tk_outw;               /* OUT_TRICK as last written (OUT resets to 0) */
 static toc_t tc;                       /* ... and cdda_toc's walk (toc.h) */
 static uint32_t sk_out;                /* OUT_SEEK_PREV as last written */
@@ -217,6 +219,21 @@ static void read_scrub_in(scrub_in_t *in)
     in->jump_off   = FW_IN(IN_JUMP_OFF);
 }
 
+/* the bar's span on a track table (ov.h) */
+static uint32_t ov_trk(uint32_t *s, uint32_t *e)
+{
+    return toc_bounds(&tc, FW_IN(IN_TOC_HDR), s, e);
+}
+
+/* a turn's inputs, read here in DDR3 code rather than handed over: every value main keeps for
+ * a call costs its own lines, and they are the I-cache's scarce ones (4b "The I-cache") */
+FW_XOV static void ov_run(void)
+{
+    ov_in_t oi = { scr_bar_active(&scr), ov.tgt, scr.bar_base, FW_IN(IN_CUR_RBN),
+                   FW_IN(IN_T_FIRST), FW_IN(IN_T_LAST), FW_IN(IN_CHAP), FW_CYCLES };
+    ov_pass(&ov, &oi);
+}
+
 int main(void)
 {
     vm_init();
@@ -266,7 +283,7 @@ int main(void)
         uint32_t ts = scr_tgt_secs(&scr, &in);
         uint32_t tier = scr.want ? scr_tier_of(&scr, now) : 0u;
         FW_OUT(OUT_BAR_BASE) = scr.bar_base;
-        FW_OUT(OUT_BAR_TGT)  = scr.want ? scr_target(&scr, &in) : scr.released_tgt;
+        FW_OUT(OUT_BAR_TGT)  = ov.tgt = scr.want ? scr_target(&scr, &in) : scr.released_tgt;
         FW_OUT(OUT_SCRUB)    = ts | tok << SCRUB_O_TOK | ba << SCRUB_O_BAR | scr.dir << SCRUB_O_DIR
                              | tier << SCRUB_O_TIER;
 
@@ -353,5 +370,9 @@ int main(void)
         if (vm_on) vm_pass();
         rd_pass(&rd);
         if (vm_on) vm_pass();
+        /* The overlays (ov.h): last, and only if this pass has room. */
+        if (vm_on && ov_wanted(&ov, ev, FW_IN(IN_OV_GEO), ba)
+            && (FW_CYCLES - now < OV_BUSY || ++ov.skip >= OV_SKIPS))
+            ov_run();
     }
 }

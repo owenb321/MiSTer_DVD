@@ -2462,7 +2462,7 @@ deleted. `tools/check_vr_oracles.py` and `tools/lin_toc_ref.py` become the firmw
 | `fw_bench` latency, interleaved: menu entry, button jump | ✅ (§4e) |
 | Save states: `sstate_stress.py`, and a state saved by v0.12.0 loaded here | ✅ 2026-12-27: Toy Story 2 (40 ops, 9 loads) and Scooby-Doo 2 (30 ops, 12 loads), 0 fails; states cross both ways, every register equal |
 | `nav_offline --library` against libdvdnav | ✅ 2026-12-27: 1,597 images, **0 differences**: 1,535 agree (541 of them only boot, their script finds nothing to press), 31 use random numbers, 22 libdvdnav cannot navigate, 3 stop at the search cap or without a landing. The other 6 have no table the tool can read: 4 without ISO9660, one bad test image, and Vantage Point (an incomplete rip whose menu table points past the image; it plays the same on both builds, `ifo_nogood` set on both) |
-| `nav_offline --library --ab`, the C against the microcode | ⏳ running: 543 images, 0 differences |
+| `nav_offline --library --ab`, the C against the microcode | ✅ 1,597 images, 0 differences (2026-12-28; 1,591 compared, 6 the tool cannot read: a truncated rip, a bad test image, four without ISO 9660) |
 | `nav_diff` on the rig | ✅ 2026-12-27: 30 button landings on 13 discs, all libdvdnav's. Not compared: Toy Story 2 (a button there plays trailers, no menu to land on; the path is v0.12.0's) and Simpsons Christmas 2 (no confirmed menu in 300 s) |
 | Stock Main: recorder disc, UDF-only disc | ✅ (§4q) |
 | Stock Main: a flat file's total | ✅ two SVCD `.mpg` files: 3:32 and 4:07 from the first frame, as on the custom Main; v0.12.0 there starts at 3:41 and 4:16 and drifts down |
@@ -2490,7 +2490,7 @@ With one to three windows a side this shows the same behaviour, not an exact rat
 `disp_sched.sv` and `resample_addrgen.v` are unchanged since v0.12.0. A hysteresis on the due
 compare would remove it in both; that is a separate change.
 
-### 7c. What else can shrink (survey 2026-12-27; prototypes fitted, nothing built)
+### 7c. What else can shrink (survey 2026-12-27; being built, §7d)
 
 Where the final build's 36,528 ALMs are: `mpeg2video` 10,480, the MiSTer framework 6,496 (`sys_top` less `emu`), audio decode
 4,235, the reader 2,932, the CPU with its registers and DDR3 port 1,712, `mem_shim_burst` 1,462, `emu.sv`'s own glue 1,234,
@@ -2517,6 +2517,45 @@ buffer and the 188-bit `mvec` skid buffer in MLABs, 150 to 250 (the second is on
 event-rate states (cell load, angle pick, seek scan, stills), 400 to 900, where the decision-against-real-time races are.
 
 **Limits:** 22 M10K are free against a floor of 20, so nothing here may cost block RAM. TCM is nearly full, so the new code goes to XMEM.
+
+### 7d. The overlays: decisions in firmware, drawing in logic (2026-12-28)
+
+**The split.** `dvd/ov_draw.sv` holds what a pixel needs: box compares, a 32 × 16 notch memory, the text plane, the font ROM
+and the two pipelines at their old depths. `dvd/fw/ov.h` decides everything else and writes it through a write-only window,
+`0x2000_C000 + 4k` (k < 128; the map is in `ov_draw.sv`'s header). A write takes one cycle and never waits; a read, or a
+partial write, is an `IO_ERR`. The old modules stay in the tree as bench oracles. Order: the seek bar (done), then the status
+line and popups on the same block (its text half is wired out and hidden until then).
+
+**The seek bar** (`dvd/seek_bar.sv` retired from the core). Inputs: `IN_OV_GEO` (the box, and the menu / pause / force / no-notch
+levels that were its ports), `IN_OV` (the chapter count), `EV_SHOW` (`hud_user_evt`), `EV_PGC` (`pgc_loaded`). The rest the
+firmware already had: the scrub's base and target, the playhead, the track's bounds, the program map in `seek_map`. The cells'
+first sectors were write-only to it, so `rd_walk.h` now also stores each one in XDATA (`xd_cfirst`, fixed at `0x4001_0000`).
+
+What differs from `seek_bar`, deliberately:
+- **a cell past 128 is marked at its own start.** `seek_bar` read its cell table with a 7-bit index, so a program in cell 130
+  got cell 2's notch. The spec's maximum is 255 cells;
+- a new PGC's notches replace the old ones when all are ready (~30 ms for 100); `seek_bar` blanked them first;
+- updates are up to ~1.5 ms late, under a tenth of a video frame.
+
+**★ The pass budget shaped it.** Done in one go, a notch set made a 10,013-cycle pass against the 5,400 budget. So:
+- one small piece of work a turn (control, fill, cursor, or one notch step), and only in a pass still under `OV_BUSY`
+  (3,950 cycles); after 8 refusals it goes anyway. Its events are sticky, so waiting loses nothing;
+- **no turn at all while hidden and unchanged** (`ov_wanted`). A turn's DDR3 code pushes the main loop's lines out of the
+  4 KiB I-cache, so an idle overlay still lengthened every pass;
+- the call from `main` passes nothing: `ov_run` re-reads its inputs. Values `main` keeps alive for a call cost `main` lines;
+- `rd_pass`'s open-job half moved out of line (`rd_job`, `FW_COLD`). It was ~90 instructions inlined among the ones every idle
+  pass runs. `fw_linrate`'s worst pass went 5,343 → 5,156 with the bar in, and its median 2,156 → 2,088.
+
+⚠ **For the next port:** `main` and its helpers span more than the cache, so growth in `main` moves the worst pass by hundreds
+of cycles. Before adding to it, look for event-only code still inlined there.
+
+**Bench image.** `player_ov.hex` scales the popup by 1,000 and the scrub by only 100. In `player_b1000` a scrub tick lands in
+every pass, which no real pass sees, and the overlays starve.
+
+**Gates.** `bench/dvd/run_fw_ov.sh --red` (six seeds beside `seek_bar`, every pixel compared, 12 mutants);
+`bench/dvd/reader_fwbox.sv` checks `xd_cfirst` against the reader's own cell strobe in every reader bench;
+`tools/check_fw_io_wiring.py` `[ov]` and `ov_geo()`, which the checkers that used to read `seek_bar`'s ports now share.
+⏳ Not yet fitted or on the rig.
 
 ## 8. Verification method
 

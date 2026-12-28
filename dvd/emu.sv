@@ -354,6 +354,7 @@ wire        fw_vw_stb, fw_vw_ack;
 wire [31:0] fw_vw_rdata;
 // The HLI window (4n), 0x2000_8000: nav_pci_inst's hw_* port, sharing the same three
 wire        fw_hw_stb, fw_hw_ack;
+wire        fw_ov_we;                 // the overlay window (dvd/ov_draw.sv): address and data shared
 wire [31:0] fw_hw_rdata;
 wire        hli_ovr;          // sticky: an HLI commit the firmware had not taken was overwritten
 wire        rd_toc_w;         // a DVD-VR image's track table, one word a strobe (its data: fw_rw_wdata)
@@ -7675,7 +7676,7 @@ fw_cpu_sys #(.FW_HEX("dvd/fw/player.hex")) fw_cpu_inst (
     .x_data   (xm_data)
 );
 
-fw_io #(.NIN(29), .NOUT(22), .NEV(15), .NPULSE(14), .NCAP(2), .NEVS(4), .NDAT(3), .RW_EN(1)) fw_io_inst (
+fw_io #(.NIN(29), .NOUT(22), .NEV(17), .NPULSE(14), .NCAP(2), .NEVS(4), .NDAT(3), .RW_EN(1)) fw_io_inst (
     .clk      (clk_sys),
     .rst      (fw_rst),
     .io_addr  (fw_io_addr),
@@ -7690,7 +7691,7 @@ fw_io #(.NIN(29), .NOUT(22), .NEV(15), .NPULSE(14), .NCAP(2), .NEVS(4), .NDAT(3)
                 trick_nav_w,                                     // 27 IN_TRK_NAV
                 28'd0, trick_edge_w, trick_allowed,              // 26 IN_TRICK
                 trick_held_rew, trick_held_ff,
-                32'd0,                                           // 25 unused (cdda_toc's reserve, returned)
+                24'd0, hud_nr_ch,                                // 25 IN_OV
                 lin_blk_w,                                       // 24 IN_TOC_LIN
                 15'd0, toc_rdata_w[48:32],                       // 23 IN_TOC_HI
                 toc_rdata_w[31:0],                               // 22 IN_TOC_LO
@@ -7718,14 +7719,17 @@ fw_io #(.NIN(29), .NOUT(22), .NEV(15), .NPULSE(14), .NCAP(2), .NEVS(4), .NDAT(3)
                 smap_cell_n, smap_pm_n, 7'd0,                    //  3 IN_CHAP
                 chap_disp_act & ~toc_nav_on, hud_cur_ch,
                 bar_tgt_rbn_w,                                   //  2 IN_PREV_RBN (raw)
-                32'd0,                                           //  1 unused (IN_TOT_BLK, formed in firmware)
+                4'd0, cdda_mode_w | toc_nav_on,                  //  1 IN_OV_GEO: OVG_NOTICK,
+                (cdda_mode_w && hud_persist_w) | trick_active,   //    OVG_FORCE,
+                hud_pause_show_w, menus_on && menu_active,       //    OVG_PAUSE, OVG_MENU,
+                ov_ah, ov_aw,                                    //    the box's height and width
                 31'd0, xm_xok}),                                 //  0 IN_SYS: [0] the XMEM image verified
     .out_flat (fw_out_flat),
-    // EV_TRK_BRK, EV_AB_CXL, EV_AB, EV_TOC_SKIP, EV_DN, EV_UP, EV_LF, EV_RT, EV_CANCEL, EV_DSI,
+    // EV_PGC, EV_SHOW, EV_TRK_BRK, EV_AB_CXL, EV_AB, EV_TOC_SKIP, EV_DN, EV_UP, EV_LF, EV_RT, EV_CANCEL, EV_DSI,
     // EV_JUMP, EV_SEC, EV_FLUSH, EV_MOUNT, EV_PTS (the last four stamped). ⚠ rst is
     // reset_n's, and a flush restarts only lin_rate's measurement WINDOW: on pipe_rst_n the
     // estimate would be wiped by the very seek it enabled.
-    .ev_pulse ({trick_brk_ev, ab_cxl_ev, ab_edge, toc_skip_ev, dpad_dn_ev, dpad_up_ev, dpad_lf_ev, dpad_rt_ev, dpad_cancel_ev, dsi_commit,
+    .ev_pulse ({pgc_loaded, hud_user_evt, trick_brk_ev, ab_cxl_ev, ab_edge, toc_skip_ev, dpad_dn_ev, dpad_up_ev, dpad_lf_ev, dpad_rt_ev, dpad_cancel_ev, dsi_commit,
                 jmp_fire, sec_tick, load_flush, start_streaming, ps_vid_pts_valid}),
     .ev_dat   ({lin_pos_blk, 31'd0, ps_vid_pts}),                // EV_DAT 2, 1, 0
     .pulse_out(fw_pulse),                                        // PULSE_*
@@ -7745,7 +7749,9 @@ fw_io #(.NIN(29), .NOUT(22), .NEV(15), .NPULSE(14), .NCAP(2), .NEVS(4), .NDAT(3)
     // the HLI window (0x2000_8000..0x2000_BFFF) -> nav_pci_inst; shared likewise
     .hw_stb   (fw_hw_stb),
     .hw_ack   (fw_hw_ack),
-    .hw_rdata (fw_hw_rdata)
+    .hw_rdata (fw_hw_rdata),
+    // the overlay window (0x2000_C000..0x2000_C1FF, write only) -> ov_draw_inst
+    .ov_we    (fw_ov_we)
 );
 // OUT[3..0] (io.h OUT_BCD3..0): packed {4'd0, h, m10, m1, s10, s1, 8'h00}
 assign lin_cur_bcd_w    = fw_out_flat[31:0];
@@ -8009,71 +8015,40 @@ transport_hud #(.HUD_QX_ADJ(5)) transport_hud_inst (
     .hud_alpha    (hud_alpha_w)
 );
 
-// Phase 11 — SEEK BAR (dvd/seek_bar.sv): the visual feedback for the Phase-8a
-// seek-on-release scrub. While D-pad L/R is held the video is paused, so this
-// bar (fill = playhead at hold start, amber cursor = accumulating target) is
-// the only indication of where the release lands; it rides scrub_ctrl's
-// bar_* outputs (+~1.5 s linger) against the reader's title RBN span. Serial
-// divider off-hotspot; 2-stage registered (x,y)-pure render like the HUD.
+// Phase 11 — SEEK BAR: dvd/ov_draw.sv draws it, the player firmware (dvd/fw/ov.h,
+// docs/firmware_model.md 7c) decides it: the columns of the fill and the cursor, the chapter
+// notches, when it is up. dvd/seek_bar.sv did both and is the bench oracle
+// (bench/dvd/run_fw_ov.sh). What it shows, with the inputs it takes:
+//   - a held scrub (OUT_BAR_*, the firmware's own): the fill is the playhead at the hold's
+//     start, the amber cursor the accumulating target;
+//   - the live playhead (IN_CUR_RBN) with the chapter notches, on a pause and for 2.5 s after
+//     hud_user_evt (EV_SHOW); hud_pause_show_w is the SAME pause-scoped latch transport_hud
+//     toggles, so the bar and the status line cannot disagree about one pause;
+//   - for the whole session of a WAV / CD-DA (no picture: the bar is the playback screen, shown
+//     and hidden WITH the status line) and of a trick-play gesture (maintainer, 2026-11-24:
+//     "why is there no progress bar when scrubbing?");
+//   - on a track table the CURRENT TRACK's span (user decision 2026-09-10), and never the
+//     notches or the chapter cursor (OVG_NOTICK): a DVD played earlier would otherwise leave
+//     ITS notches on this bar (docs/cdda.md "No notches");
+//   - a chapter burst's projected chapter as the cursor (IN_CHAP), while "CH n/N" counts.
+// Its box follows the overscan picture (ov_aw / ov_ah), as the HUD's does.
 wire        bar_on_w;
 wire [7:0]  bar_r_w, bar_g_w, bar_b_w;
 wire [3:0]  bar_alpha_w;
-seek_bar #(.BAR_QX_ADJ(4)) seek_bar_inst (
+ov_draw #(.BAR_QX_ADJ(4), .HUD_QX_ADJ(5)) ov_draw_inst (
     .clk        (clk_sys),
     .rst_n      (reset_n),
     .h_pos      (ov_hx),
     .v_pos      (ov_vy),
-    .pal_mode   (ov_pal),
-    .act_h_i    (ov_ah),
-    .act_w_i    (ov_aw),
-    .bar_active (bar_active_w),
-    .base_rbn   (bar_base_rbn_w),
-    .tgt_rbn    (bar_tgt_rbn_w),
-    .first_rbn  (toc_nav_on ? cdda_cur_start_w : title_first_rbn_w),
-    .last_rbn   (toc_nav_on ? cdda_trk_last    : title_last_rbn_w),
-    // progress popup (stretch): pops on pause/landed seek/chapter with the
-    // LIVE playhead + chapter notches, suppressed in menus like the HUD
-    // the SAME pause-scoped latch transport_hud toggles, so the bar and the status
-    // line cannot disagree about one pause (seek_bar has no display_edge of its own)
-    .pause_vis  (hud_pause_show_w),
-    .show_evt   (hud_user_evt),
-    // WAV/CD-DA: no picture, so the bar is the playback screen and stays up
-    // for the session. A WAV uses the whole file (the reader publishes it as
-    // the title span, and cur_rbn is already lin_blk). An audio CD with a
-    // track table spans the CURRENT TRACK instead (user decision 2026-09-10,
-    // reversing the earlier whole-disc bar) -- matching its track-relative
-    // clock, and matching the per-track FF/REW clamp above.
-    // Trick play: the LIVE playhead for the whole gesture (bar_active stays the
-    // scrub's alone, so there is no stale base/cursor: fill = cur_rbn, the demux's
-    // NAV pack, which is each trick picture's own VOBU). Maintainer, 2026-11-24:
-    // "why is there no progress bar when scrubbing?"
-    .force_show ((cdda_mode_w && hud_persist_w) | trick_active), // shown/hidden WITH the status line
-    .menu_active(menus_on && menu_active),
-    .cur_rbn    (cell_ready ? dsi_nv_pck_lbn : lin_blk_w),
-    .pgc_loaded (pgc_loaded),
-    .nr_pgm     (hud_nr_ch),                                    // notch count
-    .pm_we      (vm_pm_we),
-    .pm_waddr   (vm_pm_waddr),
-    .pm_wdata   (vm_pm_wdata),
-    .cellf_we   (cellf_we_w),
-    .cellf_idx  (cellf_idx_w),
-    .cellf_rbn  (cellf_rbn_w),
-    // Audio CD: no notches (a one-track bar has nowhere to put them) and no
-    // chapter-skip cursor. See ticks_off in seek_bar.sv for why this is a gate.
-    // a table-driven linear source has no DVD tick list: a DVD played earlier
-    // would otherwise leave ITS notches on this bar (docs/cdda.md "No notches")
-    .ticks_off  (cdda_mode_w | toc_nav_on),
-    // chapter-skip preview: the same projected target the HUD's "CH n/N" field
-    // counts through during a multi-press burst, so the bar's amber cursor
-    // shows WHERE that chapter starts (tick_col[n-1]) while the number moves --
-    // the scrub's "where will I land" feedback, on B2/B3 skips.
-    .chap_prev  (chap_disp_act),
-    .chap_pgm   (hud_cur_ch),
+    .we         (fw_ov_we),
+    .waddr      (fw_rw_addr[8:2]),
+    .wdata      (fw_rw_wdata),
     .bar_on     (bar_on_w),
-    .bar_r      (bar_r_w),
-    .bar_g      (bar_g_w),
-    .bar_b      (bar_b_w),
-    .bar_alpha  (bar_alpha_w)
+    .bar_rgb    ({bar_r_w, bar_g_w, bar_b_w}),
+    .bar_alpha  (bar_alpha_w),
+    .hud_on     (),                       // the text rows: transport_hud's until its port
+    .hud_rgb    (),
+    .hud_alpha  ()
 );
 
 // ---------------------------------------------------------------------------

@@ -47,6 +47,9 @@ import os
 import re
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from check_fw_io_wiring import ov_geo  # noqa: E402
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
@@ -476,18 +479,14 @@ def main():
                       'would start visible -- the feature exactly backwards.')
         if 'pause_show_o' not in hud:
             bad('transport_hud .pause_show_o',
-                'not connected in %s. seek_bar has no display_edge of its own, so the two '
+                'not connected in %s. The seek bar has no display_edge of its own, so the two '
                 'overlays must share THIS latch or they disagree about one pause.' % rel)
 
-    bar = connections(src, 'seek_bar')
+    bar = ov_geo(strip_comments(open(path, encoding='utf-8').read()))              # the bar's inputs: IN_OV_GEO (dvd/fw/ov.h)
     if bar is None:
-        bad('seek_bar instance', 'not found in %s.' % rel)
-    elif 'pause_vis' not in bar:
-        bad('seek_bar .pause_vis', 'port not connected in %s -- the bar would never come up '
-                                   'on a pause (or, if still named pause_q, would carry a '
-                                   'wrong fact on a correctly-named port).' % rel)
+        bad('seek bar OVG_PAUSE', 'IN_OV_GEO not found in fw_io .in_flat in %s.' % rel)
     else:
-        exact_terms('seek_bar .pause_vis', bar['pause_vis'], {'hud_pause_show_w'},
+        exact_terms('seek bar OVG_PAUSE', bar['pause'], {'hud_pause_show_w'},
                     'The bar must take transport_hud\'s pause-scoped latch VERBATIM, not a '
                     'second expression: it has no display_edge, so any locally-derived '
                     'value would stop following B9 and the two overlays would disagree '

@@ -112,6 +112,17 @@ module reader_fwbox #(
     initial prof_fd = $fopen("rfw_prof.txt", "w");
     always @(posedge bclk) if (run && fw_open === 1'b1) $fdisplay(prof_fd, "%h", cpu.cpu.lastStagePc);
 `endif
+    // xd_cfirst (dvd/fw/xdata.h, XDATA's first 256 words): the seek bar's notches read a
+    // cell's first sector there. rd_walk.h stores it beside W_CF_RBN, so at the cell strobe
+    // (W_CF_GO) the table must already hold the value the reader was given.
+    reg [31:0] cf_rbn_l;
+    always @(posedge bclk) if (rw_stb && rw_ack && rw_we && rw_addr[13]) begin
+        if (rw_addr[12:2] == 11'h430) cf_rbn_l <= rw_wdata;
+        if (rw_addr[12:2] == 11'h436 && xm_img[16384 + rw_wdata[7:0]] !== cf_rbn_l)
+            $fatal(1, "reader_fwbox: xd_cfirst[%0d] = %h, the reader's cell starts at %h",
+                   rw_wdata[7:0], xm_img[16384 + rw_wdata[7:0]], cf_rbn_l);
+    end
+
     always @(posedge bclk) begin
         if (io_err === 1'b1) $fatal(1, "reader_fwbox: the firmware raised IO_ERR");
 `ifndef RFW_FAULT_OK             // a bench that provokes the fault scores it itself

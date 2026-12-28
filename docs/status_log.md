@@ -22,6 +22,10 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
 
 ## Firmware model: plan, phases 0–5 coded, phase 6 started, HIL under way (2026-12-23/26; local branches)
 
+- **The seek bar is firmware (2026-12-28, sim; `firmware_model.md` §7d):** `dvd/fw/ov.h` decides, `dvd/ov_draw.sv` draws, and
+  `dvd/seek_bar.sv` is the bench oracle. It fixes the notch of any chapter in a cell past 128. **Next:** the status line and
+  popups (`dvd/transport_hud.sv`) on the same block, then the idle logo, palette and overscan table; then a fit and the
+  affected merge checks. ⏳ Not fitted, not on the rig.
 - **The merge gate found a real regression behind a dead flag (2026-12-27):** the firmware fault flag was a constant 1 in
   hardware (Quartus ignores a power-up value in the port list), so nothing could be read from it. Repaired, it rose on
   Atmosfear: a menu's button packet was dropped when two came ~1.1 ms apart, which v0.12.0 never did. The stream now

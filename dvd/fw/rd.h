@@ -209,10 +209,10 @@ static inline __attribute__((always_inline)) uint32_t sh32(const rd_t *r, uint32
 #include "rd_flat.h"
 
 /* Once a pass: find the open job, claim it, run a slice. */
-static void rd_pass(rd_t *r)
+/* An open job's pass. Out of line and out of main's run of cache lines: inlined, its ~90
+ * instructions sat among the ones every idle pass executes (docs/firmware_model.md 7d). */
+FW_COLD static void rd_job(rd_t *r, uint32_t j)
 {
-    uint32_t j = RD_JOB;
-    if (!(j & JOB_ON)) { r->live = 0; if (j & JOB_MAP) vr_map(); return; }
     uint32_t seq = (j >> 8) & 0xFFu;
     if (!r->live || r->seq != seq) {           /* a new job: claim it, reset its state */
         RD_CLAIM = seq;
@@ -252,4 +252,12 @@ static void rd_pass(rd_t *r)
         while ((RD_JOB & JOB_BUSY) && FW_CYCLES - r->t0 <= RD_SLICE) ;
         if ((RD_JOB & JOB_BUSY) || FW_CYCLES - r->t0 > RD_SLICE) return;
     }
+}
+
+static inline void rd_pass(rd_t *r)
+{
+    uint32_t j = RD_JOB;
+    if (j & JOB_ON) { rd_job(r, j); return; }
+    r->live = 0;
+    if (j & JOB_MAP) vr_map();
 }

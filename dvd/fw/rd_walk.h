@@ -221,6 +221,7 @@ FW_XHOT static void wk_cell11(walk_t *k)
     k->run_secs = nrun;
     k->first = first;
     RD_W(W_CF_RBN) = first;
+    xd_cfirst[wi & 0xFFu] = first;             /* the seek bar's notches (ov.h) */
     RD_W(W_CF_ST) = start;
     RD_W(W_CF_SECS) = secs;
     RD_W(W_RUNSECS) = nrun;

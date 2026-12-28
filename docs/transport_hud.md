@@ -151,6 +151,11 @@ about 90 checked packs of the mount.
 
 ### `dvd/seek_bar.sv` — scrub feedback + progress popup
 
+> **Since 2026-12-28 the core draws the bar from firmware:** `dvd/fw/ov.h` works out what is
+> visible and where, `dvd/ov_draw.sv` only paints it (`docs/firmware_model.md` §7d).
+> `dvd/seek_bar.sv` is no longer in `DVD.qsf`; it stays as the oracle `run_fw_ov.sh`
+> compares every pixel against. The behaviour below is unchanged.
+
 The **only** feedback for the Phase-8a seek-on-release scrub (PR fj#101):
 while D-pad L/R is held the video is paused, so the bar's amber cursor is
 how the user sees where the release lands. Fill = playhead at hold start

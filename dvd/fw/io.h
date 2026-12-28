@@ -38,13 +38,19 @@
 #define FW_EV_DAT(k)   (*(volatile uint32_t *)(0x300003C0u + 4u * (k)))  /* k < FW_NDAT */
 
 /* ---- IN slots ---- */
-/* IN 1: unused (was lin_rate's total_blk; IN 0 was its lin_blk. The firmware forms both
- * now from IN_TOC_LIN, IN_T_LAST and the track bounds: player.c read_lin_in. EV_DAT 2 is
- * still the track-relative lin_blk, latched in hardware at a PTS) */
+/* IN 0 and 1 were lin_rate's lin_blk and total_blk. The firmware forms both now from
+ * IN_TOC_LIN, IN_T_LAST and the track bounds: player.c read_lin_in. EV_DAT 2 is still
+ * the track-relative lin_blk, latched in hardware at a PTS) */
 #define IN_SYS       0   /* [0] SYS_XOK: the XMEM image (cold code in DDR3, xmem.h) passed
                           *     its checksum; never call into the window while it is low */
 #define SYS_XOK      0x01u
 #define fw_xok()     (FW_IN(IN_SYS) & SYS_XOK)
+#define IN_OV_GEO    1   /* overlays: [11:0] the box's width, [23:12] its height (act_w_eff,
+                          *           act_h_eff or the overscan picture), then OVG_* */
+#define OVG_MENU     (1u << 24)   /* menus on and a menu up: no bar */
+#define OVG_PAUSE    (1u << 25)   /* the pause holds the bar up (hud_pause_show_w) */
+#define OVG_FORCE    (1u << 26)   /* a source with no picture, or trick play, does */
+#define OVG_NOTICK   (1u << 27)   /* CD-DA or a track table: no notches, no chapter cursor */
 #define IN_PREV_RBN  2   /* lin_rate: the seek-preview target, RAW (bar_tgt_rbn); the
                           *           firmware makes it track-relative under TOC_H_NAV */
 #define IN_CHAP      3   /* seek: [7:0] chap_pgm (hud_cur_ch) [8] chap_prev (a chapter
@@ -92,7 +98,7 @@
 #define TOC_H_MAG_SH 17
 #define TOC_H_NAV    (1u << 22)   /* toc_nav_w: valid && kind != flat (skips, span, bounds) */
 #define TOC_HI_FLAG  (1u << 16)
-/* IN 25: unused (cdda_toc's reserve, returned; tied to 0 in emu.sv) */
+#define IN_OV        25  /* overlays: [7:0] the chapter count (hud_nr_ch), read at EV_PGC */
 #define IN_TRICK     26  /* trick: [0] held_ff [1] held_rew (pad | keyboard holds) [2] allowed
                           *        [3] the reader's trick_edge (a level, held at the edge) */
 #define IN_TRK_NAV   27  /*        the reader's trick_nav: its latest armed VOBU (the edge
@@ -233,6 +239,8 @@
                                * a clean allowed hold for even one cycle (released, the other
                                * button, `allowed` falling): trick_ctrl exited on any such
                                * cycle, and a pass is longer than one */
-#define FW_NEV        15
+#define EV_SHOW       0x8000u  /* hud_user_evt: a pause, seek, chapter or track change (bar up) */
+#define EV_PGC        0x10000u /* pgc_loaded: a PGC's maps are complete (the bar's notches) */
+#define FW_NEV        17
 #define FW_NEVS       4
 #define FW_NDAT       3
