@@ -166,6 +166,8 @@ module mode_realign #(
     input  wire        jump_ack,         // reader executed a VM jump
     input  wire        keep_vbuf,        // valid on the ack: 1 = menu hop, load_flush only
     input  wire        start_streaming,  // a new file was mounted => cancel
+    input  wire        item_start,       // a play item started (a VCD menu still, then its movie): its
+                                         // first picture may change the raster, as a mount's may
 
     // ---- switch blank ----------------------------------------------------------------
     input  wire        video_live,       // "the display is showing a decoded frame"
@@ -209,14 +211,14 @@ wire        can_issue = possible && base_ok && ~hold_freeze;
 // An ack only completes the arm if it carried the full trio. A keep_vbuf menu hop did not.
 wire        ack_done = (seek_ack || jump_ack) && ~keep_vbuf;
 
-// THE MOUNT WINDOW (header): open from a mount until its first picture is on screen.
+// THE MOUNT WINDOW (header): open from a mount (or a play item's start) until its first picture is on screen.
 reg         mount_win;
 reg  [15:0] mw_settle;            // counts down; video_live is not believed until 0
 always @(posedge clk) begin
     if (~rst_n) begin
         mount_win <= 1'b0;
         mw_settle <= 16'd0;
-    end else if (start_streaming) begin
+    end else if (start_streaming || item_start) begin
         mount_win <= 1'b1;
         mw_settle <= MOUNT_SETTLE;
     end else if (mount_win) begin

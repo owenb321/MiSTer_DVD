@@ -73,7 +73,7 @@ module fw_toc_tb;
         .skip_tgt(o_tgt));
 
     // ---- the store and the firmware (emu.sv's wiring, io.h's slots) ----
-    wire [22*32-1:0] out_flat;  wire [15:0] pulse;
+    wire [23*32-1:0] out_flat;  wire [15:0] pulse;
     wire        s_valid, s_nav, s_fresh, s_past, s_fire;  wire [1:0] s_kind;
     wire [10:0] s_n;  wire [31:0] s_tot, s_start, s_end, s_tgt;  wire [3:0] s_gen;
     wire [48:0] s_rd;  wire [7:0] s_ntr, s_cur;  wire [15:0] s_b10;
@@ -133,7 +133,7 @@ module fw_toc_tb;
     // answered at once with 0, so JOB reads "no job" and rd_pass does nothing.
     wire io_rw_stb;
     wire io_vw_stb, io_hw_stb;
-    fw_io #(.NIN(36), .NOUT(22), .NEV(32), .NPULSE(16), .NCAP(2), .NEVS(4), .NDAT(3), .RW_EN(1)) io (
+    fw_io #(.NIN(36), .NOUT(23), .NEV(32), .NPULSE(16), .NCAP(2), .NEVS(4), .NDAT(3), .RW_EN(1)) io (
         .rw_stb(io_rw_stb), .rw_we(), .rw_addr(), .rw_wdata(), .rw_ack(io_rw_stb), .rw_rdata(32'd0),
         .vw_stb(io_vw_stb), .vw_ack(io_vw_stb), .vw_rdata(32'h8000_0000),   // the VM: claimed, idle
         .hw_stb(io_hw_stb), .hw_ack(io_hw_stb), .hw_rdata(32'h8000_0000),   // the HLI window: the same

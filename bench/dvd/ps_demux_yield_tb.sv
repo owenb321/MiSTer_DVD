@@ -51,6 +51,7 @@ module ps_demux_yield_tb;
     wire        vid_pts_valid, aud_pts_valid, aud_frame_pts_valid;
 
     ps_demux dut (
+        .it_end(1'b0), .vid_sid(2'd0),
         .clk(clk), .rst_n(rst_n),
         .in_byte(in_byte), .in_valid(in_valid), .in_ready(in_ready),
         .aud_drop(1'b0), .aud_track(3'd0), .aud_realign(1'b0),                        // substream 0x80 (the 384k 5.1)

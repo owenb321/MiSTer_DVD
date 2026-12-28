@@ -41,7 +41,7 @@ module fw_xform_tb;
                                 in_w[1] /* 7 IN_T_LAST */, {3{32'd0}},
                                 sm_cell_n, sm_pm_n, 7'd0, 1'b1, pgm,      //  3 IN_CHAP
                                 in_w[2] /* 2 IN_PREV_RBN */, 32'd0, 32'd0};
-    wire [22*32-1:0] out_flat;  wire io_err;  wire [15:0] pulse;
+    wire [23*32-1:0] out_flat;  wire io_err;  wire [15:0] pulse;
     wire [31:0] rb [0:3];
     `include "fw_bcd.svh"
     wire [31:0] bcd_w [0:3];   // the published seconds, as the digits the oracle makes
@@ -57,7 +57,7 @@ module fw_xform_tb;
     // answered at once with 0, so JOB reads "no job" and rd_pass does nothing.
     wire io_rw_stb;
     wire io_vw_stb, io_hw_stb;
-    fw_io #(.NIN(36), .NOUT(22), .NEV(32), .NPULSE(16), .NCAP(2), .NEVS(4), .NDAT(3), .RW_EN(1)) io (
+    fw_io #(.NIN(36), .NOUT(23), .NEV(32), .NPULSE(16), .NCAP(2), .NEVS(4), .NDAT(3), .RW_EN(1)) io (
         .rw_stb(io_rw_stb), .rw_we(), .rw_addr(), .rw_wdata(), .rw_ack(io_rw_stb), .rw_rdata(32'd0),
         .vw_stb(io_vw_stb), .vw_ack(io_vw_stb), .vw_rdata(32'h8000_0000),   // the VM: claimed, idle
         .hw_stb(io_hw_stb), .hw_ack(io_hw_stb), .hw_rdata(32'h8000_0000),   // the HLI window: the same

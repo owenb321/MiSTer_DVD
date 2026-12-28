@@ -36,6 +36,7 @@ wire         aud_frame_start;
 logic        aud_ready;
 
 ps_demux dut (
+    .it_end(1'b0), .vid_sid(2'd0),
     .clk            (clk),
     .rst_n          (rst_n),
     .in_byte        (in_byte),

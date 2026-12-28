@@ -39,7 +39,7 @@ module mode_realign_tb;
   reg nav_flush = 0, dsi_commit = 0, dsi_stream = 0;
   reg [31:0] dsi_nv_pck_lbn = 32'd0;
   reg [31:0] lin_blk = 32'd0;
-  reg seek_ack = 0, jump_ack = 0, keep_vbuf = 0, start_streaming = 0;
+  reg seek_ack = 0, jump_ack = 0, keep_vbuf = 0, start_streaming = 0, item_start = 0;
   reg scrub_pulse = 0;
   reg [31:0] scrub_rbn = 32'd0;
   reg video_live = 1, blank_en = 1;
@@ -54,6 +54,7 @@ module mode_realign_tb;
   reg tick = 0; integer td = 0;
   always @(posedge clk) begin td <= (td == 3) ? 0 : td + 1; tick <= (td == 0); end
   mode_realign #(.WDOG(WDOG/4), .BLANK_MAX(BLANK_MAX/4), .MOUNT_SETTLE(SETTLE)) dut (
+    .item_start(item_start),
     .clk(clk), .rst_n(rst_n), .tick(tick),
     .mode_edge(mode_edge),
     .in_title(in_title), .dvd_mode(dvd_mode), .lin_mode(lin_mode),
@@ -161,7 +162,7 @@ module mode_realign_tb;
     begin
       rst_n = 0; mode_edge = 0; in_title = 1; dvd_mode = 1; lin_mode = 0;
       still_active = 0; hold_freeze = 0; nav_flush = 0; dsi_commit = 0; dsi_stream = 0;
-      start_streaming = 0; scrub_pulse = 0; ack_en = 1; ack_lat = 6; ack_keep = 0;
+      start_streaming = 0; item_start = 0; scrub_pulse = 0; ack_en = 1; ack_lat = 6; ack_keep = 0;
       video_live = 1; blank_en = 1;
       repeat (4) @(negedge clk);
       rst_n = 1;
@@ -425,7 +426,19 @@ module mode_realign_tb;
     chk_counts(1, 0, "[20] a stuck-high video_live must not hold the window open");
     wait_n(20);
 
-    if (errors == 0) $display("mode_realign_tb: ALL TESTS PASSED (20 scenarios)");
+    // ============================================================= [21]
+    // A VCD play item (a 704x480 menu still, then a 352x240 film): its start reopens the
+    // window, so the edge its first picture causes is that picture's own.
+    clr;
+    item_start = 1; wait_n(1); item_start = 0;
+    wait_n(5); video_live = 0;
+    wait_n(SETTLE + 20);
+    edge_pulse;
+    wait_n(WDOG + 40);
+    chk_counts(0, 0, "[21] an edge before a play item's first picture must not re-align");
+    video_live = 1; wait_n(4);
+
+    if (errors == 0) $display("mode_realign_tb: ALL TESTS PASSED (21 scenarios)");
     else begin
       $display("mode_realign_tb: %0d FAILURE(S)", errors);
       $fatal(1, "mode_realign_tb FAILED");

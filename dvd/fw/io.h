@@ -158,6 +158,8 @@
 #define SCR_F_MENU_NAV 0x02u
 #define SCR_F_LIN_SEEK 0x08u
 #define SCR_F_DSI_BUSY 0x20u
+#define SCR_F_AUD_DRY  0x40u   /* aud_drained: the audio path has played out */
+#define SCR_F_VBUF_EMPTY 0x80u /* the decoder's bitstream buffer is empty */
 
 #define LIN_C_EN       (1u << 16)
 #define LIN_C_RAW      (1u << 17)
@@ -225,7 +227,9 @@
 #define TRK_O_REL    3   /*        need_rel: exited, FF/REW not yet both released */
 #define TRK_O_NENT   16  /*        n_entries [31:16] (telemetry; unused in the core) */
 #define OUT_TRK_RBN  21  /*        the entry / exit seek's target, written before the strobe */
-#define FW_NOUT      22
+#define OUT_VCD      22  /* VCD/SVCD (rd_vcd.h): the levels below */
+#define VCD_O_SID    0   /*        the video stream to decode, 0xE0 + this [1:0] */
+#define FW_NOUT      23
 
 /* ---- PULSE bits (fw_io NPULSE) ---- */
 #define PULSE_SEEK    0x1u   /* scrub_seek_pulse */

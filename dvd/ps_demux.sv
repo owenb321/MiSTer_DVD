@@ -233,7 +233,15 @@ module ps_demux (
     // base also steps FORWARD across the sectors the deblocker drops.
     input  wire         jn_en,
     input  wire         jn_go,
-    output logic        jn_wait
+    output logic        jn_wait,
+
+    // A PLAY ITEM's end (docs/firmware_model.md 4r). it_end (the reader's level): the item's
+    // last byte has been handed out. Once the input has run dry the demux gives the decoder a
+    // sequence end code and the still-frame filler, so its last picture comes out, once.
+    input  wire         it_end,
+    // The video stream_id's low two bits. 0 on every DVD and movie; White Book stills are 0xE1
+    // (352 wide) and 0xE2 (704 wide), interleaved in one segment.
+    input  wire  [1:0]  vid_sid
 );
 
 // ============================================================================
@@ -317,6 +325,9 @@ logic        jn_scr_ok;        // ...is valid (a pack seen since reset)
 logic  [2:0] scr_n;            // SCR bytes captured of this pack (0 = none in flight)
 logic [31:0] scr_b;            // SCR bytes 0..3 (byte 4 is in_byte)
 logic        jn_hit;           // one clk: the junction verdict (SCR stepped back)
+logic        it_done;          // this item end has had its filler
+logic  [4:0] it_idle;          // cycles the input has been dry at an item's end
+wire         it_go = it_end && !it_done && (&it_idle);
 logic        rlgn_pend;        // aud_realign seen; next forwarded audio must start on a real frame
 logic  [2:0] aud_ssid_r;       // low 3 bits of the current PES's audio substream id
 logic  [7:0] fap_hi_r;         // AC-3/DTS sub-header first_access_unit_pointer, high byte
@@ -367,7 +378,9 @@ always_comb begin
         S_VID_FLUSH: begin
             in_ready  = 1'b0;
             vid_valid = 1'b1;
-            vid_byte  = 8'h00;
+            // an item's end: 00 00 01 B7 first, unless this is the filler after the stream's own
+            vid_byte  = (flush_cnt == VID_FLUSH_LEN + 8'd2) ? 8'h01 :
+                        (flush_cnt == VID_FLUSH_LEN + 8'd1) ? 8'hB7 : 8'h00;
         end
         S_AUDIO_DATA: in_ready = aud_ready;
         // Subpicture: spu_decode writes to a BRAM with no backpressure, so accept
@@ -381,6 +394,16 @@ always_comb begin
 end
 
 wire consume = in_valid && in_ready;
+
+// ---- a play item's end: the input dry for 31 cycles (the FIFO's last bytes are through) ----
+always_ff @(posedge clk) begin
+    if (!rst_n || !it_end) begin it_done <= 1'b0; it_idle <= 5'd0; end
+    else begin
+        if (in_valid || state != S_HUNT) it_idle <= 5'd0;
+        else if (!(&it_idle))            it_idle <= it_idle + 5'd1;
+        if (it_go && state == S_HUNT)    it_done <= 1'b1;
+    end
+end
 
 // ---- LINEAR-STREAM JUNCTION: the SCR judge (see the jn_en port) ----
 // A 0xB9 arms it; the next pack's SCR decides. Bytes 0..4 after 0xBA carry the SCR
@@ -452,6 +475,7 @@ end
 // PES optional header (no substream byte / sub-header), so the three header-exit
 // branches route it directly to S_AUDIO_DATA instead of S_SUBSTREAM_ID.
 wire is_mp2_sid = (stream_id_r[7:3] == 5'b11000);
+wire is_vid_sid = (stream_id_r[7:4] == 4'hE);      // only the selected one gets a PES header parsed
 
 assign aud_byte        = in_byte;
 assign aud_valid       = (state == S_AUDIO_DATA) && in_valid;
@@ -586,6 +610,9 @@ always_ff @(posedge clk or negedge rst_n) begin
             jn_fill   <= 1'b1;
             flush_cnt <= VID_FLUSH_LEN;
             state     <= S_VID_FLUSH;
+        end else if (state == S_HUNT && it_go) begin
+            flush_cnt <= VID_FLUSH_LEN + 8'd4;
+            state     <= S_VID_FLUSH;
         end else if (consume) begin
             case (state)
 
@@ -595,7 +622,9 @@ always_ff @(posedge clk or negedge rst_n) begin
                     stream_id_r <= in_byte;
                     casez (in_byte)
                         8'hBA:   begin ever_seen_pack <= 1'b1; pack_fresh <= 1'b1; bytes_remaining <= 16'd9; state <= S_PACK_SKIP; end
-                        8'hE0:   state <= S_PES_LEN_HI;   // video
+                        8'b1110_00??:                     // video: the selected stream, or skip it
+                                 if (in_byte[1:0] == vid_sid) state <= S_PES_LEN_HI;
+                                 else                         state <= S_SYS_LEN_HI;
                         8'hBD:   state <= S_PES_LEN_HI;   // private stream 1 (audio)
                         // MPEG audio 0xC0-0xC7 (DVD-spec MP2, MPEG-1 Layer II).
                         // Unlike private_stream_1 there is NO substream_id byte and
@@ -727,7 +756,7 @@ always_ff @(posedge clk or negedge rst_n) begin
                 if (in_byte == 8'd0) begin
                     // no optional header -> straight to payload
                     if (pes_length == 16'd1) state <= S_HUNT;        // no payload
-                    else if (stream_id_r == 8'hE0) state <= S_VIDEO_DATA;
+                    else if (is_vid_sid) state <= S_VIDEO_DATA;
                     else if (is_mp2_sid) begin first_aud_byte <= 1'b1; state <= S_AUDIO_DATA; end
                     else begin state <= S_SUBSTREAM_ID; end
                 end else if (pts_present) begin
@@ -744,7 +773,7 @@ always_ff @(posedge clk or negedge rst_n) begin
                 bytes_remaining <= bytes_remaining - 16'd1;
                 if (pts_byte_count == 3'd4) begin
                     // assemble 33-bit PTS (byte4 = in_byte)
-                    if (stream_id_r == 8'hE0) begin
+                    if (is_vid_sid) begin
                         vid_pts <= {pts_buf[0][3], pts_buf[0][2:1], pts_buf[1],
                                     pts_buf[2][7:1], pts_buf[3], in_byte[7:1]};
                         vid_pts_valid <= 1'b1;
@@ -757,7 +786,7 @@ always_ff @(posedge clk or negedge rst_n) begin
                     // decide what follows the header
                     if (pes_length == 16'd1) state <= S_HUNT;       // packet ends at PTS
                     else if (bytes_remaining == 16'd1) begin        // header done
-                        if (stream_id_r == 8'hE0) state <= S_VIDEO_DATA;
+                        if (is_vid_sid) state <= S_VIDEO_DATA;
                         else if (is_mp2_sid) begin first_aud_byte <= 1'b1; state <= S_AUDIO_DATA; end
                         else state <= S_SUBSTREAM_ID;
                     end else state <= S_PES_HDR_SKIP;
@@ -792,7 +821,7 @@ always_ff @(posedge clk or negedge rst_n) begin
                 end else begin                                 // 0x0F: no timestamp
                     aud_pes_has_pts <= 1'b0;
                     if (pes_length == 16'd1) state <= S_HUNT;  // no payload
-                    else if (stream_id_r == 8'hE0) state <= S_VIDEO_DATA;
+                    else if (is_vid_sid) state <= S_VIDEO_DATA;
                     else if (is_mp2_sid) begin first_aud_byte <= 1'b1; state <= S_AUDIO_DATA; end
                     else state <= S_SUBSTREAM_ID;
                 end
@@ -808,7 +837,7 @@ always_ff @(posedge clk or negedge rst_n) begin
                 pes_length <= pes_length - 16'd1;
                 if (pes_length == 16'd1) state <= S_HUNT;
                 else if (bytes_remaining <= 16'd1) begin
-                    if (stream_id_r == 8'hE0) state <= S_VIDEO_DATA;
+                    if (is_vid_sid) state <= S_VIDEO_DATA;
                     else if (is_mp2_sid) begin first_aud_byte <= 1'b1; state <= S_AUDIO_DATA; end
                     else state <= S_SUBSTREAM_ID;
                 end else bytes_remaining <= bytes_remaining - 16'd1;

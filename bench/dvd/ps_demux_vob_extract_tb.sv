@@ -23,6 +23,7 @@ module ps_demux_vob_extract_tb;
     wire        aud_frame_start;
 
     ps_demux dut (
+        .it_end(1'b0), .vid_sid(2'd0),
         .clk(clk), .rst_n(rst_n),
         .in_byte(in_byte), .in_valid(in_valid), .in_ready(in_ready),
         .aud_drop(1'b0), .aud_track(3'd0), .aud_realign(1'b0),

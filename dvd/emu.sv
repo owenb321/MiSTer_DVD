@@ -1775,6 +1775,9 @@ wire       pgc_loaded;       // pulse: jump target parsed + streaming
 wire       pgc_error;        // pulse: a MENU jump failed -> run the fallback chain
 wire       menu_active;      // level: a menu-domain PGC is loaded
 wire       still_active;     // level: reader holds a menu still (watchdog-suppress)
+wire       it_end_w;         // level: a VCD play item (or the stream) has ended, all of it handed out
+wire       it_start_w;       // one clk, with seek_ack: a VCD play item starts
+wire [1:0] vcd_vid_sid;      // the item's video stream: 0xE0 + this
 wire [7:0] cur_vts;          // VTS of the playing title (resume target)
 wire [7:0] best_menu_vts;    // VTS with the largest menu VOB (fallback root menu)
 wire [15:0] cur_pgcn_rd;     // PGCN of the loaded PGC (16-bit: 15-bit DVD field)
@@ -3821,7 +3824,7 @@ mode_realign mode_realign_i (
     .in_title        ((cell_ready || lin_seek_ok_w) && !menu_active),
     .dvd_mode        (cell_ready),
     .lin_mode        (lin_mode_w),
-    .still_active    (still_active),    // parked on a still: nothing to re-align
+    .still_active    (still_active | it_end_w),    // parked on a still, or a VCD play item's end: nothing to re-align
     .hold_freeze     (hold_freeze),
     .nav_flush       (load_flush),      // clears nav_dsi => the playhead goes stale
     .dsi_commit      (dsi_commit),
@@ -3832,6 +3835,7 @@ mode_realign mode_realign_i (
     .jump_ack        (jump_ack),
     .keep_vbuf       (keep_vbuf),       // a menu hop's ack is not a full trio
     .start_streaming (start_streaming),
+    .item_start      (it_start_w),      // a VCD play item: its first picture may change the raster
     .video_live      (video_live_s2),   // clears the blank on the first new-mode frame
     .blank_en        (media_seen),      // never blank the boot idle screen
     .scrub_pulse     (seek_any_pulse),  // the scrub's seek, or a restore's landing (§10)
@@ -4053,7 +4057,7 @@ end
 // gate). Audio drains to natural silence; av_sync re-anchors on the exit jump.
 reg still_s1, still_dec;
 always @(posedge clk_dec) begin
-    still_s1  <= still_active;
+    still_s1  <= still_active | it_end_w;    // and a VCD menu's still, held at its item's end
     still_dec <= still_s1;
 end
 
@@ -4259,6 +4263,8 @@ dvd_iso_reader dvd_iso_reader_inst (
     .flat_seek_en         (ps_saw_pack),
     .lin_seek_ok_o        (lin_seek_ok_w),
     .lin_blk_o            (lin_blk_w),
+    .it_end_o             (it_end_w),         // a VCD play item is parked at its end (§4r)
+    .it_start_o           (it_start_w),
 
     .debug_active         (streamer_active),
     .debug_iso_mode       (iso_mode_w),
@@ -4384,7 +4390,9 @@ ps_demux ps_demux_inst (
     // there the navigation owns every cell junction.
     .jn_en            (lin_mode_w),
     .jn_go            (dmx_jn_go),
-    .jn_wait          (dmx_jn_wait)
+    .jn_wait          (dmx_jn_wait),
+    .it_end           (it_end_w),         // a VCD play item ended: bring its last picture out
+    .vid_sid          (vcd_vid_sid)       // White Book stills are 0xE1 / 0xE2 (firmware: OUT_VCD)
 );
 
 // =========================================================================
@@ -7600,7 +7608,7 @@ wire       fw_rst = fw_rst_q[1];
 wire [31:0] fw_io_addr, fw_io_wdata, fw_io_rdata;
 wire  [3:0] fw_io_sel;
 wire        fw_io_we, fw_io_stb, fw_io_ack;   // fw_io_err: declared by ovs_bad (telemetry)
-wire [703:0] fw_out_flat;                 // NOUT * 32 (tools/check_fw_io_wiring.py [map])
+wire [735:0] fw_out_flat;                 // NOUT * 32 (tools/check_fw_io_wiring.py [map])
 // lin_rate's position inputs. ★ On an audio CD the CLOCK is TRACK-relative -- a CD
 // player counts within the track -- and so is the seek bar (per-track since
 // 2026-09-10): lin_rate's MEASUREMENT is bypassed in cdda mode (the fixed-rate arm),
@@ -7680,7 +7688,7 @@ fw_cpu_sys #(.FW_HEX("dvd/fw/player.hex")) fw_cpu_inst (
     .x_data   (xm_data)
 );
 
-fw_io #(.NIN(36), .NOUT(22), .NEV(32), .NPULSE(16), .NCAP(2), .NEVS(4), .NDAT(3), .RW_EN(1)) fw_io_inst (
+fw_io #(.NIN(36), .NOUT(23), .NEV(32), .NPULSE(16), .NCAP(2), .NEVS(4), .NDAT(3), .RW_EN(1)) fw_io_inst (
     .clk      (clk_sys),
     .rst      (fw_rst),
     .io_addr  (fw_io_addr),
@@ -7732,7 +7740,8 @@ fw_io #(.NIN(36), .NOUT(22), .NEV(32), .NPULSE(16), .NCAP(2), .NEVS(4), .NDAT(3)
                 scrub_title_last_rbn,                            //  7 IN_T_LAST
                 scrub_title_first_rbn,                           //  6 IN_T_FIRST
                 scrub_cur_rbn,                                   //  5 IN_CUR_RBN
-                26'd0, dsi_busy, scrub_jump_dir, lin_seek_ok_w,  //  4 IN_SCR_FLAGS
+                24'd0, vbuf_empty, aud_drained_w,                //  4 IN_SCR_FLAGS
+                dsi_busy, scrub_jump_dir, lin_seek_ok_w,
                 scrub_tm_title, menu_nav, scrub_in_title,
                 smap_cell_n, smap_pm_n, 7'd0,                    //  3 IN_CHAP
                 chap_disp_act & ~toc_nav_on, hud_cur_ch,
@@ -7824,6 +7833,7 @@ assign trick_rev        = fw_out_flat[642];                      //           [2
 assign trick_need_rel   = fw_out_flat[643];                      //           [3]
 assign trick_entries_w  = fw_out_flat[671:656];                  //           [31:16]
 assign trick_seek_rbn   = fw_out_flat[703:672];                  // OUT_TRK_RBN
+assign vcd_vid_sid      = fw_out_flat[705:704];                  // OUT_VCD [1:0]
 wire   trick_enter_p    = fw_pulse[8];                           // PULSE_TRK_ENTER
 wire   trick_exit_p     = fw_pulse[9];                           // PULSE_TRK_EXIT
 assign trick_go         = fw_pulse[10];                          // PULSE_TRK_GO

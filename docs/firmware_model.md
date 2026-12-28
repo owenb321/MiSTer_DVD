@@ -2212,6 +2212,42 @@ fewer reads than today.
 firmware C over the same images; the real D1–D3 images. **Gate:** on the custom Main no change against v0.12.0,
 and a new stock-Main arm on the rig.
 
+### 4r. VCD and SVCD as a player (contract, written before any firmware code)
+
+The disc's own tables (`INFO`, `ENTRIES`, `PSD`) are read by the firmware, which decides what plays next; the reader learns
+one new thing, a **play item**: start at this sector, stop exactly after that one, say so. White Book playback control is
+then firmware only (`dvd/fw/rd_vcd.h` reads the tables, `dvd/fw/pbc.h` runs them).
+
+**Positions stay physical.** `strm_blk` is the 2,048-byte block of the file, as before, so the bar, the clock, scrubbing and
+the track table do not change. Only raw (2,352-byte) images have items.
+
+**The reader** (window words, `raw_mode` only, written *between* jobs, no claim needed):
+
+| Word | Name | Meaning |
+|---|---|---|
+| 0x40C | `W_IT_END` | the block after the one that holds the item's last byte; 0: no end (the file's) |
+| 0x40F | `W_IT_POS` | `raw_pos` at the first block's first byte: 0, or 2352 less the distance to the first sector |
+| 0x404 | `W_IT_GO` | the first block. Written last: it raises the same seek a user's scrub does |
+| JOB bit 28 | `JOB_ITEM` | parked: the item's (or the file's) last byte has left the pump, and no seek is pending |
+
+- **The end is a block, not a sector.** A sector is longer than a block, so at most one sector starts inside the item's last
+  block, and that one is never the item's: the pump drops it. No second counter is needed.
+- **The start is exact.** A user's seek uses the reader's approximate block-to-sector sum and drops the partial head sector;
+  an item brings its own `raw_pos`.
+- A user's seek inside an item keeps the item's end. A mount clears it. A user's seek in the same moment outranks a start.
+- `it_start_o` pulses with the `seek_ack` that starts an item. `mode_realign` opens its mount window on it, because a
+  704x480 still followed by a 352x240 film changes the raster exactly as a mount does (the issue #205 cut).
+
+**The demux.** At an item's end the input runs dry; the demux then feeds one `00 00 01 B7` and the still-frame filler, so the
+decoder puts out the last picture it holds. Once per item. While parked, the decoder's watchdog is held off as in a
+DVD still. `vid_sid` picks the video stream, 0xE0 plus it: film is 0xE0, a White Book still 0xE1 (352 wide) or 0xE2 (704
+wide), and one segment interleaves both. The other streams are stepped over by their length.
+
+**What the firmware must do.** On its own initiative it starts the next item only once JOB_ITEM is set *and* the audio and
+the video buffer have been dry (`SCR_F_AUD_DRY`, `SCR_F_VBUF_EMPTY`) for 0.3 s, or 5 s at the latest: the rule and the
+numbers of `dvd/lin_junction.sv`, and for the same reason. The start flushes everything, so starting early cuts the end off. A
+viewer's choice starts at once.
+
 ## 5. Firmware structure and responsiveness
 
 Users praise how responsive the player is. Firmware adds microseconds to milliseconds (estimates:

@@ -636,6 +636,11 @@ module dvd_iso_reader #(
     input             flat_seek_en,
     output            lin_seek_ok_o,
     output     [31:0] lin_blk_o,
+    // PLAY ITEMS on a raw CD image (docs/firmware_model.md 4r): the firmware starts one at an
+    // exact sector and the stream stops exactly at its last. it_end_o: parked there, everything
+    // read delivered (or the file's own end). it_start_o: one cycle, with seek_ack, when one starts.
+    output            it_end_o,
+    output reg        it_start_o,
 
     // Status taps (names kept from the retired debug-overlay era). All three
     // are live: debug_active drives LED_DISK, debug_iso_mode gates emu's
@@ -660,6 +665,12 @@ reg         map_on, map_ok;
 reg  [31:0] map_end;
 reg  [1:0]  map_asp;                 // the run's aspect: into lin_asp when its first byte leaves
 reg         asp_pend;
+// A raw CD image's PLAY ITEM (4r) borrows map_end: the block after the one holding the item's
+// last byte, 0 for none. A sector is longer than a block, so at most one starts in that last
+// block, and it is never the item's.
+wire        blk_last;                // strm_blk is the last block of the run / of the item
+reg         it_l;                    // the pending seek starts an item: seek_rbn_l is its first
+reg  [11:0] it_pos;                  // block, and this its raw_pos there
 wire [31:0] total_blocks;
 
 // =========================================================================
@@ -1314,6 +1325,8 @@ wire       map_need;
 wire       map_wr   = map_on && !fw_on && rw_addr[12:6] == 7'h40 &&      // 11'h405..7, 40C..E
                       rw_addr[4] && rw_addr[5:2] != 4'h4 && rw_addr[5:2] != 4'hF;
 wire       map_go;                    // the firmware's run is taken (below strm_blk)
+// a play item is started between jobs: 11'h404 (go: its first block), 40C (map_end), 40F (raw_pos)
+wire       it_wr;                     // (below, with it_end_o)
 assign     toc_w    = rw_stb && !rw_ack && rw_we && fw_own && rw_addr[13] &&
                       rw_addr[12:5] == 8'h83 && rw_addr[4:2] <= 3'd4;     // 11'h418..11'h41C
 assign     toc_wk   = rw_addr[4:2];
@@ -1661,6 +1674,7 @@ assign     map_go   = rw_stb && !rw_ack && rw_we && rw_addr[13] && map_wr &&
 // boundary. Golden model: tools/cd_deblock_ref.py (byte-exact contract).
 // =========================================================================
 reg        raw_mode;       // mounted image is raw 2352-byte CD sectors
+reg        raw_riff;       // ...behind a 44-byte RIFF/CDXA header
 reg [11:0] raw_pos;        // sector byte position (mod 2352) of the next byte
 reg        raw_m2;         // this sector's mode byte (@15) == 2
 reg        raw_sec_pass;   // Form-2 sector: pass payload window [24, 2348)
@@ -1702,8 +1716,10 @@ wire [31:0] sd_off_w  = cell_mode ? play_blk : strm_blk;
 wire [31:0] ls_tgt   = (seek_rbn_l >= total_blocks) ? (total_blocks - 32'd1)
                                                     : seek_rbn_l;
 wire [31:0] ls_sec   = ls_tgt - (ls_tgt >> 3) - (ls_tgt >> 8) - (ls_tgt >> 10);
-wire [42:0] ls_byte  = {ls_sec[31:0], 11'b0} + {3'b0, ls_sec, 8'b0}
-                     + {6'b0, ls_sec, 5'b0}  + {7'b0, ls_sec, 4'b0};
+// A RIFF/CDXA file's sectors start 44 bytes in (32 + 12, in two addends' empty low bits).
+// ⚠ Without it a seek there lost the sector frame and nothing played again (2026-12-28).
+wire [42:0] ls_byte  = {ls_sec[31:0], 11'b0} + {3'b0, ls_sec, 2'b0, raw_riff, 5'b0}
+                     + {6'b0, ls_sec, 5'b0}  + {7'b0, ls_sec, raw_riff, raw_riff, 2'b0};
 wire [31:0] ls_blk   = ls_byte[42:11];
 wire [10:0] ls_phase = ls_byte[10:0];
 wire [11:0] ls_pos   = (ls_phase == 11'd0) ? 12'd0
@@ -2159,6 +2175,9 @@ always @(posedge clk or negedge rst_n) begin
         map_ok       <= 1'b0;
         map_end      <= 32'd0;
         map_asp      <= 2'd0;
+        it_l         <= 1'b0;
+        it_pos       <= 12'd0;
+        it_start_o   <= 1'b0;
         // ⚠ The CD/raw siblings belong here too, and their ABSENCE was a real
         // defect (2026-09-12): they were cleared ONLY by `start`, which issue
         // #48 gates on a non-zero img_size -- and an EJECT arrives as a
@@ -2168,6 +2187,7 @@ always @(posedge clk or negedge rst_n) begin
         // it had done nothing. iso_mode was reset here all along; these were the
         // odd ones out.
         raw_mode     <= 1'b0;
+        raw_riff     <= 1'b0;
         cdda_mode    <= 1'b0;
         wav_bad      <= 1'b0;
         eff_cnt      <= 4'd0;
@@ -2397,7 +2417,7 @@ always @(posedge clk or negedge rst_n) begin
                 rw_rdata <= 32'd0;
                 if (!rw_we) begin
                     case (rw_addr[12:2])
-                    11'h000: rw_rdata <= {fw_on, fw_on && (state != S_FW), map_need, 13'd0,
+                    11'h000: rw_rdata <= {fw_on, fw_on && (state != S_FW), map_need, it_end_o, 12'd0,
                                           fw_seq, fw_job};                  // JOB
                     11'h004: rw_rdata <= pb_sec;                            // PBSEC
                     // job 2's inputs (firmware_model.md §4e)
@@ -2419,7 +2439,7 @@ always @(posedge clk or negedge rst_n) begin
                     endcase
                 end else if (rw_addr[12:2] == 11'h001)
                     fw_wseq <= rw_wdata[7:0];                               // CLAIM
-                else if (fw_own || map_wr) begin
+                else if (fw_own || map_wr || it_wr) begin
                     case (rw_addr[12:2])
                     11'h002: if (state == S_FW) begin                       // READ
                                  sec_base  <= rw_wdata;
@@ -2473,6 +2493,14 @@ always @(posedge clk or negedge rst_n) begin
                     11'h41D: map_on     <= 1'b1;                            // (§4q)
                     11'h40C: map_end    <= rw_wdata;
                     11'h40D: map_asp    <= rw_wdata[1:0];
+                    11'h40F: it_pos     <= rw_wdata[11:0];                  // a play item (§4r)
+                    11'h404: begin
+                                 seek_pending <= 1'b1;
+                                 seek_is_rbn  <= 1'b1;
+                                 seek_rbn_l   <= rw_wdata;
+                                 snat_l       <= 1'b0;
+                                 it_l         <= 1'b1;
+                             end
                     11'h40E: if (map_go) map_ok <= 1'b1;
                     11'h405: ext_w_data[63:32] <= rw_wdata;     // extent start
                     11'h406: ext_w_data[31:0]  <= rw_wdata;     // extent blocks
@@ -2482,7 +2510,7 @@ always @(posedge clk or negedge rst_n) begin
                     11'h403: menu_blocks   <= rw_wdata;
                     11'h410: {play_vtsn, eff_cnt} <= {rw_wdata[23:16], rw_wdata[3:0]};
                     // the byte-0 probe (§4l): a raw CD image, a WAV, a refused WAV
-                    11'h408: begin raw_mode <= 1'b1; raw_pos <= rw_wdata[11:0]; end
+                    11'h408: begin raw_mode <= 1'b1; raw_pos <= rw_wdata[11:0]; raw_riff <= |rw_wdata[11:0]; end
                     11'h409: wav_dend <= rw_wdata;                          // stage
                     11'h40A: begin cdda_mode <= 1'b1; cdda_fs <= rw_wdata[17:16];
                                    wav_doff <= rw_wdata[11:0];
@@ -2592,7 +2620,8 @@ always @(posedge clk or negedge rst_n) begin
                 end
             end
         end
-        jump_ack <= 1'b0;
+        jump_ack   <= 1'b0;
+        it_start_o <= 1'b0;
         pgc_loaded <= fw_go_ld;    // GO_STUB / GO_FP: likewise
         pgc_error  <= fw_go_err;   // GO_DONE_ERR: the pulse lands with S_DONE
         vm_cell_cmd    <= 1'b0;
@@ -2667,7 +2696,7 @@ always @(posedge clk or negedge rst_n) begin
         // this block) override the walk on a collision cycle.
         if (raw_mode && state == S_STREAM && sd_buff_wr) begin
             if (raw_pos == 12'd15) raw_m2       <= (sd_buff_dout == 8'h02);
-            if (raw_pos == 12'd18) raw_sec_pass <= raw_m2 && sd_buff_dout[5];
+            if (raw_pos == 12'd18) raw_sec_pass <= raw_m2 && sd_buff_dout[5] && !blk_last;
             if (raw_keep)          raw_wcnt     <= raw_wcnt + 12'd1;
             if (raw_pos == 12'd2351) begin
                 raw_pos      <= 12'd0;
@@ -2705,6 +2734,7 @@ always @(posedge clk or negedge rst_n) begin
             // Linear transport scrub (raw VCD/SVCD .bin, flat .mpg/.VOB):
             // whole-file RBN seek, executed by the !cell_mode seek_jump branch.
             seek_pending <= 1'b1;
+            it_l         <= 1'b0;          // the user's seek outranks an item just asked for
             seek_is_rbn  <= 1'b1;
             seek_rbn_l   <= seek_rbn;
             snat_l       <= 1'b0;
@@ -2979,6 +3009,8 @@ always @(posedge clk or negedge rst_n) begin
             blk_inflight <= 1'b0;
             map_on     <= 1'b0;
             map_ok     <= 1'b0;
+            map_end    <= 32'd0;
+            it_l       <= 1'b0;
             wr_ptr     <= 0;
             iso_mode   <= 1'b0;
             iso_error  <= 1'b0;
@@ -3131,8 +3163,9 @@ always @(posedge clk or negedge rst_n) begin
                 strm_left <= 4'd1;
                 map_ok    <= 1'b0;          // a mapped stream asks where the landing is
                 if (raw_mode) begin
-                    strm_blk     <= ls_blk;
-                    raw_pos      <= ls_pos;
+                    strm_blk     <= it_l ? seek_rbn_l : ls_blk;
+                    raw_pos      <= it_l ? it_pos     : ls_pos;
+                    it_start_o   <= it_l;
                     raw_m2       <= 1'b0;
                     raw_sec_pass <= 1'b0;   // drop the partial head sector
                     raw_wcnt     <= 12'd0;
@@ -4176,7 +4209,9 @@ always @(posedge clk or negedge rst_n) begin
                             // >= not ==: a zero-length extent would otherwise
                             // stream for ever (issue #48). Equality is the normal
                             // case; the inequality is the floor under it.
-                            if (strm_blk + 32'd1 >= ext_blocks_q) begin
+                            if (raw_mode && blk_last) begin
+                                strm_done <= 1'b1;   // the play item's last sector is in: park here
+                            end else if (strm_blk + 32'd1 >= ext_blocks_q) begin
                                 strm_blk <= 32'd0;
                                 if (strm_left == 4'd1) strm_done <= 1'b1;
                                 else begin
@@ -4186,7 +4221,7 @@ always @(posedge clk or negedge rst_n) begin
                                 end
                             end else begin
                                 strm_blk <= strm_blk + 32'd1;
-                                if (strm_blk + 32'd1 == map_end) map_ok <= 1'b0;   // the run is used up
+                                if (blk_last) map_ok <= 1'b0;   // the run is used up
                             end
                         end
                     end
@@ -4546,6 +4581,10 @@ assign res_ttn              = cur_ttn;
 assign debug_active         = streaming;
 assign debug_iso_mode       = iso_mode;
 assign raw_mode_o           = raw_mode;
+assign blk_last             = strm_blk + 32'd1 == map_end;
+assign it_wr                = raw_mode && !fw_on && rw_addr[12:6] == 7'h40 &&
+                              (rw_addr[5:2] == 4'h4 || rw_addr[5:2] == 4'hC || rw_addr[5:2] == 4'hF);
+assign it_end_o             = raw_mode && state == S_DONE && !seek_pending;
 assign cdda_mode_o          = cdda_mode;
 assign cdda_fs_o            = cdda_fs;
 assign wav_bad_o            = wav_bad;

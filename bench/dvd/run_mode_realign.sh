@@ -74,16 +74,18 @@ PYEOF
   mw_fail=0
   # [10] also fails under W2/W4, rightly: it runs straight after [9]'s mount with
   # video_live held HIGH, so it is a second stuck-HIGH case besides [20].
-  mw_red "W1 the window never opens" "[18a]" \
+  mw_red "W1 the window never opens" "[18a] [21]" \
     "mount_win <= 1'b1;" "mount_win <= 1'b0;"
   mw_red "W2 the first picture does not close it" "[10a] [10b] [19a] [19b] [20]" \
     "else if (video_live)    mount_win <= 1'b0;" "else if (1'b0)          mount_win <= 1'b0;"
-  mw_red "W3 no settle time (the old content's stale HIGH closes it)" "[18a]" \
+  mw_red "W3 no settle time (the old content's stale HIGH closes it)" "[18a] [21]" \
     "mw_settle <= MOUNT_SETTLE;" "mw_settle <= 16'd0;"
   mw_red "W4 closes only after a drop (a stuck HIGH holds it open)" "[10a] [10b] [20]" \
     "reg  [15:0] mw_settle;" "reg  [15:0] mw_settle; reg mw_low = 1'b0;
 always @(posedge clk) if (start_streaming) mw_low <= 1'b0; else if (~video_live) mw_low <= 1'b1;" \
     "else if (video_live)    mount_win <= 1'b0;" "else if (video_live && mw_low) mount_win <= 1'b0;"
+  mw_red "W5 a play item does not open it" "[21]" \
+    "if (start_streaming || item_start) begin" "if (start_streaming) begin"
   rm -rf "$md"
   [ "$mw_fail" = "0" ] || { echo "run_mode_realign.sh: RED mount-window FAILURES"; exit 1; }
 fi

@@ -29,6 +29,7 @@ module ps_demux_substream_tb;
     wire [32:0] vid_pts; wire vid_pts_valid; wire [32:0] aud_pts; wire aud_pts_valid;
 
     ps_demux dut (
+        .it_end(1'b0), .vid_sid(2'd0),
         .clk(clk), .rst_n(rst_n),
         .in_byte(in_byte), .in_valid(in_valid), .in_ready(in_ready),
         .aud_drop(1'b0), .aud_track(aud_track), .aud_realign(1'b0),

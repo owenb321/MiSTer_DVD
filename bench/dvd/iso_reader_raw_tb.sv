@@ -159,7 +159,7 @@ module iso_reader_raw_tb;
     endtask
 
     // ---- checks ----
-    integer errors = 0;
+    integer errors = 0, part;
     // cycles since the reader last read or delivered: a case that will never complete (a
     // mutant's) ends here instead of at the cycle limit
     // (the mount clears it: the reader's outputs are X before the first reset, and an X
@@ -217,7 +217,9 @@ module iso_reader_raw_tb;
     initial begin
         // The byte-0 probe's other two answers (docs/firmware_model.md §4l). Behind a
         // plusarg: run_reader_regress.sh compares the rest with a trace without them.
-        if ($test$plusargs("PROBE")) begin
+        // +PART=1: TESTs 0-3, 2: 4-6, 3: 7 (the CPU-bound one); none: all of them
+        if (!$value$plusargs("PART=%d", part)) part = 0;
+        if ($test$plusargs("PROBE") && part < 2) begin
             // TEST 0a: an extracted AVSEQnn.DAT, a 44-byte RIFF/CDXA header and then the raw
             // sectors: the header is the tail of a phantom sector, so byte 44 is position 0
             load_img("bench/dvd/test_vobs/vcd_mid.hex");
@@ -241,6 +243,7 @@ module iso_reader_raw_tb;
             end
         end
 
+        if (part < 2) begin
         // ============= TEST 1: VCD track head (pregap + first packs) =============
         load_img("bench/dvd/test_vobs/vcd_head.hex");
         load_gold("bench/dvd/test_vobs/vcd_head.golden.hex");
@@ -263,6 +266,8 @@ module iso_reader_raw_tb;
             errors = errors + 1; $display("  ERR TEST3 stream must start 00 00 01 BA");
         end
 
+        end
+        if (part == 0 || part == 2) begin
         // ============= TEST 4: non-raw flat file regression =============
         // A ramp file (no sync, no CD001) must stream UNCHANGED via the flat
         // fallback with raw_mode=0.
@@ -319,6 +324,8 @@ module iso_reader_raw_tb;
                     $display("  SEEK MISMATCH @%0d: got %02x want %02x", i, cap[i], gold[35*2324+i]);
             end
 
+        end
+        if (part == 0 || part == 3) begin
         // ============= TEST 7: flat-PS seek (pack hunt) =============
         // The deblocked stream itself as a FLAT file (raw detect fails, CD001
         // fails -> linear fallback; flat_seek_en models ps_demux saw_pack).
@@ -356,6 +363,8 @@ module iso_reader_raw_tb;
         flat_seek_en = 0;
         @(posedge clk);
         chk_seek_ok(0);
+
+        end
 
         // =============================================================
         if (errors == 0) $display("ISO_READER_RAW_TB: ALL TESTS PASSED");
