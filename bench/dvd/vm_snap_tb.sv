@@ -147,8 +147,9 @@ module vm_snap_tb;
         .snap_fmt(snap_fmt), .restore_req(restore_req), .rst_ra(rst_ra), .rst_q(rst_q),
         .rst_done(rst_done), .jump_ttn_hint(jump_ttn_hint));
 
+    reg tick = 0;                          // emu's 10 ms tick: only [land] (f), (g) move it
     vm_snap dut (
-        .clk(clk), .rst_n(rst_n), .io_enable(io_enable), .io_strobe(io_strobe), .io_din(io_din),
+        .clk(clk), .rst_n(rst_n), .tick(tick), .io_enable(io_enable), .io_strobe(io_strobe), .io_din(io_din),
         .drive(drive), .dout(dout), .snap_req(snap_req), .snap_we(snap_we), .snap_d(snap_d),
         .snap_done(snap_done), .snap_fmt(snap_fmt), .restore_req(restore_req), .rst_ra(rst_ra),
         .rst_q(rst_q), .rst_done(rst_done), .pos_clr(pos_clr), .pos_commit(pos_commit),
@@ -602,6 +603,28 @@ module vm_snap_tb;
         @(negedge clk) pgc_loaded = 1; @(negedge clk) pgc_loaded = 0;
         nclk(20); video_live = 1; nclk(10); video_live = 0;
         check(n_seek == 2, "a seek fired across a mount");
+        // (e) another load begins (here a refused one) before the landing's NAV pack: abandoned
+        load(USNAP_FMT, 16'd96, sum, USNAP_WORDS); wait_rst(`VMW);
+        @(negedge clk) pgc_loaded = 1; @(negedge clk) pgc_loaded = 0;
+        load(USNAP_FMT, 16'd96, sum ^ 16'd1, USNAP_WORDS);
+        @(negedge clk) pos_commit = 1; @(negedge clk) pos_commit = 0;
+        nclk(4);
+        check(n_seek == 2, "a landing's seek fired after another load had begun");
+        // (f) SEEK_WD is in ticks: any number of clocks and one tick fewer still seek
+        load(USNAP_FMT, 16'd96, sum, USNAP_WORDS); wait_rst(`VMW);
+        @(negedge clk) pgc_loaded = 1; @(negedge clk) pgc_loaded = 0;
+        nclk(1200);
+        repeat (299) begin @(negedge clk) tick = 1; @(negedge clk) tick = 0; end
+        @(negedge clk) pos_commit = 1; @(negedge clk) pos_commit = 0;
+        nclk(4);
+        check(n_seek == 3, "the landing was given up before ~3 s of ticks");
+        // (g) ... and the 300th gives the landing up
+        load(USNAP_FMT, 16'd96, sum, USNAP_WORDS); wait_rst(`VMW);
+        @(negedge clk) pgc_loaded = 1; @(negedge clk) pgc_loaded = 0;
+        repeat (300) begin @(negedge clk) tick = 1; @(negedge clk) tick = 0; end
+        @(negedge clk) pos_commit = 1; @(negedge clk) pos_commit = 0;
+        nclk(4);
+        check(n_seek == 3, "a landing that never came was not given up");
         end_arm;
 
         // ------------------------------------------------------------ [menusoff]

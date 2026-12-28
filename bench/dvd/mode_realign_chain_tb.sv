@@ -431,8 +431,8 @@ module mode_realign_chain_tb;
     // MOUNT_SETTLE sim-scaled like WDOG: video_live is tied HIGH below ("a picture is on
     // screen"), so the mount window (dvd/mode_realign.sv header) closes once the settle
     // time has run -- this bench's edge is a MID-TITLE switch, long after that.
-    mode_realign #(.WDOG(24'd20000), .MOUNT_SETTLE(16'd64)) mr (
-        .clk(clk), .rst_n(rst_n),
+    mode_realign #(.WDOG(20000), .MOUNT_SETTLE(16'd64)) mr (
+        .clk(clk), .rst_n(rst_n), .tick(1'b1),
         .mode_edge(mode_edge),
         .in_title(cell_ready), .dvd_mode(cell_ready), .lin_mode(1'b0),
         .still_active(1'b0), .hold_freeze(1'b0),

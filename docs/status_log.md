@@ -22,10 +22,13 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
 
 ## Firmware model: plan, phases 0–5 coded, phase 6 started, HIL under way (2026-12-23/26; local branches)
 
+- **The slow timers count one 10 ms tick, and `vm_snap` lost its staged load header (2026-12-28, sim; `firmware_model.md` §7d).**
+  `nav_trace` and `dvd_telem` stay in logic: §7d says why the shared-memory idea did not hold up. Gates: `check_tick10_wiring.py --red`,
+  `run_vm_snap.sh --red`. **Next:** the track table, then a fit and the affected merge checks. ⏳ Not on the rig.
 - **The idle logo and the palette are firmware (2026-12-28, sim; `firmware_model.md` §7d):** `dvd/fw/logo.h` moves the logo and
   `dvd/logo_draw.sv` draws it; `dvd/fw/pal.h` converts the PGC palette. `dvd/idle_logo.sv` and `dvd/pgc_palette.sv` are bench oracles.
   A custom logo's `--speed` now works (the RTL never used it). The overscan table stays in logic. Gate: `run_fw_logo.sh --red`.
-  **Next:** round 2 of `firmware_model.md` §7c, then a fit and the affected merge checks. ⏳ Not fitted, not on the rig.
+  ⏳ Not fitted, not on the rig.
 - **The status line and popups are firmware (2026-12-28, sim; `firmware_model.md` §7d):** `dvd/fw/hud.h` decides, `dvd/ov_draw.sv`
   draws, `dvd/transport_hud.sv` is the bench oracle. Gate: `run_fw_hud.sh --red`. ⏳ Not fitted, not on the rig.
 - **The seek bar is firmware (2026-12-28, sim; `firmware_model.md` §7d):** `dvd/fw/ov.h` decides, `dvd/ov_draw.sv` draws, and

@@ -2606,6 +2606,28 @@ the firmware writes in every reader bench. `check_fw_io_wiring.py` `[logo]` has 
 one frame drawn with the old geometry until the firmware caught up, and the table is combinational today.
 ⏳ None of the overlays is fitted or on the rig yet.
 
+**The slow timers** (2026-12-28, logic, no firmware). §7c counted `emu.sv`'s event-rate timers as firmware work. Read closely, their
+area was width: a dozen counters of 24 to 30 bits stepping at 27 MHz to time tenths of a second. They count one shared 10 ms
+tick now (`tick10`), 5 to 13 bits each, and cost the CPU nothing: the start-up OSD pulse, the chapter debounce and its display
+hold, the one-second tick, the track-switch window, the menu audio and ring watchdogs, the image watchdog, the start-up video
+hold, the re-phase cooldown; and inside `kbd_hold` (two), `host_flags`, `aspect_ctl`, `mode_realign` and `vm_snap`.
+- A wait of N ticks lasts N-1 to N of them. The old values were round figures, so no wait changed by more than 10 ms, except the
+  start-up video hold's ceiling (1.24 → 1.27 s).
+- Left alone: timers in the decoder's clock (`pal_detect`), and those in `dvd_iso_reader`, `dvd_vm`, `spu_decode` and `cc_line21`,
+  where a new port would touch many benches for ~10 ALMs each.
+- **Gate:** `tools/check_tick10_wiring.py --red` (every user is on the tick; `emu.sv` has no bench) and the modules' own benches,
+  which run several clocks per tick, so a counter that ignored the tick fails.
+
+**Trace, save state, telemetry behind one memory: not built.** §7c's 350 to 500 ALMs assumed their area was three copies of one
+mailbox. It is not:
+- `nav_trace` (319) is event detectors, payload latches and an 80-bit timestamped entry. As firmware it would log the time the CPU
+  got to an event, and it is the instrument the firmware's latency is measured with (§4o). It stays;
+- `dvd_telem` (179) is a 32-way input selector for signals that exist only as wires; its reply is in a RAM already. Moving it
+  would build the same selector in front of the CPU;
+- `vm_snap` (253) did hold copies. A load's format, length, sum and target were staged in 96 flops and the target copied again.
+  They are judged as the words arrive. One rule changed: **another load, even one that is refused, abandons the previous
+  load's pending exact landing** (up to ~3 s after it). Wire format unchanged. Gate: `run_vm_snap.sh --red`, S40 to S42 new.
+
 ## 8. Verification method
 
 The bench rules in `hw_budget_and_lessons.md` §4 and CLAUDE.md's cross-cutting lessons apply:

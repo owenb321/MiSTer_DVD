@@ -192,7 +192,7 @@ def run(txt, verbose=True):
     t = s['snap']
     mc = re.search(r"parameter\s*\[15:0\]\s*CMD\s*=\s*16'h([0-9A-Fa-f]+)", t)
     mm = re.search(r"parameter\s*\[15:0\]\s*MAGIC\s*=\s*16'h([0-9A-Fa-f]+)", t)
-    mh = re.search(r"localparam\s*\[4:0\]\s*HDR\s*=\s*5'd(\d+)", t)
+    mh = re.search(r"localparam\s*\[7:0\]\s*HDR\s*=\s*8'd(\d+)", t)
     rtl_cmd = int(mc.group(1), 16) if mc else None
     rtl_magic = int(mm.group(1), 16) if mm else None
     rtl_hdr = int(mh.group(1)) if mh else None
@@ -240,16 +240,16 @@ def run(txt, verbose=True):
     ok(re.search(r'spi_uio_cmd_cont\(\s*UIO_DVD_VMSNAP\s*\)', s['vcpp']) is not None, 'the Main issues UIO_DVD_VMSNAP')
     # word 4's armed bit: the RTL's concatenation puts p_armed at bit 2, and the Main's
     # landing rule (no exact time) reads that same bit
-    m4 = re.search(r"5'd4:\s*dout_r\s*<=\s*\{([^}]*)\}\s*;", t)
+    m4 = re.search(r"8'd4:\s*dout_r\s*<=\s*\{([^}]*)\}\s*;", t)
     f4 = [x.strip() for x in m4.group(1).split(',')] if m4 else []
     ok(f4[-3:] == ["p_armed", "p_fresh", "p_video"] if f4 else False,
        f'vm_snap word 4 ends {{p_armed, p_fresh, p_video}} (bit 2 = armed): {f4}')
     ok(re.search(r'if\s*\(\(h\[4\]\s*>>\s*2\)\s*&\s*1\)\s*return\s*-1\s*;', s['vcpp']) is not None,
        'the Main lands at the cell start (no time) when word 4 bit 2 is set')
     # word 2's fields: the RTL's concatenation, MSB first, against the Main's shifts
-    m2 = re.search(r"5'd2:\s*dout_r\s*<=\s*\{([^}]*)\}\s*;", t)
+    m2 = re.search(r"8'd2:\s*dout_r\s*<=\s*\{([^}]*)\}\s*;", t)
     order = [x.strip() for x in m2.group(1).split(',')] if m2 else []
-    widths = {'busy_s': 1, 'vm_en': 1, 'slot_l': 3, 'ld_n': 2, 'sv_n': 2, 'len_s': 7}
+    widths = {'busy_s': 1, 'vm_en': 1, 'slot_l': 3, 'ld_n': 2, 'sv_n': 2, 'len[6:0]': 7}
     pos, at = {}, 16
     for f in order:
         at -= widths.get(f, 99)
@@ -291,8 +291,8 @@ MUTATIONS = [
     ('ctl', '#define DVD_VMSNAP_HDR      19', '#define DVD_VMSNAP_HDR      18', 'Main header one short'),
     ('ctl', '#define VMSNAP_SLOT(w2)     (((w2) >> 11) & 7)', '#define VMSNAP_SLOT(w2)     (((w2) >> 11) & 3)',
      'the Main reads the load count as the slot'),
-    ('snap', "5'd2: dout_r <= {busy_s, vm_en, slot_l, ld_n, sv_n, len_s};",
-     "5'd2: dout_r <= {busy_s, vm_en, slot_l, sv_n, ld_n, len_s};", 'the RTL swaps the two counts'),
+    ('snap', "8'd2: dout_r <= {busy_s, vm_en, slot_l, ld_n, sv_n, len[6:0]};",
+     "8'd2: dout_r <= {busy_s, vm_en, slot_l, sv_n, ld_n, len[6:0]};", 'the RTL swaps the two counts'),
     ('emu', '.stc          (av_stc),             // ...and the displayed picture\'s PTS',
      '.stc          (33\'d0),', 'the displayed PTS tied off'),
     ('emu', '.eltm         (whole_eltm_w),       // the HUD clock, at the demux front',

@@ -124,7 +124,7 @@ def check(path):
     need('toc_rec_chg', chg, ['toc_nav_on', 'toc_kind_w', 'cdda_ntracks_w', 'cdda_curtrk_w', 'toc_rec_q'])
     if chg and not re.search(r"cdda_ntracks_w\s*>=\s*8'd2", chg):
         bad('toc_rec_chg', 'must be limited to discs with 2+ titles: %r' % chg)
-    if not re.search(r"chap_timer != 24'd0 && chap_net != 6'sd0 && burst_cur != 8'd0 && !toc_vr", src):
+    if not re.search(r"chap_timer != 6'd0 && chap_net != 6'sd0 && burst_cur != 8'd0 && !toc_vr", src):
         bad('burst preview', 'not switched off on a DVD-VR disc (it counts stops, the HUD titles)')
     if re.search(r'\bcdda_tracks_on\b', src):
         bad('cdda_tracks_on', 'still referenced: the CD-only gate the v2 table replaced')

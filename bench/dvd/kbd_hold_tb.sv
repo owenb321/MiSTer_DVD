@@ -1,12 +1,17 @@
 // kbd_hold_tb.sv -- dvd/kbd_hold.sv: tap vs hold for keyboard / remote FF/REW
-// (bench/dvd/run_kbd_hold.sh). Time-compressed: BRIDGE 20, T_HOLD 40, MAX_DOWN 500.
+// (bench/dvd/run_kbd_hold.sh). Time-compressed: BRIDGE 20, T_HOLD 40, MAX_DOWN 500 ticks of TD clocks;
+// every wait below is in ticks. TD > 1, or a counter that ignored the tick would pass.
 `timescale 1ns/1ps
 module kbd_hold_tb;
     reg clk = 0; always #5 clk = ~clk;
     reg rst_n = 0, press = 0, release_ = 0;
     wire tap, held;
-    kbd_hold #(.BRIDGE(20), .T_HOLD(40), .MAX_DOWN(500)) dut (
-        .clk(clk), .rst_n(rst_n), .press(press), .release_(release_), .tap(tap), .held(held));
+    localparam TD = 5;
+    integer td = 0;
+    always @(posedge clk) td <= (td == TD - 1) ? 0 : td + 1;
+    wire tick = (td == 0);
+    kbd_hold #(.BRIDGE(13'd20), .T_HOLD(7'd40), .MAX_DOWN(13'd500)) dut (
+        .clk(clk), .rst_n(rst_n), .tick(tick), .press(press), .release_(release_), .tap(tap), .held(held));
 
     integer taps = 0, held_rises = 0, held_falls = 0, errors = 0, i;
     reg held_q = 0;
@@ -26,39 +31,39 @@ module kbd_hold_tb;
 
         // [1] a tap: down 10, up -> one tap, no hold
         reset_counts;
-        pulse_press; repeat (10) @(posedge clk); pulse_release; repeat (60) @(posedge clk);
+        pulse_press; repeat (10*TD) @(posedge clk); pulse_release; repeat (60*TD) @(posedge clk);
         if (taps != 1 || held_rises != 0) fail("[1] a tap was not exactly one tap");
 
         // [2] a keyboard hold: down 100 -> held from ~40 until BRIDGE after the release, no tap
         reset_counts;
-        pulse_press; repeat (45) @(posedge clk);
+        pulse_press; repeat (45*TD) @(posedge clk);
         if (!held) fail("[2] not held after T_HOLD");
-        repeat (55) @(posedge clk); pulse_release; repeat (10) @(posedge clk);
+        repeat (55*TD) @(posedge clk); pulse_release; repeat (10*TD) @(posedge clk);
         if (!held) fail("[2] held dropped inside the bridge");
-        repeat (30) @(posedge clk);
+        repeat (30*TD) @(posedge clk);
         if (held || taps != 0 || held_rises != 1) fail("[2] a hold ended wrongly (tap, or still held)");
 
         // [3] an IR remote's held button: down 8, up 3, repeated -> ONE continuous hold
         reset_counts;
         for (i = 0; i < 12; i = i + 1) begin
-            pulse_press; repeat (8) @(posedge clk); pulse_release; repeat (3) @(posedge clk);
+            pulse_press; repeat (8*TD) @(posedge clk); pulse_release; repeat (3*TD) @(posedge clk);
         end
         if (!held) fail("[3] a tap stream was not bridged into a hold");
-        repeat (40) @(posedge clk);
+        repeat (40*TD) @(posedge clk);
         if (held || held_rises != 1 || held_falls != 1 || taps != 0)
             fail("[3] the tap stream was not one hold (flickered, or tapped)");
 
         // [4] two taps further apart than BRIDGE: two taps
         reset_counts;
-        pulse_press; repeat (5) @(posedge clk); pulse_release; repeat (40) @(posedge clk);
-        pulse_press; repeat (5) @(posedge clk); pulse_release; repeat (40) @(posedge clk);
+        pulse_press; repeat (5*TD) @(posedge clk); pulse_release; repeat (40*TD) @(posedge clk);
+        pulse_press; repeat (5*TD) @(posedge clk); pulse_release; repeat (40*TD) @(posedge clk);
         if (taps != 2 || held_rises != 0) fail("[4] two separate taps were not two taps");
 
         // [5] a lost release: held, then let go after MAX_DOWN by itself
         reset_counts;
-        pulse_press; repeat (100) @(posedge clk);
+        pulse_press; repeat (100*TD) @(posedge clk);
         if (!held) fail("[5] not held");
-        repeat (450) @(posedge clk);
+        repeat (450*TD) @(posedge clk);
         if (held) fail("[5] a lost release held past MAX_DOWN");
         if (taps != 0) fail("[5] a lost release tapped");
 

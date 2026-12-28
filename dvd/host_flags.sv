@@ -12,7 +12,7 @@
 //                      data the drive still delivers.
 //
 // The Main re-sends the word about once a second while a flag holds. Each flag
-// DECAYS to 0 after HOLD clock cycles without a refresh, so a Main that stops
+// DECAYS to 0 after HOLD ticks (10 ms) without a refresh, so a Main that stops
 // sending (crashed, replaced by stock Main, the core reloaded under a different
 // one) can never leave a flag stuck on. Stock Main never sends 0x7E: every flag
 // stays 0, and the core behaves exactly as before.
@@ -20,15 +20,16 @@
 // Nothing is answered: the core does not take the reply bus (EXT_BUS[32]).
 module host_flags #(
     parameter [15:0] CMD  = 16'h007E,
-    // 12 s at clk_sys (27 MHz). Longer than any probe that blocks the Main's poll
+    // 12 s, in ticks. Longer than any probe that blocks the Main's poll
     // loop during udev's storm (2-7 s measured): at 3 s the popup blinked out and
     // the watchdog hold dropped between refreshes (rig, 2026-12-12). The Main
     // CLEARS the flag explicitly when the drive recovers, so this only bounds how
     // long a dead Main can leave it up.
-    parameter [28:0] HOLD = 29'd324_000_000
+    parameter [10:0] HOLD = 11'd1200
 ) (
     input  wire        clk,
     input  wire        rst_n,
+    input  wire        tick,                 // emu's 10 ms tick, one cycle
     input  wire        io_enable,            // EXT_BUS[34]
     input  wire        io_strobe,            // EXT_BUS[33]
     input  wire [15:0] io_din,               // EXT_BUS[31:16]
@@ -36,18 +37,18 @@ module host_flags #(
 );
     reg        first;                        // the next strobe is the command word
     reg        active;                       // this transaction is ours
-    reg [28:0] tmr;                          // decay: cycles left of the last refresh
+    reg [10:0] tmr;                          // decay: ticks left of the last refresh
 
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             first      <= 1'b1;
             active     <= 1'b0;
-            tmr        <= 29'd0;
+            tmr        <= 11'd0;
             drive_busy <= 1'b0;
         end else begin
             // decay first: a data word on this same cycle overrides it below
-            if (tmr != 29'd0)  tmr <= tmr - 29'd1;
-            else               drive_busy <= 1'b0;
+            if (tmr == 11'd0) drive_busy <= 1'b0;
+            else if (tick)    tmr <= tmr - 11'd1;
 
             if (!io_enable) begin
                 first  <= 1'b1;
@@ -59,7 +60,7 @@ module host_flags #(
                 end else if (active) begin
                     active     <= 1'b0;          // one data word per transaction
                     drive_busy <= io_din[0];
-                    tmr        <= io_din[0] ? HOLD : 29'd0;
+                    tmr        <= io_din[0] ? HOLD : 11'd0;
                 end
             end
         end
