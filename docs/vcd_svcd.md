@@ -3,8 +3,8 @@
 **Status: ✅ HW-CONFIRMED 2026-08-24 (user report, branch
 `feature/vcd-svcd-playback`): VCD and SVCD look good on both analog and HDMI, and
 seeking works as expected.** Select the rip's **data-track `.bin`** in the OSD and the
-movie plays with A/V sync, correct 44.1 kHz audio pitch, seek + pause. No menus/PBC
-(v1). The confirming build was the `DVD_vcdsvcd_MARGINAL` rbf (clk_dec 85.46 MHz at
+movie plays with A/V sync, correct 44.1 kHz audio pitch, seek + pause. Menus, chapters,
+second audio streams and subtitles came on 2026-12-28 (§3d, §3e). The confirming build was the `DVD_vcdsvcd_MARGINAL` rbf (clk_dec 85.46 MHz at
 the −40 °C corner, 0.54 under the 86 gate — the release rbf comes from the seed
 sweep); sub-items not specifically re-verified stay open in §6 below.
 
@@ -689,21 +689,20 @@ goldens against `ffmpeg -c copy` at generation time. Plus: `crt_ov_map_tb`,
 
 ## 5. Known limitations (v1)
 
-- **No menus / PBC / segment stills** (VCD 2.0 SEGMENT items are skipped only insofar
-  as they live in the ISO track region of single-bin images; a stray Form-2 segment
-  before the movie would play briefly).
+- ~~**No menus / PBC / segment stills**~~: done 2026-12-28, §3d, wherever the disc's tables are in the image.
 - **Multi-track discs**: a physical disc or a `.cue` serves the first run of
   consecutive data tracks as one stream. With our Main, Next/Prev step between its movies
-  (§3c); on stock Main, pick a later movie's `.bin` directly. CD-DA audio tracks are not playable. ⚠ A **hybrid
-  single-bin picked directly** still streams its CD-DA tail (the deblocker drops
+  (§3c), and so they do on any Main in a whole-disc `.bin` whose tables are read (§3d). Otherwise, pick a later movie's `.bin`
+  directly. CD-DA audio tracks are not playable. ⚠ A **hybrid single-bin picked directly whose tables cannot be read** still
+  streams its CD-DA tail (the deblocker drops
   all-zero sectors, but ~1 random PCM sector in 512 passes the Form-2 test and
   reaches `ps_demux`); its `.cue` excludes the tail.
 - **2336-byte sector images** (Mode-2-without-sync rips) are not detected when picked
   directly. Through a `.cue` (`MODE2/2336`) the Main re-inserts the 16-byte
   sync + MSF + mode prefix, so they play.
-- **23.976-coded NTSC film VCDs play ~25 % fast**: MPEG-1 has no repeat_first_field,
-  so the film detector cannot see them and the governor shows every frame for 2
-  refreshes. Rare; revisit if a real disc surfaces (would key on frame_rate_code).
+- ~~**23.976-coded NTSC film VCDs play ~25 % fast**~~: out of date, measured on the rig 2026-12-28. A 23.976 fps VCD made with
+  `vcdimager` shows 23.975 frames a second with no lates or drops, on the build before the menus too: the display schedule goes by
+  PTS and the sequence's own rate, not by the film detector.
 - ~~**HUD time blank/zero in linear modes**~~ — **FIXED 2026-09-03** by `dvd/lin_rate.sv`
   (§3a). It is an estimate from the file's measured rate, not a decoded timecode: on a
   bursty VBR file it drifts against real time within the file, and it leads the picture

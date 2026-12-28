@@ -33,13 +33,14 @@ red() { # name, checks that must fail, firmware file or rd/st, sed
     one "$m" "$fw" "$rd" "$st"; }
 if [ "${1:-}" = "--red" ]; then
     fw_par red P1_end_early  "bytes last"       rd_vcd.h 's/vc_msf(b + 48);/vc_msf(b + 48); vc.nsec -= 1u;/'
-    fw_par red P2_pos        "bytes first last sid" pbc.h    's/RD_W(W_IT_POS) = ph ? 2352u - ph : 0u;/RD_W(W_IT_POS) = ph \& 0u;/'
+    # a wrong start finds no header, so the item's length and the keys' answers go with it
+    fw_par red P2_pos        "bytes count first last popup sid" pbc.h    's/RD_W(W_IT_POS) = ph ? 2352u - ph : 0u;/RD_W(W_IT_POS) = ph \& 0u;/'
     fw_par red P3_sid        "sid"              pbc.h    's/uint32_t w = pb.sid | /uint32_t w = /'
     fw_par red P4_popup      "popup"            hud.h    's/1u << 13 | 1u << PT_NUM)/1u << 13)/'
     fw_par red P5_wake       "popup"            pbc.h    's/return pb.pop != pb.popped ? ev | EV_LINK : ev;/return ev;/'
-    # refused, the firmware offers it again at every visit, and the keys starve
-    fw_par red P7_no_retake  "count popup table" rd       's/(fw_own || (raw_mode \&\& !fw_on)) \&\& rw_addr\[13\]/fw_own \&\& rw_addr[13]/'
-    fw_par red P6_no_take    "count popup table" st       's/wire fw_take = .*/wire fw_take = 1'"'"'b0 \& fw_wdata[31];/'
+    # refused, the firmware offers it again at every visit; at this bench's tick the keys still get through
+    fw_par red P7_no_retake  "table"            rd       's/(fw_own || (raw_mode \&\& !fw_on)) \&\& rw_addr\[13\]/fw_own \&\& rw_addr[13]/'
+    fw_par red P6_no_take    "table"            st       's/wire fw_take = .*/wire fw_take = 1'"'"'b0 \& fw_wdata[31];/'
 fi
 fw_par_wait
 if grep -q "^vcd_player: PASS" "$OUT/green/verdict"; then echo "  ok   $(cat "$OUT/green/verdict")"
