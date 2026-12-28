@@ -66,13 +66,13 @@ module reader_fwbox #(
         .x_stb(x_stb), .x_addr(x_addr), .x_ack(x_ack), .x_data(x_data),
         .x_we(x_we), .x_wdata(x_wdata), .x_sel(x_sel));
     wire hw_stb;
-    fw_io #(.NIN(29), .NOUT(22), .NEV(15), .NPULSE(14), .NCAP(2), .NEVS(4), .NDAT(3),
+    fw_io #(.NIN(34), .NOUT(22), .NEV(31), .NPULSE(16), .NCAP(2), .NEVS(4), .NDAT(3),
             .RW_EN(1)) io (
         .clk(clk), .rst(rst),
         .io_addr(io_addr), .io_wdata(io_wdata), .io_sel(io_sel), .io_we(io_we),
         .io_stb(io_stb), .io_ack(io_ack), .io_rdata(io_rdata),
-        .in_flat({{8{32'd0}}, toc_hdr, {19{32'd0}}, 32'd1}),   // IN_SYS [0] SYS_XOK = 1, IN_TOC_HDR, the rest idle
-        .out_flat(), .ev_pulse(15'd0), .pulse_out(), .cap_in(2'd0), .ev_dat(96'd0),
+        .in_flat({{13{32'd0}}, toc_hdr, {19{32'd0}}, 32'd1}),   // IN_SYS [0] SYS_XOK = 1, IN_TOC_HDR, the rest idle
+        .out_flat(), .ev_pulse(31'd0), .pulse_out(), .cap_in(2'd0), .ev_dat(96'd0),
         .io_err(io_err),
         .rw_stb(rw_stb), .rw_we(rw_we), .rw_addr(rw_addr), .rw_wdata(rw_wdata),
         .rw_ack(rw_ack), .rw_rdata(rw_rdata),

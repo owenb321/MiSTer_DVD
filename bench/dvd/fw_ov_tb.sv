@@ -13,8 +13,8 @@
 // Scored with !== throughout; each arm printed as "[arm] PASS/FAIL", $fatal on any FAIL.
 //   [draw]  settled: every pixel of the bar's box and a margin round it, both outputs equal
 //   [vis]   the bar is up when seek_bar's is, never different for longer than LAG
-//   [cols]  while up: the fill, never different for longer than LAG; the scrub's cursor, a
-//           column the oracle showed within the last LAG
+//   [cols]  while up: the fill, never different for longer than CLAG; the scrub's cursor, a
+//           column the oracle showed within the last CLAG
 //   [chap]  the chapter cursor, shown and placed as the oracle's within LAG, once the PGC's
 //           notches are built
 //   [ioerr] [pass]  as every firmware bench
@@ -22,9 +22,11 @@
 `timescale 1ns/1ps
 module fw_ov_tb;
     parameter FW_HEX = "dvd/fw/player_ov.hex";
-    // The overlays take one small turn in a pass that has room (ov.h), so an update is several
-    // passes late: LAG is 1.5 ms, under a tenth of a video frame. TLAG: a full set of notches.
-    parameter LAG    = 40000;
+    // The overlays take one small turn in a pass that has room (ov.h), so an update is a round
+    // of them late: LAG is 3 ms, a sixth of a video frame. TLAG: a full set of notches.
+    parameter LAG    = 80000;
+    parameter CLAG   = 120000;          // a column, while the status line, a popup and a notch
+                                        // set take turns of the same round
     parameter TLAG   = 2000000;
     parameter NSTEP  = 100;
     parameter SEED   = 1;
@@ -46,7 +48,7 @@ module fw_ov_tb;
 
     // ---- the firmware ----
     wire [31:0] io_addr, io_wdata, io_rdata;  wire [3:0] io_sel;  wire io_we, io_stb, io_ack;
-    wire [22*32-1:0] out_flat;  wire [13:0] pulse;  wire io_err;
+    wire [22*32-1:0] out_flat;  wire [15:0] pulse;  wire io_err;
     wire [23:0] smap_q;  wire [7:0] smap_pn, smap_cn;
     wire [31:0] scrub_out = out_flat[7*32 +: 32];
     wire        bar_active = scrub_out[18];
@@ -54,7 +56,8 @@ module fw_ov_tb;
     reg  [31:0] toc_q;  always @(posedge clk) toc_q <= toc_t[ta[3:0]];
     wire [31:0] playhead = toc ? lin : cur;
     // the firmware's IN_T_*: emu opens the span to the disc during a skip; the disc here
-    wire [29*32-1:0] in_flat = {
+    wire [34*32-1:0] in_flat = {
+        {5{32'd0}},                                              // 33..29: the text's (fw_hud_tb)
         cur, 32'd0, 32'd0,                                       // 28..26
         24'd0, nr,                                               // 25 IN_OV
         lin,                                                     // 24 IN_TOC_LIN
@@ -70,7 +73,7 @@ module fw_ov_tb;
         29'd0, ~toc, 1'b0, 1'b1,                                 // 4 IN_SCR_FLAGS
         smap_cn, smap_pn, 7'd0, chap_prev & ~toc_nav, chap,      // 3 IN_CHAP
         32'd0,                                                   // 2
-        4'd0, cdda | toc_nav, force_v, pause, menu, act_h, act_w,// 1 IN_OV_GEO
+        1'b0, 1'b1, 2'b00, cdda | toc_nav, force_v, pause, menu, act_h, act_w,   // 1 IN_OV_GEO (a B1 pause)
         32'd1};                                                  // 0 IN_SYS
     `include "fw_xmem_bm.svh"
     fw_cpu_sys #(.FW_HEX(FW_HEX)) cpu (.clk(clk), .reset(rst), .io_addr(io_addr),
@@ -79,7 +82,7 @@ module fw_ov_tb;
         .x_stb(x_stb), .x_addr(x_addr), .x_ack(x_ack), .x_data(x_data),
         .x_we(x_we), .x_wdata(x_wdata), .x_sel(x_sel));
     wire io_rw_stb, io_vw_stb, io_hw_stb, ov_we;  wire [13:2] rw_addr;  wire [31:0] rw_wdata;
-    fw_io #(.NIN(29), .NOUT(22), .NEV(17), .NPULSE(14), .NCAP(2), .NEVS(4), .NDAT(3), .RW_EN(1)) io (
+    fw_io #(.NIN(34), .NOUT(22), .NEV(31), .NPULSE(16), .NCAP(2), .NEVS(4), .NDAT(3), .RW_EN(1)) io (
         .rw_stb(io_rw_stb), .rw_we(), .rw_addr(rw_addr), .rw_wdata(rw_wdata), .rw_ack(io_rw_stb), .rw_rdata(32'd0),
         .vw_stb(io_vw_stb), .vw_ack(io_vw_stb), .vw_rdata(32'h8000_0000),
         .hw_stb(io_hw_stb), .hw_ack(io_hw_stb), .hw_rdata(32'h8000_0000),
@@ -88,7 +91,7 @@ module fw_ov_tb;
         .io_addr(io_addr), .io_wdata(io_wdata), .io_sel(io_sel), .io_we(io_we),
         .io_stb(io_stb), .io_ack(io_ack), .io_rdata(io_rdata), .in_flat(in_flat),
         .out_flat(out_flat),
-        .ev_pulse({pgc, show, 13'd0, mount, 1'b0}),
+        .ev_pulse({14'd0, pgc, show, 13'd0, mount, 1'b0}),
         .pulse_out(pulse), .ev_dat(96'd0), .cap_in(want), .io_err(io_err));
     wire smap_ovr;
     seek_map smap (.clk(clk), .rst_n(~rst), .pm_we(pm_we), .pm_waddr(pm_a), .pm_wdata(pm_d),
@@ -111,7 +114,7 @@ module fw_ov_tb;
     end
     reg         o_pm_we = 0, o_cf_we = 0;  reg [6:0] o_a = 0;  reg [31:0] o_rbn = 0;
     wire        o_on;  wire [7:0] o_r, o_g, o_b;  wire [3:0] o_al;
-    seek_bar #(.BAR_QX_ADJ(4), .POP_TICKS(27'd67500)) oracle (.clk(clk), .rst_n(~rst),
+    seek_bar #(.BAR_QX_ADJ(4), .POP_TICKS(27'd350000)) oracle (.clk(clk), .rst_n(~rst),
         .h_pos(h_pos), .v_pos(v_pos), .pal_mode(1'b0), .act_h_i(act_h), .act_w_i(act_w),
         .bar_active(bar_active), .base_rbn(out_flat[5*32 +: 32]), .tgt_rbn(out_flat[6*32 +: 32]),
         .first_rbn(toc ? tr_s : first), .last_rbn(toc ? (tr_e > last ? last : tr_e) : last),
@@ -130,7 +133,7 @@ module fw_ov_tb;
     wire chcur = up && !bar_active;
     `include "fw_pass.svh"
     // The scrub's cursor moves all through a hold, so it is held to "a column the oracle showed
-    // within the last LAG", not to "equal at some point within LAG" (which a cursor one column
+    // within the last CLAG", not to "equal at some point within CLAG" (which a cursor one column
     // behind a moving target may never be).
     reg  [9:0] ch_v [0:15];  integer ch_t [0:15];  integer ci, cp = 0;  reg cur_ok;
     initial for (ci = 0; ci < 16; ci = ci + 1) begin ch_v[ci] = 10'h3ff; ch_t[ci] = -1000000; end
@@ -141,7 +144,7 @@ module fw_ov_tb;
         end
         cur_ok = (dut.curs_px === oracle.cur_px);
         for (ci = 0; ci < 16; ci = ci + 1)
-            if (ci != cp && ch_v[ci] === dut.curs_px && cyc - ch_t[ci] <= LAG) cur_ok = 1;
+            if (ci != cp && ch_v[ci] === dut.curs_px && cyc - ch_t[ci] <= CLAG) cur_ok = 1;
     end
     always @(posedge clk) if (!rst) begin
         cyc <= cyc + 1;
@@ -155,7 +158,7 @@ module fw_ov_tb;
         if (m_col > w_col) w_col <= m_col;
         if (m_vis > LAG && !f_vis) begin f_vis = 1;
             $display("fw_ov_tb: [vis] cycle %0d: oracle %b, firmware %b", cyc, oracle.vis, dut.bar_vis); end
-        if (m_col > LAG && !f_cols) begin f_cols = 1;
+        if (m_col > CLAG && !f_cols) begin f_cols = 1;
             $display("fw_ov_tb: [cols] cycle %0d: fill %0d/%0d cursor %0d/%0d (%b)", cyc, oracle.fill_px, dut.fill_px, oracle.cur_px, dut.curs_px, dut.curs); end
         if (m_chap > LAG && !f_chap) begin f_chap = 1;
             $display("fw_ov_tb: [chap] cycle %0d: cursor %b@%0d, firmware %b@%0d", cyc, oracle.curs_q, oracle.curc_q, dut.curs, dut.curs_px); end
@@ -238,7 +241,7 @@ module fw_ov_tb;
             k = rnd(0, 99);
             if (k < 22)      cur = (rnd(0, 7) == 0) ? rnd(0, 6000000) : first + rnd(0, last - first);
             else if (k < 34) begin @(negedge clk); show = 1; @(negedge clk); show = 0; c_pop++;
-                                   if (rnd(0, 1)) wait_c(67500); end
+                                   if (rnd(0, 1)) wait_c(350000); end
             else if (k < 40) pause = ~pause;
             else if (k < 44) force_v = ~force_v;
             else if (k < 48) begin menu = ~menu; c_menu++; end
@@ -271,7 +274,7 @@ module fw_ov_tb;
             end
         end
         if (!$test$plusargs("xrun")) begin want = 0; wait_c(20 * LAG); end
-        $display("fw_ov_tb: %0d scans, %0d pixels (%0d lit); worst lag vis %0d cols %0d (bound %0d)", n_scan, n_px, n_on, w_vis, w_col, LAG);
+        $display("fw_ov_tb: %0d scans, %0d pixels (%0d lit); worst lag vis %0d cols %0d (bounds %0d, %0d)", n_scan, n_px, n_on, w_vis, w_col, LAG, CLAG);
         $display("fw_ov_tb: PGCs %0d (%0d with no chapters), programs past cell 128 %0d, scrubs %0d, chapter cursors %0d, popups %0d, menus %0d, narrow %0d, tracks %0d",
                  c_pgc, c_zero, hi_cell, c_scr, c_chap, c_pop, c_menu, c_nar, c_toc);
         $display("[draw] %s",  f_draw  ? "FAIL" : "PASS");

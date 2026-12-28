@@ -244,11 +244,13 @@ mut N3 "$E" "$TMP/N3.sv" "s/else if (step_tgl ^ step_tgl_q)       step_session <
 # for with B1 holds the status line and seek bar up; a pause the FRAME STEP button
 # started does not. The disc is paused either way, so the ICON keeps reading the real
 # pause_q -- only the hold follows step_paused.
-mut Q1 "$E" "$TMP/Q1.sv" "s/    .pause_seed   (!step_paused),/    .pause_seed   (step_paused),/" \
+mut Q1 "$E" "$TMP/Q1.sv" "s/cdda_mode_w, !step_paused, hud_dbg,/cdda_mode_w, step_paused, hud_dbg,/" \
     && red_emu "Q1 pause_seed not inverted" "$TMP/Q1.sv" "transport_hud .pause_seed"
 
-mut Q2 "$E" "$TMP/Q2.sv" "s/                hud_pause_show_w, menus_on/                pause_q \&\& !step_paused, menus_on/" \
-    && red_emu "Q2 the seek bar given its own expression, not the shared latch" "$TMP/Q2.sv" "seek bar OVG_PAUSE"
+# the seek bar is firmware: its half of the shared latch is in dvd/fw/ov.h
+mkdir -p "$TMP/fwq2"; cp dvd/fw/hud.h "$TMP/fwq2/"
+mut Q2 dvd/fw/ov.h "$TMP/fwq2/ov.h" "s/|| o->pshow ||/|| (g \& OVG_PAUSE) ||/" \
+    && FW_SRC="$TMP/fwq2" red_emu "Q2 the seek bar given its own expression, not the shared latch" "$E" "pause latch"
 
 mut P2 "$E" "$TMP/P2.sv" "s/        else if (~pause_q)                   step_paused  <= 1'b0;/        else if (~pause_aud) step_paused <= 1'b0;/" \
     && red_emu "P2 step_paused cleared on ~pause_aud" "$TMP/P2.sv" "the step_paused latch is not"
@@ -275,7 +277,7 @@ elif cmp -s "$E" "$TMP/P4.sv"; then failed "P4: the mutation did not apply"; els
     red_emu "P4 latch order inverted (the shipped bug)" "$TMP/P4.sv" "THE SET MUST COME FIRST"
 fi
 
-mut P3 "$E" "$TMP/P3.sv" "s/^    .pause_q      (pause_q), .*$/    .pause_q      (pause_q \&\& !step_paused),/" \
+mut P3 "$E" "$TMP/P3.sv" "s/                pause_q, menus_on/                pause_q \&\& !step_paused, menus_on/" \
     && red_emu "P3 the icon fed the masked value" "$TMP/P3.sv" "transport_hud .pause_q"
 
 # Q3 -- while paused, `vis` ORs persist_q/show_tmr back in. THIS IS THE REPORTED

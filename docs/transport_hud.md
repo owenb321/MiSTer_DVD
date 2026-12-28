@@ -22,6 +22,10 @@ Everything here was designed against two hard constraints:
 
 ### `dvd/transport_hud.sv` — status line + popups
 
+> **Since 2026-12-28 this module's decisions are firmware** (`dvd/fw/hud.h`) and its drawing is
+> `dvd/ov_draw.sv` (`docs/firmware_model.md` §7d). It is no longer in `DVD.qsf`; it stays as the
+> oracle `run_fw_hud.sh` compares against, and the rules below are still the rules.
+
 Three layers:
 
 - **Formatter (event rate):** every ~1.2 ms (and immediately after any event)

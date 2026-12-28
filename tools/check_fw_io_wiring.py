@@ -85,8 +85,17 @@ from check_hl_btnn_wiring import strip_comments  # noqa: E402
 # most significant first). IN_SCR_FLAGS is built from io.h's SCR_F_* bits instead.
 SLOTS_IN = {
     'IN_SYS': ["31'd0", 'xm_xok'],
-    'IN_OV_GEO': ["4'd0", 'cdda_mode_w|toc_nav_on', '(cdda_mode_w&&hud_persist_w)|trick_active',
-                  'hud_pause_show_w', 'menus_on&&menu_active', 'ov_ah', 'ov_aw'],
+    'IN_OV_GEO': ['cdda_mode_w', '!step_paused', 'hud_dbg', '|hud_lv', 'cdda_mode_w|toc_nav_on',
+                  'trick_active', 'pause_q', 'menus_on&&menu_active', 'ov_ah', 'ov_aw'],
+    # the status line and popups (dvd/fw/hud.h); the levels in hud_lv are HUD_LV below
+    'IN_HUD_LV': ["9'd0", 'prot_n', "2'd0", 'dpad_hold', 'lin_mode_w', 'toc_vr',
+                  "toc_nav_on&&(toc_kind_w!=2'd1)", 'sub_on_eff', 'aspct_evt_analog_w',
+                  'aspct_evt_val_w', 'hud_lv'],
+    'IN_HUD_NUM': ["8'd0", 'rdr_play_vtsn', 'hud_dbg?cur_vts:burst_nr',
+                   'hud_dbg?cur_pgcn_rd[7:0]:hud_cur_ch'],
+    'IN_HUD_TOT': ["4'd0", 'pgc_playback_time_w[27:8]', 'vm_link_fail_pgcn'],
+    'IN_HUD_AUD': ["1'b0", 'angle_count', 'cur_angle', 'audio_ntracks_w', 'aud_log', 'attr_a_lang_w'],
+    'IN_HUD_SUB': ["5'd0", 'hud_sub_cnt', 'sp_sel', 'attr_s_lang_w'],
     'IN_OV': ["24'd0", 'hud_nr_ch'],
     'IN_PREV_RBN': ['bar_tgt_rbn_w'],
     'IN_CHAP': ['smap_cell_n', 'smap_pm_n', "7'd0", 'chap_disp_act&~toc_nav_on', 'hud_cur_ch'],
@@ -95,7 +104,7 @@ SLOTS_IN = {
     'IN_T_LAST': ['scrub_title_last_rbn'],
     'IN_T_START': ['scrub_title_start_rbn'],
     'IN_T_END': ['scrub_title_end_rbn'],
-    'IN_LIVE_BCD': ['whole_eltm_w'],
+    'IN_LIVE_BCD': ['cell_ready?whole_eltm_w:dsi_c_eltm'],
     'IN_T_SECS': ["16'd0", 'scrub_title_secs'],
     'IN_JUMP_BASE': ['scrub_jump_base'],
     'IN_JUMP_OFF': ['scrub_jump_off'],
@@ -113,9 +122,16 @@ SLOTS_IN = {
 }
 # IN slots no port uses (io.h's RESERVED RANGES, returned): tied to 0
 RESERVED_IN = {}
-# IN_OV_GEO's elements after the 4'd0 pad, as ov_geo() names them, and io.h's bit for each flag
-OV_GEO = ('notick', 'force', 'pause', 'menu', 'act_h', 'act_w')
-OV_GEO_BITS = {'OVG_MENU': 24, 'OVG_PAUSE': 25, 'OVG_FORCE': 26, 'OVG_NOTICK': 27}
+# IN_OV_GEO's elements, as ov_geo() names them, and io.h's bit for each flag
+OV_GEO = ('cdda', 'seed', 'dbg', 'warn', 'notick', 'trick', 'pause', 'menu', 'act_h', 'act_w')
+OV_GEO_BITS = {'OVG_MENU': 24, 'OVG_PAUSE': 25, 'OVG_TRICK': 26, 'OVG_NOTICK': 27, 'OVG_WARN': 28,
+               'OVG_DBG': 29, 'OVG_SEED': 30, 'OVG_CDDA': 31}
+# IN_HUD_LV's fields: io.h's value for each, as the concatenation above places them
+HUD_LV_BITS = {'HLV_ASP_SH': 6, 'HLV_ASP_AN': 1 << 8, 'HLV_SUB': 1 << 9, 'HLV_TR': 1 << 10,
+               'HLV_TT': 1 << 11, 'HLV_LINEAR': 1 << 12, 'HLV_HOLD': 1 << 13, 'HLV_PROT_SH': 16}
+# hud_lv, most significant first: hud.h's hud_lvt[] order (5 = unsupported audio .. 0 = stop)
+HUD_LV = ('aud_unsupported', 'img_unplayable', 'css_scrambled', "prot_n!=7'd0&&iso_mode_w",
+          'drive_busy_w', 'stopped_w&stop_kept_w')
 # EV_DAT 2: the track-relative position, latched in hardware with the PTS (the one place
 # the core still forms it), with toc_store's gated bounds
 LIN_POS = 'toc_nav_on?(lin_blk_w-cdda_cur_start_w):lin_blk_w'
@@ -163,7 +179,6 @@ LIN_CTL = {'LIN_C_EN': ('lin_mode_w', 1), 'LIN_C_RAW': ('raw_mode_w', 1),
            'LIN_C_PREV_REQ': ('bar_active_w', 1), '': ('toc_blk10_w', 16)}
 # fields of OUT_LIN / OUT_LIN_TOT
 LIN_FIELDS = {'lin_blk10_w': ('OUT_LIN', 0, 24), 'lin_blk10_ok_w': ('OUT_LIN', 'LIN_O_OK', 1),
-              'lin_time_ok_w': ('OUT_LIN', 'LIN_O_TIME', 1), 'lin_prev_ok_w': ('OUT_LIN', 'LIN_O_PREV', 1),
               'lin_total_secs_w': ('OUT_LIN_TOT', 0, 17),
               # the seek preview (dvd/fw/seek.h) and seek_map's read address
               'seek_prev_secs_w': ('OUT_SEEK_PREV', 0, 17), 'seek_prev_ok_w': ('OUT_SEEK_PREV', 'SEEK_O_OK', 1),
@@ -173,7 +188,12 @@ EVENTS = {'EV_PTS': 'ps_vid_pts_valid', 'EV_MOUNT': 'start_streaming', 'EV_FLUSH
           'EV_CANCEL': 'dpad_cancel_ev', 'EV_RT': 'dpad_rt_ev', 'EV_LF': 'dpad_lf_ev',
           'EV_UP': 'dpad_up_ev', 'EV_DN': 'dpad_dn_ev', 'EV_TOC_SKIP': 'toc_skip_ev',
           'EV_TRK_BRK': 'trick_brk_ev', 'EV_AB': 'ab_edge', 'EV_AB_CXL': 'ab_cxl_ev',
-          'EV_SHOW': 'hud_user_evt', 'EV_PGC': 'pgc_loaded'}
+          'EV_SHOW': 'hud_user_evt', 'EV_PGC': 'pgc_loaded', 'EV_LINK': 'vm_link_fail',
+          'EV_AUD': 'audio_edge', 'EV_SUB': 'sub_edge', 'EV_ANG': "angle_edge&&(angle_count!=4'd0)",
+          'EV_CHAP': 'hud_chap_ev', 'EV_PROT': 'prot_evt_r', 'EV_TTL': 'toc_rec_chg&&toc_vr',
+          'EV_VTS': 'vts_evt_r', 'EV_SKPOP': 'dpad_pend_evt', 'EV_ASP': 'aspct_evt_w',
+          'EV_ABPOP': 'ab_evt_w', 'EV_DISP': 'display_edge', 'EV_PERSIST': 'cdda_rise',
+          'EV_LOAD': 'start_streaming'}
 # EVENT bits no port uses (returned): a zero literal in ev_pulse
 RESERVED_EV = {}
 # A-B repeat's event wires, as ab_repeat_inst's ports were (whitespace-free); its
@@ -186,15 +206,9 @@ DPAD_EV = {'dpad_rt_ev': '(dpad_seek_en&rt_edge)|kbd_ff_jump|pad_ff_jump',
            'dpad_cancel_ev': 'jump_ack|chap_pulse'}
 # fields of OUT_DPAD: wire -> (io.h bit name, width)
 DPAD_FIELDS = {'dpad_pend': ('DPAD_O_PEND', 1), 'dpad_pend_dir': ('DPAD_O_DIR', 1),
-               'dpad_pend_n': ('DPAD_O_N', 2), 'dpad_pend_min': ('DPAD_O_MIN', 7),
-               'dpad_pend_sec': ('DPAD_O_SEC', 3), 'dpad_jump_dir': ('DPAD_O_JDIR', 1),
-               'ab_state_w': ('DPAD_O_AB', 2)}
+               'dpad_jump_dir': ('DPAD_O_JDIR', 1)}
 # OUT slot -> the wire an `assign <wire> = fw_out_flat[..]` drives from the whole word
 SLOTS_OUT = {
-    'OUT_BCD0': 'lin_cur_bcd_w',
-    'OUT_BCD1': 'lin_tot_bcd_w',
-    'OUT_BCD2': 'lin_prev_bcd_w',
-    'OUT_BCD3': 'seek_prev_time_w',
     'OUT_SEEK_RBN': 'scrub_seek_rbn',
     'OUT_BAR_BASE': 'bar_base_rbn_w',
     'OUT_BAR_TGT': 'bar_tgt_rbn_w',
@@ -206,16 +220,15 @@ SLOTS_OUT = {
     'OUT_TRK_RBN': 'trick_seek_rbn',
 }
 # fields of OUT_SCRUB: wire -> (io.h bit name or literal low bit, width)
-SCRUB_FIELDS = {'scrub_tgt_secs': (0, 17), 'scrub_tgt_ok': ('SCRUB_O_TOK', 1),
-                'bar_active_w': ('SCRUB_O_BAR', 1), 'hud_dir_w': ('SCRUB_O_DIR', 1),
-                'hud_tier_w': ('SCRUB_O_TIER', 2)}
+SCRUB_FIELDS = {'scrub_tgt_secs': (0, 17), 'bar_active_w': ('SCRUB_O_BAR', 1)}
 PULSES = {'PULSE_SEEK': 'scrub_seek_pulse', 'PULSE_SEEK_TM': 'scrub_tm_req',
           'PULSE_JUMP_ACK': 'fw_jump_ack', 'PULSE_DPAD_FIRE': 'dpad_jump_fire',
           'PULSE_DPAD_EVT': 'dpad_pend_evt', 'PULSE_DPAD_FAIL': 'dpad_pend_fail',
           'PULSE_TOC_FIRE': 'toc_fw_fire', 'PULSE_TOC_FIRE_END': 'toc_fw_fire_end',
           'PULSE_TRK_ENTER': 'trick_enter_p', 'PULSE_TRK_EXIT': 'trick_exit_p',
           'PULSE_TRK_GO': 'trick_go', 'PULSE_TRK_TAILEND': 'trick_tail_end',
-          'PULSE_AB_FIRE': 'ab_jump_fire', 'PULSE_AB_EVT': 'ab_evt_w'}
+          'PULSE_AB_FIRE': 'ab_jump_fire', 'PULSE_AB_EVT': 'ab_evt_w',
+          'PULSE_AUD_STEP': 'hud_aud_step_w', 'PULSE_SUB_STEP': 'hud_sub_step_w'}
 CAPS = {'CAP_FWD': 'scrub_want_fwd', 'CAP_BWD': 'scrub_want_bwd'}
 IO_PORTS = ('io_addr', 'io_wdata', 'io_sel', 'io_we', 'io_stb', 'io_ack', 'io_rdata')
 
@@ -230,16 +243,58 @@ def scrub_wire(src, port):
 
 
 def ov_geo(src):
-    """{notick, force, pause, menu, act_h, act_w}: the expressions emu.sv puts in IN_OV_GEO,
-    whitespace-free, or None. They were dvd/seek_bar.sv's ports until the bar became
+    """{OV_GEO name: the expression emu.sv puts in IN_OV_GEO}, whitespace-free, or None. They were dvd/seek_bar.sv's ports until the bar became
     firmware; the checkers that read them off the instance read them here
     (src: strip_comments()'d emu.sv)."""
     ios = instances(src, 'fw_io')
     el = split_concat(conn(ios[0][1], 'in_flat') or '') if len(ios) == 1 else None
     if not el or el.count('bar_tgt_rbn_w') != 1:
         return None
-    i = el.index('bar_tgt_rbn_w') + 2
-    return dict(zip(OV_GEO, el[i:i + 6])) if len(el) >= i + 6 else None
+    i = el.index('bar_tgt_rbn_w') + 1
+    return dict(zip(OV_GEO, el[i:i + 10])) if len(el) >= i + 10 else None
+
+
+def wire_rhs(src, name):
+    """The one `wire .. name = expr;`, whitespace-free, or the name itself."""
+    m = re.findall(r'\bwire\b[^;=]*?\b' + re.escape(name) + r'\s*=\s*([^;]+);', src)
+    return re.sub(r'\s+', '', m[0]) if len(m) == 1 else name
+
+
+def with_hud(src):
+    """src plus a transport_hud instance as emu.sv used to carry it, rebuilt from what the
+    firmware's status line (dvd/fw/hud.h) is given now: fw_io's IN_HUD_* / IN_OV_GEO elements,
+    its events and its step pulses, and ov_draw's raster position. The checkers that state the
+    status line's wiring port by port read it here unchanged. A word that is not the shape
+    SLOTS_IN names gives no instance, which they all report. (src: strip_comments()'d emu.sv)"""
+    ios, dr = instances(src, 'fw_io'), instances(src, 'ov_draw')
+    if len(ios) != 1 or len(dr) != 1 or instances(src, 'transport_hud'):
+        return src
+    el = split_concat(conn(ios[0][1], 'in_flat') or '') or []
+    ev = split_concat(conn(ios[0][1], 'ev_pulse') or '') or []
+    geo = ov_geo(src)
+    # IN 33..29, the first elements: SUB 4, AUD 6, TOT 3, NUM 4, LV 11
+    if len(el) < 28 or len(ev) < 17 or geo is None or el[27] != 'hud_lv':
+        return src
+    lv = split_concat(wire_rhs(src, 'hud_lv'))
+    if not lv or len(lv) != 6:
+        return src
+    p = {'sub_cnt': wire_rhs(src, el[1]), 'sub_no': "{1'b0,%s}+6'd1" % el[2], 'sub_lang': el[3],
+         'ang_cnt': el[5], 'ang_no': el[6], 'aud_cnt': el[7], 'aud_no': "{1'b0,%s}+4'd1" % el[8],
+         'aud_lang': el[9], 'total_time': el[11], 'link_pgcn': el[12], 'vts_no': el[14],
+         'nr_pgm': el[15], 'cur_pgm': el[16], 'prot_no': el[18], 'ttl_mode': el[22],
+         'trk_mode': el[23], 'sub_enabled': el[24], 'aspct_analog': el[25], 'aspct_val': el[26]}
+    p.update(zip(('aud_warn', 'img_warn', 'css_warn', 'prot_hold', 'busy_warn', 'stop_on'), lv))
+    p.update(zip(('load_evt', 'persist_set', 'display_edge', 'ab_evt', 'aspct_evt', 'seek_evt', 'vts_evt',
+                  'ttl_evt', 'prot_evt', 'chap_evt', 'angle_evt', 'sub_evt', 'aud_evt', 'link_evt'), ev))
+    p['chap_evt'] = wire_rhs(src, p['chap_evt'])
+    p['show_evt'] = ev[15]
+    p.update(menu_active=geo['menu'], pause_q=geo['pause'], pause_seed=geo['seed'], dbg_mode=geo['dbg'],
+             trick=geo['trick'], act_h_i=geo['act_h'], act_w_i=geo['act_w'],
+             h_pos=conn(dr[0][1], 'h_pos'), v_pos=conn(dr[0][1], 'v_pos'))
+    for port, bit in (('aud_step_o', 14), ('sub_step_o', 15)):
+        m = re.findall(r'\bassign\s+(\w+)\s*=\s*fw_pulse\[%d\]\s*;' % bit, src)
+        p[port] = m[0] if len(m) == 1 else ''
+    return src + '\ntransport_hud transport_hud_inst (\n' + ',\n'.join('    .%s (%s)' % kv for kv in p.items()) + '\n);\n'
 
 
 def balanced(src, i):
@@ -332,7 +387,8 @@ def check(emu_p, ioh_p, qsf_p, sys_p, make_p, toc_p, pc_p, th_p):
         for p, w in (('clk', 'clk_sys'), ('rst_n', 'reset_n'), ('h_pos', 'ov_hx'), ('v_pos', 'ov_vy'),
                      ('we', conn(iob, 'ov_we')), ('waddr', (conn(iob, 'rw_addr') or '') + '[8:2]'),
                      ('wdata', conn(iob, 'rw_wdata')), ('bar_on', 'bar_on_w'),
-                     ('bar_rgb', '{bar_r_w,bar_g_w,bar_b_w}'), ('bar_alpha', 'bar_alpha_w')):
+                     ('bar_rgb', '{bar_r_w,bar_g_w,bar_b_w}'), ('bar_alpha', 'bar_alpha_w'),
+                     ('hud_on', 'hud_on_w'), ('hud_rgb', '{hud_r_w,hud_g_w,hud_b_w}'), ('hud_alpha', 'hud_alpha_w')):
             if not w or conn(dr[0][1], p) != w:
                 fails.append(f'[ov] ov_draw .{p}({conn(dr[0][1], p)}), want {w}')
         if conn(iob, 'ov_we') and not re.search(r'\bwire\s+' + re.escape(conn(iob, 'ov_we')) + r'\s*;', emu):
@@ -340,6 +396,15 @@ def check(emu_p, ioh_p, qsf_p, sys_p, make_p, toc_p, pc_p, th_p):
     for f, b in OV_GEO_BITS.items():
         if d.get(f) != 1 << b:
             fails.append(f'[ov] io.h {f} is {d.get(f)}, want bit {b}')
+    for f, v in HUD_LV_BITS.items():
+        if d.get(f) != v:
+            fails.append(f'[ov] io.h {f} is {d.get(f)}, want {v}')
+    if split_concat(wire_rhs(emu, 'hud_lv')) != list(HUD_LV):
+        fails.append(f'[ov] hud_lv is {wire_rhs(emu, "hud_lv")}, want hud.h\'s hud_lvt order {HUD_LV}')
+    if wire_rhs(emu, 'hud_chap_ev') != '(chnext_edge|chprev_edge)&&(cell_ready||toc_nav_on)&&!menu_active':
+        fails.append(f'[ov] hud_chap_ev is {wire_rhs(emu, "hud_chap_ev")}')
+    if wire_rhs(emu, 'hud_sub_cnt') != "sp_tbl_ok?({1'b0,subp_last_decl}+6'd1):subp_ntracks_w":
+        fails.append(f'[ov] hud_sub_cnt is {wire_rhs(emu, "hud_sub_cnt")}')
 
     cpus, ios = instances(emu, 'fw_cpu_sys'), instances(emu, 'fw_io')
     if len(cpus) != 1 or len(ios) != 1:
@@ -701,7 +766,8 @@ def check(emu_p, ioh_p, qsf_p, sys_p, make_p, toc_p, pc_p, th_p):
         if not ok or (7, 'toc_err') not in bits:
             fails.append(f'[err] toc_err is not dts_flags bit 7 ({flags})')
     # [retired]
-    for m in ('secs_bcd', 'scrub_ctrl', 'lin_rate', 'dpad_seek', 'seek_time', 'trick_ctrl', 'cdda_toc', 'ab_repeat'):
+    for m in ('secs_bcd', 'scrub_ctrl', 'lin_rate', 'dpad_seek', 'seek_time', 'trick_ctrl', 'cdda_toc', 'ab_repeat',
+              'seek_bar', 'transport_hud'):
         if instances(emu, m):
             fails.append(f'[retired] {m} is still instantiated: two drivers on what the firmware drives')
     return fails
@@ -719,13 +785,13 @@ RED = [  # (name, file key, regex, replacement, arm that must fail)
     ('ioh_flag', 'ioh',  r'#define SCR_F_TM_TITLE 0x04u', '#define SCR_F_TM_TITLE 0x02u', '[map]'),
     ('ctl_swap', 'emu',  r'cdda_mode_w,( +)// 12 IN_LIN_CTL\n( +)raw_mode_w,', r'raw_mode_w,\1// 12 IN_LIN_CTL\n\2cdda_mode_w,', '[map]'),
     ('ioh_ctl',  'ioh',  r'#define LIN_C_PREV_REQ \(1u << 21\)', '#define LIN_C_PREV_REQ (1u << 22)', '[map]'),
-    ('lin_field', 'emu', r'assign lin_time_ok_w    = fw_out_flat\[281\]', 'assign lin_time_ok_w = fw_out_flat[282]', '[map]'),
+    ('lin_field', 'emu', r'assign lin_blk10_ok_w   = fw_out_flat\[280\]', 'assign lin_blk10_ok_w = fw_out_flat[281]', '[map]'),
     ('ev_swap',  'emu',  r'jmp_fire, sec_tick, load_flush,', 'jmp_fire, load_flush, sec_tick,', '[map]'),
     ('ev_dat',   'emu',  r'\.ev_dat   \(\{lin_pos_blk,', '.ev_dat   ({lin_blk_w,', '[map]'),
     ('nevs',     'emu',  r'\.NEVS\(4\)', '.NEVS(3)', '[map]'),
-    ('out_swap', 'emu',  r'assign lin_tot_bcd_w    = fw_out_flat\[63:32\]', 'assign lin_tot_bcd_w = fw_out_flat[95:64]', '[map]'),
-    ('ioh_swap', 'ioh',  r'#define OUT_BCD1     1', '#define OUT_BCD1     2', '[map]'),
-    ('field',    'emu',  r'assign hud_dir_w        = fw_out_flat\[243\]', 'assign hud_dir_w = fw_out_flat[242]', '[map]'),
+    ('out_swap', 'emu',  r'assign bar_base_rbn_w   = fw_out_flat\[191:160\]', 'assign bar_base_rbn_w = fw_out_flat[159:128]', '[map]'),
+    ('ioh_swap', 'ioh',  r'#define OUT_BAR_BASE 5', '#define OUT_BAR_BASE 1', '[map]'),
+    ('field',    'emu',  r'assign bar_active_w     = fw_out_flat\[242\]', 'assign bar_active_w = fw_out_flat[243]', '[map]'),
     ('pulse',    'emu',  r'assign scrub_tm_req     = fw_pulse\[1\]', 'assign scrub_tm_req = fw_pulse[0]', '[map]'),
     ('cap',      'emu',  r'\{scrub_want_bwd, scrub_want_fwd\}', '{scrub_want_fwd, scrub_want_bwd}', '[map]'),
     ('latch',    'emu',  r'scrub_jump_base <= jmp_base;', 'scrub_jump_base <= dpad_jump_base;', '[map]'),
@@ -738,11 +804,11 @@ RED = [  # (name, file key, regex, replacement, arm that must fail)
     ('dp_busy',  'emu',  r'else if \(ps_dsi_valid && ps_dsi_frame_start\) dsi_busy', 'else if (ps_dsi_valid) dsi_busy', '[map]'),
     ('dp_busy2', 'emu',  r'else if \(load_flush \|\| dsi_commit\) dsi_busy', 'else if (dsi_commit) dsi_busy', '[map]'),
     ('dp_flag',  'emu',  r'26\'d0, dsi_busy, scrub_jump_dir,', "26'd0, 1'b0, scrub_jump_dir,", '[map]'),
-    ('dp_field', 'emu',  r'assign dpad_pend_min    = fw_out_flat\[330:324\]', 'assign dpad_pend_min = fw_out_flat[329:323]', '[map]'),
+    ('dp_field', 'emu',  r'assign dpad_pend_dir    = fw_out_flat\[321\]', 'assign dpad_pend_dir = fw_out_flat[320]', '[map]'),
     ('dp_addr',  'emu',  r'assign dsi_tbl_raddr    = fw_out_flat\[421:416\]', 'assign dsi_tbl_raddr = fw_out_flat[389:384]', '[map]'),
     ('dp_pulse', 'emu',  r'assign dpad_jump_fire   = fw_pulse\[3\]', 'assign dpad_jump_fire = fw_pulse[4]', '[map]'),
     ('dp_jmp',   'emu',  r'wire        jmp_fire = cdda_jump_fire \| ab_jump_fire \| dpad_jump_fire;', 'wire        jmp_fire = cdda_jump_fire | ab_jump_fire;', '[map]'),
-    ('dp_reader', 'emu', r'wire \[31:0\] hud_time_live =', 'wire [31:0] dsi_dbg = dsi_tbl_rdata;\nwire [31:0] hud_time_live =', '[map]'),
+    ('dp_reader', 'emu', r'wire \[31:0\] lin_pos_blk  =', 'wire [31:0] dsi_dbg = dsi_tbl_rdata;\nwire [31:0] lin_pos_blk  =', '[map]'),
     ('bus',      'emu',  r'\.io_we    \(fw_io_we\),\n    \.io_stb   \(fw_io_stb\),\n    \.io_ack   \(fw_io_ack\),\n    \.io_rdata \(fw_io_rdata\),\n    \.irq', '.io_we (fw_io_stb),\n    .io_stb (fw_io_stb),\n    .io_ack (fw_io_ack),\n    .io_rdata (fw_io_rdata),\n    .irq', '[cpu]'),
     ('reset',    'emu',  r'\.rst      \(fw_rst\)', '.rst      (~reset_n)', '[cpu]'),
     ('err_bit',  'emu',  r"toc_err, smap_ovr, fw_fault, drc_capped_w", "toc_err, fw_fault, smap_ovr, drc_capped_w", '[err]'),
@@ -756,38 +822,52 @@ RED = [  # (name, file key, regex, replacement, arm that must fail)
     ('retired2', 'emu',  r'// LINEAR-MODE RATE \+ CLOCK', 'lin_rate y (.clk(clk_sys));\n// LINEAR-MODE RATE + CLOCK', '[retired]'),
     ('sk_chap',  'emu',  r'chap_disp_act & ~toc_nav_on, hud_cur_ch,', 'chap_disp_act, hud_cur_ch,', '[map]'),
     ('sk_cnt',   'emu',  r'smap_cell_n, smap_pm_n, 7\'d0,', "smap_pm_n, smap_cell_n, 7'd0,", '[map]'),
-    ('sk_live',  'emu',  r'whole_eltm_w,( +)// 10 IN_LIVE_BCD', r'hud_time_live,\1// 10 IN_LIVE_BCD', '[map]'),
+    ('sk_live',  'emu',  r'cell_ready \? whole_eltm_w : dsi_c_eltm,', 'whole_eltm_w,', '[map]'),
     ('sk_prev',  'emu',  r'assign seek_prev_ok_w   = fw_out_flat\[465\]', 'assign seek_prev_ok_w = fw_out_flat[464]', '[map]'),
     ('sk_addr',  'emu',  r'assign smap_raddr       = fw_out_flat\[487:480\]', 'assign smap_raddr = fw_out_flat[455:448]', '[map]'),
     ('sk_ioh',   'ioh',  r'#define SEEK_O_OK    17', '#define SEEK_O_OK    18', '[map]'),
     ('sk_strm',  'emu',  r'\.cellf_idx  \(cellf_idx_w\)', '.cellf_idx  (cellf_idx_w + 8\'d1)', '[map]'),
     ('sk_rst',   'emu',  r'\.rst_n      \(reset_n\),\n    \.pm_we', '.rst_n      (pipe_rst_n),\n    .pm_we', '[map]'),
-    ('sk_reader', 'emu', r'wire \[31:0\] hud_time_live =', 'wire [23:0] sm_dbg = smap_rdata;\nwire [31:0] hud_time_live =', '[map]'),
+    ('sk_reader', 'emu', r'wire \[31:0\] lin_pos_blk  =', 'wire [23:0] sm_dbg = smap_rdata;\nwire [31:0] lin_pos_blk  =', '[map]'),
     ('sk_qsf',   'qsf',  r'(?m)^set_global_assignment -name SYSTEMVERILOG_FILE dvd/seek_map\.sv\n', '', '[map]'),
     ('retired4', 'emu',  r'// LINEAR-MODE RATE \+ CLOCK', 'seek_time w (.clk(clk_sys));\n// LINEAR-MODE RATE + CLOCK', '[retired]'),
     ('retired3', 'emu',  r'// LINEAR-MODE RATE \+ CLOCK', 'dpad_seek z (.clk(clk_sys));\n// LINEAR-MODE RATE + CLOCK', '[retired]'),
+    # the status line and popups (dvd/fw/hud.h)
+    ('hu_lv',    'emu',  r'css_scrambled,', "1'b0,", '[ov]'),
+    ('hu_lvord', 'emu',  r'\{aud_unsupported, img_unplayable,', '{img_unplayable, aud_unsupported,', '[ov]'),
+    ('hu_chap',  'emu',  r'\(cell_ready \|\| toc_nav_on\) && !menu_active;', 'cell_ready && !menu_active;', '[ov]'),
+    ('hu_subn',  'emu',  r"wire \[5:0\] hud_sub_cnt = sp_tbl_ok \?", "wire [5:0] hud_sub_cnt = 1'b0 ?", '[ov]'),
+    ('hu_num',   'emu',  r'hud_dbg \? cur_vts : burst_nr', 'burst_nr', '[map]'),
+    ('hu_hold',  'emu',  r"2'd0, dpad_hold, lin_mode_w,", "2'd0, dpad_pend, lin_mode_w,", '[map]'),
+    ('hu_seed',  'emu',  r'cdda_mode_w, !step_paused, hud_dbg,', 'cdda_mode_w, step_paused, hud_dbg,', '[map]'),
+    ('hu_ev',    'emu',  r'sub_edge, audio_edge, vm_link_fail,', 'audio_edge, sub_edge, vm_link_fail,', '[map]'),
+    ('hu_step',  'emu',  r'assign hud_aud_step_w   = fw_pulse\[14\]', 'assign hud_aud_step_w = fw_pulse[15]', '[map]'),
+    ('hu_ioh',   'ioh',  r'#define HLV_TR       \(1u << 10\)', '#define HLV_TR       (1u << 11)', '[ov]'),
+    ('hu_seedb', 'ioh',  r'#define OVG_SEED     \(1u << 30\)', '#define OVG_SEED     (1u << 29)', '[ov]'),
+    ('hu_on',    'emu',  r'\.hud_on     \(hud_on_w\)', '.hud_on     ()', '[ov]'),
+    ('hu_retired', 'emu', r'// LINEAR-MODE RATE \+ CLOCK', 'transport_hud v (.clk(clk_sys));\n// LINEAR-MODE RATE + CLOCK', '[retired]'),
     # trick play (dvd/fw/trick.h)
     ('tk_cur',   'emu',  r'dsi_nv_pck_lbn,( +)// 28 IN_TRK_CUR', r'scrub_cur_rbn,\1// 28 IN_TRK_CUR', '[map]'),
     ('tk_nav',   'emu',  r'trick_nav_w,( +)// 27 IN_TRK_NAV', r'dsi_nv_pck_lbn,\1// 27 IN_TRK_NAV', '[map]'),
     ('tk_flag',  'emu',  r"28'd0, trick_edge_w, trick_allowed,", "28'd0, trick_allowed, trick_edge_w,", '[map]'),
     ('tk_ioh',   'ioh',  r'#define TRK_F_EDGE   0x8u', '#define TRK_F_EDGE   0x10u', '[map]'),
-    ('ov_notick', 'emu', r"4'd0, cdda_mode_w \| toc_nav_on,", "4'd0, cdda_mode_w,", '[map]'),
-    ('tk_nin',   'emu',  r'\.NIN\(29\)', '.NIN(28)', '[map]'),
+    ('ov_notick', 'emu', r'cdda_mode_w \| toc_nav_on, trick_active,', 'cdda_mode_w, trick_active,', '[map]'),
+    ('tk_nin',   'emu',  r'\.NIN\(34\)', '.NIN(33)', '[map]'),
     ('tk_field', 'emu',  r'assign trick_rev        = fw_out_flat\[642\]', 'assign trick_rev = fw_out_flat[643]', '[map]'),
     ('tk_rel',   'ioh',  r'#define TRK_O_REL    3', '#define TRK_O_REL    4', '[map]'),
     ('tk_rbn',   'emu',  r'assign trick_seek_rbn   = fw_out_flat\[703:672\]', 'assign trick_seek_rbn = fw_out_flat[671:640]', '[map]'),
     ('tk_pulse', 'emu',  r'wire   trick_exit_p     = fw_pulse\[9\]', 'wire   trick_exit_p = fw_pulse[8]', '[map]'),
     ('tk_go',    'emu',  r'assign trick_go         = fw_pulse\[10\]', 'assign trick_go = fw_pulse[11]', '[map]'),
-    ('tk_npul',  'emu',  r'\.NPULSE\(14\)', '.NPULSE(12)', '[map]'),
+    ('tk_npul',  'emu',  r'\.NPULSE\(16\)', '.NPULSE(14)', '[map]'),
     ('outw',     'emu',  r'wire \[703:0\] fw_out_flat;', 'wire [511:0] fw_out_flat;', '[map]'),
-    ('pulw',     'emu',  r'wire \[13:0\] fw_pulse;', 'wire [11:0] fw_pulse;', '[map]'),
+    ('pulw',     'emu',  r'wire \[15:0\] fw_pulse;', 'wire [13:0] fw_pulse;', '[map]'),
     ('tk_ev',    'emu',  r'hud_user_evt, trick_brk_ev, ab_cxl_ev, ab_edge, toc_skip_ev,', "hud_user_evt, ab_cxl_ev, ab_edge, trick_brk_ev, toc_skip_ev,", '[map]'),
     ('tk_evres', 'emu',  r'hud_user_evt, trick_brk_ev, ab_cxl_ev, ab_edge, toc_skip_ev,', "hud_user_evt, trick_brk_ev, 1'd0, ab_edge, toc_skip_ev,", '[map]'),
-    ('ov_evswap', 'emu', r'\{pgc_loaded, hud_user_evt,', '{hud_user_evt, pgc_loaded,', '[map]'),
+    ('ov_evswap', 'emu', r'pgc_loaded, hud_user_evt,', 'hud_user_evt, pgc_loaded,', '[map]'),
     ('ov_box',   'emu',  r'ov_ah, ov_aw,  ', 'act_h_eff, act_w_eff,  ', '[map]'),
     ('ov_we',    'emu',  r'\.we         \(fw_ov_we\)', '.we         (fw_rw_we)', '[ov]'),
     ('ov_addr',  'emu',  r'fw_rw_addr\[8:2\]', 'fw_rw_addr[9:3]', '[ov]'),
-    ('tk_nev',   'emu',  r'\.NEV\(17\)', '.NEV(16)', '[map]'),
+    ('tk_nev',   'emu',  r'\.NEV\(31\)', '.NEV(30)', '[map]'),
     ('tk_held',  'emu',  r'wire        trick_held_ff  = pad_ff_held  \| kbd_ff_held;', 'wire        trick_held_ff  = pad_ff_held;', '[map]'),
     ('tk_raw',   'emu',  r'wire        trick_held_rew = pad_rew_held \| kbd_rew_held;', 'wire        trick_held_rew = joy_rew | kbd_rew_held;', '[map]'),
     ('tk_brk',   'emu',  r'wire        trick_brk_ev = trick_active & ', 'wire        trick_brk_ev = ', '[map]'),
@@ -807,7 +887,7 @@ RED = [  # (name, file key, regex, replacement, arm that must fail)
     ('tc_pulse', 'emu',  r'assign toc_fw_fire_end  = fw_pulse\[7\]', 'assign toc_fw_fire_end = fw_pulse[6]', '[map]'),
     ('tc_port',  'emu',  r'\.fw_echo        \(toc_echo\)', '.fw_echo        (toc_gen_w)', '[map]'),
     ('tc_mount', 'emu',  r"\.mount          \(start_streaming\),   // a table belongs to ONE disc\n    \.toc_valid", ".mount          (1'b0),\n    .toc_valid", '[map]'),
-    ('tc_reader', 'emu', r'wire \[31:0\] hud_time_live =', 'wire [48:0] toc_dbg = toc_rdata_w;\nwire [31:0] hud_time_live =', '[map]'),
+    ('tc_reader', 'emu', r'wire \[31:0\] lin_pos_blk  =', 'wire [48:0] toc_dbg = toc_rdata_w;\nwire [31:0] lin_pos_blk  =', '[map]'),
     ('tc_qsf',   'qsf',  r'(?m)^set_global_assignment -name SYSTEMVERILOG_FILE dvd/toc_store\.sv\n', '', '[map]'),
     ('tc_slice', 'toc',  r'assign cur_track  = fresh \? \{1\'b0, fw_trk\[22:16\]\}', "assign cur_track  = fresh ? {1'b0, fw_trk[23:17]}", '[map]'),
     ('tc_trkbit', 'ioh', r'#define TOC_O_NTR    23', '#define TOC_O_NTR    24', '[map]'),
@@ -823,7 +903,6 @@ RED = [  # (name, file key, regex, replacement, arm that must fail)
     ('ab_evswap', 'emu', r'trick_brk_ev, ab_cxl_ev, ab_edge,', 'trick_brk_ev, ab_edge, ab_cxl_ev,', '[map]'),
     ('ab_cxl',   'emu',  r'wire        ab_cxl_ev = chap_pulse \| stop_restart;', 'wire        ab_cxl_ev = chap_pulse;', '[map]'),
     ('ab_pulse', 'emu',  r'assign ab_jump_fire     = fw_pulse\[12\]', 'assign ab_jump_fire     = fw_pulse[13]', '[map]'),
-    ('ab_state', 'emu',  r'assign ab_state_w       = fw_out_flat\[336:335\]', 'assign ab_state_w       = fw_out_flat[337:336]', '[map]'),
     ('ab_jmp',   'emu',  r'wire        jmp_fire = cdda_jump_fire \| ab_jump_fire \| dpad_jump_fire;', 'wire        jmp_fire = cdda_jump_fire | dpad_jump_fire;', '[map]'),
     ('ab_retired', 'emu', r'// LINEAR-MODE RATE \+ CLOCK', 'ab_repeat v (.clk(clk_sys));\n// LINEAR-MODE RATE + CLOCK', '[retired]'),
     ('ab_prio',  'pc',   r'if \(ab\.fire\) \{ FW_OUT\(OUT_DPAD_BASE\) = ab\.jump_base; FW_OUT\(OUT_DPAD_OFF\) = ab\.jump_off; \}\n            else if \(dp\.fire\) \{ FW_OUT\(OUT_DPAD_BASE\) = dp\.jump_base; FW_OUT\(OUT_DPAD_OFF\) = dp\.jump_off; \}',

@@ -270,23 +270,17 @@ def check(emu_src, qsf_src):
     want(assign_rhs(src, 'pad_rew_jump') == 'trick_claim & pad_rew_tap',
          f"pad_rew_jump is {assign_rhs(src, 'pad_rew_jump')!r}")
 
-    # the HUD: the line stays up, the direction arrows show the tier
-    th = inst(src, 'transport_hud')
-    want(th is not None, 'transport_hud is not instantiated')
-    if th is not None:
-        want(re.search(r'\btrick_active\b', port(th, 'bar_active') or ''),
-             f"transport_hud .bar_active lacks trick_active: {port(th, 'bar_active')!r}")
-        want(re.search(r'\btrick_active\b', port(th, 'scrub_held') or ''),
-             f"transport_hud .scrub_held lacks trick_active: {port(th, 'scrub_held')!r}")
-        want((port(th, 'scrub_tier') or '').startswith('trick_active ? trick_tier'),
-             f"transport_hud .scrub_tier is not trick_tier in trick play: {port(th, 'scrub_tier')!r}")
-        want((port(th, 'scrub_dir') or '').startswith('trick_active ? ~trick_rev'),
-             f"transport_hud .scrub_dir is not ~trick_rev in trick play: {port(th, 'scrub_dir')!r}")
-    # the bar itself is firmware (dvd/fw/ov.h): its scrub half is scr_bar_active alone, so a
-    # trick gesture has no stale base or target; trick play forces the live-playhead bar up
-    fs = (ov_geo(src) or {}).get('force')
-    want(re.search(r'\|trick_active$', fs or ''),
-         f"IN_OV_GEO OVG_FORCE lacks trick_active (no progress bar in trick play): {fs!r}")
+    # the HUD: the line and the bar stay up for the gesture, and the arrows show the tier. Both
+    # are firmware (dvd/fw/hud.h, ov.h): the tier and direction are its own trick state, so only
+    # the level crosses a seam. The bar's scrub half is scr_bar_active alone, so a trick gesture
+    # has no stale base or target. bench/dvd/run_fw_hud.sh scores what is drawn.
+    fs = (ov_geo(src) or {}).get('trick')
+    want(fs == 'trick_active',
+         f"IN_OV_GEO OVG_TRICK is not trick_active (no status line or progress bar in trick play): {fs!r}")
+    fw = re.sub(r'\s+', '', ''.join(open(os.path.join(ROOT, 'dvd', 'fw', f)).read()
+                                    for f in ('player.c', 'hud.h', 'ov.h')))
+    want('if(tk.active)returntk.tier+2u+(tk.rev?8u:0u);' in fw, "hud_arrows does not draw trick play's tier")
+    want(fw.count('g&OVG_TRICK') == 2, 'OVG_TRICK does not hold both the line and the bar up')
 
     # the HUD clock: cell start and cell-elapsed from the SAME NAV pack (latched
     # together at dsi_commit), else a cell crossing reads a cell ahead, then back
@@ -326,7 +320,8 @@ RED = [
     ('R6 buttons over trick frames', '.pci_enable       (menus_on & ~trick_hold),', '.pci_enable       (menus_on),'),
     ('R27 no tail: the exit seek plays unfiltered until its flush', 'wire        trick_hold = trick_active | trick_tail;',
      'wire        trick_hold = trick_active;'),
-    ('R28 the exit follows the reader, not the HUD', 'in_flat  ({dsi_nv_pck_lbn,', 'in_flat  ({trick_nav_w,'),
+    ('R28 the exit follows the reader, not the HUD', 'dsi_nv_pck_lbn,                                  // 28 IN_TRK_CUR',
+     'trick_nav_w,                                     // 28 IN_TRK_CUR'),
     ('R30 the tail never ends at the flush', 'trick_tail_q <= trick_tail & ~seek_ack & ~trick_tail_end;',
      'trick_tail_q <= trick_tail & ~trick_tail_end;'),
     ('R31 the controller back in logic beside the firmware', '// A-B REPEAT (B17) - the player firmware',
@@ -353,9 +348,7 @@ RED = [
     ('R10 a still allowed', '!hl_btns_armed && !still_active && !stopped_w &&', '!hl_btns_armed && !stopped_w &&'),
     ('R11 the claim forgets an exit in progress', 'assign trick_claim   = trick_allowed || trick_owns;',
      'assign trick_claim   = trick_allowed;'),
-    ('R14 the HUD line hides mid-gesture', '.bar_active   (bar_active_w | trick_active),', '.bar_active   (bar_active_w),'),
-    ('R15 the arrows ignore the tier', '.scrub_tier   (trick_active ? trick_tier : hold_freeze ? hud_tier_w : 2\'d0),',
-     '.scrub_tier   (hold_freeze ? hud_tier_w : 2\'d0),'),
+    ('R14 the line and the bar hide mid-gesture', 'cdda_mode_w | toc_nav_on, trick_active,', "cdda_mode_w | toc_nav_on, 1'b0,"),
     ('R16 a keyboard hold never reaches trick play', 'wire        trick_held_ff  = pad_ff_held  | kbd_ff_held;',
      'wire        trick_held_ff  = pad_ff_held;'),
     ('R23 the raw pad level drives trick play (a tap enters and leaves)', 'wire        trick_held_ff  = pad_ff_held  | kbd_ff_held;',
@@ -371,8 +364,6 @@ RED = [
     ('R20 the pair not latched at a NAV pack', 'if (dsi_commit) begin hud_cs_l <= cur_cell_start_w;',
      'if (1\'b0) begin hud_cs_l <= cur_cell_start_w;'),
     ('R21 the pair survives a flush', "if (!pipe_rst_n)     hud_pair_v <= 1'b0;", "if (1'b0)     hud_pair_v <= 1'b0;"),
-    ('R22 no progress bar in trick play', '(cdda_mode_w && hud_persist_w) | trick_active,',
-     '(cdda_mode_w && hud_persist_w),'),
     ('R26 the OSD Trick Play option ignored', '!hl_btns_armed && !still_active && !stopped_w &&\n                       !status[30];',
      '!hl_btns_armed && !still_active && !stopped_w;'),
     ('R12 connection only in a comment', '.trick_go       (trick_go),', ".trick_go       (1'b0), // (trick_go)"),

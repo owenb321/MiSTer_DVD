@@ -44,7 +44,7 @@ from check_prov_scan_wiring import strip_comments, connections, tokens  # noqa: 
 
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from check_fw_io_wiring import ov_geo, scrub_wire  # noqa: E402
+from check_fw_io_wiring import ov_geo, scrub_wire, with_hud  # noqa: E402
 
 
 def assign_expr(src, name):
@@ -54,7 +54,7 @@ def assign_expr(src, name):
 
 
 def check(path):
-    src = strip_comments(open(path).read())
+    src = with_hud(strip_comments(open(path).read()))
     fails = []
 
     def bad(what, why):
@@ -143,18 +143,18 @@ MUTANTS = [
     ('clock not re-based on a VR recording', 'lin_rate lin_pos_blk',
      r'wire \[31:0\] lin_pos_blk  = toc_nav_on \?', 'wire [31:0] lin_pos_blk  = cdda_mode_w ?'),
     ('VR labelled TR', 'transport_hud.trk_mode',
-     r"\.trk_mode\s*\(toc_nav_on && \(toc_kind_w != 2'd1\)\)", '.trk_mode     (toc_nav_on)'),
+     r"toc_vr, toc_nav_on && \(toc_kind_w != 2'd1\),", 'toc_vr, toc_nav_on,'),
     ('scrub clamp ignores VR recordings', 'cdda_trk_span',
      r'wire\s+cdda_trk_span = toc_nav_on', 'wire        cdda_trk_span = cdda_mode_w'),
     ('DVD notches on a track table', 'seek bar OVG_NOTICK',
-     r"4'd0, cdda_mode_w \| toc_nav_on,", "4'd0, cdda_mode_w,"),
+     r'cdda_mode_w \| toc_nav_on, trick_active,', 'cdda_mode_w, trick_active,'),
     ('presses not admitted', 'chapter debounce gate',
      r'else if \(\(cell_ready \|\| toc_nav_on\) && !menu_active && !in_title_menu',
      'else if ((cell_ready) && !menu_active && !in_title_menu'),
     ('no TT label', 'transport_hud.ttl_mode',
-     r'\.ttl_mode\s*\(toc_vr\)', ".ttl_mode     (1'b0)"),
+     r"toc_vr, toc_nav_on && \(toc_kind_w", "1'b0, toc_nav_on && (toc_kind_w"),
     ('no TITLE popup', 'transport_hud.ttl_evt',
-     r'\.ttl_evt\s*\(toc_rec_chg && toc_vr\)', ".ttl_evt      (1'b0)"),
+     r'toc_rec_chg && toc_vr, prot_evt_r', "1'b0, prot_evt_r"),
     ('a new title does not show the HUD', 'hud_user_evt',
      r'\| toc_rec_chg\n', '\n'),
     ('a one-title disc announces itself', 'toc_rec_chg',

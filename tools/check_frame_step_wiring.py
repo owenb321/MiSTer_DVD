@@ -48,7 +48,7 @@ import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from check_fw_io_wiring import ov_geo  # noqa: E402
+from check_fw_io_wiring import ov_geo, with_hud  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -457,7 +457,7 @@ def main():
                            "be ~pause_q, not ~pause_aud, or a Stop or a held scrub would "
                            "count as a frame-step pause." % rel)
 
-    hud = connections(src, 'transport_hud')
+    hud = connections(with_hud(strip_comments(open(path, encoding='utf-8').read())), 'transport_hud')      # rebuilt from IN_OV_GEO (dvd/fw/hud.h)
     if hud is None:
         bad('transport_hud instance', 'not found in %s.' % rel)
     else:
@@ -477,20 +477,17 @@ def main():
         want_inverted('transport_hud .pause_seed', hud.get('pause_seed'), 'step_paused',
                       'Un-inverted, a B1 pause would start hidden and a frame-step pause '
                       'would start visible -- the feature exactly backwards.')
-        if 'pause_show_o' not in hud:
-            bad('transport_hud .pause_show_o',
-                'not connected in %s. The seek bar has no display_edge of its own, so the two '
-                'overlays must share THIS latch or they disagree about one pause.' % rel)
 
-    bar = ov_geo(strip_comments(open(path, encoding='utf-8').read()))              # the bar's inputs: IN_OV_GEO (dvd/fw/ov.h)
-    if bar is None:
-        bad('seek bar OVG_PAUSE', 'IN_OV_GEO not found in fw_io .in_flat in %s.' % rel)
-    else:
-        exact_terms('seek bar OVG_PAUSE', bar['pause'], {'hud_pause_show_w'},
-                    'The bar must take transport_hud\'s pause-scoped latch VERBATIM, not a '
-                    'second expression: it has no display_edge, so any locally-derived '
-                    'value would stop following B9 and the two overlays would disagree '
-                    'about one pause.')
+    # ONE latch for the line and the bar: hud_vis's pshow, which ov_ctl reads. The bar has no
+    # Display event of its own, so any second expression would disagree about one pause.
+    fw = ''
+    for f in ('hud.h', 'ov.h'):
+        p = os.path.join(os.environ.get('FW_SRC') or      # run_frame_step.sh's Q2
+                         os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'dvd', 'fw'), f)
+        fw += re.sub(r'\s+', '', re.sub(r'/\*.*?\*/', '', open(p, encoding='utf-8').read(), flags=re.S))
+    if '(o->paused?o->pshow:' not in fw or '||o->pshow||' not in fw or 'o->pshow=(g&OVG_SEED)!=0;' not in fw:
+        bad('pause latch', 'dvd/fw/hud.h does not seed ONE latch from OVG_SEED for the status line, '
+                           'or dvd/fw/ov.h does not show the bar on it.')
 
     # =====================================================================
     # A13. hud_user_evt stays OUT of this -- pinned BY REJECTION

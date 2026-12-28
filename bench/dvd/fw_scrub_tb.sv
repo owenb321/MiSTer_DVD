@@ -33,6 +33,7 @@
 // pass ~100 us, so a real button can't produce an overrun.
 `timescale 1ns/1ps
 module fw_scrub_tb;
+    `include "fw_bcd.svh"
     parameter FW_HEX = "dvd/fw/player_b1000.hex";
     parameter LAG    = 10800;           // cycles: 2 x the pass budget (fw_pass.svh)
     parameter NGEST  = 40;
@@ -91,7 +92,7 @@ module fw_scrub_tb;
 
     // ---- the firmware (emu.sv's wiring, io.h's slots) ----
     wire [31:0] io_addr, io_wdata, io_rdata;  wire [3:0] io_sel;  wire io_we, io_stb, io_ack;
-    wire [22*32-1:0] out_flat;  wire [13:0] pulse;  wire io_err;
+    wire [22*32-1:0] out_flat;  wire [15:0] pulse;  wire io_err;
     wire want_fwd = in_title & held_right & ~held_left;
     wire want_bwd = in_title & held_left & ~held_right;
     wire [31:0] f_tgt;  wire [31:0] f_scr;
@@ -115,16 +116,16 @@ module fw_scrub_tb;
     // answered at once with 0, so JOB reads "no job" and rd_pass does nothing.
     wire io_rw_stb;
     wire io_vw_stb, io_hw_stb;
-    fw_io #(.NIN(29), .NOUT(22), .NEV(15), .NPULSE(14), .NCAP(2), .NEVS(4), .NDAT(3), .RW_EN(1)) io (
+    fw_io #(.NIN(34), .NOUT(22), .NEV(31), .NPULSE(16), .NCAP(2), .NEVS(4), .NDAT(3), .RW_EN(1)) io (
         .rw_stb(io_rw_stb), .rw_we(), .rw_addr(), .rw_wdata(), .rw_ack(io_rw_stb), .rw_rdata(32'd0),
         .vw_stb(io_vw_stb), .vw_ack(io_vw_stb), .vw_rdata(32'h8000_0000),   // the VM: claimed, idle
         .hw_stb(io_hw_stb), .hw_ack(io_hw_stb), .hw_rdata(32'h8000_0000),   // the HLI window: the same
         .clk(clk), .rst(rst),
         .io_addr(io_addr), .io_wdata(io_wdata), .io_sel(io_sel), .io_we(io_we),
-        .io_stb(io_stb), .io_ack(io_ack), .io_rdata(io_rdata), .in_flat(in_flat),
-        .out_flat(out_flat), .ev_pulse({10'd0, jump_fire, tick, 3'b000}), .pulse_out(pulse),
+        .io_stb(io_stb), .io_ack(io_ack), .io_rdata(io_rdata), .in_flat({{5{32'd0}} /* 33..29: the status line's */, in_flat}),
+        .out_flat(out_flat), .ev_pulse({16'd0 /* the overlays' */, 10'd0, jump_fire, tick, 3'b000}), .pulse_out(pulse),
         .ev_dat({cur_rbn, 64'd0}), .cap_in({want_bwd, want_fwd}), .io_err(io_err));
-    wire [31:0] f_seek = out_flat[4*32 +: 32], f_base = out_flat[5*32 +: 32], f_bcd2 = out_flat[2*32 +: 32];
+    wire [31:0] f_seek = out_flat[4*32 +: 32], f_base = out_flat[5*32 +: 32], f_bcd2 = sec_bcd(out_flat[2*32 +: 32]);
     assign f_tgt = out_flat[6*32 +: 32];  assign f_scr = out_flat[7*32 +: 32];
 
     // ---- [seek]: the two seek streams, in order ----
@@ -171,7 +172,7 @@ module fw_scrub_tb;
         end
         if (io_err !== 1'b0 && !f_ioerr) begin f_ioerr = 1; $display("fw_scrub_tb: [ioerr] unmapped access"); end
         if (io.cap_ovr) $fatal(1, "fw_scrub_tb: bench invalid -- two want edges inside one firmware pass");
-        if (io.ev_ovr !== 15'd0) $fatal(1, "fw_scrub_tb: bench invalid -- event overrun %b", io.ev_ovr);
+        if (io.ev_ovr !== 31'd0) $fatal(1, "fw_scrub_tb: bench invalid -- event overrun %b", io.ev_ovr);
     end
 
     // ---- [outputs] / [bcd]: the firmware's value is one the RTL held in the last LAG cycles

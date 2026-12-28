@@ -1,6 +1,7 @@
-/* ov.h -- the seek bar's decisions (docs/firmware_model.md 7c "the overlays"), ported from
- * dvd/seek_bar.sv, which stays as the bench oracle (bench/dvd/run_fw_ov.sh). The drawing is
- * dvd/ov_draw.sv's; this writes its registers, its notch words, and nothing per pixel.
+/* ov.h -- the overlays' turns, and the seek bar's decisions (docs/firmware_model.md 7d), ported
+ * from dvd/seek_bar.sv, which stays as the bench oracle (bench/dvd/run_fw_ov.sh). The status
+ * line and popups are hud.h's. The drawing is dvd/ov_draw.sv's; this writes its registers, its
+ * notch words and its text cells, and nothing per pixel.
  *
  * The model, as seek_bar's: a column is ((v clamped to the span) - first) * 512 / span, 0..512,
  * span = last - first, or 1 when that is not positive. The bar is up while a scrub owns it,
@@ -14,7 +15,8 @@
  *
  * Differences from the RTL:
  *   - everything is a few passes late: one piece of work a pass, and only in a pass with
- *     room, so the 5,400-cycle budget holds. A full set of 100 notches takes ~30 ms. Until the new set is ready the OLD notches stay up; seek_bar blanked them.
+ *     room, so the 5,400-cycle budget holds. A full set of 100 notches takes ~45 ms. Until
+ *     the new set is ready the OLD notches stay up; seek_bar blanked them.
  *     A chapter skip inside one title therefore does not blink its notches;
  *   - ★ A CELL PAST 128 GETS ITS OWN NOTCH. seek_bar indexed its cell table with 7 bits, so
  *     program N in cell 130 was marked at cell 2's start. 255 cells is the spec's most;
@@ -51,41 +53,67 @@
 typedef struct {
     uint32_t g;                     /* IN_OV_GEO as last acted on */
     uint32_t live;                  /* up, timing a popup or building notches: take turns */
-    uint32_t tgt;                   /* OUT_BAR_TGT as main last wrote it */
+    uint32_t tgt, tsec;             /* OUT_BAR_TGT, OUT_SEC2 as main last wrote them */
     uint32_t cols, pop_t0;          /* cols, flags: as last written (the block resets */
     uint8_t  flags, pop;            /*              hidden) */
     uint8_t  ph, p, n;              /* a notch conversion: OV_PH_*, where it is, its count */
     uint8_t  tick_n;                /* the set on screen: its count, 0 = none */
     uint8_t  step, up;              /* the next turn's work, OV_S_*; the bar is wanted */
-    uint8_t  fresh, curs;           /* columns worked out since it was hidden (3 = both);
-                                     * the cursor is shown */
+    uint8_t  fresh, curs;           /* OV_FR_*: worked out since its part was hidden; the
+                                     * cursor is shown */
     uint8_t  back;                  /* the turn a notch step followed */
+    uint8_t  geo;                   /* the raster's size changed */
     uint8_t  skip;                  /* turns given up in a row */
+    /* hud.h: the status line and the popup */
+    uint8_t  svis, pvis;            /* each is wanted on screen */
+    uint8_t  persist, show;         /* Display's toggle; a transport event's 2.5 s */
+    uint8_t  paused, pshow;         /* the pause as last seen; its own latch */
+    uint8_t  pt, pt_on, ld, pr;     /* the slot's type (PT_*), taken; a mount to act on; the
+                                     * type being formatted */
+    uint32_t show_t0, pt_t0;
+    uint8_t  row[32] __attribute__((aligned(4)));   /* the row being formatted, a glyph a byte */
 } ov_t;
+/* a round of turns, in this order; the ones with nothing to do are left out */
 #define OV_S_CTL     0u
-#define OV_S_FILL    1u
-#define OV_S_CURS    2u
-#define OV_S_TICKS   3u
+#define OV_S_GEO     1u             /* a new raster size or chapter list, only then */
+#define OV_S_SLOT    2u
+#define OV_S_HIDE    3u             /* what is no longer wanted goes at once */
+#define OV_S_POP     4u             /* the popup row, first: it answers a press. Two parts, */
+#define OV_S_POP2    5u
+#define OV_S_POPE    6u             /* then on screen */
+#define OV_S_FILL    7u
+#define OV_S_CURS    8u
+#define OV_S_STAT    9u             /* the status line: four parts, then on screen */
+#define OV_S_STAT1   10u
+#define OV_S_STAT2   11u
+#define OV_S_STAT3   12u
+#define OV_S_STATE   13u
+#define OV_S_FLAGS   14u            /* the bar's */
+#define OV_S_TICKS   15u
+#define OV_FR_FILL   1u
+#define OV_FR_CURS   2u
+#define OV_FR_STAT   4u
+#define OV_FR_POP    8u
 #define OV_PH_IDLE   0u
 #define OV_PH_CLEAR  1u
 #define OV_PH_CONV   2u
-#define OV_PH_EMIT   3u
+#define OV_PH_MARK   3u
+#define OV_PH_EMIT   4u
 
 static FW_XDATA uint32_t xd_tick[OV_MAXTICK];  /* each chapter's column, in program order */
 static FW_XDATA uint32_t xd_notch[32];         /* the set being built, 16 columns a word */
 
-typedef struct {
-    uint32_t bar_active, tgt;                  /* the scrub (scrub.h): its base is IN's */
-    uint32_t base, cur, first, last;           /* the playhead and the title's span */
-    uint32_t chap, now;                        /* IN_CHAP, the clock */
-} ov_in_t;
+/* A turn reads its own inputs: handed over in a struct they cost every turn ~150 cycles. */
+static scrub_t scr;                            /* player.c's (scrub.h) */
 /* the track's own span while a track table navigates (player.c; toc_bounds) */
 static uint32_t ov_trk(uint32_t *s, uint32_t *e);
+typedef void (*ov_turn_t)(ov_t *);
+#include "hud.h"
 
 /* the column of v: nine steps of long division, since delta <= span */
-FW_XOV static uint32_t ov_col(uint32_t v, const ov_in_t *in)
+FW_XOV static uint32_t ov_col(uint32_t v)
 {
-    uint32_t first = in->first, last = in->last, ts, te;
+    uint32_t first = FW_IN(IN_T_FIRST), last = FW_IN(IN_T_LAST), ts, te;
     if (ov_trk(&ts, &te)) { first = ts; if (te < last) last = te; }
     uint32_t span = last > first ? last - first : 1u;
     uint32_t r = v <= first ? 0u : v >= last ? span : v - first, q = 0;
@@ -98,36 +126,49 @@ FW_XOV static uint32_t ov_col(uint32_t v, const ov_in_t *in)
     return q;
 }
 
-/* one step of a conversion: eight words cleared, one chapter, or eight words shown */
-FW_XOV static void ov_ticks(ov_t *o, const ov_in_t *in)
+/* one step of a conversion: eight words cleared, one chapter's column, four of them marked, or
+ * eight words shown */
+FW_XOV static void ov_ticks(ov_t *o)
 {
-    uint32_t p = o->p;
+    uint32_t p = o->p, end = o->n;
     if (o->ph == OV_PH_CONV) {
-        if (p < o->n) {
-            uint32_t cell = (sk_map(p) >> 16) & 0xffu;
-            uint32_t c = ov_col(xd_cfirst[cell ? cell - 1u : 0u], in);
-            xd_tick[p] = c;
-            for (uint32_t x = c; x < c + 2u && x < 512u; x++) xd_notch[x >> 4] |= 1u << (x & 15u);
-            if (++p < o->n) { o->p = (uint8_t)p; return; }
+        uint32_t cell = (sk_map(p) >> 16) & 0xffu;
+        xd_tick[p++] = ov_col(xd_cfirst[cell ? cell - 1u : 0u]);
+    } else if (o->ph == OV_PH_MARK) {
+        for (uint32_t e = p + 4u; p < e && p < end; p++) {
+            uint32_t c = xd_tick[p], m = 3u << (c & 15u);    /* a pair of columns, 512 on dropped */
+            if (c < 512u) xd_notch[c >> 4] |= m & 0xffffu;
+            if (m >> 16 && c < 511u) xd_notch[(c >> 4) + 1u] |= 1u;
         }
     } else {
+        end = 32u;
         for (uint32_t e = p + 8u; p < e; p++) {
             if (o->ph == OV_PH_CLEAR) xd_notch[p] = 0;
             else FW_OV(OV_NOTCH + p) = xd_notch[p];
         }
-        if (p < 32u) { o->p = (uint8_t)p; return; }
-        if (o->ph == OV_PH_EMIT) { o->tick_n = o->n; o->ph = OV_PH_IDLE; return; }
     }
-    o->p = 0; o->ph++;
+    o->p = (uint8_t)p;
+    if (p < end) return;
+    o->p = 0;
+    if (o->ph == OV_PH_EMIT) { o->tick_n = o->n; o->ph = OV_PH_IDLE; }
+    else o->ph++;
 }
 
-FW_XOV static void ov_geo(uint32_t geo)
+FW_XOV static void ov_geo(ov_t *o)
 {
-    uint32_t w = geo & 0xfffu, h = (geo >> 12) & 0xfffu;
+    uint32_t w = o->g & 0xfffu, h = (o->g >> 12) & 0xfffu;
     uint32_t bw = w >= 544u ? 512u : 256u, x0 = ((w - bw) & 0xfffu) >> 1;
+    o->geo = 0;
     FW_OV(OV_BOX)    = x0 | ((x0 + bw) & 0xfffu) << 12;
     FW_OV(OV_ROWS)   = ((h - 64u) & 0xfffu) | ((h - 78u) & 0xfffu) << 12;
     FW_OV(OV_POPROW) = (h - 112u) & 0xfffu;
+    if (FW_EVENTS & EV_PGC) {                  /* the maps are complete (the reader's order) */
+        FW_EVENTS = EV_PGC;
+        uint32_t n = FW_IN(IN_OV) & 0xffu;
+        o->n = (uint8_t)(n > OV_MAXTICK ? OV_MAXTICK : n);
+        o->p = 0; o->ph = n ? OV_PH_CLEAR : OV_PH_IDLE;
+        if (!n) o->tick_n = 0;
+    }
 }
 
 FW_XOV static void ov_cols(ov_t *o, uint32_t cols, uint32_t bit)
@@ -135,78 +176,99 @@ FW_XOV static void ov_cols(ov_t *o, uint32_t cols, uint32_t bit)
     if (cols != o->cols) { FW_OV(OV_COLS) = cols; o->cols = cols; }
     o->fresh |= (uint8_t)bit;
 }
-FW_XOV static void ov_fill(ov_t *o, const ov_in_t *in)
+FW_XOV static void ov_fill(ov_t *o)
 {
-    ov_cols(o, (o->cols & ~0x3ffu)
-               | ov_col(in->bar_active ? in->base : in->cur, in), 1u);
+    uint32_t v = scr_bar_active(&scr) ? scr.bar_base : FW_IN(IN_CUR_RBN);
+    ov_cols(o, (o->cols & ~0x3ffu) | ov_col(v), OV_FR_FILL);
 }
-FW_XOV static void ov_curs(ov_t *o, const ov_in_t *in)
+FW_XOV static void ov_curs(ov_t *o)
 {
-    uint32_t pgm = in->chap & 0xffu, c = 0;
+    uint32_t chap = FW_IN(IN_CHAP), pgm = chap & 0xffu, c = 0;
     o->curs = 1;
-    if (in->bar_active) c = ov_col(in->tgt, in);
-    else if ((in->chap & CHAP_PREV) && !(FW_IN(IN_OV_GEO) & OVG_NOTICK) && pgm != 0 && pgm <= o->tick_n)
+    if (scr_bar_active(&scr)) c = ov_col(o->tgt);
+    else if ((chap & CHAP_PREV) && !(FW_IN(IN_OV_GEO) & OVG_NOTICK) && pgm != 0 && pgm <= o->tick_n)
         c = xd_tick[pgm - 1u];
     else o->curs = 0;
-    ov_cols(o, (o->cols & 0x3ffu) | c << 10, 2u);
+    ov_cols(o, (o->cols & 0x3ffu) | c << 10, OV_FR_CURS);
 }
 
-/* the events, the timer, the box and the flags. The bar appears when both its columns have
- * been worked out since it was hidden, so it never shows a stale one. */
-FW_XOV static void ov_ctl(ov_t *o, const ov_in_t *in)
+static inline uint32_t ov_unwanted(const ov_t *o)      /* OV_FR_* */
 {
-    uint32_t g = FW_IN(IN_OV_GEO), now = in->now, ev = FW_EVENTS & (EV_SHOW | EV_PGC);
+    return (o->up ? 0u : OV_FR_FILL | OV_FR_CURS) | (o->svis ? 0u : OV_FR_STAT)
+         | (o->pvis ? 0u : OV_FR_POP);
+}
+/* What is on screen. Each part appears when everything it shows has been worked out since it was
+ * hidden, so it never shows a stale value. */
+FW_XOV static void ov_flags(ov_t *o)
+{
+    uint32_t g = o->g, fl = (g & 0xfffu) >= 544u ? OV_F_WIDE : 0u;
+    uint32_t f = o->fresh & ~ov_unwanted(o);
+    o->fresh = (uint8_t)f;
+    if ((f & 3u) == 3u)
+        fl |= OV_F_BAR | (o->tick_n != 0 && !(g & OVG_NOTICK) ? OV_F_TICKS : 0u)
+            | (o->curs ? OV_F_CURS : 0u);
+    if (f & OV_FR_STAT) fl |= OV_F_STAT;
+    if (f & OV_FR_POP)  fl |= OV_F_POP;
+    if (fl != o->flags) { FW_OV(OV_FLAGS) = fl; o->flags = (uint8_t)fl; }
+    o->live = o->up | o->pop | o->ph | o->svis | o->show | o->pt_on | o->ld;
+}
+
+/* the events and the timers */
+FW_XOV static void ov_ctl(ov_t *o)
+{
+    uint32_t g = FW_IN(IN_OV_GEO), now = FW_CYCLES, ba = scr_bar_active(&scr), ev = FW_EVENTS & EV_OVCTL;
     if (ev) FW_EVENTS = ev;
     if (ev & EV_SHOW) { o->pop = 1; o->pop_t0 = now; }
     else if (o->pop && now - o->pop_t0 >= OV_POP) o->pop = 0;
-    if (ev & EV_PGC) {                         /* the maps are complete (the reader's order) */
-        uint32_t n = FW_IN(IN_OV) & 0xffu;
-        o->n = (uint8_t)(n > OV_MAXTICK ? OV_MAXTICK : n);
-        o->p = 0; o->ph = n ? OV_PH_CLEAR : OV_PH_IDLE;
-        if (!n) o->tick_n = 0;
-    }
-    if ((g ^ o->g) & 0xffffffu) ov_geo(g);
+    if ((g ^ o->g) & 0xffffffu) o->geo = 1;
     o->g = g;
-    uint32_t fl = (g & 0xfffu) >= 544u ? OV_F_WIDE : 0u;
-    o->up = (o->pop || in->bar_active || (g & (OVG_PAUSE | OVG_FORCE))) && !(g & OVG_MENU);
-    if (!o->up) o->fresh = 0;
-    if (o->fresh == 3u)
-        fl |= OV_F_BAR | (o->tick_n != 0 && !(g & OVG_NOTICK) ? OV_F_TICKS : 0u)
-            | (o->curs ? OV_F_CURS : 0u);
-    if (fl != o->flags) { FW_OV(OV_FLAGS) = fl; o->flags = (uint8_t)fl; }
-    o->live = o->up | o->pop | o->ph;
+    hud_vis(o, ev, g, ba, now);
+    o->up = !(g & OVG_MENU) && (o->pop || ba || o->pshow || (g & OVG_TRICK)
+                                || ((g & OVG_CDDA) && o->persist));
+    o->live = 1;                               /* the round is finished, whatever it finds */
 }
 
+FW_XOV static void ov_state(ov_t *o) { hud_emit(o, 0); ov_flags(o); }
+FW_XOV static void ov_pope(ov_t *o)  { hud_emit(o, 1); ov_flags(o); }
+
 /* One turn: ONE piece of work, so the pass that carries it stays inside its budget. Each is
- * a few hundred cycles, most of it fetching its own code from DDR3. An update is seen after
- * a round of four turns at most: ~1 ms, a fraction of a video frame.
- * In DDR3: call only with fw_xok(). */
-FW_XOV static void ov_pass(ov_t *o, const ov_in_t *in)
+ * about a thousand cycles, a good part of it fetching its own code from DDR3, which is why the
+ * dispatch is a table: as a chain of tests over three functions it cost ~500. An update is seen
+ * after a round of fifteen turns at most (~2.5 ms), or twice that while notches are built: a
+ * fraction of a video frame. In DDR3: call only with fw_xok(). */
+FW_XSTR ov_turn_t ov_turn[OV_S_TICKS + 1u] = {              /* by OV_S_* */
+    ov_ctl, ov_geo, hud_slot, ov_flags, hud_popup, hud_popup2, ov_pope, ov_fill, ov_curs,
+    hud_stat, hud_stat1, hud_stat2, hud_stat3, ov_state, ov_flags, ov_ticks };
+/* the next turn with something to do, and a notch step in between each while a set is built. An
+ * event starts the round again: a press must find the popup slot as the last one left it, and a
+ * row half formatted is on no screen yet. */
+FW_XOV static void ov_next(ov_t *o)
 {
     uint32_t s = o->step;
-    o->skip = 0;
-    if (s == OV_S_CTL) ov_ctl(o, in);
-    else if (s == OV_S_FILL) ov_fill(o, in);
-    else if (s == OV_S_CURS) ov_curs(o, in);
-    else ov_ticks(o, in);
-    /* the next one with something to do: a round of control, fill and cursor, and a notch
-     * step in between each while a set is being built */
+    if (s > OV_S_SLOT && FW_EVENTS >> EV_OV_SH) { o->step = OV_S_CTL; return; }
     if (o->ph && s != OV_S_TICKS) { o->back = (uint8_t)s; o->step = OV_S_TICKS; return; }
     if (s == OV_S_TICKS) s = o->back;
-    o->step = (uint8_t)(!o->up || s == OV_S_CURS ? OV_S_CTL : s + 1u);
+    s++;
+    if (s == OV_S_GEO && !o->geo && !(FW_EVENTS & EV_PGC)) s = OV_S_SLOT;
+    if (s == OV_S_HIDE && !(o->fresh & ov_unwanted(o))) s = OV_S_POP;
+    if (s == OV_S_POP && !o->pvis) s = OV_S_FILL;
+    if (s == OV_S_FILL && !o->up) s = OV_S_STAT;
+    if (s == OV_S_STAT && !o->svis) s = OV_S_FLAGS;
+    if (s > OV_S_FLAGS) s = OV_S_CTL;
+    o->step = (uint8_t)s;
 }
 
 /* Hidden, with nothing new, the overlays take no turn at all: a turn's code pushes the main
  * loop's out of the 4 KiB I-cache, which cost every idle pass ~400 cycles. */
 static inline uint32_t ov_wanted(const ov_t *o, uint32_t ev, uint32_t g, uint32_t ba)
 {
-    return o->live | (ev & (EV_SHOW | EV_PGC)) | (g ^ o->g) | ba;
+    return o->live | ev >> EV_OV_SH | (g ^ o->g) | ba | (g & (OVG_WARN | OVG_DBG));
 }
 
 /* The overlays give way: a pass already OV_BUSY cycles long leaves them for the next one, 8
  * times at most (a reader job's slices are long for as long as the job runs). Their events
  * are sticky, so nothing is lost by it. */
-#define OV_BUSY      3950u      /* + the longest turn (a notch step, ~1,100) < 5,400 */
+#define OV_BUSY      3700u      /* + the longest turn (~1,700) = 5,400 */
 #define OV_SKIPS     8u
 
 #endif

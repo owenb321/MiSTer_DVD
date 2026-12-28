@@ -90,7 +90,7 @@ fw_par mut_fw no_ack    player.c 's/scr.pulse |= PULSE_JUMP_ACK;/(void)0;/' "ack
 # the ack sent at once, ahead of the seek it causes: emu's D-pad time window closes first
 fw_par mut_fw ack_early player.c 's/scr.pulse |= PULSE_JUMP_ACK;/FW_PULSE = PULSE_JUMP_ACK;/' "ack"
 # the third clock slot never shows the scrub's target
-fw_par mut_fw slot2     player.c 's/put_bcd(2, tok ? ts : lin.prev_secs);/put_bcd(2, lin.prev_secs);/' "bcd"
+fw_par mut_fw slot2     player.c 's/ov.tsec = tok ? ts : lin.prev_secs;/ov.tsec = lin.prev_secs;/' "bcd"
 fw_par_wait
 ls "$R"/*.bad >/dev/null 2>&1 && bad=1
 [ $bad = 0 ] && { echo "RESULT: PASS (red)"; exit 0; } || { echo "RESULT: FAIL (red)"; exit 1; }

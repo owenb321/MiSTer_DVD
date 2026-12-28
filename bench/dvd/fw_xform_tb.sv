@@ -6,12 +6,12 @@
 // 1 and 2 (program 1 -> cell 3, program 2 -> cell 1; cells 2 and 4 decoys, ~value and
 // value ^ 0x5a5a, so an index off by one reads a wrong number, never an unwritten word). The other three clocks are lin_rate's, inside
 // the firmware (bench/dvd/fw_linrate_tb.sv); here lin_rate is idle (en = 0) while its three
-// position inputs take random values, so OUT_BCD0..2 must hold 0:00:00 throughout. The D-pad
+// position inputs take random values, so OUT_SEC0..2 must hold 0:00:00 throughout. The D-pad
 // arm and the seam are bench/dvd/fw_dpad_tb.sv's. Scored with !==; $fatal on any failure.
-//   [conv]    after every input change, each OUT_BCDk reaches the expected BCD, and the
+//   [conv]    after every input change, each OUT_SECk (as BCD) reaches the expected word, and the
 //             RTL oracle settles to the same word (the expectation is a third, bench-side
 //             copy of the conversion, so the oracle is checked too)
-//   [glitch]  every cycle, each OUT_BCDk is its previous value or its new one: a reader
+//   [glitch]  every cycle, each OUT_SECk is its previous value or its new one: a reader
 //             in another module never sees a half-written or wrong word
 //   [latency] each update lands within LAT_BOUND cycles of the input change
 //   [ioerr]   the firmware never touches an address outside fw_io's map
@@ -41,8 +41,11 @@ module fw_xform_tb;
                                 in_w[1] /* 7 IN_T_LAST */, {3{32'd0}},
                                 sm_cell_n, sm_pm_n, 7'd0, 1'b1, pgm,      //  3 IN_CHAP
                                 in_w[2] /* 2 IN_PREV_RBN */, 32'd0, 32'd0};
-    wire [22*32-1:0] out_flat;  wire io_err;  wire [13:0] pulse;
+    wire [22*32-1:0] out_flat;  wire io_err;  wire [15:0] pulse;
     wire [31:0] rb [0:3];
+    `include "fw_bcd.svh"
+    wire [31:0] bcd_w [0:3];   // the published seconds, as the digits the oracle makes
+    genvar gb; generate for (gb = 0; gb < 4; gb++) assign bcd_w[gb] = sec_bcd(out_flat[gb*32 +: 32]); endgenerate
 
     `include "fw_xmem_bm.svh"
     fw_cpu_sys #(.FW_HEX(FW_HEX)) cpu (.clk(clk), .reset(rst), .io_addr(io_addr),
@@ -54,14 +57,14 @@ module fw_xform_tb;
     // answered at once with 0, so JOB reads "no job" and rd_pass does nothing.
     wire io_rw_stb;
     wire io_vw_stb, io_hw_stb;
-    fw_io #(.NIN(29), .NOUT(22), .NEV(15), .NPULSE(14), .NCAP(2), .NEVS(4), .NDAT(3), .RW_EN(1)) io (
+    fw_io #(.NIN(34), .NOUT(22), .NEV(31), .NPULSE(16), .NCAP(2), .NEVS(4), .NDAT(3), .RW_EN(1)) io (
         .rw_stb(io_rw_stb), .rw_we(), .rw_addr(), .rw_wdata(), .rw_ack(io_rw_stb), .rw_rdata(32'd0),
         .vw_stb(io_vw_stb), .vw_ack(io_vw_stb), .vw_rdata(32'h8000_0000),   // the VM: claimed, idle
         .hw_stb(io_hw_stb), .hw_ack(io_hw_stb), .hw_rdata(32'h8000_0000),   // the HLI window: the same
         .clk(clk), .rst(rst),
         .io_addr(io_addr), .io_wdata(io_wdata), .io_sel(io_sel), .io_we(io_we),
-        .io_stb(io_stb), .io_ack(io_ack), .io_rdata(io_rdata), .in_flat(in_flat),
-        .out_flat(out_flat), .ev_pulse(15'd0), .pulse_out(pulse), .cap_in(2'b00),
+        .io_stb(io_stb), .io_ack(io_ack), .io_rdata(io_rdata), .in_flat({{5{32'd0}} /* 33..29: the status line's */, in_flat}),
+        .out_flat(out_flat), .ev_pulse(31'd0), .pulse_out(pulse), .cap_in(2'b00),
         .ev_dat(96'd0), .io_err(io_err));
     seek_map smap (.clk(clk), .rst_n(~rst), .pm_we(pm_we), .pm_waddr(pm_a), .pm_wdata(pm_d),
         .cellf_we(cf_we), .cellf_idx(cf_i), .cellf_secs(cf_s), .raddr(out_flat[15*32 +: 8]),
@@ -96,9 +99,9 @@ module fw_xform_tb;
     // per-cycle watcher: changes, first arrival at the new value, io_err
     always @(posedge clk) begin
         if (armed) for (int j = 0; j < 4; j++) begin
-            if (out_flat[j*32 +: 32] !== prev_o[j]) nchg[j] = nchg[j] + 1;
-            prev_o[j] = out_flat[j*32 +: 32];
-            if (!hit[j] && out_flat[j*32 +: 32] === new_e[j]) hit[j] = 1;
+            if (bcd_w[j] !== prev_o[j]) nchg[j] = nchg[j] + 1;
+            prev_o[j] = bcd_w[j];
+            if (!hit[j] && bcd_w[j] === new_e[j]) hit[j] = 1;
             else if (!hit[j]) lat[j] = lat[j] + 1;
         end
         if (!rst && io_err !== 1'b0 && !f_ioerr) begin
@@ -109,7 +112,7 @@ module fw_xform_tb;
     task automatic apply(input [31:0] v0, input [31:0] v1, input [31:0] v2, input [31:0] v3);
         begin
             @(negedge clk);
-            for (int j = 0; j < 4; j++) begin old_e[j] = new_e[j]; prev_o[j] = out_flat[j*32 +: 32]; end
+            for (int j = 0; j < 4; j++) begin old_e[j] = new_e[j]; prev_o[j] = bcd_w[j]; end
             in_w[0] = v0; in_w[1] = v1; in_w[2] = v2; in_w[3] = v3 & 32'hffff;
             // the map first, then the question: the firmware re-reads only on a new chapter
             cellw(0, in_w[3]); cellw(1, ~in_w[3]); cellw(2, in_w[3]); cellw(3, in_w[3] ^ 16'h5a5a);
@@ -134,9 +137,9 @@ module fw_xform_tb;
             repeat (300) @(posedge clk);
             @(negedge clk); armed = 0;
             for (int j = 0; j < 4; j++) begin
-                if (out_flat[j*32 +: 32] !== new_e[j] || rb[j] !== new_e[j]) begin
+                if (bcd_w[j] !== new_e[j] || rb[j] !== new_e[j]) begin
                     if (!f_conv) $display("fw_xform_tb: [conv] slot %0d secs %0d: OUT %08x, oracle %08x, want %08x",
-                                          j, in_w[j], out_flat[j*32 +: 32], rb[j], new_e[j]);
+                                          j, in_w[j], bcd_w[j], rb[j], new_e[j]);
                     f_conv = 1;
                 end
                 if (nchg[j] > 1) begin

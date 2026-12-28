@@ -92,7 +92,7 @@ hud_red R5 's@else if (busy_warn \&\& (pop_tmr == 27.d0 || pop_type == 4.d13 ||@
 hud_red R6 's@                    pop_type == 4.d13);@                    1'"'"'b0);@'                 'T14xb'
 hud_red R7 's@                                   pop_type == 4.d4 || pop_type == 4.d5 ||$@                                   pop_type == 4'"'"'d4 ||@' 'T14xe'
 # emu.sv seam
-emu_red R8  's@\.busy_warn    (drive_busy_w),@.busy_warn    (1'"'"'b0),@'                       'busy_warn'
+emu_red R8  's@iso_mode_w, drive_busy_w, stopped_w@iso_mode_w, 1'"'"'b0, stopped_w@'                       'busy_warn'
 emu_red R9  's@end else if (!img_streaming || drive_busy_w) begin@end else if (!img_streaming) begin@' 'does not hold on drive_busy_w'
 emu_red R10 's@\.io_din     (ext_bus\[31:16\]),\n    .drive_busy@X@;s@    \.drive_busy (drive_busy_w)@    .drive_busy (dbg_unused)@' 'host_flags.drive_busy'
 # DVD.qsf: a module Quartus is not told about does not exist

@@ -55,7 +55,7 @@ module fw_ab_tb;
 
     // ---- the firmware (emu.sv's wiring, io.h's slots) ----
     wire [31:0] io_addr, io_wdata, io_rdata;  wire [3:0] io_sel;  wire io_we, io_stb, io_ack;
-    wire [22*32-1:0] out_flat;  wire [13:0] pulse;  wire io_err;
+    wire [22*32-1:0] out_flat;  wire [15:0] pulse;  wire io_err;
     wire        f_fire = pulse[12], f_evt = pulse[13];
     wire        jmp = pulse[12] | pulse[3];   // jmp_fire: A-B's or the D-pad's
     wire [29*32-1:0] in_flat = {
@@ -75,15 +75,15 @@ module fw_ab_tb;
     // answered at once with 0, so JOB reads "no job" and rd_pass does nothing.
     wire io_rw_stb;
     wire io_vw_stb, io_hw_stb;
-    fw_io #(.NIN(29), .NOUT(22), .NEV(15), .NPULSE(14), .NCAP(2), .NEVS(4), .NDAT(3), .RW_EN(1)) io (
+    fw_io #(.NIN(34), .NOUT(22), .NEV(31), .NPULSE(16), .NCAP(2), .NEVS(4), .NDAT(3), .RW_EN(1)) io (
         .rw_stb(io_rw_stb), .rw_we(), .rw_addr(), .rw_wdata(), .rw_ack(io_rw_stb), .rw_rdata(32'd0),
         .vw_stb(io_vw_stb), .vw_ack(io_vw_stb), .vw_rdata(32'h8000_0000),   // the VM: claimed, idle
         .hw_stb(io_hw_stb), .hw_ack(io_hw_stb), .hw_rdata(32'h8000_0000),   // the HLI window: the same
         .clk(clk), .rst(rst),
         .io_addr(io_addr), .io_wdata(io_wdata), .io_sel(io_sel), .io_we(io_we),
-        .io_stb(io_stb), .io_ack(io_ack), .io_rdata(io_rdata), .in_flat(in_flat),
+        .io_stb(io_stb), .io_ack(io_ack), .io_rdata(io_rdata), .in_flat({{5{32'd0}} /* 33..29: the status line's */, in_flat}),
         .out_flat(out_flat),
-        .ev_pulse({1'b0, cxl, press, 1'b0, 5'd0, dsi, jmp, 1'b0, flush, mount, 1'b0}),
+        .ev_pulse({16'd0 /* the overlays' */, 1'b0, cxl, press, 1'b0, 5'd0, dsi, jmp, 1'b0, flush, mount, 1'b0}),
         .pulse_out(pulse), .ev_dat(96'd0), .cap_in(2'b00), .io_err(io_err));
     wire [31:0] f_word = out_flat[10*32 +: 32], f_base = out_flat[11*32 +: 32], f_off = out_flat[12*32 +: 32];
     wire  [1:0] f_state = f_word[16:15];
@@ -142,7 +142,7 @@ module fw_ab_tb;
         end
         if (io_err !== 1'b0 && !f_ioerr) begin f_ioerr = 1; $display("fw_ab_tb: [ioerr] unmapped access"); end
         if (f_evt && !xok) begin if (!f_xm) $display("fw_ab_tb: [xmem] cycle %0d: an A-B evt with the XMEM image unverified", cyc); f_xm = 1; end
-        if (io.ev_ovr !== 15'd0) $fatal(1, "fw_ab_tb: bench invalid -- event overrun %b", io.ev_ovr);
+        if (io.ev_ovr !== 31'd0) $fatal(1, "fw_ab_tb: bench invalid -- event overrun %b", io.ev_ovr);
     end
 
     // ---- [state]: the firmware's state is one the RTL held in the last LAG cycles ----

@@ -27,6 +27,7 @@
 // within a pass of a PTS resolves on either rate depending on where each samples it.
 `timescale 1ns/1ps
 module fw_linrate_tb;
+    `include "fw_bcd.svh"
     parameter FW_HEX = "dvd/fw/player.hex";
     parameter LAG    = 10800;           // cycles: 2 x the pass budget (fw_pass.svh)
     parameter NSEG   = 10;
@@ -53,7 +54,7 @@ module fw_linrate_tb;
 
     // ---- the firmware ----
     wire [31:0] io_addr, io_wdata, io_rdata;  wire [3:0] io_sel;  wire io_we, io_stb, io_ack;
-    wire [22*32-1:0] out_flat;  wire [13:0] pulse;  wire io_err;
+    wire [22*32-1:0] out_flat;  wire [15:0] pulse;  wire io_err;
     wire [31:0] lin_ctl = {10'd0, prev_req, fs, cdda, raw, en, host};
     wire [29*32-1:0] in_flat = {
         {4{32'd0}} /* 28..25: trick play idle (IN_TRICK 0), 25 unused */,
@@ -73,14 +74,14 @@ module fw_linrate_tb;
     // answered at once with 0, so JOB reads "no job" and rd_pass does nothing.
     wire io_rw_stb;
     wire io_vw_stb, io_hw_stb;
-    fw_io #(.NIN(29), .NOUT(22), .NEV(15), .NPULSE(14), .NCAP(2), .NEVS(4), .NDAT(3), .RW_EN(1)) io (
+    fw_io #(.NIN(34), .NOUT(22), .NEV(31), .NPULSE(16), .NCAP(2), .NEVS(4), .NDAT(3), .RW_EN(1)) io (
         .rw_stb(io_rw_stb), .rw_we(), .rw_addr(), .rw_wdata(), .rw_ack(io_rw_stb), .rw_rdata(32'd0),
         .vw_stb(io_vw_stb), .vw_ack(io_vw_stb), .vw_rdata(32'h8000_0000),   // the VM: claimed, idle
         .hw_stb(io_hw_stb), .hw_ack(io_hw_stb), .hw_rdata(32'h8000_0000),   // the HLI window: the same
         .clk(clk), .rst(rst),
         .io_addr(io_addr), .io_wdata(io_wdata), .io_sel(io_sel), .io_we(io_we),
-        .io_stb(io_stb), .io_ack(io_ack), .io_rdata(io_rdata), .in_flat(in_flat),
-        .out_flat(out_flat), .ev_pulse({10'd0, 1'b0, tick, flush, mount, pv}), .pulse_out(pulse),
+        .io_stb(io_stb), .io_ack(io_ack), .io_rdata(io_rdata), .in_flat({{5{32'd0}} /* 33..29: the status line's */, in_flat}),
+        .out_flat(out_flat), .ev_pulse({16'd0 /* the overlays' */, 10'd0, 1'b0, tick, flush, mount, pv}), .pulse_out(pulse),
         .cap_in(2'b00), .ev_dat({lin_blk, 31'd0, pts[32], pts[31:0]}), .io_err(io_err));
     wire [31:0] f_lin = out_flat[8*32 +: 32], f_tot = out_flat[9*32 +: 32];
 
@@ -89,7 +90,7 @@ module fw_linrate_tb;
     always @(posedge clk) if (!rst) begin
         cyc <= cyc + 1;
         if (io_err !== 1'b0 && !f_ioerr) begin f_ioerr = 1; $display("fw_linrate_tb: [ioerr] unmapped access"); end
-        if (io.ev_ovr !== 15'd0) $fatal(1, "fw_linrate_tb: bench invalid -- event overrun %b at cycle %0d", io.ev_ovr, cyc);
+        if (io.ev_ovr !== 31'd0) $fatal(1, "fw_linrate_tb: bench invalid -- event overrun %b at cycle %0d", io.ev_ovr, cyc);
     end
 
     // ---- [outputs] / [bcd]: the firmware's value is one the RTL held in the last LAG cycles
@@ -100,9 +101,9 @@ module fw_linrate_tb;
     assign rv[2] = {31'd0, r_tok};  assign fv[2] = {31'd0, f_lin[25]};
     assign rv[3] = {31'd0, r_pok};  assign fv[3] = {31'd0, f_lin[26]};
     assign rv[4] = {15'd0, r_tot};  assign fv[4] = f_tot;
-    assign rv[5] = rb0;             assign fv[5] = out_flat[0*32 +: 32];
-    assign rv[6] = rb1;             assign fv[6] = out_flat[1*32 +: 32];
-    assign rv[7] = rb2;             assign fv[7] = out_flat[2*32 +: 32];
+    assign rv[5] = rb0;             assign fv[5] = sec_bcd(out_flat[0*32 +: 32]);
+    assign rv[6] = rb1;             assign fv[6] = sec_bcd(out_flat[1*32 +: 32]);
+    assign rv[7] = rb2;             assign fv[7] = sec_bcd(out_flat[2*32 +: 32]);
     // the same ring check as fw_scrub_tb (see its comment): on a firmware change the value
     // must be live in the RTL or have ended <= LAG ago; a held value may not go stale
     reg [31:0] hv [0:NO-1][0:31];  integer hend [0:NO-1][0:31];  integer hp [0:NO-1];

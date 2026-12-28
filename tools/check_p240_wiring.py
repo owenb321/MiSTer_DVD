@@ -26,7 +26,7 @@ import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from check_fw_io_wiring import ov_geo  # noqa: E402
+from check_fw_io_wiring import ov_geo, with_hud  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 EMU = os.path.join(ROOT, "dvd", "emu.sv")
@@ -44,7 +44,7 @@ def norm(text):
 
 def main():
     raw = open(EMU, encoding="utf-8").read()
-    src = norm(strip_comments(raw))
+    src = norm(with_hud(strip_comments(raw)))
 
     fails = []
 

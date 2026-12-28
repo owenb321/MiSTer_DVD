@@ -565,7 +565,7 @@ firmware, fed by the RTL D-pad's pend fields and the same map streams as the fir
 `seek_map`. The stimulus adds random PGC loads (some writes of the two streams in one cycle),
 chapter bursts (chapters past the map, entry cells past the count, chapter 0), a chapter
 question under a D-pad gesture, and a playhead and title that move between and during
-gestures, near 0 and near the title. `[prev]` checks `OUT_SEEK_PREV` and `OUT_BCD3` against the
+gestures, near 0 and near the title. `[prev]` checks `OUT_SEEK_PREV` and `OUT_SEC3` (then `OUT_BCD3`) against the
 RTL's values held within LAG; `[seam]` also checks the preview at each fire. Green: 18 map loads,
 14 chapter answers (9 failed lookups), 159 D-pad answers (9 capped, 8 floored). ⚠ Press
 spacing in the bench is now 5,500–9,000 cycles, longer than the pass **budget**. It had been
@@ -2523,8 +2523,8 @@ event-rate states (cell load, angle pick, seek scan, stills), 400 to 900, where 
 **The split.** `dvd/ov_draw.sv` holds what a pixel needs: box compares, a 32 × 16 notch memory, the text plane, the font ROM
 and the two pipelines at their old depths. `dvd/fw/ov.h` decides everything else and writes it through a write-only window,
 `0x2000_C000 + 4k` (k < 128; the map is in `ov_draw.sv`'s header). A write takes one cycle and never waits; a read, or a
-partial write, is an `IO_ERR`. The old modules stay in the tree as bench oracles. Order: the seek bar (done), then the status
-line and popups on the same block (its text half is wired out and hidden until then).
+partial write, is an `IO_ERR`. The old modules stay in the tree as bench oracles. The status line
+and popups use the same block, their decisions in `dvd/fw/hud.h`.
 
 **The seek bar** (`dvd/seek_bar.sv` retired from the core). Inputs: `IN_OV_GEO` (the box, and the menu / pause / force / no-notch
 levels that were its ports), `IN_OV` (the chapter count), `EV_SHOW` (`hud_user_evt`), `EV_PGC` (`pgc_loaded`). The rest the
@@ -2539,7 +2539,7 @@ What differs from `seek_bar`, deliberately:
 
 **★ The pass budget shaped it.** Done in one go, a notch set made a 10,013-cycle pass against the 5,400 budget. So:
 - one small piece of work a turn (control, fill, cursor, or one notch step), and only in a pass still under `OV_BUSY`
-  (3,950 cycles); after 8 refusals it goes anyway. Its events are sticky, so waiting loses nothing;
+  (3,950 cycles; 3,700 since the text rows); after 8 refusals it goes anyway. Its events are sticky, so waiting loses nothing;
 - **no turn at all while hidden and unchanged** (`ov_wanted`). A turn's DDR3 code pushes the main loop's lines out of the
   4 KiB I-cache, so an idle overlay still lengthened every pass;
 - the call from `main` passes nothing: `ov_run` re-reads its inputs. Values `main` keeps alive for a call cost `main` lines;
@@ -2555,7 +2555,32 @@ every pass, which no real pass sees, and the overlays starve.
 **Gates.** `bench/dvd/run_fw_ov.sh --red` (six seeds beside `seek_bar`, every pixel compared, 12 mutants);
 `bench/dvd/reader_fwbox.sv` checks `xd_cfirst` against the reader's own cell strobe in every reader bench;
 `tools/check_fw_io_wiring.py` `[ov]` and `ov_geo()`, which the checkers that used to read `seek_bar`'s ports now share.
-⏳ Not yet fitted or on the rig.
+
+**The status line and popups** (`dvd/transport_hud.sv` retired from the core). `hud.h` owns the visibility rules, the popup
+slot with its 2.5 s and its ranking, the text, and the show-first rule: `PULSE_AUD_STEP` / `PULSE_SUB_STEP` leave only when a
+press finds its own popup up. Eleven new events (`EV_LINK` .. `EV_AB`, plus Display and persist) and five input words
+(`IN_HUD_LV`, `_NUM`, `_TOT`, `_AUD`, `_SUB`) replace its 40 ports. The playhead's clock mux (`IN_LIVE_BCD` against the
+firmware's own seconds) and the scrub and trick-play arrows moved into C with it.
+
+- **`OUT_SEC0..3` are plain seconds.** They were BCD for the logic's formatter, and `main` converted four times a second or per
+  scrub tick. Now `secs_bcd` runs in the turn that prints. Nothing in the core reads those words; the benches do.
+- **A round of turns, by table.** Control, geometry, slot, hide, popup (label, values, emit), bar fill, cursor, status line
+  (icon, clock, chapter, length, emit), flags. A turn with nothing to do is left out, a notch step goes between any two, and an
+  event restarts the round. A chain of tests as the dispatcher cost ~500 cycles a turn; the `ov_turn` table does not.
+- **A row is formatted in RAM and written in one turn,** so a string is never seen half changed.
+- **Warnings are levels, popups are events.** Of two popup events in one turn the higher-ranked wins, whatever their order;
+  `transport_hud` compared only events of the same cycle. The window is under 3 ms.
+- Updates reach the screen in under 2.8 ms (worst of eight seeds), a sixth of a frame. `transport_hud` refreshed every 1.2 ms.
+
+⚠ **A bench's time scale can hide a whole arm.** `player_ov` first ran the popup at 67,500 cycles, shorter than the bench's own
+settling bound, so no popup's text was ever compared, and every arm was green. Only the mutants for it (a language code outside
+A–Z, a warning that ignores its order) showed that. The popup is 350,000 cycles there now: an interval under test must
+outlast the lag allowed before the comparison.
+
+**Gate:** `bench/dvd/run_fw_hud.sh --red` (eight seeds beside `transport_hud`: visibility, every text cell, the step pulses, every
+pixel of both rows; 12 mutants; floors on every popup type). The checkers that read `transport_hud`'s ports now read the same
+facts out of `IN_HUD_*` through `check_fw_io_wiring.with_hud()`.
+⏳ Neither overlay is fitted or on the rig yet.
 
 ## 8. Verification method
 

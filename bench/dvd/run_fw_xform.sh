@@ -75,14 +75,15 @@ mut_io() { local name=$1 expr=$2 want=$3 m="$R/$1"
     cmp -s dvd/fw_io.sv "$m/fw_io.sv" && { echo "  red $name: sed matched nothing"; touch "$R/$name.bad"; return; }
     judge "$name" "$(run_arms "$m/run" dvd/fw "$m/fw_io.sv" | tail -1)" "$want"; }
 
-# the 9:59:59 clamp moved to 10:59:59: the host test and the RTL comparison both see it
-fw_par mut_fw clamp   xform.h    's/35999u/39599u/g'                                       "host conv"
+# the 9:59:59 clamp moved to 10:59:59: the host test sees it (the digits are made only in the
+# status line's turn, bench/dvd/run_fw_hud.sh)
+fw_par mut_fw clamp   xform.h    's/35999u/39599u/g'                                       "host"
 # the preview's cell start read one index late: the pure function is right, the lookup is not
 fw_par mut_fw slot    seek.h     's/k->secs = sk_map(cell - 1u)/k->secs = sk_map(cell)/' "conv"
-# each OUT word written as two halfwords: the final value is right, a reader can see it torn
-fw_par mut_fw torn    player.c   's|FW_OUT(OUT_BCD0 + k) = secs_bcd(secs);|{ uint32_t v = secs_bcd(secs); volatile uint16_t *p = (volatile uint16_t *)\&FW_OUT(OUT_BCD0 + k); p[1] = v >> 16; p[0] = v; }|' "glitch"
+# an OUT word written as two bytes: the final value is right, a reader can see it torn
+fw_par mut_fw torn    player.c   's|FW_OUT(OUT_SEC3) = sk.secs;|{ volatile uint8_t *p = (volatile uint8_t *)\&FW_OUT(OUT_SEC3); p[1] = sk.secs >> 8; p[0] = sk.secs; }|' "glitch"
 # a busy-wait in every pass: right values, too late
-fw_par mut_fw slow    player.c   's|put_bcd(0, lin.cur_secs);|for (volatile uint32_t w = 0; w < 1000; w++) { } put_bcd(0, lin.cur_secs);|' "latency"
+fw_par mut_fw slow    player.c   's|FW_OUT(OUT_SEC0) = lin.cur_secs;|for (volatile uint32_t w = 0; w < 1000; w++) { } FW_OUT(OUT_SEC0) = lin.cur_secs;|' "latency"
 # a read one slot past the map: fw_io acks it, reads 0 and raises IO_ERR
 fw_par mut_fw oob     player.c   's/for (;;) {/for (;;) { (void)FW_IN(FW_NIN);/'           "ioerr"
 # fw_io drops byte lane 1 on OUT writes: the register test and the firmware both see it
