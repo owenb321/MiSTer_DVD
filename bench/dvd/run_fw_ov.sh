@@ -88,7 +88,7 @@ fw_par mut_fw notick   ov.h 's/ \&\& !(g \& OVG_NOTICK) ? OV_F_TICKS/ ? OV_F_TIC
 # the box's height ignored
 fw_par mut_fw geo      ov.h 's/(h - 78u)/(480u - 78u)/' "draw"
 # the overlays never give way
-fw_par mut_fw greedy   ov.h 's/#define OV_BUSY      3700u/#define OV_BUSY      99999u/' "pass"
+fw_par mut_fw greedy   ov.h 's/#define OV_BUSY      3500u/#define OV_BUSY      99999u/' "pass"
 # the RTL: the narrow box drops a notch whose pair starts odd; the last columns' notch
 # word read from the wrong place; the bar one pixel early
 fw_par mut_rtl sibling 's/ | (~s_wide \& s_nw\[{s_x\[3:1\], 1.b1}\])//' "draw"

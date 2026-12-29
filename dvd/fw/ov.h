@@ -275,7 +275,7 @@ static inline uint32_t ov_wanted(const ov_t *o, uint32_t ev, uint32_t g, uint32_
 /* The overlays give way: a pass already OV_BUSY cycles long leaves them for the next one, 8
  * times at most (a reader job's slices are long for as long as the job runs). Their events
  * are sticky, so nothing is lost by it. */
-#define OV_BUSY      3700u      /* + the longest turn (~1,700) = 5,400 */
+#define OV_BUSY      3500u      /* + the longest turn (~1,850) = 5,350 */
 #define OV_SKIPS     8u
 
 #endif

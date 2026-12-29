@@ -2646,7 +2646,7 @@ What differs from `seek_bar`, deliberately:
 
 **★ The pass budget shaped it.** Done in one go, a notch set made a 10,013-cycle pass against the 5,400 budget. So:
 - one small piece of work a turn (control, fill, cursor, or one notch step), and only in a pass still under `OV_BUSY`
-  (3,950 cycles; 3,700 since the text rows); after 8 refusals it goes anyway. Its events are sticky, so waiting loses nothing;
+  (3,950 cycles; 3,700 since the text rows, 3,500 since 2026-12-29: the longest turn had grown to 1,850); after 8 refusals it goes anyway. Its events are sticky, so waiting loses nothing;
 - **no turn at all while hidden and unchanged** (`ov_wanted`). A turn's DDR3 code pushes the main loop's lines out of the
   4 KiB I-cache, so an idle overlay still lengthened every pass;
 - the call from `main` passes nothing: `ov_run` re-reads its inputs. Values `main` keeps alive for a call cost `main` lines;
