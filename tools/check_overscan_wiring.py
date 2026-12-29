@@ -131,7 +131,7 @@ def check(emu_src, m2v_src, qsf_src):
     if om is not None:
         for p, v in (('hcon_w', 'ovs_ok_h ? ovs_hcon : ov_hdst_w'), ('h_org', "ovs_ok_h ? ovs_padl : 12'd0"),
                      ('hdst_w_in', 'ov_hdst_w'), ('raw_dx', 'ovs_raw_dx'),
-                     ('crop_en', '((analog_crop | ovs_ok_h) & sp_map_en) | sif_hfill_eff')):
+                     ('crop_en', '((analog_crop | ovs_ok_h) & sp_map_en) | sif_hfill_eff | raw_mode_w')):
             want(port(om, p) == v, f'7 crt_ov_map.{p} is {port(om, p)!r}, want {v!r}')
 
     # 8. Quartus sees the files

@@ -319,8 +319,8 @@ def check(p):
             fails.append(f'[map] rd.h has no {name}')
         elif want not in arms.get(0x400 + k, ''):
             fails.append(f"[map] rd.h {name} = {k:#x}: the reader's label {0x400 + k:#05x} does not write {want}")
-    if "{fw_on,fw_on&&(state!=S_FW),map_need,it_end_o,12'd0,fw_seq,fw_job}" not in arms.get(0x000, ''):
-        fails.append('[map] JOB is not {on, busy, map_need, it_end, 12\'d0, seq, job}')
+    if "{fw_on,fw_on&&(state!=S_FW),map_need,it_park,seg_done,11'd0,fw_seq,fw_job}" not in arms.get(0x000, ''):
+        fails.append('[map] JOB is not {on, busy, map_need, it_end, seg_done, 11\'d0, seq, job}')
     if d.get('JOB_MAP') != 1 << 29 or d.get('JOB_ITEM') != 1 << 28:
         fails.append('[map] rd.h JOB_MAP / JOB_ITEM are not bits 29 / 28')
     # the table's words: one strobe for labels 11'h418..41C, its low bits the kind
@@ -409,7 +409,7 @@ RED = [  # (name, file key, regex, replacement, arm that must fail)
                          'RD_READ      (*(volatile uint32_t *)0x2000200Cu)', '[map]'),
     ('job_bits', 'rd',   r'\{fw_on, fw_on && \(state != S_FW\), map_need,',
                          "{fw_on && (state != S_FW), fw_on, map_need,", '[map]'),
-    ('map_bit',  'rd',   r'\(state != S_FW\), map_need, it_end_o,', "(state != S_FW), it_end_o, map_need,", '[map]'),
+    ('map_bit',  'rd',   r'\(state != S_FW\), map_need, it_park,', "(state != S_FW), it_park, map_need,", '[map]'),
     ('it_go',    'vch',  r'#define W_IT_GO    0x04u', '#define W_IT_GO    0x05u', '[map]'),
     ('it_pos',   'vch',  r'#define W_IT_POS   0x0Fu', '#define W_IT_POS   0x10u', '[map]'),
     ('map_label', 'udh', r'#define W_MAP_END   0x0Cu', '#define W_MAP_END   0x0Eu', '[map]'),
