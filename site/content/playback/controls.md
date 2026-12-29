@@ -596,7 +596,7 @@ rapid input.
 On a DVD the jump goes to an exact time, looked up in the **disc's own time map**, so it
 lands where the on-screen time said it would. A few discs carry no time map (mostly games
 and some anime); on those the player uses the disc's per-segment seek tables instead, as
-earlier versions always did. On a VCD/SVCD, exact CD geometry is used instead. On a flat `.mpg` or `.VOB` there is neither, so the player measures how fast the
+earlier versions always did. A VCD's constant speed makes its jumps exact, and an SVCD has a time table of its own. On a flat `.mpg` or `.VOB` there is neither, so the player measures how fast the
 file is playing and jumps by that — accurate on a steady-bitrate file, and on a very
 variable one a ten-second jump may land a second or two out. It needs about half a second
 of playback to take that measurement, so a jump attempted the instant a file starts does

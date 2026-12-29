@@ -6,12 +6,15 @@
     vcd_model.py script <image> <seed> <path>  a random script for a real image
     vcd_model.py demo <dir>                    a fixed disc and script (bench/dvd/vcd_player_tb.sv)
     vcd_model.py check <dir> <log>             that bench's items and popups against the model
+    vcd_model.py clockdisc <dir>               an SVCD whose rate changes, and its script
+    vcd_model.py clockcheck <dir> <log>        that bench's clock, jumps and scrubs against SEARCH.DAT
 
 Variants: plain, svcd, nopregap (the rip left the gaps out), audio (a mixed disc: CD audio
 after the films), nopsd, extended (PSD_X.VCD), badentries, badpsd (random bytes in the lists),
-badinfo, track2 (the films are in another file), unsorted.
+badinfo, track2 (the films are in another file), unsorted, badsearch (a damaged SEARCH.DAT).
 The rules are written from the vcdimager manual and the discs themselves, not from the C."""
 import bisect, os, random, struct, sys
+from fractions import Fraction as F
 
 SYNC = b'\0' + b'\xff' * 10 + b'\0'
 bcd = lambda n: (n // 10) << 4 | n % 10
@@ -141,7 +144,83 @@ class Disc:
                 if d and d[0] in (0x10, 0x18, 0x1a):
                     self.psd = d
                     break
+        self.points = self.svcd and self.search() or None
         return True
+
+    # ---- an SVCD's times: SEARCH.DAT, spec IV.3.5. Time in 1/16 s over all the films
+    def search(self):
+        r = self.data(16)
+        r = r and r[156:190]
+        x = r and self.lookup(struct.unpack('<I', r[2:6])[0], struct.unpack('<I', r[10:14])[0], b'SVCD')
+        x = x and self.lookup(*x, b'SEARCH.DAT')
+        d = x and self.read(*x)
+        if not d or len(d) < 13 or d[:8] != b'SEARCHSV':
+            return None
+        n, f = struct.unpack('>H', d[10:12])[0], d[12]
+        if not 2 <= n <= 32767 or not f or len(d) < 13 + 3 * n:
+            return None
+        first = {t: self.lsn(self.films[t][0]) for t in self.films}
+        at, out = [], []
+        for k in range(n):
+            p = d[13 + 3 * k:16 + 3 * k]
+            if any(b & 15 > 9 for b in p):
+                return None
+            at.append((unbcd(p[0]) * 60 + unbcd(p[1])) * 75 + unbcd(p[2]) - 150)
+        if at != sorted(at):
+            return None
+        for a in at:
+            t = max([t for t in first if first[t] <= a], default=min(first))
+            s = a - first[t] + self.films[t][0]
+            if s < 0 or a < 0 or s >= self.n:
+                return None
+            out.append(min(s, self.films[t][1]))         # one in the gap after a film is that film's last
+        if out[-1] == out[0] or F((out[-1] - out[0]) * 2, (n - 1) * f) > 170:
+            return None                                 # no CD is read that fast
+        self.step = 8 * f
+        return out
+
+    def average(self):
+        p = self.points
+        return max(1, (p[-1] - p[0]) // (len(p) - 1))
+
+    def time(self, s):
+        p = self.points
+        if s <= p[0]:
+            return 0
+        k = bisect.bisect_right(p, s) - 1
+        d = p[k + 1] - p[k] if k + 1 < len(p) else self.average()
+        return int(self.step * (k + F(s - p[k], d)))
+
+    def place(self, t):
+        p = self.points
+        k = min(t // self.step, len(p) - 1)
+        d = p[k + 1] - p[k] if k + 1 < len(p) else self.average()
+        return p[k] + int(F(t - k * self.step, self.step) * d)
+
+    def times(self):
+        """what the clock, a D-pad jump and a scrub ask of the table"""
+        if not self.points:
+            return ['no times']
+        blk = lambda s: s * 2352 // 2048
+        o = ['times %d step %d' % (len(self.points), self.step)]
+        starts = sorted(a for a, _ in self.films.values())
+        ends = [blk(a) for a in starts[1:]] + [(self.n * 2352 + 2047) // 2048]
+        x = 12345
+        for i in range(300):
+            x = x * 1103515245 + 12345 & 0x7fffffff
+            f = i % len(starts)
+            s, e = blk(starts[f]), ends[f]
+            b = s + (x >> 8) % (e - s + 1) if i % 7 else e
+            q = max(x for x in range(b * 2048 // 2352, b * 2048 // 2352 + 3) if blk(x) <= b)     # the last to begin in or before b
+            t = self.time(q)
+            secs = max(0, t - self.time(starts[f])) // 16
+            d = (x >> 4) % 4000
+            way = []
+            for fwd in (1, 0):
+                y = blk(self.place(t + d if fwd else max(0, t - d)))
+                way.append(max(1, y - b if fwd else b - y))
+            o.append('at %d of %d-%d: %d s, %d/16 on %d back %d' % (b, s, e, secs, d, *way))
+        return o
 
     def tables(self):
         if not self.ok:
@@ -149,14 +228,19 @@ class Disc:
         o = ['tables %s entries %d films %d segments %d at %d psd %d unit %d fault 0' % (
             'SVCD' if self.svcd else 'VCD', len(self.entries), len(self.films), len(self.segs), self.seg0 & 0xffffffff, len(self.psd), self.unit)]
         o += ['film %d %d-%d' % (t, *self.films[t]) for t in sorted(self.films)]
-        last = None
+        last, rate = None, 0
         for k, (t, s) in enumerate(self.entries):
-            o.append('entry %d film %d at %d toc %X %X' % (k, t, s, 1 << 31 | s * 2352 // 2048, (t != last) << 26 | k))
+            if t != last and self.points:       # the film's average, blocks in ten seconds
+                a, z = self.films[t]
+                d = self.time(z) - self.time(a)
+                rate = (z - a) * 2352 // 2048 * 160 // d if d else 0
+                rate = rate if rate < 65536 else 0
+            o.append('entry %d film %d at %d toc %X %X' % (k, t, s, 1 << 31 | s * 2352 // 2048, (t != last) << 26 | rate << 10 | k))
             last = t
         h = 2166136261
         for b in self.psd:
             h = (h ^ b) * 16777619 & 0xffffffff
-        return o + ['psd hash %08X' % h]
+        return o + ['psd hash %08X' % h] + self.times()
 
 
 # --------------------------------------------------------------------------- a list, decoded once
@@ -609,7 +693,7 @@ def run(image, script):
 def make(out, seed, variant):
     r = random.Random('%s %s' % (seed, variant))
     os.makedirs(out, exist_ok=True)
-    svcd = variant == 'svcd' or (variant not in ('extended',) and r.random() < .3)
+    svcd = variant in ('svcd', 'badsearch') or (variant not in ('extended',) and r.random() < .3)
     nseg = r.randrange(1, 9)
     content = bytearray()
     for k in range(nseg):
@@ -703,7 +787,12 @@ def make(out, seed, variant):
         return bytes(b)
     pvd = bytearray(2048); pvd[:6] = b'\1CD001'; pvd[156:190] = rec(b'\0', 18, 2048, True)
     put(16, bytes(pvd))
-    put(18, (rec(b'\0', 18, 2048, True) + rec(b'\1', 18, 2048, True) + rec(b'CDI', 19, 2048, True) + rec(b'EXT', 20, 2048, True)).ljust(2048, b'\0'))
+    put(18, (rec(b'\0', 18, 2048, True) + rec(b'\1', 18, 2048, True) + rec(b'CDI', 19, 2048, True) + rec(b'EXT', 20, 2048, True)
+             + (rec(b'SVCD', 21, 2048, True) if svcd else b'')).ljust(2048, b'\0'))
+    if svcd:
+        x = times(r, films, variant == 'badsearch')
+        put(21, (rec(b'\0', 21, 2048, True) + rec(b'INFO.SVD;1', 150, 2048) + rec(b'SEARCH.DAT;1', 230, x[1])).ljust(2048, b'\0'))
+        put(230, x[0])
     if variant == 'extended':
         x = lists(True)
         put(20, (rec(b'\0', 20, 2048, True) + rec(b'LOT_X.VCD;1', 30, 65536) + rec(b'PSD_X.VCD;1', 250, len(x))).ljust(2048, b'\0'))
@@ -721,6 +810,38 @@ def make(out, seed, variant):
             f.write(bytes(r.randrange(1, 255) for _ in range(2352)) * r.randrange(1, 900))
         if r.random() < .3:
             f.write(b'x' * r.randrange(1, 2351))          # a torn last sector
+
+
+def times(r, films, bad):
+    """a SEARCH.DAT: a variable-rate stream's pictures, every f half seconds over all the films. -> bytes, size"""
+    f = r.choice((1, 1, 1, 2, 4, 9))
+    slow = r.choice((1, 1, 1, .1))               # a long table: more than one sector
+    at, need = [], 0
+    for _, start, size in films:
+        s = start + (need if at else 0)
+        while s < start + size:
+            at.append(int(s))
+            s += r.uniform(40, 150) * slow * f / 2
+        need = r.uniform(0, 30)
+    if r.random() < .2:
+        at.append(at[-1] + r.randrange(200))     # past the last film's end
+    b = bytearray(b'SEARCHSV\1\0' + struct.pack('>HB', len(at), f) + b''.join(map(msf, at)))
+    size = len(b)
+    k = 13 + 3 * r.randrange(len(at))
+    if bad:
+        what = r.randrange(9)
+        if what == 0: b[r.randrange(8)] ^= 0x20
+        elif what == 1: b[12] = 0
+        elif what == 2: b[10:12] = struct.pack('>H', r.choice((0, 1, 32768, len(at) + 1)))
+        elif what == 3: b[k + r.randrange(3)] |= 0x0f
+        elif what == 4: b[k:k + 3] = msf(at[0] - 1 if k > 13 else at[-1] + 1)
+        elif what == 5: size -= 1
+        elif what == 6:                          # faster than a CD goes
+            b[13:] = b''.join(map(msf, range(at[0], films[-1][1] + films[-1][2], 100 * f)))
+            size = len(b); b[10:12] = struct.pack('>H', (size - 13) // 3)
+        elif what == 7: b[13:] = msf(at[0]) * len(at)
+        else: b[-3:] = msf(400000)
+    return bytes(b), size
 
 
 def script(image, seed, path, ticks=30000):
@@ -789,6 +910,103 @@ def demo(out):
     open(os.path.join(out, 'script.txt'), 'w').write(DEMO_KEYS)
 
 
+CLOCK_KEYS = '''500 R 1
+700 R 1
+702 R 1
+900 F 0
+920 U 0
+1200 F 0
+1220 U 0
+1500 L 1
+1700 B 0
+1712 U 0
+2300 F 0
+2324 U 0
+2900 B 0
+2908 U 0
+3200 Q 0
+'''
+
+
+def clockdisc(out):
+    """two films, no menus; the rate falls from 150 sectors a second to 60 inside each"""
+    os.makedirs(out, exist_ok=True)
+    films, s, at = [(2, 450, 2600), (3, 3200, 1500)], {}, []
+    for _, a, n in films:
+        x = a
+        while x < a + n:
+            at.append(int(x))
+            x += (75 if x < a + n * 2 // 3 else 30) + len(at) % 5
+    ent = [(t, a) for t, a, _ in films]
+    info = bytearray(2048); info[:10] = b'SUPERVCD\1\0'; info[48:51] = msf(300); info[51] = 8
+    e = bytearray(2048); e[:8] = b'ENTRYSVD'; e[10:12] = struct.pack('>H', len(ent))
+    for k, (t, p) in enumerate(ent):
+        e[12 + 4 * k:16 + 4 * k] = bytes((bcd(t),)) + msf(p)
+
+    def d(*names):
+        b = b''
+        for n, l, z in names:
+            r = bytearray(33 + len(n) + (1 - len(n) % 2))
+            r[0] = len(r); r[2:6] = struct.pack('<I', l); r[10:14] = struct.pack('<I', z); r[32] = len(n); r[33:33 + len(n)] = n
+            b += r
+        return b
+    x = b'SEARCHSV\1\0' + struct.pack('>HB', len(at), 1) + b''.join(map(msf, at))
+    s[150], s[151] = bytes(info), bytes(e)
+    s[16] = (b'\1CD001' + bytes(150) + d((b'\0', 18, 2048))).ljust(2048, b'\0')
+    s[18], s[21], s[230] = d((b'\0', 18, 2048), (b'SVCD', 21, 2048)), d((b'SEARCH.DAT;1', 230, len(x))), x
+    with open(os.path.join(out, 'disc.bin'), 'wb') as f:
+        for l in range(films[-1][1] + films[-1][2]):
+            sub = b'\0\0\x08\0' if l in s or l < 300 else b'\1\1\x64\0'
+            f.write((SYNC + msf(l) + b'\2' + sub * 2 + s.get(l, struct.pack('>I', l) * 581)).ljust(2352, b'\0'))
+    open(os.path.join(out, 'script.txt'), 'w').write(CLOCK_KEYS)
+
+
+def clockcheck(where, log):
+    d = Disc(os.path.join(where, 'disc.bin'))
+    blk = lambda s: s * 2352 // 2048
+    starts = sorted(a for a, _ in d.films.values())
+    ends = [blk(a) for a in starts[1:]] + [(d.n * 2352 + 2047) // 2048]
+    at = lambda b: d.time(max(x for x in range(b * 2048 // 2352, b * 2048 // 2352 + 3) if blk(x) <= b))
+    film = lambda b: max(k for k, a in enumerate(starts) if blk(a) <= b)
+    bad, n, presses = [], {'clock': 0, 'jump': 0, 'seek': 0}, []
+    for l in open(os.path.join(where, 'script.txt')):          # presses close together are one jump
+        t, c, _ = l.split()
+        if c in 'RL':
+            if presses and int(t) - presses[-1][0] < 10: presses[-1][1] += 1
+            else: presses.append([int(t), 1])
+    for l in open(log):
+        w = l.split()
+        if w[0] not in n:
+            continue
+        v = list(map(int, w[1:]))
+        n[w[0]] += 1
+        if w[0] == 'clock':
+            k = film(v[0])
+            t0 = at(blk(starts[k]))
+            if v[1] not in {(at(b) - t0) // 16 for b in range(max(blk(starts[k]), v[0] - 6), v[0] + 1)}:
+                bad.append('[clock] block %d reads %d s, want %d' % (v[0], v[1], (at(v[0]) - t0) // 16))
+            if v[2] != (at(ends[k]) - t0) // 16:
+                bad.append('[total] film %d reads %d s, want %d' % (k, v[2], (at(ends[k]) - t0) // 16))
+        else:
+            aim = lambda b: b + (b >> 11) + (b >> 13)          # the reader's sum comes out low (vc_rbn)
+            if w[0] == 'jump':
+                units = presses.pop(0)[1] if presses else 0
+                b = next(b for b in range(v[0] - 9, v[0] + 1) if aim(b) == v[0])
+                t = at(b) + 160 * units if v[1] else max(0, at(b) - 160 * units)
+                want = abs(blk(d.place(t)) - b)
+                if v[2] != want: bad.append('[jump] %d units from %d go %d blocks, want %d' % (units, b, v[2], want))
+            else:
+                b = next(b for b in range(v[0] - 9, v[0] + 1) if aim(b) == v[0])
+                k = film(v[1])
+                t = (at(b) - at(blk(starts[k]))) / 16
+                # the clock said whole seconds, as of the last one, plus whole seconds held
+                if not -.1 <= t - v[2] <= 2.1 and blk(starts[k]) < b < ends[k] - 1:
+                    bad.append('[scrub] lands at %.1f s, the clock said %d' % (t, v[2]))
+    if n['clock'] < 40 or n['jump'] != 3 or n['seek'] != 5: bad.append('[few] %s' % n)
+    print('\n'.join(bad) or 'vcd_player: PASS (%(clock)d clock readings, %(jump)d jumps, %(seek)d scrubs)' % n)
+    return 1 if bad else 0
+
+
 def check(where, log):
     """the bench's lines: 'item <n> first <s> last <s> bytes <b> sid <v> menu <m>', 'select <text>'"""
     d = Disc(os.path.join(where, 'disc.bin'))
@@ -828,6 +1046,10 @@ if __name__ == '__main__':
         script(os.path.join(a[2], 'disc.bin'), a[3], os.path.join(a[2], 'script.txt'))
     elif a[1:2] == ['demo'] and len(a) == 3:
         demo(a[2])
+    elif a[1:2] == ['clockdisc'] and len(a) == 3:
+        clockdisc(a[2])
+    elif a[1:2] == ['clockcheck'] and len(a) == 4:
+        sys.exit(clockcheck(a[2], a[3]))
     elif a[1:2] == ['check'] and len(a) == 4:
         sys.exit(check(a[2], a[3]))
     elif a[1:2] == ['script'] and len(a) == 5:

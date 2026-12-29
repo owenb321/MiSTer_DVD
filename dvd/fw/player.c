@@ -11,6 +11,12 @@
  * updated. Each OUT word is one full-word store, so a reader never sees it torn. */
 #include "io.h"
 #include "xform.h"
+/* an SVCD's own times (rd_vcd.h, docs/firmware_model.md 4r), at the end of this file: a block of this
+ * film in seconds, and a D-pad jump */
+static uint32_t vcd_on;
+static uint32_t own_secs(uint32_t blk, uint32_t b10);
+static void own_dpad(uint32_t b10);
+#define LIN_SECS_OWN(blk, b10) if (vcd_on == 2u) return own_secs(blk, b10);
 #include "scrub.h"
 #include "linrate.h"
 #include "dpad.h"
@@ -101,8 +107,7 @@ __attribute__((noinline)) static void dpad_pass(uint32_t ev, uint32_t now, uint3
     }
     if (dp.state != DP_WAIT) return;
     if (lin) {                                /* units x the rate, saturating at 24 bits */
-        uint64_t o = (uint64_t)dp.units * b10;
-        dp_fire(&dp, o > 0xffffffu ? 0xffffffu : (uint32_t)o);
+        own_dpad(b10);                        /* in DDR3: with a stream in, that code is there */
         return;
     }
     if (now - dp.t0 > DP_FRESH_TO) { dp.fail = 1; dp.net10 = 0; dp.state = DP_IDLE; return; }
@@ -188,6 +193,29 @@ FW_COLD static void seek_pass(uint32_t chap, uint32_t pend)
     uint32_t so = sk.secs | sk.ok << SEEK_O_OK;
     if (so != sk_out) { FW_OUT(OUT_SEEK_PREV) = so; sk_out = so; }
     FW_OUT(OUT_SEC3) = sk.secs;
+}
+
+FW_XMEM static uint32_t own_secs(uint32_t blk, uint32_t b10)
+{
+    uint32_t s, e, v = VC_NONE;
+    (void)toc_bounds(&tc, FW_IN(IN_TOC_HDR), &s, &e);
+    if (vc.srn && e) v = sr_secs(s + blk, s, e);
+    if (v == VC_NONE) v = blk * LIN_K_TEN / b10;               /* as lin_secs */
+    return v > 0x1ffffu ? 0x1ffffu : v;
+}
+FW_XMEM static void own_dpad(uint32_t b10)     /* units x the rate, saturating at 24 bits */
+{
+    dp_fire(&dp, vcd_on == 2u && vc.srn ? sr_off(dp.base, dp.req_dir, dp.units * 160u)
+                                        : dp_c24((uint64_t)dp.units * b10));
+}
+/* pbc.h's visit, once a millisecond: a held scrub's cursor goes by the time counted, not by the rate */
+FW_XMEM static void own_scrub(void)
+{
+    uint32_t k = scr.pend_t << 1 | scr.dir;
+    if (!scr.want) { vc.srs = VC_NONE; return; }
+    if (!vc.srn || !scr.off || k == vc.srs) return;
+    vc.srs = k;
+    scr.off = sr_off(scr.bar_base, scr.dir, scr.pend_t);
 }
 
 static void read_scrub_in(scrub_in_t *in)

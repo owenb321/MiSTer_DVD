@@ -650,7 +650,17 @@ seen to carry one. Left and right are always offered: a disc with a language a s
 The channel is picked on the decoder's output in `emu.sv` (`vcd_ch`), ahead of every PCM consumer. A film without the chosen second
 stream falls back to the first after 2 s.
 
-**Verified in simulation:** the C against `tools/vcd_model.py`, an independent reading of the format, over random discs of eleven kinds with
+**An SVCD's clock** (`SEARCH.DAT`; `rd_vcd.h` `sr_*`, contract `firmware_model.md` §4r). The clock was 75 sectors a second on every raw disc,
+exact on a VCD and wrong on an SVCD, whose stream is variable-rate: on a real one (140 sectors a second) a film of 58 s read 1:47, and a 10 s
+jump went 5. The disc's own table has the sector for every half second (two seconds on that disc, so the interval is read, not assumed).
+Elapsed, total, preview, D-pad jumps and the held scrub all go by it.
+- Checked against that disc's timestamps, all eight films: within 1 s of the film's start everywhere. The table's *running* total loses
+  about a second a film (9 s after eight), so times count from the film's start.
+- **Not covered:** an SVCD without the file (the specification lets some leave it out) and a lone "Track 2" `.bin`, which has no tables: the constant rate,
+  up to twice too long.
+- The end-to-end bench found that a Main table with as many entries as ours went unnoticed; ours is now known by the store's table count.
+
+**Verified in simulation:** the C against `tools/vcd_model.py`, an independent reading of the format, over random discs of twelve kinds with
 random keys, and over four real ones (`run_vcd_fw.sh --red`); reader, table store and CPU together (`run_vcd_player.sh --red`);
 the `emu.sv` seams (`tools/check_vcd_wiring.py --red`, `check_fw_io_wiring.py`).
 
@@ -750,7 +760,7 @@ goldens against `ffmpeg -c copy` at generation time. Plus: `crt_ov_map_tb`,
 - ~~**HUD time blank/zero in linear modes**~~ — **FIXED 2026-09-03** by `dvd/lin_rate.sv`
   (§3a). It is an estimate from the file's measured rate, not a decoded timecode: on a
   bursty VBR file it drifts against real time within the file, and it leads the picture
-  by the decoder VBUF (~1–3 s). With our Main, a `.mpg`/`.VOB`'s TOTAL is exact from the
+  by the decoder VBUF (~1–3 s). An SVCD with its tables uses the disc's own times instead (§3d). With our Main, a `.mpg`/`.VOB`'s TOTAL is exact from the
   first frame (§3c); elapsed is still position over that mean rate.
 - ~~**D-Pad Seek is inert on flat `.mpg`/`.VOB`**~~ — **FIXED 2026-09-03 (issue #39)**,
   same module. The residual caveat is accuracy, not availability: a 10 s jump on a

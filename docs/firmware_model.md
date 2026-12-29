@@ -2259,6 +2259,50 @@ the video buffer have been dry (`SCR_F_AUD_DRY`, `SCR_F_VBUF_EMPTY`) for 0.3 s, 
 numbers of `dvd/lin_junction.sv`, and for the same reason. The start flushes everything, so starting early cuts the end off. A
 viewer's choice starts at once.
 
+**An SVCD's clock (`SEARCH.DAT`; written before its code).** An SVCD's stream is variable-rate, so a sector does not give a time. Its
+`SVCD/SEARCH.DAT` does: the address of the picture nearest every `f` half seconds, `f` from the file (the specification fixes 1; a real
+disc has 4), over all the films one after another, 32,767 points at most.
+- **Kept** as file sectors, three bytes each, in `xd_fx` (a UDF file's runs, which no raw disc has; the most points fit it exactly).
+- **Refused whole** when a field is out of range, an address falls, or it needs more than 170 sectors a second (a CD at double speed gives
+  150). Then, and on every VCD, the clock is the constant 75 sectors a second, which is exact for a VCD.
+- **`sr_time(sector)`** is in 1/16 s, straight between two points; past the last, at the average rate. `sr_sect(time)` is its inverse.
+- **Everything the viewer sees goes through these two** once a table is there (`sr_on`): elapsed, total and preview (`lin_secs`), a D-pad
+  jump, and a held scrub, whose cursor is then placed by the time counted and not by a rate. Times count from the film's start, because
+  the table's own total slips by about a second a film. `blk10` stays the constant, as the flag that a rate is known.
+- Before the first film (stills) the constant holds.
+
+**Auto Pause (written before its code).** A sector whose submode has the trigger bit (0x10) asks the player to pause on the picture it
+belongs to: in a play list for the time in the list's byte 13 (coded as the wait is; 255 for ever), in a selection list with no time given,
+so for ever. A viewer's key goes on at once. Without lists there is no rule, and no pause.
+- **The bit's way to the picture.** The reader sees the submode when the sector goes *into* its cache, far ahead of the screen. It keeps the
+  cache address (one at a time; a second trigger before the first has left is the same moment) and pulses `trig_o` when that byte leaves.
+  `dvd/cd_trig.sv` gives it the next video PTS out of the demux. The FIFO between them can make that one picture early; the
+  specification allows ten.
+- **`IN_TRICK [20:4]`**: `{count[3:0], pts[23:11]}`, on the scale of `VCD_I_STC` (22.8 ms). The count goes up once a trigger. (The slot had
+  room; a slot of its own would touch every bench.)
+- **The firmware** keeps up to 8 of them (more: `W_FAULT`), the same time once, dropped at every item start and seek. The first in line
+  fires when the clock reaches it, *having been seen before it*, or 0.7 s after it came: right after a flush the clock is still the old one.
+  An item does not end while one waits.
+- **`OUT_VCD [10]` `VCD_O_PAUSE`**: its rising edge sets `pause_q`, its falling edge clears it. The viewer's Play (or a jump) clears `pause_q`
+  itself, and the firmware, seeing no `OVG_PAUSE`, drops the bit. The status line does not come up for a pause of the disc's own.
+
+**Fast forward and rewind (written before the code).** Trick play as on a DVD (`trick.h`: the same entry, speeds, cadence and exit), over a
+stream that has no VOBUs to walk. Measured: every I picture of the sampled discs follows a sequence header, at most 41 sectors apart on a VCD
+and 89 on an SVCD. So a **segment** is: start at a sector, stream until one I picture has passed `trick_es_filter`, stop.
+- **Start**: `W_IT_POS`, `W_IT_GO` as for an item, but while `trick_en` is up. The reader then pulses `seg_ack` instead of `seek_ack` and
+  `it_start_o`: everything in front of the decoder is emptied (cache, FIFO, demux, filter), the decoder and its buffer are not. The splice is
+  clean, because the last picture has already gone through the filter whole.
+- **Stop**: the filter's `cut` pulse. The reader asks for no more blocks, the filter (`once`) lets nothing more through.
+- **`JOB_SEG`** (JOB bit 27): stopped so. The firmware starts the next segment once that or `JOB_ITEM` is up *and* 250 ms have gone, or
+  after 3 s. `it_end_o` stays low in trick play: a segment that meets the file's end must not feed the end-of-item filler.
+- **Where**: 4, 10, 30 or 120 s from the last segment by `sr_off` or the constant rate, kept inside the film (in a list) or the disc's films.
+  At the film's edge trick play ends there, as at a DVD's.
+- **Who may**: `OUT_VCD [11]` `VCD_O_TRICK`: a film is playing, no menu, no still, no pause of the disc's own. `emu.sv` ORs it into
+  `trick_allowed`. A key that starts another item first drops the bit, waits for the exit, then acts: a start while `trick_en` is up
+  would be a segment.
+- The exit is the ordinary seek to the last segment. A lone track without tables has it too. A flat `.mpg` does not: nothing says
+  where its sectors start.
+
 ## 5. Firmware structure and responsiveness
 
 Users praise how responsive the player is. Firmware adds microseconds to milliseconds (estimates:

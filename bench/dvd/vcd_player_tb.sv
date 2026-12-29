@@ -6,6 +6,9 @@
 //   +DISC=<disc.bin> +KEYS=<script.txt> +LOG=<out>
 // Every payload starts with its sector's number, so an item's first and last sector and its
 // byte count are read out of the stream itself.
+// With the clock disc (`vcd_model.py clockdisc`) also: an SVCD's own times. The script's R and L are
+// D-pad presses (10 s each), F and B hold and U releases a scrub; the log has the clock at every
+// "second" (50 ticks), each D-pad jump and each scrub's landing place; `vcd_model.py clockcheck`.
 `timescale 1ns/1ps
 module vcd_player_tb;
     parameter  FW_HEX = "dvd/fw/player_ov.hex";
@@ -14,7 +17,7 @@ module vcd_player_tb;
     always #18.5 clk = ~clk;
 
     // ---- the disc ----
-    reg [7:0] img [0:6000000];
+    reg [7:0] img [0:12500000];
     integer   fsz = 0, fd, fl;
     reg [1023:0] fn;
     // ---- the firmware ----
@@ -29,6 +32,8 @@ module vcd_player_tb;
     wire [3:0]  toc_gen;  wire [48:0] toc_rd;
     wire [1:0]  sid = out_flat[705:704];                 // OUT_VCD
     wire        vmenu = out_flat[706] & raw;
+    wire [31:0] cur_start, cur_end;  wire [15:0] blk10;
+    reg         sec = 0, rt = 0, lf = 0;  reg [1:0] hold = 0;
     integer     quiet = 0;                               // cycles since the last payload byte
     wire        dry = it_end && quiet > 20 * TICK;
     wire [39*32-1:0] in_flat = {
@@ -41,8 +46,9 @@ module vcd_player_tb;
         toc_total,                                       // 21
         9'd0, toc_nav, skip_mag, skip_dir, toc_gen, toc_valid, toc_n,    // 20
         {7{32'd0}},                                      // 19..13
-        11'd0, 1'b0, 1'b0, 1'b0, raw, lin_mode, 16'd0,   // 12 IN_LIN_CTL
-        {7{32'd0}},                                      // 11..5
+        10'd0, 1'b0, 1'b0, 1'b0, 1'b0, raw, lin_mode, blk10,   // 12 IN_LIN_CTL
+        32'd0, 32'd0,                                    // 11, 10
+        cur_end - 32'd1, cur_start, toc_total - 32'd1, 32'd0, lin_blk,   // 9..5: the scrub's envelope and playhead
         24'd0, dry, dry, 1'b0, 1'b0, lin_mode, 1'b0, 1'b0, 1'b1,         // 4 IN_SCR_FLAGS
         32'd0, 32'd0,                                    // 3, 2
         1'b0, 1'b1, 1'b0, 1'b0, toc_nav, 1'b0, 1'b0, vmenu, 12'd480, 12'd720,   // 1 IN_OV_GEO
@@ -57,8 +63,8 @@ module vcd_player_tb;
         .clk(clk), .rst(rst),
         .io_addr(io_addr), .io_wdata(io_wdata), .io_sel(io_sel), .io_we(io_we),
         .io_stb(io_stb), .io_ack(io_ack), .io_rdata(io_rdata), .in_flat(in_flat), .out_flat(out_flat),
-        .ev_pulse({1'b0, start, 18'd0, skip, 9'd0, start, 1'b0}),
-        .pulse_out(pulse), .ev_dat(96'd0), .cap_in(2'd0), .io_err(io_err),
+        .ev_pulse({1'b0, start, 18'd0, skip, 2'd0, lf, rt, 3'd0, sec, 1'b0, start, 1'b0}),
+        .pulse_out(pulse), .ev_dat(96'd0), .cap_in(hold), .io_err(io_err),
         .rw_stb(rw_stb), .rw_we(rw_we_w), .rw_addr(rw_addr), .rw_wdata(rw_wdata), .rw_ack(rw_ack), .rw_rdata(rw_rdata),
         .vw_stb(vw_stb), .vw_ack(vw_stb), .vw_rdata(32'h8000_0000),
         .hw_stb(hw_stb), .hw_ack(hw_stb), .hw_rdata(32'h8000_0000), .ov_we(ov_we));
@@ -89,9 +95,9 @@ module vcd_player_tb;
         .ioctl_dout(dl_d), .ioctl_index(16'd250),
         .fw_w(toc_w && !toc_wk[2]), .fw_wk(toc_wk[1:0]), .fw_wdata(rw_wdata), .mount(start),
         .toc_valid(toc_valid), .kind(), .nav_on(toc_nav), .n_ent(toc_n), .total_blk(toc_total), .gen(toc_gen),
-        .raddr(out_flat[19*32 +: 10]), .rdata(toc_rd), .fw_start(32'd0), .fw_end(32'd0), .fw_trk(32'd0),
-        .fw_echo(4'd0), .fw_fire(1'b0), .fw_fire_end(1'b0),
-        .fresh(), .n_tracks(), .cur_track(), .cur_start(), .cur_end(), .cur_blk10(), .past_start(), .skip_fire(), .skip_tgt());
+        .raddr(out_flat[19*32 +: 10]), .rdata(toc_rd), .fw_start(out_flat[16*32 +: 32]), .fw_end(out_flat[17*32 +: 32]), .fw_trk(out_flat[18*32 +: 32]),
+        .fw_echo(out_flat[19*32+12 +: 4]), .fw_fire(1'b0), .fw_fire_end(1'b0),
+        .fresh(), .n_tracks(), .cur_track(), .cur_start(cur_start), .cur_end(cur_end), .cur_blk10(blk10), .past_start(), .skip_fire(), .skip_tgt());
 
     // the Main's own table for the same disc, films only, arriving while the first item plays:
     // the firmware's, which has the chapters too, must be back within a tick or two
@@ -151,6 +157,16 @@ module vcd_player_tb;
         end
     end
 
+    // ---- an SVCD's clock ----
+    integer st = 0;  reg clocks = 0;
+    always @(posedge clk) if (clocks && t >= 0) begin
+        sec <= 1'b0;  st <= st + 1;
+        if (st == 50 * TICK - 1) begin st <= 0; sec <= 1'b1; end
+        if (st == 40000 && t > 150)                      // the second's pass is long over, and the Main's table
+            $fdisplay(fl, "clock %0d %0d %0d", lin_blk, out_flat[0 +: 32], out_flat[9*32 +: 32]);
+        if (pulse[3]) $fdisplay(fl, "jump %0d %0d %0d", out_flat[11*32 +: 32], out_flat[10*32 + 14], out_flat[12*32 +: 32]);
+        if (pulse[0]) $fdisplay(fl, "seek %0d %0d %0d", out_flat[4*32 +: 32], out_flat[5*32 +: 32], out_flat[7*32 +: 17]);
+    end
     // ---- the script ----
     integer at, v, r;  reg [7:0] c;
     initial begin
@@ -158,6 +174,7 @@ module vcd_player_tb;
         if (!$value$plusargs("DISC=%s", fn)) $fatal(1, "+DISC"); fd = $fopen(fn, "rb"); fsz = $fread(img, fd); $fclose(fd);
         if (!$value$plusargs("LOG=%s", fn)) $fatal(1, "+LOG");  fl = $fopen(fn, "w");
         if (!$value$plusargs("KEYS=%s", fn)) $fatal(1, "+KEYS"); fd = $fopen(fn, "r");
+        clocks = $test$plusargs("CLOCK");
         repeat (20) @(posedge clk); rst <= 0;
         repeat (60000) @(posedge clk); start <= 1; @(posedge clk); start <= 0;
         r = 0; while (t < 0 && r < 20000000) begin @(posedge clk); r = r + 1; end
@@ -168,6 +185,9 @@ module vcd_player_tb;
             if (c == "K") begin key <= v[4:0]; seq <= seq + 4'd1; end
             if (c == "N" || c == "P") begin skip_dir <= c == "N"; skip_mag <= v[4:0]; skip <= 1; @(posedge clk); skip <= 0; end
             if (c == "M") menus <= v[0];
+            if (c == "R") begin rt <= 1; @(posedge clk); rt <= 0; end
+            if (c == "L") begin lf <= 1; @(posedge clk); lf <= 0; end
+            if (c == "F") hold <= 2'd1;  if (c == "B") hold <= 2'd2;  if (c == "U") hold <= 2'd0;
             r = $fscanf(fd, "%d %c %d", at, c, v);
         end
         while (t < at) @(posedge clk);

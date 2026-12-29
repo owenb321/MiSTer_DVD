@@ -14,6 +14,7 @@
 #include <unistd.h>
 #include <sys/stat.h>
 #define FW_HOST
+#define _Static_assert static_assert
 #define FW_XMEM
 #define FW_XDATA
 #define FW_XGP
@@ -39,6 +40,7 @@ static uint32_t in_lin, in_ctl = 1u << 17, in_vcd = 0, in_flags = 0, in_geo = 0;
 #define IN_TOC_LIN 24
 #define TOC_H_N 0x7ffu
 #define TOC_H_VALID (1u << 11)
+#define TOC_H_GEN_SH 12
 #define TOC_H_DIR (1u << 16)
 #define TOC_H_MAG_SH 17
 #define IN_VCD 36
@@ -106,6 +108,7 @@ static void vt_put(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t) {}
 #include "rd_vcd.h"
 #define PB_NO_SUB
 static uint32_t sb_pass(uint32_t) { return 0; }
+static void own_scrub(void) {}
 #include "pbc.h"
 static uint32_t lastlba = VC_NONE;
 static int uv_rd(uint32_t lba)
@@ -142,6 +145,20 @@ int main(int argc, char **argv)
 	for (uint32_t i = 2; i < 100; i++) if (xd_vtrk[i].start != VC_NONE) printf("film %u %u-%u\n", i, xd_vtrk[i].start, xd_vtrk[i].end);
 	for (uint32_t i = 0; i < vc.nent; i++) printf("entry %u film %u at %u toc %X %X\n", i, xd_ventt[i], xd_vent[i], toc_s[i], toc_e[i]);
 	{ uint32_t h = 2166136261u; for (uint32_t i = 0; i < vc.psd; i++) h = (h ^ xd_ifo[i]) * 16777619u; printf("psd hash %08X\n", h); }
+	if (!vc.srn) printf("no times\n");
+	else {
+		printf("times %u step %u\n", vc.srn, vc.srq);
+		uint32_t x = 12345, st[100], n = 0;
+		for (uint32_t i = 2; i < 100; i++) if (xd_vtrk[i].start != VC_NONE) st[n++] = SR_BLK(xd_vtrk[i].start);
+		if (sr_secs(st[0] - 5, 0, st[0]) != VC_NONE) { printf("  FAIL a time before the films\n"); return 1; }
+		st[n] = toc_tot;
+		for (uint32_t i = 0; i < 300; i++) {
+			x = (x * 1103515245u + 12345u) & 0x7fffffffu;
+			uint32_t s = st[i % n], e = st[i % n + 1], b = i % 7 ? s + (x >> 8) % (e - s + 1) : e, d = (x >> 4) % 4000u;
+			uint32_t secs = sr_secs(b, s, e), on = sr_off(b, 1, d), back = sr_off(b, 0, d);
+			printf("at %u of %u-%u: %u s, %u/16 on %u back %u\n", b, s, e, secs, d, on, back);
+		}
+	}
 	if (reads > 200 + vc.psd / 1024) { printf("  FAIL %u reads\n", reads); return 1; }
 	if (argc < 3) return 0;
 	FILE *f = fopen(argv[2], "r");

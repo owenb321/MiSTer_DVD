@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # run_vcd_fw.sh -- the firmware's VCD/SVCD tables and menus (dvd/fw/rd_vcd.h, pbc.h;
 # docs/vcd_svcd.md) on the host, against tools/vcd_model.py's own reading of the White Book:
-# random small discs of eleven kinds, each with a random run of keys, skips and seeks. The two
+# random small discs of twelve kinds, each with a random run of keys, skips and seeks. The two
 # traces must be the same text.
 # Real discs: VCD_IMAGES (space separated, whole-disc .bin files), three key runs each.
 # SEEDS=<n>: discs of each kind (24). --red: mutants of the C, each caught by some disc.
@@ -10,7 +10,7 @@ cd "$(dirname "$0")/../.."
 OUT=.sim/vcdfw_gate; rm -rf "$OUT"; mkdir -p "$OUT"; fail=0; export OUT
 trap 'rm -rf "$OUT"' EXIT
 J=${VCD_JOBS:-8}; SEEDS=${SEEDS:-24}
-KINDS="plain svcd nopregap audio nopsd extended badentries badpsd badinfo track2 unsorted"
+KINDS="plain svcd badsearch nopregap audio nopsd extended badentries badpsd badinfo track2 unsorted"
 build() { g++ -O1 -g -fsanitize=address,undefined -fno-sanitize-recover -std=c++17 -Wall -Wno-unused-function \
           -I "$2" -o "$OUT/$1" bench/dvd/vcd_fw_host.cpp 2>"$OUT/$1.build" \
           || { echo "  FAIL $1 (build)"; grep -E "error" "$OUT/$1.build" | head; return 1; }; }
@@ -40,6 +40,17 @@ if [ "${1:-}" = "--red" ]; then
     mutant R1_delta_once    rd_vcd.h 's/        s += lsn - l;/        return VC_NONE;/'                # gaps left out
     mutant R2_audio_tail    rd_vcd.h 's/if (vc_hdr(hi) != VC_NONE) return hi;/return hi;/'              # mixed discs
     mutant R3_no_extended   rd_vcd.h 's/(b\[43\] & 0x80u)/0/'
+    mutant S1_blind_factor  rd_vcd.h 's/vc.srq = h\[12\] \* 8u;/vc.srq = 8u;/'                         # the specification's 1, whatever the disc says
+    mutant S2_one_delta     rd_vcd.h 's/a -= xd_vtrk\[t\].delta;/a -= xd_vtrk[vc.first].delta;/'       # rips without the gaps
+    mutant S3_no_fall       rd_vcd.h 's/ || a < prev) return;/) return;/'
+    mutant S4_any_speed     rd_vcd.h 's/<= 170u \*/<= 170000u */'
+    mutant S5_file_start    rd_vcd.h 's/t = vc.srte; }/t = sr_time(SR_SEC(b)) + 16u; }/'
+    mutant S6_low_sector    rd_vcd.h 's/((b) \* 128u + 127u)/((b) * 128u)/'
+    mutant S7_no_tail       rd_vcd.h 's/if (k >= vc.srn) k = vc.srn - 1u;/if (k >= vc.srn) return sr_at(vc.srn - 1u);/'
+    mutant S8_stale_hint    rd_vcd.h 's/if (sr_at(lo) > s) lo = 0;/if (0) ;/'
+    mutant S9_one_sector    rd_vcd.h 's/vc_at(lsn + (o >> 11)), k/vc_at(lsn), k/'
+    mutant S10_size         rd_vcd.h 's/size < 13u + 3u \* n/0/'
+    mutant S11_no_rate      rd_vcd.h 's/ | r << 10 | i);/ | i);/'
     mutant R4_entry_end     pbc.h    's/xd_vtrk\[xd_ventt\[id\]\].end, 0, xd_ventt/id + 1u < vc.nent ? xd_vent[id + 1u] : xd_vtrk[xd_ventt[id]].end, 0, xd_ventt/'
     mutant R5_not_delayed   pbc.h    's/(p8(pb.o + 17u) & 0x80u)/0/'
     mutant R6_wait_scale    pbc.h    's/w <= 60u ? w/w <= 255u ? w/'

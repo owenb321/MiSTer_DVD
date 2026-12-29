@@ -50,6 +50,7 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
   - **SVCD subtitles were wrong and every test passed.** The converter had been written from VLC's decoder, and the test model from the same
     source, so both had its mistakes: a 480-wide plane for text placed on 704, no page flags, Cr and Cb swapped. Rewritten from the
     specification, tests first (§3e). **Lesson:** an oracle taken from the same reading as the code proves only that the code was copied well.
+  - **An SVCD's clock was up to twice too long;** it now goes by the disc's `SEARCH.DAT` (§3d "An SVCD's clock"), as do its jumps and scrubs.
   - A mutant in `run_vcd_sub.sh` printed for ever and its checker read it all, to 14 GB; the kernel then killed other programs. A runner that pipes a mutant
     into a program caps both ends.
 - **Left:** a physical disc in the drive, a real disc with subtitles, by eye on a CRT and by ear.

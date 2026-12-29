@@ -117,6 +117,6 @@ the drive is free (see [Troubleshooting](../reference/troubleshooting.md#drive-b
   2352-byte raw format is recognised.
 - **Damaged or unusual menu tables fall back to straight playback**: the films play one after
   another, as if the disc had no menus.
-- **The clock is worked out from the disc's constant data rate**, not read from the disc. On a VCD it is
-  exact; on an SVCD, whose rate varies, it can drift a little.
+- **The clock** is exact on a VCD. On an SVCD it comes from the disc's own time table and is right to about a second.
+  An SVCD without that table, or one ripped as a lone "Track 2" file, shows times up to twice too long.
 - **No [save states](../playback/save-states.md).**

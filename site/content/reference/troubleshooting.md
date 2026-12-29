@@ -897,13 +897,14 @@ together in the same sectors — used to be a separate exception: a seek could l
 wrong cut. That is fixed, on both cuts. If you still see the clock disagree with the picture
 on one of these discs, it is worth reporting.
 
-On a `.mpg`, `.VOB` or VCD/SVCD the clock is an **estimate** derived from how fast the file
+On a `.mpg` or `.VOB` the clock is an **estimate** derived from how fast the file
 plays, not a timecode read from the disc, so on a very variable-bitrate file it can drift by
 a few seconds through the title. That is expected, not a fault. With `MiSTer_DVDcss` a
 `.mpg`/`.VOB`'s **total** is read from the file's own timestamps at load and is exact; the
 elapsed time between its start and end is still the estimate. A file made by joining two
 recordings end to end keeps the estimated total, since its timestamps start over partway
-through. A [DVD recorder disc](../formats/dvd-vr.md) gets an exact total per recording.
+through. A [DVD recorder disc](../formats/dvd-vr.md) gets an exact total per recording. An SVCD ripped as a lone "Track 2" file
+[shows times up to twice too long](../formats/vcd-svcd.md#limitations): load the whole disc instead.
 
 ## Support bundles
 

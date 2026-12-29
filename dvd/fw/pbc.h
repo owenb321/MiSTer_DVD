@@ -53,9 +53,11 @@ typedef struct {
     uint32_t aud, seen;                        /* Audio's choice, stream * 3 + channels; streams met in this film */
     uint32_t sub;                              /* Subtitle's: 0 off, 1-4 an SVCD's streams, 5-8 a CVD's */
     uint32_t pal, box;                         /* the item's lines are PAL's; a number's box is drawn */
+    uint32_t gen;                              /* our track table's, in the store; 16: not seen yet */
     uint32_t t10, key, out, rnd, on;           /* bookkeeping: tick, key and output words, Disc Menus */
 } pbc_t;
 static FW_XGP pbc_t pb;
+static void own_scrub(void);                   /* player.c */
 #define PB_SEL (pb.type == 0x18u || pb.type == 0x1Au)
 #ifndef PB_NO_SUB                              /* bench/dvd/vcd_fw_host.cpp: the menus alone */
 #include "pbsub.h"
@@ -413,7 +415,7 @@ FW_XMEM static void pb_mount(uint32_t menus)
 {
     uint32_t i;
     for (i = 0; i < sizeof pb / 4u; i++) ((uint32_t *)&pb)[i] = 0;
-    pb.on = menus; pb.menu = pb.pend = PB_OFF; pb.out = VC_NONE; pb.rnd = FW_CYCLES & 255u;
+    pb.on = menus; pb.menu = pb.pend = PB_OFF; pb.out = VC_NONE; pb.gen = 16u; pb.rnd = FW_CYCLES & 255u;
     vcd_on = vc_ok ? 2u : 3u;
     if (!vc_ok) { pb_out(); return; }
     if (!menus || !vc.psd || !pb_goto(0)) pb_linear(xd_vtrk[vc.first].start);
@@ -443,9 +445,15 @@ FW_XMEM static uint32_t vcd_pass(uint32_t now, uint32_t ev)
     pb_out();
     if (sb_pass(k)) vcd_t0 = now - PB_TICK / 10u;              /* the main loop comes back in its next pass */
     if (vcd_on == 3u) return ev;
+    own_scrub();
     hdr = FW_IN(IN_TOC_HDR);
-    /* the Main's own table for this disc came after ours: it knows the films' starts only */
-    if ((hdr & TOC_H_VALID) && FW_IN(IN_TOC_TOT) && (hdr & TOC_H_N) != vc.nent) vc_toc();
+    /* the Main's own table for this disc came after ours: it knows the films' starts only. Ours is known by
+     * the store's count of tables, for theirs can be as long */
+    if ((hdr & TOC_H_VALID) && FW_IN(IN_TOC_TOT)) {
+        uint32_t g = hdr >> TOC_H_GEN_SH & 15u;
+        if ((hdr & TOC_H_N) != vc.nent || (pb.gen < 16u && g != pb.gen)) { vc_toc(); g = 16u; }
+        pb.gen = g;
+    }
     if ((k >> VCD_I_MENUS & 1u) != pb.on) pb_menus(k >> VCD_I_MENUS & 1u);
     if (ev & EV_TOC_SKIP) {
         FW_EVENTS = EV_TOC_SKIP;
