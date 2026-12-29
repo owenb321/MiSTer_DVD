@@ -25,15 +25,14 @@ Two things this daemon exists to get right:
   * A settle delay after UI_DEV_CREATE, before the first key, so Main's
     enumeration has actually picked the device up.
 
-Keys are sent as make+break: dvd/kbd_map.sv pulses on the PRESS edge only and
-Main drops auto-repeat (user_io.cpp:4059), so holding a key buys nothing. The
-core's two LEVEL inputs (Fast Fwd / Rewind) are deliberately not reachable this
-way -- emu.sv masks them out of the keyboard path and routes them to
-dvd/dpad_seek.sv instead, because an IR remote's "hold" is really ~9 discrete
-taps a second and each release would issue a real seek.
+Keys are sent as make+break: dvd/kbd_map.sv pulses on the PRESS edge, and Main drops
+auto-repeat (user_io.cpp:4059). Fast Fwd / Rewind also act on a HOLD (docs/trick_play.md
+"Keyboard and remote: tap or hold"): use `key <code> <ms>`, or `down` / `up` to press
+another key while one is held.
 
 Protocol (one command per line, echoing 'ok'/'err' so the caller can tell):
     key <linux_keycode> [hold_ms]
+    down <linux_keycode> / up <linux_keycode>
     keys <code> <code> ...
     ping
     quit
@@ -147,6 +146,10 @@ def main():
                             press(int(a), 50)
                             time.sleep(0.12)
                         log(f'keys {" ".join(args)}')
+                    elif cmd in ('down', 'up'):          # a chord: hold one, press another
+                        emit(EV_KEY, int(args[0]), 1 if cmd == 'down' else 0)
+                        emit(EV_SYN, SYN_REPORT, 0)
+                        log(f'{cmd} {args[0]}')
                     elif cmd == 'ping':
                         log('ping')
                     elif cmd == 'quit':

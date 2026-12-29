@@ -680,6 +680,11 @@ cat > {CORE_DIR}/{HIL_MGL} <<'MGLEOF'
         else:
             telem_poll_start(REMOTE_TELEM_LOG, args.telem_seconds, args.telem_hz)
             print(f'  telemetry poller: {args.telem_seconds}s @ {args.telem_hz} Hz')
+    # The log is append-only across core loads: the wait must not take the LAST launch's
+    # "MGL finished" for this one's (it did until 2026-12-29: back-to-back launches
+    # returned before the mount, and shots showed the idle logo).
+    _, n = ssh('wc -l < /tmp/dvd_report.log 2>/dev/null || echo 0\n', check=False)
+    args.log_from = int((re.findall(r'\d+', n) or ['0'])[-1])
     fifo(f'load_core {CORE_DIR}/{HIL_MGL}')
     if not args.no_wait:
         cmd_wait(args)
@@ -712,9 +717,12 @@ def cmd_wait(args):
         time.sleep(0.5)
     else:
         sys.exit('mister: timed out waiting for the DVD core')
-    # then wait for the MGL to finish mounting -- never a fixed sleep
+    # then wait for the MGL to finish mounting -- never a fixed sleep. After a launch, only
+    # lines written since it count; a bare `wait` still looks at the recent ones.
+    n = getattr(args, 'log_from', None)
+    since = ('tail -20' if n is None else f'tail -n +{n + 1}') + ' /tmp/dvd_report.log 2>/dev/null'
     while time.time() < deadline:
-        _, out = ssh('tail -20 /tmp/dvd_report.log 2>/dev/null\n', check=False, timeout=30)
+        _, out = ssh(since + '\n', check=False, timeout=30)
         if 'MGL finished' in out:
             print('  ' + [l for l in out.splitlines() if 'MGL finished' in l][-1].strip())
             return
