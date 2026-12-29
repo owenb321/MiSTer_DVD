@@ -23,7 +23,7 @@
 // one-line buffer (32 bytes = 8 words = one 4-beat DDR burst), acking each word as soon as
 // its beat has arrived, so an I-cache refill streams.
 //
-// The window is 1 MiB. Its first 64 KiB hold the image and are read-only (fw_cpu_sys drops
+// The window is 1 MiB. Its first 80 KiB hold the image and are read-only (fw_cpu_sys drops
 // a store there); the rest is the CPU's data memory in DDR3 (XDATA, docs/firmware_model.md
 // 4q), right after the image's region. A store is one 64-bit beat with byte enables, acked
 // when the command register takes it: one master and one port, so a later read of the same
@@ -38,7 +38,7 @@
 
 module fw_xmem #(
     parameter [28:0] DDR_BASE  = 29'h0610_2000,   // ram2 word (64-bit) address: byte 0x3081_0000
-    parameter integer XBYTES   = 65536,           // the image: the window's read-only 64 KiB
+    parameter integer XBYTES   = 81920,           // the image: the window's read-only 80 KiB
     parameter integer HBYTES   = 53248,           // of it in the first host (spubuf, SPU_CAP)
     parameter [31:0] SUM_MAGIC = 32'hF1A5_C0DE
 ) (
@@ -47,12 +47,12 @@ module fw_xmem #(
 
     // the host RAM (byte wide, registered read: data the cycle after the address)
     output wire        h_own,             // the copier owns the host (spu_decode held)
-    output reg  [15:0] h_raddr,
+    output reg  [16:0] h_raddr,
     input  wire  [7:0] h_q,
     input  wire  [1:0] h_q2,              // the second host's entry at h_raddr
     output reg         h_we,
     output reg         h_we2,
-    output reg  [15:0] h_waddr,
+    output reg  [16:0] h_waddr,
 
     output wire        cpu_hold,          // hold the CPU in reset
     output reg         xok,               // sticky: the image's sum was SUM_MAGIC
@@ -60,7 +60,7 @@ module fw_xmem #(
 
     // the CPU's accesses in the window (one at a time; c_stb held until c_ack)
     input  wire        c_stb,
-    input  wire        c_we,              // XDATA only (c_addr >= 64 KiB)
+    input  wire        c_we,              // XDATA only (c_addr >= XBYTES)
     input  wire [19:2] c_addr,            // byte offset in the window, word aligned
     input  wire [31:0] c_wdata,
     input  wire  [3:0] c_sel,
@@ -98,7 +98,7 @@ module fw_xmem #(
     // ---- pass 1 and pass 2 ----
     reg  [16:0] i = 0;                    // the byte being addressed
     reg   [1:0] ph = 0;                   // pass 1's phase within a byte
-    reg  [15:0] e2 = 0;                   // the second host's entry (its low 2 bits: within the byte)
+    reg  [16:0] e2 = 0;                   // the second host's entry (its low 2 bits: within the byte)
     reg   [5:0] p2 = 0;                   // the byte being gathered from it
     reg  [63:0] acc = 0;                  // the beat being assembled
     reg   [2:0] nb = 0;                   // bytes in acc
@@ -144,10 +144,10 @@ module fw_xmem #(
         end
 
         if (srst) begin
-            i <= 17'd0; ph <= 2'd0; nb <= 3'd0; wpend <= 1'b0; s <= 32'd0; beat <= 14'd0; e2 <= 16'd0;
+            i <= 17'd0; ph <= 2'd0; nb <= 3'd0; wpend <= 1'b0; s <= 32'd0; beat <= 14'd0; e2 <= 17'd0;
         end else if (!copied) begin
             // pass 1, one byte per three cycles, twelve in the second host
-            // (boot only: ~11 ms for 64 KB): ph 0 sets
+            // (boot only: ~19 ms for 80 KB): ph 0 sets
             // h_raddr, ph 1 lets the host's registered read take it, ph 2 captures h_q.
             // Two edges of latency, the host's own read path; nothing is in flight while
             // a full beat waits for the port.
@@ -159,12 +159,12 @@ module fw_xmem #(
                 end
             end else if (i < XBYTES) begin
                 case (ph)
-                    2'd0: begin h_raddr <= two ? e2 : i[15:0]; ph <= 2'd1; end
+                    2'd0: begin h_raddr <= two ? e2 : i; ph <= 2'd1; end
                     2'd1: ph <= 2'd2;
                     default: if (two && e2[1:0] != 2'd3) begin
-                        p2 <= {h_q2, p2[5:2]}; e2 <= e2 + 16'd1; ph <= 2'd0;
+                        p2 <= {h_q2, p2[5:2]}; e2 <= e2 + 17'd1; ph <= 2'd0;
                     end else begin
-                        if (two) e2 <= e2 + 16'd1;
+                        if (two) e2 <= e2 + 17'd1;
                         acc <= {hb, acc[63:8]};
                         w32 <= {hb, w32[31:8]};
                         if (nb[1:0] == 2'd3) s <= s + {hb, w32[31:8]};
@@ -181,7 +181,7 @@ module fw_xmem #(
             if (!scrubbed) begin
                 // pass 2: zero the hosts
                 if (i < NSCR) begin
-                    h_we <= i < HBYTES; h_we2 <= i < H2ENT; h_waddr <= i[15:0]; i <= i + 17'd1;
+                    h_we <= i < HBYTES; h_we2 <= i < H2ENT; h_waddr <= i; i <= i + 17'd1;
                 end else scrubbed <= 1'b1;
             end
             // ---- CPU accesses (only once the image is in DDR3) ----

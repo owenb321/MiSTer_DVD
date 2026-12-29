@@ -56,6 +56,11 @@ if [ "${1:-}" = "--red" ]; then
     mutant R18_box_lines    pbc.h    's/s = hi | vc.svcd ? 3u : 4u;/s = 3u;/'
     mutant R16_no_cone      pbc.h    's/if (dx <= dy) continue;/if (dx <= 0) continue;/'                # up along an uneven row
     mutant R17_arrow_stuck  pbc.h    's/} else pb_num(k == K_UP || k == K_RT);/} else if (!a) pb_num(k == K_UP || k == K_RT);/'
+    mutant R20_list_left    pbc.h    's/if (next ? pb.i + 1u < pb.n : pb.i) {/if (0) {/'                    # Next leaves a list's other items unplayed
+    mutant R21_svcd_entries pbc.h    's/if (vc.svcd \&\& pb_step/if (0 \&\& pb_step/'
+    mutant R22_vcd_entries  pbc.h    's/if (vc.svcd \&\& pb_step/if (pb_step/'
+    mutant R23_before_item  pbc.h    's/== pb.trk ? t : 0u, 0))/== pb.trk ? 0u : 0u, 0))/'
+    mutant R24_first_time   pbc.h    's/pb.lim = t ? t/pb.lim = t \&\& !i ? t/'
 fi
 export HOSTS
 for k in $KINDS; do for s in $(seq "$SEEDS"); do echo "$k $s"; done; done \

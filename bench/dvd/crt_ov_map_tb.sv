@@ -327,7 +327,7 @@ module crt_ov_map_tb;
 
     spu_decode #(.BMP_N(414720), .STRIDE(SP_STRIDE)) spu (
         .new_cell(1'b0),   // 2026-09-18: menu re-send guard opener (no NAV here)
-        .h_own(1'b0), .h_raddr(16'd0), .h_q(), .h_q2(), .h_we(1'b0), .h_we2(1'b0), .h_waddr(16'd0),
+        .h_own(1'b0), .h_raddr(17'd0), .h_q(), .h_q2(), .h_we(1'b0), .h_we2(1'b0), .h_waddr(17'd0),
         .clk(clk), .rst_n(rst_n), .enable(1'b0), .forced_only(1'b0), .menu_mode(1'b0), .title_menu(1'b0),
         .interlaced(sp_interlaced),
         .sp_byte(8'd0), .sp_valid(1'b0), .sp_frame_start(1'b0),

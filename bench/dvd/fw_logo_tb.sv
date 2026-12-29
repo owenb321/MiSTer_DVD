@@ -71,8 +71,8 @@ module fw_logo_tb;
         .ioctl_download(dl), .ioctl_wr(dwr), .ioctl_addr(daddr), .ioctl_dout(ddout), .ioctl_index(didx),
         .logo_on(o_on), .logo_r(o_r), .logo_g(o_g), .logo_b(o_b));
 
-    // xd_lg: 0x4001_0400 (link.ld), word 3 = {sy, sx, vy, vx}
-    wire [31:0] lgw = xm_img[16384 + 256 + 3];
+    // xd_lg: 0x4001_4400 (link.ld), word 3 = {sy, sx, vy, vx}
+    wire [31:0] lgw = xm_img[20480 + 256 + 3];
     wire  [3:0] f_sx = lgw[19:16], f_sy = lgw[27:24];
 
     reg basq = 1, bas1 = 1, bas2 = 1;
@@ -192,7 +192,7 @@ module fw_logo_tb;
             else if (k < 15) begin @(negedge clk); base = 0; wait_c(LAG / 2); scan(); @(negedge clk); base = 1; end
             else if (k < 19 && !oracle.spd_manual) begin          // a corner just missed: x's wall next, y 1 px off its own
                 @(negedge clk); oracle.pxq = 20; oracle.pyq = 40; oracle.vxn = 1; oracle.vyn = 1; c_near++;
-                xm_img[16640] = 20; xm_img[16641] = 40; xm_img[16643][15:0] = 16'h0101;
+                xm_img[20736] = 20; xm_img[20737] = 40; xm_img[20739][15:0] = 16'h0101;
                 refresh();
             end
             refresh();

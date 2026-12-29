@@ -129,7 +129,7 @@ module vcd_sub_tb;
     spu_decode #(.HOLD_CYCLES(2700000)) spu (.clk(clk), .rst_n(~rst), .enable(out_flat[710]), .forced_only(1'b0), .interlaced(1'b0),
         .sp_byte(s_b), .sp_valid(s_v), .sp_frame_start(s_f), .menu_mode(1'b0), .title_menu(1'b0), .new_cell(1'b0),
         .sp_pts(s_pts), .sp_pts_valid(s_pv), .stc(stc), .q_x(12'd0), .q_y(12'd0), .q_y_off(12'd0),
-        .h_own(1'b0), .h_raddr(16'd0), .h_we(1'b0), .h_we2(1'b0), .h_waddr(16'd0));
+        .h_own(1'b0), .h_raddr(17'd0), .h_we(1'b0), .h_we2(1'b0), .h_waddr(17'd0));
 
     // ---- what comes out ----
     reg [23:0] pal [0:15];  integer n = 0, x, y, last = 0, gap = 0, worst = 0, up = 0;  reg cv = 0;

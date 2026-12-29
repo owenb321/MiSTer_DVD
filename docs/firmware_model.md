@@ -962,14 +962,17 @@ Built because §4a's condition was met (above). The pieces, each with its own be
   its beat arrives, so an I-cache refill streams. The image is read-only; the line is never
   invalidated.
   **Two hosts since 2026-12-28** (`feature/vcd-player`): the image is the window's whole
-  read-only 64 KiB. Its first 53,248 bytes are `spubuf` (`xmem.mif`); the last 12,288 are the
-  first 49,152 entries of `spu_decode`'s 2-bit bitmap (`xmem2.mif`, four entries a byte, low
+  read-only part, 80 KiB (64 KiB on the first day). Its first 53,248 bytes are `spubuf` (`xmem.mif`);
+  the last 28,672 are the first 114,688 entries of `spu_decode`'s 2-bit bitmap (`xmem2.mif`, four entries a byte, low
   bits first), which had no contents to lose and costs no block RAM. The two share the
   `h_raddr`/`h_waddr` nets, with their own data (`h_q2`) and scrub enable (`h_we2`); the copy
-  takes ~11 ms (twelve cycles a byte there). Zeroed after it like `spubuf`: the bitmap also
+  takes ~19 ms (twelve cycles a byte there). Zeroed after it like `spubuf`: the bitmap also
   powered up as zeros. Quartus 17 infers both init files (`Inferred altsyncram`, `DVD.map.rpt`).
-  The read-only window is now full by construction: more code needs a wider `d_xro` and a
-  third host.
+  The bitmap has 414,720 entries, so the image can grow by another ~72 KB without a new block:
+  widen `XBYTES`, the `h_*addr` nets, `i_x`/`d_xro` in `fw_cpu_sys` and `link.ld`, each held to
+  the others by `check_fw_xmem_wiring.py` [const]. What it costs is XDATA, which starts right
+  after the image (`0x4001_4000`, 880 KiB since then). The bench's `-DFULL` mode runs the real
+  sizes: the small one cannot see an address one bit short.
   Bench modes: normal, host all zeros, reset mid-copy, reset mid-scrub, one corrupt byte; arms
   `copy` (DDR3 = image, byte for byte), `sum`, `scrub` (host zero; CPU held; no ack before the
   copy, including a read posted from reset), `read` (I-cache-like refills and scattered reads),
@@ -984,11 +987,11 @@ Built because §4a's condition was met (above). The pieces, each with its own be
   port, and holds the decode FSM in reset; spubuf's `ram_init_file` is `dvd/fw/xmem.mif`. The
   xmem bench runs once more with the real `spu_decode` as host (`-DSPU_HOST`), its decoder fed
   garbage while it is owned.
-- **The CPU's window** (`fw_cpu_sys`): byte `0x4000_0000`, 64 KiB (`0x1000_0000` is the spike
+- **The CPU's window** (`fw_cpu_sys`): byte `0x4000_0000`, 80 KiB (`0x1000_0000` is the spike
   images' MMIO). Instruction refills and data reads share one outstanding request into
   `fw_xmem`'s port, data first, owner held to its ack; a write there is acked and dropped.
 - **Toolchain** (`dvd/fw/xmem.h`, `link.ld`, `tools/fw_mif.py --xhex/--xmem`): `FW_XMEM` puts a
-  function in `.xtext`, linked at the window (65,532 bytes: the image less the balancing word).
+  function in `.xtext`, linked at the window (81,916 bytes: the image less the balancing word).
 - **`gp` points at the VCD player's structs** (`FW_XGP`, `.xdata.gp`, `__global_pointer$` in `link.ld`; 2026-12-28). `pb`, `sb` and `vc` are
   in DDR3 and used all through the player's code, a `lui` and an access each time; within 2 KB of `gp` the linker drops the `lui`. That gave
   276 bytes of a full image back. gcc never uses `gp` itself, and `start.S` sets it at every reset. Use it for more state before cutting code.
@@ -2072,7 +2075,7 @@ run of sectors from LBA 0. Three jobs:
 
 **Job 1: writable DDR3 (XDATA), and the title VOBs' table in it.**
 
-- **The window.** CPU bytes `0x4001_0000`–`0x4007_FFFF` (448 KiB; job 2 made it 896 KiB, to `0x400E_FFFF`) are read/write DDR3, straight after the code image's
+- **The window.** CPU bytes `0x4001_0000`–`0x4007_FFFF` (448 KiB; job 2 made it 896 KiB, to `0x400E_FFFF`; since 2026-12-28 it starts at `0x4001_4000`, 880 KiB) are read/write DDR3, straight after the code image's
   64 KiB in the same window, served by the same `fw_xmem` (ram2 bytes `0x3082_0000`–`0x3088_FFFF`, inside the
   retired audio window that ends at `0x3090_0000`). Code and data share the port and the line buffer.
   - A write is one 64-bit beat with the store's byte enables, acked when the command register takes it. One port, one
@@ -2587,7 +2590,7 @@ and popups use the same block, their decisions in `dvd/fw/hud.h`.
 **The seek bar** (`dvd/seek_bar.sv` retired from the core). Inputs: `IN_OV_GEO` (the box, and the menu / pause / force / no-notch
 levels that were its ports), `IN_OV` (the chapter count), `EV_SHOW` (`hud_user_evt`), `EV_PGC` (`pgc_loaded`). The rest the
 firmware already had: the scrub's base and target, the playhead, the track's bounds, the program map in `seek_map`. The cells'
-first sectors were write-only to it, so `rd_walk.h` now also stores each one in XDATA (`xd_cfirst`, fixed at `0x4001_0000`).
+first sectors were write-only to it, so `rd_walk.h` now also stores each one in XDATA (`xd_cfirst`, fixed at XDATA's start).
 
 What differs from `seek_bar`, deliberately:
 - **a cell past 128 is marked at its own start.** `seek_bar` read its cell table with a 7-bit index, so a program in cell 130

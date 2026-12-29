@@ -59,7 +59,9 @@ With **Disc Menus** Off, or on a disc without menus, the films play one after an
 
 ## Chapters and films
 
-Films and the entry points inside them are stops for **Next** and **Previous**, and are marked on the seek
+Films and the entry points inside them are stops for **Next** and **Previous**. On a disc with menus the disc
+decides: a choice can play several parts in a row, and Next and Previous step through those (an SVCD's
+through the entry points first) before moving on to the next page. The stops are marked on the seek
 bar. The bar and the clock cover the film you are watching. On a disc with several, the status line shows
 `TR n/N` and comes up by itself as each new one begins; on a disc with one film it counts the entry points, `CH n/N`.
 

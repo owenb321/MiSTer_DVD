@@ -21,8 +21,13 @@
 //   [dts]   master A's reads and writes stay correct beside the copy and the refills
 `timescale 1ns/1ps
 module fw_xmem_tb;
-    localparam integer XB = 4096;                 // a small image: the logic is size-blind
+`ifdef FULL
+    localparam integer XB = 81920;                // the core's own sizes: every address bit is used
+    localparam integer HB = 53248;
+`else
+    localparam integer XB = 4096;                 // a small image: quick
     localparam integer HB = 3072;                 // of it in the first host, the rest in the 2-bit one
+`endif
     localparam [31:0] MAGIC = 32'hF1A5_C0DE;
     localparam [28:0] BASE = 29'h0000_0200;       // firmware region at slave word 512
     reg clk = 0, rst_n = 0;
@@ -35,7 +40,7 @@ module fw_xmem_tb;
     // ---- the host ----
     reg f_copy = 0, f_sum = 0, f_scrub = 0, f_read = 0, f_dts = 0, f_cmd = 0, f_xd = 0;
     reg [7:0] host [0:XB-1];  reg [1:0] h_q2;  reg [7:0] img [0:XB-1];  reg [7:0] h_q;
-    wire h_own, h_we, h_we2, cpu_hold, xok;  wire [15:0] h_raddr, h_waddr;  wire [31:0] sum;
+    wire h_own, h_we, h_we2, cpu_hold, xok;  wire [16:0] h_raddr, h_waddr;  wire [31:0] sum;
 `ifdef SPU_HOST
     // the real host: spu_decode's spubuf behind its h_* ports, its decoder fed garbage
     // throughout, which it must ignore while the copier owns the buffer
@@ -132,7 +137,7 @@ module fw_xmem_tb;
     task automatic cpu_read(input integer wi);
         integer t;
         begin
-            @(negedge clk); c_stb = 1; c_addr = {4'd0, wi[13:0]};
+            @(negedge clk); c_stb = 1; c_addr = wi[17:0];
             t = 0; @(posedge clk); while (!c_ack && t < 500) begin @(posedge clk); t++; end
             if (t >= 500) begin if (!f_read) $display("[read] word %0d never acked", wi); f_read = 1; end
             else if (c_data !== img_w(wi)) begin
@@ -141,9 +146,9 @@ module fw_xmem_tb;
             @(negedge clk); c_stb = 0;
         end
     endtask
-    // XDATA: 256 words at the window's byte 0x1_0000 and 256 at its very end
+    // XDATA: 256 words at the window's byte 0x1_4000 and 256 at its very end
     reg [31:0] xdm [0:511];
-    function automatic [19:2] xda(input integer k); xda = k < 256 ? 18'h04000 + k : 18'h3BF00 + (k - 256); endfunction
+    function automatic [19:2] xda(input integer k); xda = k < 256 ? 18'h05000 + k : 18'h3BF00 + (k - 256); endfunction
     task automatic xd_op(input integer k, input we);
         integer t; reg [31:0] d; reg [3:0] s;
         begin
@@ -205,7 +210,7 @@ module fw_xmem_tb;
         if (mode == 0) begin : early
             integer t;
             @(negedge clk); c_stb = 1; c_addr = 18'd5; t = 0;
-            @(posedge clk); while (!c_ack && t < 400000) begin @(posedge clk); t++; end
+            @(posedge clk); while (!c_ack && t < 100 * XB) begin @(posedge clk); t++; end
             if (dut.copied !== 1'b1 || c_data !== img_w(5)) begin
                 if (!f_read) $display("[read] the early read: copied %b, %h vs %h", dut.copied, c_data, img_w(5)); f_read = 1;
             end

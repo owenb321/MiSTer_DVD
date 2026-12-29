@@ -128,33 +128,33 @@ def check(p):
             fails.append(f'[cpu] fw_cpu_sys .{x}({conn(ub, x)}) is not fw_xmem .{c}({conn(xb, c)})')
 
     # [const]
-    dec = re.search(r"wire\s+i_x\s*=\s*i_adr\[29:14\]\s*==\s*16'h([0-9a-fA-F]+)\s*;", sysv)
+    dec = re.search(r"wire\s+i_x\s*=\s*i_adr\[29:15\]\s*==\s*15'h([0-9a-fA-F]+)\s*;", sysv)
     decd = re.search(r"wire\s+d_x\s*=\s*d_adr\[29:18\]\s*==\s*12'h([0-9a-fA-F]+)\s*;", sysv)
-    ro = re.search(r"wire\s+d_xro\s*=\s*d_adr\[17:14\]\s*==\s*4'd0\s*\|\|\s*&d_adr\[17:14\]\s*;", sysv)
+    ro = re.search(r"wire\s+d_xro\s*=\s*d_adr\[17:12\]\s*<\s*6'd5\s*\|\|\s*&d_adr\[17:14\]\s*;", sysv)
     xd = re.search(r'XDATA\s*\([^)]*\)\s*:\s*ORIGIN\s*=\s*(0x[0-9a-fA-F]+)\s*,\s*LENGTH\s*=\s*(\d+)K', ld)
     org = re.search(r'XMEM\s*\([^)]*\)\s*:\s*ORIGIN\s*=\s*(0x[0-9a-fA-F]+)\s*,\s*LENGTH\s*=\s*(\d+)', ld)
-    win = dec and int(dec.group(1), 16) << 16
+    win = dec and int(dec.group(1), 16) << 17
     if not dec or not decd or int(decd.group(1), 16) << 20 != win or not org or int(org.group(1), 16) != win:
         fails.append(f'[const] the window: fw_cpu_sys decodes {dec and dec.group(1)}/{decd and decd.group(1)} '
                      f'(byte {win and hex(win)}), link.ld XMEM ORIGIN {org and org.group(1)}')
     # XDATA: the window's 1 MiB less the read-only image's 64 KiB and the top 64, which is past the audio window
-    if not ro or not xd or not win or int(xd.group(1), 16) != win + 0x10000 or int(xd.group(2)) != 896:
-        fails.append(f'[const] XDATA: link.ld {xd and xd.groups()}, want ({win and hex(win + 0x10000)}, 896), '
+    if not ro or not xd or not win or int(xd.group(1), 16) != win + 0x14000 or int(xd.group(2)) != 880:
+        fails.append(f'[const] XDATA: link.ld {xd and xd.groups()}, want ({win and hex(win + 0x14000)}, 880), '
                      f'and the image read-only (d_xro {bool(ro)})')
     xbytes = num(param(xp, xm, 'XBYTES'))
     cap = num(param(sp, spu, 'SPU_CAP'))
     mb = re.search(r'(?m)^XBYTES\s*=\s*(\d+)', mif)
     mm = re.search(r'(?m)^MAGIC\s*=\s*(0x[0-9a-fA-F]+)', mif)
-    if not (xbytes and mb and org) or not (xbytes == int(mb.group(1)) == int(org.group(2)) + 4 == 65536):
+    if not (xbytes and mb and org) or not (xbytes == int(mb.group(1)) == int(org.group(2)) + 4 == 81920):
         fails.append(f'[const] the image size: fw_xmem XBYTES {xbytes}, fw_mif.py {mb and mb.group(1)}, '
-                     f'link.ld XMEM LENGTH {org and org.group(2)} (+4 for the balance word), want 65536')
+                     f'link.ld XMEM LENGTH {org and org.group(2)} (+4 for the balance word), want 81920')
     hbytes = num(param(xp, xm, 'HBYTES'))
     mh = re.search(r'(?m)^HBYTES\s*=\s*(\d+)', mif)
     if not (hbytes and cap and mh) or not (hbytes == cap == int(mh.group(1))):
         fails.append(f'[const] the first host: fw_xmem HBYTES {hbytes}, spu_decode SPU_CAP {cap}, fw_mif.py {mh and mh.group(1)}')
     bn = num(param(sp, spu, 'BMP_N'))
     mn = re.search(r'(?m)^BMP_N\s*=\s*(\d+)', mif)
-    if not (bn and mn and xbytes and hbytes) or bn != int(mn.group(1)) or (xbytes - hbytes) * 4 > min(bn, 65536):
+    if not (bn and mn and xbytes and hbytes) or bn != int(mn.group(1)) or (xbytes - hbytes) * 4 > min(bn, 131072):
         fails.append(f'[const] the second host: spu_decode BMP_N {bn}, fw_mif.py {mn and mn.group(1)}, entries '
                      f'{xbytes and hbytes and (xbytes - hbytes) * 4}')
     magic = num(param(xp, xm, 'SUM_MAGIC'))
@@ -199,10 +199,10 @@ RED = [  # (name, file key, regex, replacement, arm that must fail)
     ('hold',     'emu',  r'\.reset    \(fw_rst \| xm_cpu_hold\)', '.reset    (fw_rst)', '[cpu]'),
     ('x_ack',    'emu',  r'\.x_ack    \(xm_ack\)', '.x_ack    (xm_stb)', '[cpu]'),
     ('x_we',     'emu',  r'\.x_we     \(xm_we\)', ".x_we     ()", '[cpu]'),
-    ('xdata',    'ld',   r'ORIGIN = 0x40010000', 'ORIGIN = 0x40000000', '[const]'),
-    ('xdro',     'sys',  r"d_adr\[17:14\] == 4'd0", "d_adr[17:14] == 4'd5", '[const]'),
+    ('xdata',    'ld',   r'ORIGIN = 0x40014000', 'ORIGIN = 0x40000000', '[const]'),
+    ('xdro',     'sys',  r"d_adr\[17:12\] < 6'd5", "d_adr[17:12] < 6'd7", '[const]'),
     ('window',   'ld',   r'ORIGIN = 0x40000000', 'ORIGIN = 0x10000000', '[const]'),
-    ('size',     'ld',   r'LENGTH = 65532', 'LENGTH = 65536', '[const]'),
+    ('size',     'ld',   r'LENGTH = 81916', 'LENGTH = 81920', '[const]'),
     ('magic',    'mif',  r'MAGIC = 0xF1A5C0DE', 'MAGIC = 0xF1A5C0DF', '[const]'),
     ('base',     'emu',  r"\.DDR_BASE\(29'h0610_2000\)", ".DDR_BASE(29'h0610_1000)", '[const]'),
     ('f_sum',    'emu',  r'\(~xm_cpu_hold & ~xm_xok\) \| ', '', '[fault]'),

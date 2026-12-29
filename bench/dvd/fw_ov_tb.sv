@@ -204,7 +204,7 @@ module fw_ov_tb;
             for (i = 0; i < nc; i++) begin
                 v = (rnd(0, 19) == 0) ? last + 5 : first + $unsigned($random(seed)) % (last - first + 1);
                 cells[i] = v;
-                xm_img[16384 + i] = v; xm_tv = 0;          // rd_walk.h's xd_cfirst store
+                xm_img[20480 + i] = v; xm_tv = 0;          // rd_walk.h's xd_cfirst store
                 @(negedge clk); cf_we = 1; cf_a = i; @(negedge clk); cf_we = 0;
             end
             for (i = 0; i < np; i++) begin

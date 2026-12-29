@@ -29,7 +29,7 @@ tcm.mif: $(TCM_IMAGE).hex $(ROOT)/tools/fw_mif.py
 	$(FW_MIF) $< $@ --words 4096
 
 # the power-up contents of spu_decode's spubuf and of its bitmap (their ram_init_file): the
-# same image's .xtext, padded to 64 KiB, the last word balancing the sum (dvd/fw_xmem.sv)
+# same image's .xtext, padded to 80 KiB, the last word balancing the sum (dvd/fw_xmem.sv)
 xmem.mif: $(TCM_IMAGE).xhex $(ROOT)/tools/fw_mif.py
 	$(FW_MIF) $< $@ --xmem
 xmem2.mif: $(TCM_IMAGE).xhex $(ROOT)/tools/fw_mif.py

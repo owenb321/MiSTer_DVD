@@ -119,9 +119,9 @@ module reader_fwbox #(
     reg [31:0] cf_rbn_l;
     always @(posedge bclk) if (rw_stb && rw_ack && rw_we && rw_addr[13]) begin
         if (rw_addr[12:2] == 11'h430) cf_rbn_l <= rw_wdata;
-        if (rw_addr[12:2] == 11'h436 && xm_img[16384 + rw_wdata[7:0]] !== cf_rbn_l)
+        if (rw_addr[12:2] == 11'h436 && xm_img[20480 + rw_wdata[7:0]] !== cf_rbn_l)
             $fatal(1, "reader_fwbox: xd_cfirst[%0d] = %h, the reader's cell starts at %h",
-                   rw_wdata[7:0], xm_img[16384 + rw_wdata[7:0]], cf_rbn_l);
+                   rw_wdata[7:0], xm_img[20480 + rw_wdata[7:0]], cf_rbn_l);
     end
 
     // The palette (dvd/fw/pal.h pal_put): each raw entry given to the reader must be followed

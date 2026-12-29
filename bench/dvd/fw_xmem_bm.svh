@@ -15,8 +15,8 @@
     integer     xm_lat = 10, xm_t = 0, xm_beat = 0, xm_miss = 0, xm_k;
     reg [4095:0] xm_hex;
     initial begin
-        for (xm_k = 0; xm_k < 16384; xm_k = xm_k + 1) xm_img[xm_k] = 32'd0;
-        for (xm_k = 16384; xm_k < 262144; xm_k = xm_k + 1) xm_img[xm_k] = 32'hDEAD_0000 | xm_k;
+        for (xm_k = 0; xm_k < 20480; xm_k = xm_k + 1) xm_img[xm_k] = 32'd0;
+        for (xm_k = 20480; xm_k < 262144; xm_k = xm_k + 1) xm_img[xm_k] = 32'hDEAD_0000 | xm_k;
         if ($value$plusargs("XHEX=%s", xm_hex)) $readmemh(xm_hex, xm_img);
 `ifdef FW_XHEX_DEF
         else $readmemh(`FW_XHEX_DEF, xm_img);   // the includer's default image

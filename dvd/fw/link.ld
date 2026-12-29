@@ -1,10 +1,10 @@
 /* link.ld -- the TCM at 0 (16 KiB), and XMEM at 0x4000_0000: cold code in DDR3
- * (dvd/fw/xmem.h, docs/firmware_model.md 4c). XMEM is 64 KiB (its hosts, spubuf and the bitmap) less
+ * (dvd/fw/xmem.h, docs/firmware_model.md 4c). XMEM is 80 KiB (its hosts, spubuf and the bitmap) less
  * the last word, which tools/fw_mif.py fills to balance the image's sum to 0xF1A5C0DE. */
 ENTRY(_start)
 MEMORY { TCM (rwx) : ORIGIN = 0x00000000, LENGTH = 16K
-         XMEM (rx) : ORIGIN = 0x40000000, LENGTH = 65532
-         XDATA (rw) : ORIGIN = 0x40010000, LENGTH = 896K }
+         XMEM (rx) : ORIGIN = 0x40000000, LENGTH = 81916
+         XDATA (rw) : ORIGIN = 0x40014000, LENGTH = 880K }
 SECTIONS {
     /* Cold code (FW_COLD: .text.unlikely*) first, then the hot code in one contiguous run:
      * the I-cache is 4 KiB, direct-mapped, and the main loop's lines must not alias each
@@ -18,8 +18,8 @@ SECTIONS {
     .data : { *(.data*) *(.sdata*) } > TCM
     .bss  : { __bss_start = .; *(.bss*) *(.sbss*) *(COMMON) . = ALIGN(4); __bss_end = .; } > TCM
     /* tables in DDR3 (xdata.h): no contents in the image, none at reset */
-    .xdata (NOLOAD) : { *(.xdata.cf) *(.xdata.lg) *(.xdata) . = ALIGN(4); __gp0 = .; *(.xdata.gp) } > XDATA   /* xd_cfirst first, at 0x4001_0000, then
-                                               * the logo's state, 0x4001_0400: the benches' addresses */
+    .xdata (NOLOAD) : { *(.xdata.cf) *(.xdata.lg) *(.xdata) . = ALIGN(4); __gp0 = .; *(.xdata.gp) } > XDATA   /* xd_cfirst first, at 0x4001_4000, then
+                                               * the logo's state, 0x4001_4400: the benches' addresses */
     /* what gp reaches, 4 KB around it: the VCD player's structs (FW_XGP). The linker turns each
      * lui + load of theirs into one load off gp, which start.S sets */
     __global_pointer$ = __gp0 + 0x800;

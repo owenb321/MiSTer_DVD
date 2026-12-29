@@ -628,8 +628,12 @@ from `EXT/PSD_X.VCD` (an SVCD's PSD holds its button areas itself). Sized to the
   Which streams a film has comes from the demux instead: `ps_demux.strm_seen`, streams met since the last jump.
 
 **Menus** (`dvd/fw/pbc.h`, the rules at its top). Up/Down steps a number, Select takes it, digits work directly (a second digit
-within 1.5 s when the list has that many), Next/Prev/Return follow the disc's links, Menu goes to the last selection list and Title to the
+within 1.5 s when the list has that many), Return and, in a selection list, Next/Prev follow the disc's links, Menu goes to the last selection list and Title to the
 first. A key starts the list's wait again, so stepping through a menu never runs into its timeout.
+**Next/Prev in a play list** go to the list's next (previous) item, and only from the last (first) one to the list's link; an SVCD first steps
+over the entry points inside the item, and not back past the entry an item starts at (White Book A.III.3; SVCD A.3). The first version followed
+the link at once and `tools/vcd_model.py` had the same misreading, so every random disc agreed; no real disc here has a list of two items to show it.
+Where a list has no such link, the entry points are stepped instead of nothing (ours). A list's play time holds for each of its items.
 A list with button areas (an extended list) gets its choice lit through the DVD highlight registers, and the arrows go by position:
 the nearest box within two across for one along, else the numbers are stepped. The boxes of one row are seldom level to the line (QG0012's
 differ by a line or two), so without that cone Up walked along the row. Two things the box needs that a DVD's does not:
@@ -689,7 +693,7 @@ ps_demux (0x70 + stream, or 0x00-0x03) -> cd_sub.sv, one byte -> pbsub.h: ring, 
   Three earlier shapes were too slow: state in DDR3 (36,000 to 64,000 cycles a visit), state copied to the stack each visit (one byte a visit),
   and a slice of 1,500 cycles (four pixels' codes a visit).
 - **Cost:** 84 of the TCM's last 112 bytes, 150 KB of XDATA (a DVD-VR table's room is shared), and nearly all the code space:
-  **about 120 bytes of XMEM are left** (8 before `gp`, `firmware_model.md` §4c). The next firmware feature has to make room first.
+  the 64 KB image was full with it (120 bytes left), so it is 80 KB since (`firmware_model.md` §4c).
 - **Bounds.** Pictures up to 65,535 bytes and 720x576. ⚠ One that is longer than 52 KB as a DVD unit (`spu_decode`'s memory) is left out
   and raises the firmware fault. Only a screenful of noise is: 480x400 random pixels. Subtitles are a few KB.
 

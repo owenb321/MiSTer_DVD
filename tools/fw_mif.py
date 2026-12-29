@@ -6,14 +6,14 @@ Four modes:
       the TCM: one 32-bit word per line in, a word-wide MIF of that depth out
       (dvd/fw_cpu_sys.sv's ram_init_file).
   fw_mif.py <image.xbin> <out.xhex> --xhex
-      the XMEM image (objcopy -j .xtext): padded to its 65,536 bytes, the last word
+      the XMEM image (objcopy -j .xtext): padded to its 81,920 bytes, the last word
       set so the little-endian word sum is 0xF1A5C0DE (dvd/fw_xmem.sv's SUM_MAGIC), written
-      as 16,384 words for the benches' $readmemh.
+      as 20,480 words for the benches' $readmemh.
   fw_mif.py <image.xhex> <out.mif> --xmem
       that image's first 53,248 bytes as a byte-wide MIF (dvd/spu_decode.sv's spubuf
       ram_init_file).
   fw_mif.py <image.xhex> <out.mif> --xmem2
-      its last 12,288 bytes as the first 49,152 entries of a 2-bit MIF, low bits first,
+      its last 28,672 bytes as the first 114,688 entries of a 2-bit MIF, low bits first,
       zeros after them (dvd/spu_decode.sv's bmp ram_init_file).
 
 A firmware-only change goes into a fitted design with `quartus_cdb --update_mif` +
@@ -21,7 +21,7 @@ A firmware-only change goes into a fitted design with `quartus_cdb --update_mif`
 """
 import argparse, sys
 
-XBYTES = 65536        # the image
+XBYTES = 81920        # the image
 HBYTES = 53248        # of it in spubuf
 BMP_N = 414720        # the bitmap's entries
 MAGIC = 0xF1A5C0DE

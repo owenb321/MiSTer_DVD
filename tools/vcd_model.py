@@ -288,9 +288,7 @@ class Player:
         self.shown, self.first, self.queued, self.limit = 0, None, None, 0
         self.stopped, self.list, self.idx = False, l, 0
         if l.kind == 'play':
-            if l.time:
-                self.limit = l.time * 20 // 3 + 50
-            self.item_or_over(l.items[0] if l.items else 0)
+            self.nth(0)
         elif l.kind == 'select':
             self.home = ofs
             self.turns = 1 if self.silent_still(l.items[0]) else l.loop or None
@@ -300,6 +298,12 @@ class Player:
             if not (d.svcd and self.silent_still(l.items[0]) and self.item(l.items[0])):
                 self.state = 'holds'
         return True
+
+    def nth(self, i):
+        """a play list's item; the list's play time is for each of them"""
+        l = self.list
+        self.idx, self.limit = i, l.time * 20 // 3 + 50 if l.time else 0
+        self.item_or_over(l.items[i] if l.items else 0)
 
     def in_list(self, kind=None):
         return not self.stopped and self.list is not None and kind in (None, self.list.kind)
@@ -327,9 +331,8 @@ class Player:
         self.state = 'holds'
         l = self.list
         if l.kind == 'play':
-            self.idx += 1
-            if self.idx < len(l.items):
-                self.item_or_over(l.items[self.idx])
+            if self.idx + 1 < len(l.items):
+                self.nth(self.idx + 1)
             elif not self.goto(l.next):
                 self.stopped = True
             return
@@ -363,25 +366,43 @@ class Player:
         k = max(0, bisect.bisect_right([s * 2352 // 2048 for _, s in self.d.entries], pos) - 1)
         return k, pos >= self.d.entries[k][1] * 2352 // 2048 + 258
 
-    def chapters(self, step, n):
+    def chapters(self, step, n, item=None):
+        """`item`: only inside this play item; False if there is no entry point that way"""
         d = self.d
         if (self.list or self.stopped) and not self.film:
-            return
+            return False
         self.follow()
         k, late = self.entry()
         mine = [j for j, (t, _) in enumerate(d.entries) if self.list is None or t == d.entries[k][0]]
         j = mine.index(k)
+        first = 0
+        if item is not None and item - 100 in mine and mine.index(item - 100) <= j:
+            first = mine.index(item - 100)
         if step > 0:
             if j + n >= len(mine):
-                return
+                if self.list is None or j + 1 == len(mine):
+                    return False
+                n = len(mine) - 1 - j
             j += n
         else:
-            j = max(0, j - (n - late))
+            if item is not None and j == first and not late:
+                return False
+            j = max(first, j - (n - late))
         self.limit = 0
         self.play(d.entries[mine[j]][1], self.play_[1], 0, self.film)
+        return True
 
     def skip(self, step, n):
         l = self.list if self.in_list() else None
+        if l and l.kind == 'play':
+            # White Book A.III.3 and the SVCD's A.3: what is left of the item (SVCD: its entry
+            # points), then of the list, and only then its link
+            if self.d.svcd and self.chapters(step, n, l.items[self.idx] if l.items else 0):
+                return
+            rest = l.items[self.idx + 1:] if step > 0 else l.items[:self.idx]
+            if rest:
+                self.nth(self.idx + step * min(n, len(rest)))
+                return
         if not (l and l.kind != 'end' and self.choose(l.next if step > 0 else l.prev)):
             self.chapters(step, n)
 

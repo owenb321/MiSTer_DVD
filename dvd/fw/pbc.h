@@ -8,8 +8,10 @@
  * numbers are links, offsets of other lists; 0xFFFF is "nothing here".
  *
  * Without lists, or with Disc Menus off, the disc plays from its first film to its end and
- * Prev/Next step over the entry points. That is also what Prev/Next do in a list that has no
- * such link.
+ * Prev/Next step over the entry points. In a play list they step over its items, and only from
+ * the last (first) one follow the list's link; an SVCD's first step over the entry points inside
+ * the item. In a selection list they are its links. Ours: where a list has no such link they
+ * step over the film's entry points, too, rather than do nothing.
  *
  * The disc's rules kept on purpose: a selection made while a "delayed" list's item still plays
  * waits for its end; a Timeout without a link picks a number at random; a wait of 255 is for
@@ -187,6 +189,13 @@ FW_XMEM static void pb_linear(uint32_t s)      /* from sector s to the end of th
     pb.mode = PB_LINEAR; pb.type = 0; pb.num = pb.dig = 0; pb.pend = PB_OFF;
     pb_play(s, xd_vtrk[vc.last].end, 0, 0);
 }
+/* a play list's item i. Its play time, in 1/15 s, is for each of them; and half a second to start */
+FW_XMEM static void pb_nth(uint32_t i)
+{
+    uint32_t t = p16(pb.o + 10u);
+    pb.i = i; pb.lim = t ? t * 20u / 3u + 50u : 0u;
+    pb_start(i < pb.n ? p16(pb.o + 14u + 2u * i) : 0u);
+}
 /* go to the list at offset `ofs`. A damaged one: 0, and nothing changes */
 FW_XMEM static int pb_goto(uint32_t ofs)
 {
@@ -198,9 +207,7 @@ FW_XMEM static int pb_goto(uint32_t ofs)
     pb.i = pb.num = pb.dig = pb.lim = 0; pb.pend = PB_OFF;
     if (t == 0x10u) {
         pb.n = p8(o + 1u);
-        t = p16(o + 10u);                      /* 1/15 s, each item; and half a second to start */
-        if (t) pb.lim = t * 20u / 3u + 50u;
-        pb_start(pb.n ? p16(o + 14u) : 0u);
+        pb_nth(0);
     } else if (t == 0x1Fu) {
         pb.mode = PB_STOP;
         if (!vc.svcd || !pb_still(p16(o + 2u)) || !pb_item(p16(o + 2u))) { pb.st = PS_HOLD; pb_out(); }
@@ -246,21 +253,38 @@ FW_XMEM static void pb_aim(void)
     pb.trk = t; pb.end = xd_vtrk[t].end; pb.lim = 0;
     pb_end();
 }
-/* Prev/Next by entry point: `n` steps, inside the film a list plays, anywhere without a list */
-FW_XMEM static void pb_step(uint32_t next, uint32_t n)
+/* Prev/Next by entry point: `n` steps, inside the film a list plays and not before entry `lo`,
+ * anywhere without a list. 0: there was none that way (`any`: then to where it is, again) */
+FW_XMEM static uint32_t pb_step(uint32_t next, uint32_t n, uint32_t lo, uint32_t any)
 {
-    uint32_t past, e = pb_entry(&past), t = xd_ventt[e];
-    if (pb.mode != PB_LINEAR) { if (!pb.trk) return; pb_aim(); t = pb.trk; }    /* nothing in a still */
+    uint32_t past, e = pb_entry(&past), t = xd_ventt[e], lin = pb.mode == PB_LINEAR;
+    if (lo > e) lo = 0;                                        /* the viewer sought back past it */
+    if (!lin) { if (!pb.trk) return 0; pb_aim(); t = pb.trk; }                  /* nothing in a still */
     for (; n; n--) {
         if (next) {
-            if (e + 1u >= vc.nent || (pb.mode != PB_LINEAR && xd_ventt[e + 1u] != t)) break;
-            e++;
-        } else if (past) past = 0;
-        else if (e && (pb.mode == PB_LINEAR || xd_ventt[e - 1u] == t)) e--;
+            if (e + 1u >= vc.nent || (!lin && xd_ventt[e + 1u] != t)) break;
+            e++; any = 1;
+        } else if (past) { past = 0; any = 1; }
+        else if (e > lo && (lin || xd_ventt[e - 1u] == t)) { e--; any = 1; }
     }
-    if (next && n) return;                                     /* past the last: as on a DVD, nothing */
+    if (!any || (lin && next && n)) return 0;                  /* past the last: as on a DVD, nothing */
     pb.lim = 0;                                                /* the play time was from the item's start */
     pb_play(xd_vent[e], pb.end, 0, pb.trk);
+    return 1;
+}
+FW_XMEM static void pb_skip(uint32_t next, uint32_t n)
+{
+    uint32_t sel = pb.mode == PB_LIST && PB_SEL, t;
+    if (pb.mode == PB_LIST && !sel) {
+        t = p16(pb.o + 14u + 2u * pb.i) - 100u;                /* an item can start at an entry point */
+        if (vc.svcd && pb_step(next, n, t < vc.nent && xd_ventt[t] == pb.trk ? t : 0u, 0)) return;
+        if (next ? pb.i + 1u < pb.n : pb.i) {
+            t = next ? pb.i + n : pb.i - n;                    /* many at once stop at the list's end */
+            pb_nth(!next && n > pb.i ? 0u : t < pb.n ? t : pb.n - 1u);
+            return;
+        }
+    }
+    if (!pb_go(pb_link((sel ? 6u : 4u) + 2u * next))) (void)pb_step(next, n, 0, !next);
 }
 /* the item is over (or its loop is) */
 FW_XMEM static void pb_ended(void)
@@ -278,7 +302,7 @@ FW_XMEM static void pb_timeout(void)
     uint32_t t, k, n;
     pb.st = PS_HOLD;
     if (!PB_SEL) {
-        if (++pb.i < pb.n) { pb_start(p16(pb.o + 14u + 2u * pb.i)); return; }
+        if (pb.i + 1u < pb.n) { pb_nth(pb.i + 1u); return; }
         if (!pb_goto(p16(pb.o + 6u))) { pb.mode = PB_STOP; pb_out(); }
         return;
     }
@@ -347,10 +371,7 @@ FW_XMEM static void pb_digit(uint32_t d)
 FW_XMEM static void pb_key(uint32_t k, uint32_t n)
 {
     uint32_t sel = pb.mode == PB_LIST && PB_SEL;
-    if (k == K_NEXT || k == K_PREV) {
-        if (!pb_go(pb_link(k == K_NEXT ? (sel ? 8u : 6u) : (sel ? 6u : 4u)))) pb_step(k == K_NEXT, n);
-        return;
-    }
+    if (k == K_NEXT || k == K_PREV) { pb_skip(k == K_NEXT, n); return; }
     if (!pb.on) return;
     if (k == K_RET) { (void)pb_go(pb_link(sel ? 10u : 8u)); return; }
     if (k == K_MENU || k == K_TITLE) {

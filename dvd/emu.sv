@@ -4882,7 +4882,7 @@ dts_cb_mem dts_cb_mem_inst (
 // ONCE per configuration through spubuf's own read port to ram2 byte 0x30810000 (after the
 // codebooks' 64 KB: the retired HPS audio ring's region), checks its sum, zeroes both,
 // then serves the CPU's XMEM window from a line buffer. The CPU is held in reset until
-// the copy is done (~6 ms), spu_decode until the scrub is. ram2 now has two masters:
+// the copy is done (~19 ms), spu_decode until the scrub is. ram2 now has two masters:
 // ram2_arb, round robin, responses routed in order. Never silent: a failed sum (xm_xok
 // low) or an owner-FIFO overflow joins fw_io_err in telemetry word 26 [5] (fw_fault), and
 // the firmware reads xm_xok (IN_SYS) before it calls into the window.
@@ -4915,7 +4915,7 @@ ram2_arb ram2_arb_inst (
 assign DDRAM2_CLK = clk_sys;
 
 wire        xm_h_own, xm_h_we, xm_h_we2, xm_cpu_hold, xm_xok;
-wire [15:0] xm_h_raddr, xm_h_waddr;
+wire [16:0] xm_h_raddr, xm_h_waddr;
 wire  [7:0] xm_h_q;
 wire  [1:0] xm_h_q2;
 wire [31:0] xm_sum;                       // what the copy summed (not in telemetry: full)
@@ -4923,7 +4923,7 @@ wire        xm_stb, xm_we, xm_ack;
 wire [19:2] xm_addr;
 wire [31:0] xm_data, xm_wdata;
 wire  [3:0] xm_sel;
-fw_xmem #(.DDR_BASE(29'h0610_2000), .XBYTES(65536), .HBYTES(53248)) fw_xmem_inst (
+fw_xmem #(.DDR_BASE(29'h0610_2000), .XBYTES(81920), .HBYTES(53248)) fw_xmem_inst (
     .clk          (clk_sys),
     .rst_n        (reset_n),
     .h_own        (xm_h_own),
