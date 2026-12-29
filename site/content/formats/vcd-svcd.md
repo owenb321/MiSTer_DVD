@@ -65,6 +65,16 @@ through the entry points first) before moving on to the next page. The stops are
 bar. The bar and the clock cover the film you are watching. On a disc with several, the status line shows
 `TR n/N` and comes up by itself as each new one begins; on a disc with one film it counts the entry points, `CH n/N`.
 
+## Fast forward and rewind
+
+Hold **Fast Fwd** or **Rewind** in a film and it plays at speed, exactly as a DVD does: see
+[Controls](../playback/controls.md#during-playback). In a menu the buttons scrub instead.
+
+## When the disc pauses itself
+
+Some discs stop on a picture by themselves: a slide show, a lesson, a quiz. The film goes on after the time
+the disc's author chose, or when you press **Play/Pause** or, in a menu, make a choice. Nothing is shown on screen for such a pause.
+
 ## Audio: two languages on one disc
 
 Video CDs often put one language on the left channel and another on the right, or a karaoke

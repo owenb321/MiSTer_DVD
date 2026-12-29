@@ -72,6 +72,18 @@ if [ "${1:-}" = "--red" ]; then
     mutant R22_vcd_entries  pbc.h    's/if (vc.svcd \&\& pb_step/if (pb_step/'
     mutant R23_before_item  pbc.h    's/== pb.trk ? t : 0u, 0))/== pb.trk ? 0u : 0u, 0))/'
     mutant R24_first_time   pbc.h    's/pb.lim = t ? t/pb.lim = t \&\& !i ? t/'
+    mutant A1_at_once       pbc.h    's/if (d & 4096u) { pb.ta = 1; return; }/if (d \& 4096u) { pb.ta = 1; }/'   # before its picture is up
+    mutant A2_stale_clock   pbc.h    's/if (!pb.ta \&\& ++pb.tage < PB_STALE) return;//'                      # by the last stream's clock
+    mutant A3_never_late    pbc.h    's/if (!pb.ta \&\& ++pb.tage < PB_STALE) return;/if (!pb.ta) return;/'
+    mutant A4_two_of_one    pbc.h    's/if (d \&\& w != pb.tl) {/if (d) {/'                                   # a picture's two marked sectors
+    mutant A5_item_wait     pbc.h    's/VC_NONE : pb_secs(13u);/VC_NONE : pb_secs(12u);/'
+    mutant A6_menu_timed    pbc.h    's/pb.apw = PB_SEL ? VC_NONE : pb_secs(13u);/pb.apw = pb_secs(13u);/'
+    mutant A7_kept_by_jump  pbc.h    's/if (!s || pb.mode != PB_LIST || pb.st != PS_PLAY) { pb.tn = 0; return; }/if (!s) return;/;s/pb.cut = pb.tn = pb.ap = 0/pb.cut = pb.ap = 0/'
+    mutant A8_cut_short     pbc.h    's/(pb.dry >= PB_DRY \&\& !pb.tn)/pb.dry >= PB_DRY/'                      # the item over before its last pause
+    mutant A9_deaf_paused   pbc.h    's/if (d \&\& w != pb.tl) {/if (d \&\& !paused \&\& w != pb.tl) {/'
+    mutant A10_no_end       pbc.h    's/ || (pb.apw != VC_NONE \&\& !--pb.apw)//'
+    mutant A11_queue_of_one pbc.h    's/else { if (!pb.tn)/else if (!pb.tn) { if (!pb.tn)/'
+    mutant A12_digit_stops  pbc.h    's/ else if (pb.ap) pb_digt();//'
 fi
 export HOSTS
 for k in $KINDS; do for s in $(seq "$SEEDS"); do echo "$k $s"; done; done \

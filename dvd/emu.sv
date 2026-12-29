@@ -1787,6 +1787,12 @@ wire       still_active;     // level: reader holds a menu still (watchdog-suppr
 wire       it_end_w;         // level: a VCD play item (or the stream) has ended, all of it handed out
 wire       it_start_w;       // one clk, with seek_ack: a VCD play item starts
 wire       vcd_menu;         // level: a VCD's selection list is up (firmware: OUT_VCD); the D-pad is its
+wire       seg_ack_w;        // one clk: a trick-play segment of a raw CD image starts (docs/firmware_model.md 4r)
+wire       seg_cut_w;        // one clk: its picture is through the ES filter
+wire       rd_trig_w;        // one clk: a sector with the auto pause bit leaves the reader
+wire [16:0] trig_mark;       // cd_trig: {count, that picture's time}
+wire       vcd_pause_w;      // level: the disc has paused itself (firmware: OUT_VCD)
+wire       vcd_trick_w;      // level: a film of a raw CD image plays; trick play may take it (OUT_VCD)
 wire [8:0] ps_strm_seen;     // streams the demux has met (ps_demux.sv)
 wire [1:0] vcd_vid_sid;      // the item's video stream: 0xE0 + this
 wire [7:0] cur_vts;          // VTS of the playing title (resume target)
@@ -1795,6 +1801,7 @@ wire [15:0] cur_pgcn_rd;     // PGCN of the loaded PGC (16-bit: 15-bit DVD field
 
 reg [31:0] joy_prev;
 reg        pause_q;
+reg        vcd_pause_q = 1'b0;
 // DVD-FORK (frame step B18): clk_sys toggle, edge-detected in clk_dec. Declared
 // here rather than at the CDC below because it is WRITTEN in the transport block
 // a couple of thousand lines earlier, and emu.sv has no `default_nettype none`.
@@ -2466,6 +2473,10 @@ always @(posedge clk_sys or negedge reset_n) begin
         // any VM jump / menu key resumes playback (a paused governor would
         // freeze the menu the VM is jumping to)
         if (jump_ack || it_start_w) pause_q <= 1'b0;   // and a VCD's next play item
+        // A VCD pauses itself (Auto Pause): the firmware's level, by its edges, so that the
+        // viewer's own Play in between ends it like any pause.
+        else if (vcd_pause_w ^ vcd_pause_q) pause_q <= vcd_pause_w;
+        vcd_pause_q <= vcd_pause_w;
 
         // BUTTON NAV (Phase 3): with a menu up and an armed HLI, the D-pad
         // walks the disc's button link graph and Select activates (the
@@ -2968,9 +2979,10 @@ always @(posedge clk_sys)
 // Allowed in a playing DVD title: cell mode, not a menu or an in-title menu, no
 // buttons armed, not a still, not stopped. Nothing here is a state trick play itself
 // changes: the reader never parks on a still in trick play, and PCI is gated off
-// (ps_demux .pci_enable below) so no buttons arm over trick frames.
-assign trick_allowed = cell_ready && !menu_active && !in_title_menu && !menu_nav &&
-                       !hl_btns_armed && !still_active && !stopped_w &&
+// (ps_demux .pci_enable below) so no buttons arm over trick frames. On a VCD/SVCD the
+// firmware knows what plays and says so (vcd_trick_w).
+assign trick_allowed = ((cell_ready && !menu_active && !in_title_menu && !menu_nav &&
+                         !hl_btns_armed && !still_active) || vcd_trick_w) && !stopped_w &&
                        !status[30];             // O[30] Trick Play = Off: FF/REW scrub
 assign trick_claim   = trick_allowed || trick_owns;
 // The controller is player firmware (dvd/fw/trick.h, docs/firmware_model.md 4b "Seventh
@@ -3926,7 +3938,7 @@ wire aud_drop_pulse = (jump_ack | seek_ack) & keep_vbuf;
 // run. ⚠ NOT gated on keep_vbuf: Harry Potter Interactive's Player Mode screen
 // (13r) is a title->title jump = a flush with no soft reset, and it fried
 // (blocky) at 7 of 12 swept flush positions until the run covered it too.
-wire es_stuff_arm  = jump_ack | seek_ack;
+wire es_stuff_arm  = jump_ack | seek_ack | seg_ack_w;
 // The AC-3/DTS/MP2 REFRAMERS' reset (rf_rst_n): the core reset, an audio-track switch
 // (aud_realign_q, above), and a HARD AUDIO FLUSH (rf_flush_q) -- never pipe_rst_n, and
 // never a keep_vbuf hop.
@@ -4300,6 +4312,9 @@ dvd_iso_reader dvd_iso_reader_inst (
     .lin_blk_o            (lin_blk_w),
     .it_end_o             (it_end_w),         // a VCD play item is parked at its end (§4r)
     .it_start_o           (it_start_w),
+    .seg_cut              (seg_cut_w),        // trick play there
+    .seg_ack              (seg_ack_w),
+    .trig_o               (rd_trig_w),
 
     .debug_active         (streamer_active),
     .debug_iso_mode       (iso_mode_w),
@@ -4316,9 +4331,12 @@ dvd_iso_reader dvd_iso_reader_inst (
 // STC; aud_frame_pts tags each audio_ring frame). aud_ready is tied high so audio
 // PES never stalls the shared in_ready.
 // =========================================================================
+// A trick-play segment on a raw CD image (seg_ack, docs/firmware_model.md 4r) empties what is in front of
+// the decoder and nothing behind it: this FIFO, the demux, the ES filter. Everything else keeps playing.
+wire front_rst_n = pipe_rst_n & ~seg_ack_w;
 ps_stream_fifo ps_stream_fifo_inst (
     .clk          (clk_sys),
-    .rst_n        (pipe_rst_n),
+    .rst_n        (front_rst_n),
 
     // CD-DA/WAV mode routes the reader's bytes STRAIGHT to the PCM path (the
     // dvd_audio_decode cdda_wr_* port below) — nothing enters the demux, so
@@ -4339,7 +4357,7 @@ assign demux_in_ready = ps_demux_in_ready & ~hli_pci_hold;
 
 ps_demux ps_demux_inst (
     .clk          (clk_sys),
-    .rst_n        (pipe_rst_n),
+    .rst_n        (front_rst_n),
 
     // Input side <- ps_stream_fifo
     .in_byte      (demux_in_byte),
@@ -4426,7 +4444,7 @@ ps_demux ps_demux_inst (
     // A program end code on a LINEAR stream parks the demux until the old stream has
     // played out (the junction controller beside vbuf_empty). Never in DVD cell mode:
     // there the navigation owns every cell junction.
-    .jn_en            (lin_mode_w),
+    .jn_en            (lin_mode_w & ~trick_hold),
     .jn_go            (dmx_jn_go),
     .jn_wait          (dmx_jn_wait),
     .it_end           (it_end_w),         // a VCD play item ended: bring its last picture out
@@ -5806,8 +5824,10 @@ seq_aspect seq_aspect_inst (
 );
 trick_es_filter trick_es_filter_inst (
     .clk       (clk_sys),
-    .rst_n     (pipe_rst_n),
+    .rst_n     (front_rst_n),
     .en        (trick_hold),
+    .once      (raw_mode_w),          // a segment is one picture, then nothing
+    .cut_o     (seg_cut_w),
     .in_byte   (sa_byte),
     .in_mark   (ps_vid_mark),
     .in_valid  (ps_vid_valid),
@@ -5824,7 +5844,7 @@ es_stuff #(.N(128)) es_stuff_inst (
     .clk        (clk_sys),
     .rst_n      (reset_n),            // NOT pipe_rst_n: it must survive the reset it keys on
     .arm        (es_stuff_arm),       // every jump/seek ack (13r: flushes too)
-    .pipe_rst_n (pipe_rst_n),
+    .pipe_rst_n (front_rst_n),
     .in_byte    (tf_byte),            // via the trick-play ES filter (a wire outside trick play)
     .in_mark    (tf_mark),
     .in_valid   (tf_valid),
@@ -7551,6 +7571,14 @@ always @(posedge clk_sys)
 // blend. Gate: bench/dvd/run_flashlight.sh.
 wire        hl2_hit_q;
 wire [31:0] hl_coli_w;
+cd_trig cd_trig_inst (                    // a VCD's Auto Pause: which picture has the bit
+    .clk       (clk_sys),
+    .rst_n     (pipe_rst_n),
+    .trig      (rd_trig_w & ~trick_hold),
+    .pts       (ps_vid_pts[23:11]),
+    .pts_valid (ps_vid_pts_valid),
+    .mark      (trig_mark)
+);
 cd_hl2 cd_hl2_inst (                      // an SVCD subtitle's second highlighted area
     .clk (clk_sys), .en (hl_on_w && video_live_s2 && raw_mode_w && !vcd_menu),
     .w_x (fw_out_flat[831:800]), .w_y (fw_out_flat[863:832]), .w_coli (fw_out_flat[895:864]),
@@ -7796,7 +7824,8 @@ fw_io #(.NIN(39), .NOUT(28), .NEV(32), .NPULSE(16), .NCAP(2), .NEVS(4), .NDAT(3)
                 hud_lv,
                 dsi_nv_pck_lbn,                                  // 28 IN_TRK_CUR
                 trick_nav_w,                                     // 27 IN_TRK_NAV
-                28'd0, trick_edge_w, trick_allowed,              // 26 IN_TRICK
+                11'd0, trig_mark,                                // 26 IN_TRICK (and the auto pause marks)
+                trick_edge_w, trick_allowed,
                 trick_held_rew, trick_held_ff,
                 24'd0, hud_nr_ch,                                // 25 IN_OV
                 lin_blk_w,                                       // 24 IN_TOC_LIN
@@ -7920,6 +7949,8 @@ assign vcd_sub_on       = fw_out_flat[710] & raw_mode_w;         //         [6]
 assign vcd_skind        = fw_out_flat[713:711];                  //         [9:7]
 assign vcd_ch           = fw_out_flat[709:708] & {2{raw_mode_w}}; //         [5:4]
 assign vcd_menu         = fw_out_flat[706] & raw_mode_w;         //         [2] (a level: it must not outlive the disc)
+assign vcd_pause_w      = fw_out_flat[714] & raw_mode_w;         //         [10]
+assign vcd_trick_w      = fw_out_flat[715] & raw_mode_w;         //         [11]
 wire   trick_enter_p    = fw_pulse[8];                           // PULSE_TRK_ENTER
 wire   trick_exit_p     = fw_pulse[9];                           // PULSE_TRK_EXIT
 assign trick_go         = fw_pulse[10];                          // PULSE_TRK_GO

@@ -641,6 +641,13 @@ module dvd_iso_reader #(
     // read delivered (or the file's own end). it_start_o: one cycle, with seek_ack, when one starts.
     output            it_end_o,
     output reg        it_start_o,
+    // Trick play there (4r "Fast forward and rewind"): with trick_en up a play item is a SEGMENT.
+    // It starts with seg_ack, which empties what is in front of the decoder and nothing else, and
+    // seg_cut (the ES filter has let one I picture through) stops the reads.
+    input             seg_cut,
+    output reg        seg_ack,
+    // AUTO PAUSE: one cycle, as the first byte of a sector with the submode's trigger bit leaves
+    output            trig_o,
 
     // Status taps (names kept from the retired debug-overlay era). All three
     // are live: debug_active drives LED_DISK, debug_iso_mode gates emu's
@@ -671,6 +678,7 @@ reg         asp_pend;
 wire        blk_last;                // strm_blk is the last block of the run / of the item
 reg         it_l;                    // the pending seek starts an item: seek_rbn_l is its first
 reg  [11:0] it_pos;                  // block, and this its raw_pos there
+reg         seg_done;                // trick play: this segment has given its picture
 wire [31:0] total_blocks;
 
 // =========================================================================
@@ -1327,6 +1335,7 @@ wire       map_wr   = map_on && !fw_on && rw_addr[12:6] == 7'h40 &&      // 11'h
 wire       map_go;                    // the firmware's run is taken (below strm_blk)
 // a play item is started between jobs: 11'h404 (go: its first block), 40C (map_end), 40F (raw_pos)
 wire       it_wr;                     // (below, with it_end_o)
+wire       it_park;
 reg        raw_mode;                  // mounted image is raw 2352-byte CD sectors (the deblocker, below)
 assign     toc_w    = rw_stb && !rw_ack && rw_we && (fw_own || (raw_mode && !fw_on)) && rw_addr[13] &&
                       rw_addr[12:5] == 8'h83 && rw_addr[4:2] <= 3'd4;     // 11'h418..11'h41C
@@ -1626,6 +1635,7 @@ wire [31:0] sec_sum_w = sec_base + sec_off;
 // bounded by DRAIN_WD); and ~jump_pending makes the "jump outranks seek" rule
 // explicit - the pending-jump window used to be ~us wide, but a gated natural
 // jump now pends for seconds, during which a latched seek must not slip past it.
+wire       seg_go    = raw_mode && trick_en && it_l;   // a play item in trick play (4r)
 wire       seek_jump = seek_pending && ~blk_inflight && ~jump_pending &&
                        (~snat_l || nat_done || drain_wd_hit);
 // A VM jump executes at a block boundary too, but only from a SETTLED state
@@ -2178,6 +2188,8 @@ always @(posedge clk or negedge rst_n) begin
         it_l         <= 1'b0;
         it_pos       <= 12'd0;
         it_start_o   <= 1'b0;
+        seg_ack      <= 1'b0;
+        seg_done     <= 1'b0;
         // ⚠ The CD/raw siblings belong here too, and their ABSENCE was a real
         // defect (2026-09-12): they were cleared ONLY by `start`, which issue
         // #48 gates on a non-zero img_size -- and an EJECT arrives as a
@@ -2417,7 +2429,7 @@ always @(posedge clk or negedge rst_n) begin
                 rw_rdata <= 32'd0;
                 if (!rw_we) begin
                     case (rw_addr[12:2])
-                    11'h000: rw_rdata <= {fw_on, fw_on && (state != S_FW), map_need, it_end_o, 12'd0,
+                    11'h000: rw_rdata <= {fw_on, fw_on && (state != S_FW), map_need, it_park, seg_done, 11'd0,
                                           fw_seq, fw_job};                  // JOB
                     11'h004: rw_rdata <= pb_sec;                            // PBSEC
                     // job 2's inputs (firmware_model.md §4e)
@@ -2622,6 +2634,9 @@ always @(posedge clk or negedge rst_n) begin
         end
         jump_ack   <= 1'b0;
         it_start_o <= 1'b0;
+        seg_ack    <= 1'b0;
+        if (!trick_en || start || seek_jump) seg_done <= 1'b0;
+        else if (raw_mode && seg_cut)        seg_done <= 1'b1;
         pgc_loaded <= fw_go_ld;    // GO_STUB / GO_FP: likewise
         pgc_error  <= fw_go_err;   // GO_DONE_ERR: the pulse lands with S_DONE
         vm_cell_cmd    <= 1'b0;
@@ -3151,7 +3166,8 @@ always @(posedge clk or negedge rst_n) begin
             seek_tm      <= 1'b0;          // consumed below (reads the old value)
             fw_on        <= 1'b0;          // a newer seek aborts an open JOB_TMAP (the only
                                            // job that runs in cell mode)
-            seek_ack     <= 1'b1;          // tell emu.sv to pulse load_flush
+            seek_ack     <= ~seg_go;       // tell emu.sv to pulse load_flush
+            seg_ack      <= seg_go;        // ...or, for a trick-play segment, the front alone
             // A seek issued while a menu PGC is loaded is a menu-internal
             // program/cell link (LinkPGN transition cell) -> hold the VBUF.
             // A title/gamepad transport seek (menu_dom=0) keeps vbuf_flush.
@@ -3165,7 +3181,7 @@ always @(posedge clk or negedge rst_n) begin
                 if (raw_mode) begin
                     strm_blk     <= it_l ? seek_rbn_l : ls_blk;
                     raw_pos      <= it_l ? it_pos     : ls_pos;
-                    it_start_o   <= it_l;
+                    it_start_o   <= it_l & ~seg_go;
                     raw_m2       <= 1'b0;
                     raw_sec_pass <= 1'b0;   // drop the partial head sector
                     raw_wcnt     <= 12'd0;
@@ -3867,7 +3883,7 @@ always @(posedge clk or negedge rst_n) begin
                         end
                         state <= S_CELL_LOAD;
                     end
-                end else if (!blk_inflight && !strm_done && cache_has_room && (!map_on || map_ok)) begin
+                end else if (!blk_inflight && !strm_done && !seg_done && cache_has_room && (!map_on || map_ok)) begin
                     // ext_start_q = ext_mem[strm_idx][start]; valid because every
                     // strm_idx change detours through S_EXT_LOAD before returning
                     // here. Menu domain bypasses the extent table (single VOB).
@@ -4486,6 +4502,18 @@ always @(posedge clk or negedge rst_n) begin
     else if (map_go)                         begin asp_pend <= (map_asp != lin_asp); asp_at <= wr_ptr; end
     else if (asp_pend && rd_ptr == asp_at)   begin lin_asp <= map_asp; asp_pend <= 1'b0; end
 end
+// A raw image's auto pause (4r), the same way: where the triggered sector's payload begins in the
+// cache. One at a time: a second before the first has left is the same moment on the screen.
+reg                  tr_pend;
+reg [ADDR_WIDTH-1:0] tr_at;
+assign trig_o = tr_pend && rd_ptr == tr_at;
+always @(posedge clk or negedge rst_n) begin
+    if (!rst_n)                             begin tr_pend <= 1'b0; tr_at <= 0; end
+    else if (start || seek_jump || trig_o)  tr_pend <= 1'b0;
+    else if (raw_mode && state == S_STREAM && sd_buff_wr && raw_pos == 12'd18 && raw_m2 &&
+             (&sd_buff_dout[5:4]) && !blk_last && !tr_pend)
+                                            begin tr_pend <= 1'b1; tr_at <= wr_ptr + {2'b00, raw_wcnt}; end
+end
 
 always @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
@@ -4497,7 +4525,7 @@ always @(posedge clk or negedge rst_n) begin
         pre_active      <= 1'b0;
         pre_idx         <= 2'd0;
         hunt_shift      <= 24'hFFFFFF;
-    end else if (start || seek_jump || jump_ack || seek_ack) begin
+    end else if (start || seek_jump || jump_ack || seek_ack || seg_ack) begin
         // Flush the output pipeline on load, an executing seek, a VM jump, or
         // a reader-internal PGC advance (menu next_pgcn - it pulses seek_ack)
         // so no stale cached bytes from the old position leak downstream.
@@ -4584,7 +4612,8 @@ assign raw_mode_o           = raw_mode;
 assign blk_last             = strm_blk + 32'd1 == map_end;
 assign it_wr                = raw_mode && !fw_on && rw_addr[12:6] == 7'h40 &&
                               (rw_addr[5:2] == 4'h4 || rw_addr[5:2] == 4'hC || rw_addr[5:2] == 4'hF);
-assign it_end_o             = raw_mode && state == S_DONE && !seek_pending;
+assign it_park              = raw_mode && state == S_DONE && !seek_pending;
+assign it_end_o             = it_park && !trick_en;    // a trick-play segment's end wants no filler
 assign cdda_mode_o          = cdda_mode;
 assign cdda_fs_o            = cdda_fs;
 assign wav_bad_o            = wav_bad;

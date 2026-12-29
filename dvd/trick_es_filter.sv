@@ -46,6 +46,8 @@ module trick_es_filter (
     input  wire       clk,            // clk_sys
     input  wire       rst_n,          // pipe reset: a seek or trick entry restarts the hunt
     input  wire       en,             // trick play active; 0 = transparent
+    input  wire       once,           // one picture a reset (a raw CD image's segments,
+                                      // docs/firmware_model.md 4r): after the cut, nothing
 
     input  wire [7:0] in_byte,        // <- ps_demux vid_*
     input  wire       in_mark,
@@ -57,6 +59,7 @@ module trick_es_filter (
     output wire       out_valid,
     input  wire       out_ready,
 
+    output reg         cut_o,         // one cycle: the picture is through
     output reg  [15:0] skip_n,        // first picture of a read was not an I-picture
     output reg  [15:0] pair_n         // field pairs passed
 );
@@ -90,7 +93,8 @@ module trick_es_filter (
                                       // i+1 / i+2 reach them: Quartus error 10232 at 6 bits)
     reg  [2:0] L, nd, base, cut;
     reg  [1:0] nst, nnpic;
-    reg        nfld, keep_now, skip_inc, pair_inc, reduce, sc;
+    reg        nfld, keep_now, skip_inc, pair_inc, reduce, sc, cut_now;
+    reg        fin;                   // `once`, and its picture is through
     integer    i;
 
     always @* begin
@@ -113,6 +117,7 @@ module trick_es_filter (
         skip_inc = 1'b0;
         pair_inc = 1'b0;
         reduce   = 1'b0;
+        cut_now  = 1'b0;
         base     = 3'd0;
         cut      = 3'd0;
         keep_now = (st == S_PASS);
@@ -130,6 +135,9 @@ module trick_es_filter (
                     keep_now = 1'b0; base = 3'd3; reduce = 1'b1;
                 end
             end
+        end else if (sc && a[31:24] == 8'hB3 && once && (fin || (st == S_PASS && npic != 2'd0))) begin
+            ak[3:0] = 4'b0000;                                 // the next I picture, already
+            nd = 3'd4; nst = S_HUNT; cut_now = ~fin;
         end else if (sc && a[31:24] == 8'hB3) begin             // sequence header: a read begins
             ak[3:0] = 4'b1111;
             nd = 3'd4; nst = S_PASS; nnpic = 2'd0; nfld = 1'b0;
@@ -142,6 +150,7 @@ module trick_es_filter (
             end else begin                                     // the cut (or still hunting):
                 ak[2:0] = 3'b000;                              // byte 3 stays held, it may be
                 nd = 3'd3; nst = S_HUNT;                       // the next header's first 00
+                cut_now = (st == S_PASS);
             end
         end else if (sc) begin                                 // any other start code
             ak[3:0] = {4{keep_now}};
@@ -169,7 +178,9 @@ module trick_es_filter (
 
     // ---- state ------------------------------------------------------------------------
     always @(posedge clk) begin
+        cut_o <= rst_n && en && !pop && take && cut_now;
         if (!rst_n || !en) begin
+            fin <= 1'b0;
             hb <= 48'd0; hm <= 6'd0; hk <= 6'd0;
             hl <= 3'd0; hd <= 3'd0; st <= S_HUNT; npic <= 2'd0; fld <= 1'b0; ecnt <= 2'd0;
             if (!rst_n) begin skip_n <= 16'd0; pair_n <= 16'd0; end
@@ -187,6 +198,7 @@ module trick_es_filter (
             hd   <= nd;
             st   <= nst;
             npic <= nnpic;
+            if (cut_now && once) fin <= 1'b1;
             if (skip_inc) skip_n <= skip_n + 16'd1;
             if (pair_inc) pair_n <= pair_n + 16'd1;
             // picture_coding_extension after the first picture's header: byte 0 is

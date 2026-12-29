@@ -51,10 +51,11 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
     source, so both had its mistakes: a 480-wide plane for text placed on 704, no page flags, Cr and Cb swapped. Rewritten from the
     specification, tests first (§3e). **Lesson:** an oracle taken from the same reading as the code proves only that the code was copied well.
   - **An SVCD's clock was up to twice too long;** it now goes by the disc's `SEARCH.DAT` (§3d "An SVCD's clock"), as do its jumps and scrubs.
+  - **Auto Pause**, and **fast forward and rewind at the DVD's speeds** (§3d; `run_vcd_trick.sh`).
   - A mutant in `run_vcd_sub.sh` printed for ever and its checker read it all, to 14 GB; the kernel then killed other programs. A runner that pipes a mutant
     into a program caps both ends.
 - **Left:** a physical disc in the drive, a real disc with subtitles, by eye on a CRT and by ear.
-- **Gates:** `run_vcd_fw.sh --red`, `run_vcd_player.sh --red`, `run_vcd_sub.sh --red`, `run_item.sh --red`, `check_vcd_wiring.py --red`.
+- **Gates:** `run_vcd_fw.sh --red`, `run_vcd_player.sh --red`, `run_vcd_trick.sh --red`, `run_vcd_sub.sh --red`, `run_item.sh --red`, `check_vcd_wiring.py --red`.
 
 ## Firmware model: ✅ HW, merge gate closed, not merged (2026-12-23/28; local branch)
 

@@ -660,6 +660,19 @@ Elapsed, total, preview, D-pad jumps and the held scrub all go by it.
   up to twice too long.
 - The end-to-end bench found that a Main table with as many entries as ours went unnoticed; ours is now known by the store's table count.
 
+**Auto Pause.** An author can mark a sector, and the player stops on its picture: a play list's film for a time the list gives, a selection list's
+until Play. Slide shows and lessons use it. The mark is a bit of the sector's submode, which only the reader sees, so it travels: reader
+(`trig_o`) → the next video time out of the demux (`dvd/cd_trig.sv`) → the firmware (`pb_trig`), which pauses when the clock gets there.
+The status line stays down, for the pause is the film's.
+
+**Fast forward and rewind** at the DVD's speeds and with its code (`trick.h`), on a VCD, an SVCD and a lone track. There is nothing to walk, so the
+firmware jumps by time (`own_trick`: `SEARCH.DAT` or the constant rate) and the reader plays from there until the ES filter has let one whole I
+picture through. Before this FF/REW held was a scrub there; it still is with `Trick Play` Off, in a menu's film and in a flat `.mpg`.
+- **Gate:** `run_vcd_trick.sh --red`: both features over discs of real MPEG packs, with the reader, demux, filter and CPU. Every segment's
+  bytes must be exactly the first I picture at or after its place. It found two faults nothing else could: Next pressed during a hold ended
+  the hold and was then lost to the track table's code, and behind a slow disc the clock ran one step late.
+- ⏳ No hardware round yet.
+
 **Verified in simulation:** the C against `tools/vcd_model.py`, an independent reading of the format, over random discs of twelve kinds with
 random keys, and over four real ones (`run_vcd_fw.sh --red`); reader, table store and CPU together (`run_vcd_player.sh --red`);
 the `emu.sv` seams (`tools/check_vcd_wiring.py --red`, `check_fw_io_wiring.py`).

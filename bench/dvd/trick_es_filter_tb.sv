@@ -8,15 +8,18 @@
 //   +OUT=<file>   output bytes
 //   +EN=<0|1>     trick play enable (default 1); 0 checks the filter is a wire
 //   +SEED=<n>     random gaps on in_valid and backpressure on out_ready (default 1)
+//   +ONCE=<0|1>  one picture a reset, then nothing (a raw CD image's segments; default 0)
 //   +GAPS=<0|1>   0 = in_valid and out_ready always high (default 1)
 //
-// Prints "skip_n <n> pair_n <n> in <n> out <n>" and PASS when the input ran out cleanly.
+// Prints "skip_n <n> pair_n <n> in <n> out <n> cuts <n>" and PASS when the input ran out cleanly.
 // Every port is connected (CLAUDE.md: an unconnected input floats Z).
 //
 module trick_es_filter_tb;
   reg clk = 0; always #18.5 clk = ~clk;          // 27 MHz
   reg rst_n = 0;
-  reg en = 1;
+  reg en = 1, once = 0;
+  wire cut;  integer cuts = 0, once_arg = 0;
+  always @(posedge clk) if (rst_n && cut !== 1'b0) cuts = cuts + 1;
 
   reg  [7:0] in_byte = 0;
   reg        in_mark = 0;
@@ -29,7 +32,7 @@ module trick_es_filter_tb;
   wire [15:0] skip_n, pair_n;
 
   trick_es_filter dut (
-    .clk(clk), .rst_n(rst_n), .en(en),
+    .clk(clk), .rst_n(rst_n), .en(en), .once(once), .cut_o(cut),
     .in_byte(in_byte), .in_mark(in_mark), .in_valid(in_valid), .in_ready(in_ready),
     .out_byte(out_byte), .out_mark(out_mark), .out_valid(out_valid), .out_ready(out_ready),
     .skip_n(skip_n), .pair_n(pair_n)
@@ -64,6 +67,7 @@ module trick_es_filter_tb;
     if (!$value$plusargs("IN=%s", inp)) $fatal(1, "need +IN=");
     if (!$value$plusargs("OUT=%s", outp)) $fatal(1, "need +OUT=");
     if ($value$plusargs("EN=%d", en_arg)) en = en_arg[0];
+    if ($value$plusargs("ONCE=%d", once_arg)) once = once_arg[0];
     void'($value$plusargs("SEED=%d", seed));
     void'($value$plusargs("GAPS=%d", gaps));
     fi = $fopen(inp, "rb");
@@ -77,7 +81,7 @@ module trick_es_filter_tb;
       if ((in_valid && in_ready) || (out_valid && out_ready)) idle = 0; else idle = idle + 1;
     end
     $fclose(fo);
-    $display("skip_n %0d pair_n %0d in %0d out %0d", skip_n, pair_n, n_in, n_out);
+    $display("skip_n %0d pair_n %0d in %0d out %0d cuts %0d", skip_n, pair_n, n_in, n_out, cuts);
     if (skip_n === 16'bx || pair_n === 16'bx) $fatal(1, "counters X");
     $display("PASS");
     $finish;

@@ -34,6 +34,7 @@
 #define PB_WD     500u                         /* or this long after its last byte (lin_junction.sv's numbers) */
 #define PB_LOOK   200u                         /* a film without the second stream the viewer chose shows it by then */
 #define PB_FRESH  10u
+#define PB_STALE  70u                          /* by now the clock is this stream's */
 #define PB_DIGIT  150u                         /* a second digit may follow for this long */
 
 enum { K_UP = 10, K_DN, K_LF, K_RT, K_SEL, K_RET = 17, K_MENU, K_TITLE, K_NEXT, K_PREV };
@@ -53,11 +54,15 @@ typedef struct {
     uint32_t aud, seen;                        /* Audio's choice, stream * 3 + channels; streams met in this film */
     uint32_t sub;                              /* Subtitle's: 0 off, 1-4 an SVCD's streams, 5-8 a CVD's */
     uint32_t pal, box;                         /* the item's lines are PAL's; a number's box is drawn */
+    uint32_t tn, ts, tl, ta, tage, tq[8];      /* auto pauses to come: how many, the count, the last; the first's: seen before, age */
+    uint32_t tk;                               /* trick play may take what plays */
+    uint32_t ap, apw;                          /* the disc has paused itself; for how long yet, VC_NONE: for ever */
     uint32_t gen;                              /* our track table's, in the store; 16: not seen yet */
     uint32_t t10, key, out, rnd, on;           /* bookkeeping: tick, key and output words, Disc Menus */
 } pbc_t;
 static FW_XGP pbc_t pb;
 static void own_scrub(void);                   /* player.c */
+static uint32_t own_trick(uint32_t now, uint32_t job);
 #define PB_SEL (pb.type == 0x18u || pb.type == 0x1Au)
 #ifndef PB_NO_SUB                              /* bench/dvd/vcd_fw_host.cpp: the menus alone */
 #include "pbsub.h"
@@ -94,22 +99,27 @@ FW_XMEM static void pb_out(void)
     if (a >= 3u) { a -= 3u; if ((pb.seen & 1u) || pb.t < PB_LOOK) w |= 1u << VCD_O_AUD; }
     w |= a << VCD_O_CH;
     if (pb.sub) w |= 1u << VCD_O_SUB | (uint32_t)(pb.sub <= 4u) << VCD_O_SKIND | ((pb.sub - 1u) & 3u) << (VCD_O_SKIND + 1u);
+    w |= pb.ap << VCD_O_PAUSE | pb.tk << VCD_O_TRICK;
     if (w != pb.out) { FW_OUT(OUT_VCD) = w; pb.out = w; }
 }
 FW_XMEM static void pb_end(void)               /* the block after the one with the item's last byte */
 {
     RD_W(W_IT_END) = (((pb.end + 1u) * 2352u - 1u) >> 11) + 1u;
 }
-FW_XMEM static void pb_play(uint32_t s, uint32_t e, uint32_t sid, uint32_t trk)
+FW_XMEM static void pb_at(uint32_t s)          /* start at sector s: a jump, or in trick play a segment */
 {
     uint32_t b = s * 2352u, ph = b & 2047u;
-    if (!trk || trk != pb.trk) pb.seen = 0;
-    pb.start = s; pb.end = e; pb.sid = sid; pb.trk = trk;
-    pb.dry = pb.wd = pb.t = pb.cut = 0; pb.st = PS_PLAY;
-    pb_out();                                  /* the stream first: the go flushes what is in flight */
-    pb_end();
     RD_W(W_IT_POS) = ph ? 2352u - ph : 0u;
     RD_W(W_IT_GO) = b >> 11;
+}
+FW_XMEM static void pb_play(uint32_t s, uint32_t e, uint32_t sid, uint32_t trk)
+{
+    if (!trk || trk != pb.trk) pb.seen = 0;
+    pb.start = s; pb.end = e; pb.sid = sid; pb.trk = trk;
+    pb.dry = pb.wd = pb.t = pb.cut = pb.tn = pb.ap = 0; pb.st = PS_PLAY;
+    pb_out();                                  /* the stream first: the go flushes what is in flight */
+    pb_end();
+    pb_at(s);
 }
 /* Play item `id`. 0: there is none (or "play nothing"): the picture stays and the list goes on */
 FW_XMEM static int pb_item(uint32_t id)
@@ -134,11 +144,15 @@ FW_XMEM static int pb_item(uint32_t id)
     }
     return 0;
 }
-FW_XMEM static __attribute__((noinline)) void pb_wait(void)   /* the list's wait byte; 255 is for ever */
+FW_XMEM static __attribute__((noinline)) uint32_t pb_secs(uint32_t o)  /* a wait byte, in ticks; 255 is for ever */
 {
-    uint32_t w = p8(pb.o + (PB_SEL ? 16u : 12u));
-    pb.wait = (w <= 60u ? w : (w - 60u) * 10u + 60u) * 100u;
-    if (w != 255u) pb.st = PS_WAIT;
+    uint32_t w = p8(pb.o + o);
+    return w == 255u ? VC_NONE : (w <= 60u ? w : (w - 60u) * 10u + 60u) * 100u;
+}
+FW_XMEM static __attribute__((noinline)) void pb_wait(void)
+{
+    pb.wait = pb_secs(PB_SEL ? 16u : 12u);
+    if (pb.wait != VC_NONE) pb.st = PS_WAIT;
 }
 /* a still without sound: showing it again changes nothing */
 FW_XMEM static int pb_still(uint32_t id)
@@ -389,10 +403,39 @@ FW_XMEM static void pb_key(uint32_t k, uint32_t n)
         pb_pick();
     } else { pb.dig = 0; pb_arrow(k); }
 }
+FW_XMEM static void pb_digt(void) { if (pb.dig && !--pb.digt) pb_pick(); }
+/* Auto Pause (docs/firmware_model.md 4r), once a tick: a triggered sector's picture comes up, and the disc
+ * pauses itself for its play list's time, or on a selection list until the viewer plays on */
+FW_XMEM static void pb_trig(uint32_t paused)
+{
+    uint32_t w = FW_IN(IN_TRICK) >> TRK_F_TRG_SH, s = w >> 13 & 15u, i, d;
+    w &= 8191u;
+    if (pb.ap && (!paused || pb.mode != PB_LIST || (pb.apw != VC_NONE && !--pb.apw))) {
+        pb.ap = 0; pb_out();
+        paused = 1;                                            /* no other this time */
+    }
+    if (!s) pb.ts = 0;                                         /* a jump: the stream they were of is gone */
+    if (!pb.ts) pb.tl = VC_NONE;
+    d = s != pb.ts; pb.ts = s;
+    if (!s || pb.mode != PB_LIST || pb.st != PS_PLAY) { pb.tn = 0; return; }
+    if (d && w != pb.tl) {
+        pb.tl = w;
+        if (pb.tn == 8u) RD_W(W_FAULT) = 1u;
+        else { if (!pb.tn) pb.ta = pb.tage = 0; pb.tq[pb.tn++] = w; }
+    }
+    if (!pb.tn || paused) return;
+    d = (FW_IN(IN_VCD) >> VCD_I_STC) - pb.tq[0];
+    if (d & 4096u) { pb.ta = 1; return; }                      /* still to come */
+    if (!pb.ta && ++pb.tage < PB_STALE) return;                /* or the clock is the last stream's */
+    pb.tn--; pb.ta = pb.tage = 0;
+    for (i = 0; i < pb.tn; i++) pb.tq[i] = pb.tq[i + 1u];
+    pb.apw = PB_SEL ? VC_NONE : pb_secs(13u);
+    if (pb.apw) { pb.ap = 1; pb_out(); }
+}
 /* one 10 ms tick. fl: IN_SCR_FLAGS; job: the reader's JOB word */
 FW_XMEM static void pb_tick(uint32_t fl, uint32_t job)
 {
-    if (pb.dig && !--pb.digt) pb_pick();
+    pb_digt();
     pb.rnd = (pb.rnd * 5u + 1u) & 255u;
     if (!(job & JOB_ITEM)) {
         if (pb.st != PS_PLAY && pb.mode != PB_STOP && pb.trk) pb.st = PS_PLAY;   /* the viewer went back into the film */
@@ -405,7 +448,7 @@ FW_XMEM static void pb_tick(uint32_t fl, uint32_t job)
     if (pb.st == PS_PLAY) {
         if ((fl & (SCR_F_AUD_DRY | SCR_F_VBUF_EMPTY)) == (SCR_F_AUD_DRY | SCR_F_VBUF_EMPTY)) pb.dry++;
         else pb.dry = 0;
-        if (pb.dry >= PB_DRY || ++pb.wd >= PB_WD) pb_ended();
+        if ((pb.dry >= PB_DRY && !pb.tn) || ++pb.wd >= PB_WD) pb_ended();
     } else if (pb.st == PS_WAIT) {
         if (pb.wait) pb.wait--; else pb_timeout();
     }
@@ -442,7 +485,15 @@ FW_XMEM static uint32_t vcd_pass(uint32_t now, uint32_t ev)
         return ev;
     }
     pb.seen |= k >> VCD_I_SEEN & 0x1FFu;
+    /* FF/REW held: trick play (docs/firmware_model.md 4r). It has a film that plays; not a still, not a
+     * menu, not in the disc's own pause. A key for elsewhere ends it first, and is taken once it is over */
+    pb.tk = vcd_on == 3u ? !(job & JOB_ITEM)
+          : pb.st == PS_PLAY && !(job & JOB_ITEM) && !pb.ap && (pb.mode == PB_LINEAR || (pb.trk && !PB_SEL));
+    c = own_trick(now, job);
+    if (c) pb.tk = c == 1u && !(ev & EV_TOC_SKIP) && (vcd_on == 3u || ((k >> VCD_I_MENUS & 1u) == pb.on
+                                                && (!((k ^ pb.key) & (15u << VCD_I_SEQ)) || (k & 31u) < K_RET)));
     pb_out();
+    if (c) return ev & ~EV_TOC_SKIP;                           /* the event stays up; toc.h must not take it meanwhile */
     if (sb_pass(k)) vcd_t0 = now - PB_TICK / 10u;              /* the main loop comes back in its next pass */
     if (vcd_on == 3u) return ev;
     own_scrub();
@@ -464,7 +515,9 @@ FW_XMEM static uint32_t vcd_pass(uint32_t now, uint32_t ev)
     pb.key = k;
     if (now - pb.t10 >= PB_TICK) {
         pb.t10 = now - pb.t10 >= 8u * PB_TICK ? now : pb.t10 + PB_TICK;
-        if (!(FW_IN(IN_OV_GEO) & OVG_PAUSE)) pb_tick(FW_IN(IN_SCR_FLAGS), job);
+        c = FW_IN(IN_OV_GEO) & OVG_PAUSE;
+        pb_trig(c);
+        if (!c) pb_tick(FW_IN(IN_SCR_FLAGS), job); else if (pb.ap) pb_digt();
     }
     if (pb.box && !pb.num) pb_box();
     return pb.pop != pb.popped ? ev | EV_LINK : ev;            /* a bit that only wakes the overlays: they read EVENTS */

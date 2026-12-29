@@ -146,7 +146,8 @@ jumps 0.5 / 1 / 2 / 10 / 30 / 60 / 120 s give 2× / 4× / 8× / 40× / 120× / 2
 - ~~Angle blocks: whether `fwda` stays inside the playing angle.~~ It does (41-disc sweep,
   "Angle blocks: the walk stays in its angle"). So do seamless-branch cells (below).
 - Entering: title domain only, playing, no buttons armed, no still.
-- `.mpg` and VCD have no nav packs: out of scope (they keep scrub-to-target).
+- `.mpg` has no nav packs: out of scope (it keeps scrub-to-target). ~~So has a VCD~~: since 2026-12-29 a VCD or SVCD has trick play
+  by *segments*, in the firmware (`firmware_model.md` §4r, `vcd_svcd.md` §3d; gate `run_vcd_trick.sh`).
 
 ## The splice through our decoder
 

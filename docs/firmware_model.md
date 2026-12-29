@@ -2271,9 +2271,10 @@ disc has 4), over all the films one after another, 32,767 points at most.
   the table's own total slips by about a second a film. `blk10` stays the constant, as the flag that a rate is known.
 - Before the first film (stills) the constant holds.
 
-**Auto Pause (written before its code).** A sector whose submode has the trigger bit (0x10) asks the player to pause on the picture it
+**Auto Pause (the contract, written before its code).** A sector whose submode has the trigger bit (0x10) asks the player to pause on the picture it
 belongs to: in a play list for the time in the list's byte 13 (coded as the wait is; 255 for ever), in a selection list with no time given,
-so for ever. A viewer's key goes on at once. Without lists there is no rule, and no pause.
+so for ever. A byte of 0 is no pause. Play goes on at once; the other keys do what they always do, and a digit's second still runs out. Without
+lists there is no rule, and no pause.
 - **The bit's way to the picture.** The reader sees the submode when the sector goes *into* its cache, far ahead of the screen. It keeps the
   cache address (one at a time; a second trigger before the first has left is the same moment) and pulses `trig_o` when that byte leaves.
   `dvd/cd_trig.sv` gives it the next video PTS out of the demux. The FIFO between them can make that one picture early; the
@@ -2282,11 +2283,11 @@ so for ever. A viewer's key goes on at once. Without lists there is no rule, and
   room; a slot of its own would touch every bench.)
 - **The firmware** keeps up to 8 of them (more: `W_FAULT`), the same time once, dropped at every item start and seek. The first in line
   fires when the clock reaches it, *having been seen before it*, or 0.7 s after it came: right after a flush the clock is still the old one.
-  An item does not end while one waits.
+  An item does not end while one waits. Those that arrive during a pause wait too; the viewer's own pause holds them all.
 - **`OUT_VCD [10]` `VCD_O_PAUSE`**: its rising edge sets `pause_q`, its falling edge clears it. The viewer's Play (or a jump) clears `pause_q`
   itself, and the firmware, seeing no `OVG_PAUSE`, drops the bit. The status line does not come up for a pause of the disc's own.
 
-**Fast forward and rewind (written before the code).** Trick play as on a DVD (`trick.h`: the same entry, speeds, cadence and exit), over a
+**Fast forward and rewind (likewise).** Trick play as on a DVD (`trick.h`: the same entry, speeds, cadence and exit), over a
 stream that has no VOBUs to walk. Measured: every I picture of the sampled discs follows a sequence header, at most 41 sectors apart on a VCD
 and 89 on an SVCD. So a **segment** is: start at a sector, stream until one I picture has passed `trick_es_filter`, stop.
 - **Start**: `W_IT_POS`, `W_IT_GO` as for an item, but while `trick_en` is up. The reader then pulses `seg_ack` instead of `seek_ack` and
@@ -2299,7 +2300,8 @@ and 89 on an SVCD. So a **segment** is: start at a sector, stream until one I pi
   At the film's edge trick play ends there, as at a DVD's.
 - **Who may**: `OUT_VCD [11]` `VCD_O_TRICK`: a film is playing, no menu, no still, no pause of the disc's own. `emu.sv` ORs it into
   `trick_allowed`. A key that starts another item first drops the bit, waits for the exit, then acts: a start while `trick_en` is up
-  would be a segment.
+  would be a segment. Meanwhile the event stays pending and is hidden from `toc.h`, which would answer it with a seek of its own.
+- **The clock** is of the place trick play is going to, not the reader's: with a block still on its way the reader is a step behind.
 - The exit is the ordinary seek to the last segment. A lone track without tables has it too. A flat `.mpg` does not: nothing says
   where its sectors start.
 

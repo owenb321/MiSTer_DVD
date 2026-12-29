@@ -74,7 +74,7 @@ module vcd_sub_tb;
     dvd_iso_reader dut (
         .rw_stb(rw_stb), .rw_we(rw_we_w), .rw_addr(rw_addr), .rw_wdata(rw_wdata), .rw_ack(rw_ack), .rw_rdata(rw_rdata),
         .fw_open(fw_open), .fw_bad(fw_bad),
-        .trick_en(1'b0), .trick_tier(2'd0), .trick_rev(1'b0), .trick_go(1'b0),
+        .trick_en(1'b0), .trick_tier(2'd0), .trick_rev(1'b0), .trick_go(1'b0), .seg_cut(1'b0),
         .cc_btns(1'b0), .agl_vm(4'd0), .agl_vm_en(1'b0), .vm_pre_done(1'b1),
         .clk(clk), .rst_n(~rst), .start(start), .file_size({32'd0, fsz}),
         .title_sel(7'd0), .aud_drained(1'b1), .vbuf_empty(1'b0),

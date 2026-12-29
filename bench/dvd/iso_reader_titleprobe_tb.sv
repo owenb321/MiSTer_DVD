@@ -74,7 +74,7 @@ module iso_reader_titleprobe_tb;
     `include "bench/dvd/reader_fw.svh"   // the player CPU: the reader's parse jobs (phase 3)
     dvd_iso_reader #(.NAV_CAP(1)) dut (
         `READER_FW_PORTS
-        .trick_en(1'b0), .trick_tier(2'd0), .trick_rev(1'b0), .trick_go(1'b0),   // trick play off (a new input floats Z)
+        .trick_en(1'b0), .trick_tier(2'd0), .trick_rev(1'b0), .trick_go(1'b0), .seg_cut(1'b0),   // trick play off (a new input floats Z)
         .cc_btns(1'b0),   // issue #176 hold off: a new input floats Z unless tied
         // every input driven: a floating input is X, and `!=` against X passes
         .clk(clk), .rst_n(rst_n), .start(start), .file_size(file_size),

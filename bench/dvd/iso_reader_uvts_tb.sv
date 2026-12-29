@@ -17,7 +17,7 @@ module iso_reader_uvts_tb;
     `include "bench/dvd/reader_fw.svh"
     dvd_iso_reader dut (
         `READER_FW_PORTS
-        .trick_en(1'b0), .trick_tier(2'd0), .trick_rev(1'b0), .trick_go(1'b0),
+        .trick_en(1'b0), .trick_tier(2'd0), .trick_rev(1'b0), .trick_go(1'b0), .seg_cut(1'b0),
         .cc_btns(1'b0), .agl_vm(4'd0), .agl_vm_en(1'b0), .vm_pre_done(1'b1),
         .clk(clk), .rst_n(rst_n), .start(start), .file_size({32'd0, img_n}),
         .title_sel(tsel), .aud_drained(1'b1), .vbuf_empty(1'b0),

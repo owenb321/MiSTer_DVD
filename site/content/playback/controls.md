@@ -49,10 +49,10 @@ itself to MiSTer as a keyboard counts, which is how a **remote** drives the play
     [D-pad seek](#d-pad-seek) does — six quick taps is one minute, and one seek happens when
     you stop. This works whether or not D-Pad Seek is switched on.
 
-    **Held** in a DVD film — or pressed repeatedly faster than about five times a second,
+    **Held** in a DVD, VCD or SVCD film — or pressed repeatedly faster than about five times a second,
     which is what most remotes send for a held button — they fast-forward or rewind at speed,
-    exactly as a held gamepad button does (see [During playback](#during-playback)). On a VCD, SVCD
-    or `.mpg` a held key still just adds up 10 s jumps. Files with no seek information — a
+    exactly as a held gamepad button does (see [During playback](#during-playback)). On a
+    `.mpg` or `.VOB` a held key still just adds up 10 s jumps. Files with no seek information — a
     bare `.m2v` — have no keyboard seek.
 
 ## Using a remote
@@ -336,7 +336,7 @@ does not flicker. See [Pausing interlaced video](../video/interlaced.md#pausing-
 
 **B2 / B3** step chapters.
 
-**B10 / B11** (`Fast Fwd` / `Rewind`) **held in a DVD film** — or the same keys held on a
+**B10 / B11** (`Fast Fwd` / `Rewind`) **held in a DVD, VCD or SVCD film** — or the same keys held on a
 keyboard or remote — play it forwards or backwards
 at speed: a new picture every quarter of a second, faster the longer you hold — **16×**, then
 **40×** after 2 seconds, **120×** after 4½ and **480×** after 8. The status line stays up
@@ -350,15 +350,15 @@ A physical disc and a disc image run at the same speeds. The core paces both to 
 drive can keep up with, so the only difference a slow drive makes is that a picture now and
 then stays up a little longer.
 
-A quick **tap** of B10 / B11 in a DVD film jumps 10 seconds, like the keyboard and remote;
+A quick **tap** of B10 / B11 in such a film jumps 10 seconds, like the keyboard and remote;
 it takes a hold of about half a second to start playing at speed.
 
 Trick play reads the disc four times a second. To spare a physical drive, set
 [**Trick Play**](settings.md) to **Off**: holding B10 / B11 then scrubs instead, as
 below, with a single seek when you let go, and the keyboard and remote keys jump 10 seconds
-per press, as they do outside a DVD film.
+per press, as they do everywhere else.
 
-**Held anywhere else** — a VCD, SVCD, `.mpg` or `.VOB` file, or a DVD scene with on-screen
+**Held anywhere else** — a `.mpg` or `.VOB` file, a menu, or a scene with on-screen
 buttons or a still picture — they **scrub** instead: a seek bar appears showing where you are
 and where you will land, and the seek happens when you release. The time shown counts from
 the time on screen. The target accelerates the longer you hold, so a brief hold nudges you

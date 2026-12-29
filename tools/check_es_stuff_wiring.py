@@ -14,7 +14,7 @@ What is checked:
     assigned from jump_ack and seek_ack with NO keep_vbuf term -- every junction,
     the keep_vbuf hop AND the flushing jump (docs/quant_matrix.md 13r: Harry
     Potter's title-domain stills fry on the flush path) -- and
-    .pipe_rst_n(pipe_rst_n);
+    .pipe_rst_n(front_rst_n);
   * ps_demux's .vid_ready is the shim's .in_ready net, not vidfeed_wr_ready;
   * the shim's .in_byte/.in_mark/.in_valid are ps_demux's .vid_byte/.vid_mark/
     .vid_valid nets;
@@ -120,8 +120,8 @@ def main():
             bad.append(f"es_stuff_arm is scoped to keep_vbuf hops: '{rhs.strip()}' -- "
                        "the flush junction (13r) is left uncovered")
     prn = net(sh, 'pipe_rst_n', 'es_stuff')
-    if prn != 'pipe_rst_n':
-        bad.append(f"es_stuff.pipe_rst_n is '{prn}', must be pipe_rst_n")
+    if prn != 'front_rst_n' or not re.search(r'wire\s+front_rst_n\s*=\s*pipe_rst_n\s*&\s*~seg_ack_w\s*;', src):
+        bad.append(f"es_stuff.pipe_rst_n is '{prn}', must be front_rst_n = pipe_rst_n & ~seg_ack_w, the demux's own reset")
     rst = net(sh, 'rst_n', 'es_stuff')
     if rst == 'pipe_rst_n':
         bad.append("es_stuff.rst_n is pipe_rst_n -- it must survive the reset it keys on")

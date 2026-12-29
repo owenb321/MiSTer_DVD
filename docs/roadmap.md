@@ -2330,7 +2330,7 @@ earlier scope), and whole-file seek + pause (raw seeks snap to a sector = pack
 boundary; flat `.mpg`/`.VOB` seeks re-sync via a post-seek pack hunt, and now seek
 too). Not in v1: VCD menus/PBC, CD-DA tracks, 2336-byte images.
 **2026-12-28 (`feature/vcd-player`, local, on the firmware model):** menus, stills, entry points, audio streams and
-channels, subtitles: `docs/vcd_svcd.md` §3d, §3e. ✅ HW from images. Left: CD-DA tracks of mixed discs; a physical disc; a real disc with subtitles.
+channels, subtitles: `docs/vcd_svcd.md` §3d, §3e. ✅ HW from images. Second round (12-29): `SEARCH.DAT` clock, Auto Pause, FF/REW at speed, ⏳ HW. Left: CD-DA tracks of mixed discs; a physical disc; a real disc with subtitles.
 ✅ HW gate passed 2026-08-24 (user report: VCD/SVCD good on analog + HDMI, seeking
 works). Remaining sub-items (NTSC cadence, 16:9 SVCD, release-build DVD regression):
 `docs/vcd_svcd.md` §6.

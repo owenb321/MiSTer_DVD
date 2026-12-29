@@ -4,8 +4,10 @@
 //   vcd_fw_host <image> [<script>]        no script: the tables only
 // Script: "<tick> K <key>", "<tick> N|P <steps>", "<tick> S <sector>" (a seek), "<tick> M 0|1"
 // (Disc Menus), "<tick> A 0" (Audio, twice), "<tick> V <mask>" (streams the demux meets, until
-// the next jump), "<tick> D 0|1" (does the audio ever run dry), "<tick> Q".
-// The pretend player: one block a tick, parked at the item's end, dry 20 ticks later.
+// the next jump), "<tick> D 0|1" (does the audio ever run dry), "<tick> G <n>" (a triggered sector: its
+// picture is n clock steps on), "<tick> Z 0" (the viewer's Play/Pause), "<tick> Q".
+// The pretend player: one block a tick, parked at the item's end, dry 20 ticks later. Its clock steps
+// every other tick, and shows the last stream's time for five ticks after a jump.
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -32,7 +34,7 @@ static int img = -1;
 static uint8_t pbuf[2048];
 static uint32_t fault = 0, commits = 0, tocn = 0, toc_s[2048], toc_e[2048], toc_tot, toc_hdr;
 static uint32_t rdw[64], RD_JOB = 0, vcd_on = 0, vc_ok = 0, vcd_t0 = 0, FW_EVENTS_, now_, reads;
-static uint32_t in_lin, in_ctl = 1u << 17, in_vcd = 0, in_flags = 0, in_geo = 0;
+static uint32_t in_lin, in_ctl = 1u << 17, in_vcd = 0, in_flags = 0, in_geo = 0, in_trk = 0;
 #define IN_LIN_CTL 12
 #define LIN_C_RAW (1u << 17)
 #define IN_TOC_HDR 20
@@ -47,6 +49,11 @@ static uint32_t in_lin, in_ctl = 1u << 17, in_vcd = 0, in_flags = 0, in_geo = 0;
 #define VCD_I_SEQ 5
 #define VCD_I_MENUS 9
 #define VCD_I_SEEN 10
+#define VCD_I_STC 19
+#define IN_TRICK 26
+#define TRK_F_TRG_SH 4
+#define VCD_O_PAUSE 10
+#define VCD_O_TRICK 11
 #define VCD_O_AUD 3
 #define VCD_O_CH 4
 #define VCD_O_SUB 6
@@ -71,6 +78,7 @@ static uint32_t fw_in(uint32_t k)
 	case IN_VCD: return in_vcd;
 	case IN_SCR_FLAGS: return in_flags;
 	case IN_OV_GEO: return in_geo;
+	case IN_TRICK: return in_trk << TRK_F_TRG_SH;
 	}
 	printf("  FAIL an input nobody has: %u\n", k); exit(1);
 }
@@ -109,6 +117,7 @@ static void vt_put(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t) {}
 #define PB_NO_SUB
 static uint32_t sb_pass(uint32_t) { return 0; }
 static void own_scrub(void) {}
+static uint32_t own_trick(uint32_t, uint32_t) { return 0; }      // its own bench: vcd_trick_tb.sv
 #include "pbc.h"
 static uint32_t lastlba = VC_NONE;
 static int uv_rd(uint32_t lba)
@@ -125,11 +134,11 @@ static void trace(uint32_t t)
 	char b[256], box[40] = "none";
 	if (hlw[HW_STATE] >> 12 & 1u) snprintf(box, sizeof box, "%u-%u,%u-%u", hlw[HW_X] >> 20 & 1023u, hlw[HW_X] >> 8 & 1023u, hlw[HW_Y] >> 12 & 1023u, hlw[HW_Y] & 1023u);
 	if (fw_ovw[OV_PAL + 1] != 0xFFFFFFu && box[0] != 'n') { printf("  FAIL a box with no colour\n"); exit(1); }
-	snprintf(b, sizeof b, "%s list %X item %u %s num %u%s pops %u:%u box %s out %u play %u-%u",
+	snprintf(b, sizeof b, "%s list %X item %u %s num %u%s pops %u:%u box %s out %u play %u-%u%s",
 	         pb.mode == PB_LINEAR ? "linear" : pb.mode == PB_LIST ? "in" : "stopped", pb.mode == PB_LINEAR ? 0 : pb.o,
 	         pb.mode == PB_LIST && !PB_SEL ? pb.i : 0,
 	         pb.st == PS_PLAY ? "plays" : pb.st == PS_WAIT ? "waits" : "holds", pb.num, pb.dig ? "-" : "", pb.pop, pb.shown, box, fw_o[OUT_VCD],
-	         pb.start, pb.end);
+	         pb.start, pb.end, in_geo ? " paused" : "");
 	if (strcmp(b, old) || rdw[W_IT_GO] != VC_NONE) printf("%u %s%s\n", t, rdw[W_IT_GO] != VC_NONE ? "GO " : "", b);
 	strcpy(old, b);
 }
@@ -163,17 +172,19 @@ int main(int argc, char **argv)
 	if (argc < 3) return 0;
 	FILE *f = fopen(argv[2], "r");
 	if (!f) { printf("  FAIL no script\n"); return 1; }
-	uint32_t at, v, pos = 0, end = 0, parked = 0, dries = 1, on = 1; char c;
+	uint32_t at, v, pos = 0, end = 0, parked = 0, dries = 1, on = 1, zero = 0, ran = 0, shown = 0, count = 0, asked = 0; char c;
 	vcd_on = vc_ok = 1;
 	rdw[W_IT_GO] = VC_NONE;
 	int more = fscanf(f, "%u %c %u", &at, &c, &v) == 3;
 	for (uint32_t t = 0; more; t++) {
-		if (t) { if (parked) parked++; else if (++pos == end) parked = 1; }
+		if (t && !in_geo) { if (parked) parked++; else if (++pos == end) parked = 1; ran++; }
 		uint32_t ev = 0;
 		while (more && at == t) {
 			if (c == 'K') in_vcd = (in_vcd & ~31u & ~(15u << 5)) | v | (((in_vcd >> 5) + 1) & 15u) << 5;
 			if (c == 'N' || c == 'P') { toc_hdr = (toc_hdr & 0xFFFu) | v << TOC_H_MAG_SH | (c == 'N' ? TOC_H_DIR : 0); ev = EV_TOC_SKIP; }
-			if (c == 'S') { pos = v * 2352u / 2048u; parked = 0; }
+			if (c == 'S') { pos = v * 2352u / 2048u; parked = 0; zero = v; ran = count = 0; in_geo = 0; }
+			if (c == 'G') { count = count % 15u + 1u; in_trk = (zero + ran / 2u + v) & 8191u; }
+			if (c == 'Z') in_geo ^= OVG_PAUSE;
 			if (c == 'M') on = v;
 			if (c == 'A') pb_audio();
 			if (c == 'V') in_vcd |= v << 10;
@@ -182,18 +193,26 @@ int main(int argc, char **argv)
 			if (c == 'Q') return 0;
 			more = fscanf(f, "%u %c %u", &at, &c, &v) == 3;
 		}
-		in_vcd = (in_vcd & ~(1u << 9)) | on << 9;
+		if (ran >= 5u) shown = zero + ran / 2u;
+		in_vcd = (in_vcd & ~(1u << 9) & 0x7FFFFu) | on << 9 | shown << VCD_I_STC;
+		in_trk = (in_trk & 8191u) | count << 13;
 		in_lin = pos;
 		in_flags = parked > 20 && dries ? 0xC0u : 0;
 		RD_JOB = parked ? JOB_ITEM : 0;
 		now_ += PB_TICK;
 		if (vcd_pass(now_, ev) & EV_TOC_SKIP) { printf("  FAIL the skip was left\n"); return 1; }
 		if (rdw[W_IT_GO] != VC_NONE) hlw[HW_STATE] = 0;      // the flush clears it
-		if (rdw[W_IT_GO] != VC_NONE) { pos = rdw[W_IT_GO]; parked = 0; in_vcd &= ~(511u << 10); }
+		if (rdw[W_IT_GO] != VC_NONE) { pos = rdw[W_IT_GO]; parked = 0; in_vcd &= ~(511u << 10); zero = pb.start; ran = count = in_geo = 0; }
 		if (rdw[W_IT_END]) end = rdw[W_IT_END];
 		if (rdw[W_IT_GO] != VC_NONE && (pos >= end || rdw[W_IT_POS] != (pb.start * 2352u - pos * 2048u ? 2352u - (pb.start * 2352u - pos * 2048u) : 0))) { printf("  FAIL a bad item: %u-%u pos %u\n", pos, end, rdw[W_IT_POS]); return 1; }
 		pb.popped = pb.pop;
+		uint32_t ask = fw_o[OUT_VCD] >> VCD_O_PAUSE & 1u;
+		if (ask != asked) in_geo = ask ? OVG_PAUSE : 0;
+		asked = ask;
+		uint32_t word = fw_o[OUT_VCD];
+		fw_o[OUT_VCD] &= (1u << VCD_O_PAUSE) - 1u;
 		trace(t);
+		fw_o[OUT_VCD] = word;
 		rdw[W_IT_GO] = VC_NONE;
 	}
 	return 0;

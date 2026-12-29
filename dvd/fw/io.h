@@ -162,6 +162,8 @@
 #define TRK_F_REW    0x2u
 #define TRK_F_ALLOW  0x4u
 #define TRK_F_EDGE   0x8u
+#define TRK_F_TRG_SH 4        /* a VCD's auto pause (dvd/cd_trig.sv): [16:4] the triggered picture's time, on
+                               * VCD_I_STC's scale, and [20:17] a count of them, 0 since a flush */
 
 #define CHAP_PREV      0x100u
 
@@ -247,6 +249,8 @@
 #define VCD_O_CH     4   /*        [5:4] 0 both channels, 1 the left on both sides, 2 the right */
 #define VCD_O_SUB    6   /*        subtitles on */
 #define VCD_O_SKIND  7   /*        [7] 1: SVCD's (0xBD 0x70), 0: CVD's; [9:8] a CVD's stream */
+#define VCD_O_PAUSE  10  /*        the disc's own pause: its edges set and clear emu's pause_q */
+#define VCD_O_TRICK  11  /*        a film plays: FF/REW held are trick play's */
 #define OUT_SUB      23  /* cd_sub: [7:0] a byte for spu_decode; the bits below */
 #define SUB_O_FIRST  8   /*        it is the unit's first */
 #define SUB_O_PUSH   0x200u /*     changes: take this byte */

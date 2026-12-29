@@ -160,7 +160,7 @@ TOC_STORE = {'clk': 'clk_sys', 'rst_n': 'reset_n', 'ioctl_download': 'ioctl_down
              'skip_fire': 'cdda_jump_fire', 'skip_tgt': 'cdda_jump_base'}
 # fields of OUT_TOC_ADDR: wire -> (io.h bit name or literal low bit, width)
 TOC_ADDR_FIELDS = {'toc_raddr': (0, 10), 'toc_echo': ('TOC_O_ECHO', 4), 'toc_err': ('TOC_O_ERR', 1)}
-# IN_TRICK: io.h bit -> wire; the word is 4 bits wide
+# IN_TRICK: io.h bit -> wire; the flags are 4 bits, the VCD's auto pause mark above them
 TRK_FLAGS = {'TRK_F_FF': 'trick_held_ff', 'TRK_F_REW': 'trick_held_rew',
              'TRK_F_ALLOW': 'trick_allowed', 'TRK_F_EDGE': 'trick_edge_w'}
 TRK_FLAGS_W = 4
@@ -503,7 +503,9 @@ def check(emu_p, ioh_p, qsf_p, sys_p, make_p, toc_p, pc_p, th_p):
             at = {d[f].bit_length() - 1: w for f, w in TRK_FLAGS.items() if f in d and d[f]}
             if len(at) != len(TRK_FLAGS) or max(at) >= TRK_FLAGS_W:
                 fails.append('[map] io.h TRK_F_* are not %d distinct bits below %d' % (len(TRK_FLAGS), TRK_FLAGS_W))
-            el = ["%d'd0" % (32 - TRK_FLAGS_W)] + [at.get(b, "1'b0") for b in range(TRK_FLAGS_W - 1, -1, -1)]
+            if d.get('TRK_F_TRG_SH') != TRK_FLAGS_W:       # above them, cd_trig's 17 bits
+                fails.append('[map] io.h TRK_F_TRG_SH is not %d' % TRK_FLAGS_W)
+            el = ["%d'd0" % (32 - TRK_FLAGS_W - 17), 'trig_mark'] + [at.get(b, "1'b0") for b in range(TRK_FLAGS_W - 1, -1, -1)]
         elif n == 'IN_LIN_CTL':
             fld, top = [], 0
             for f, (w, wd) in LIN_CTL.items():
@@ -912,7 +914,7 @@ RED = [  # (name, file key, regex, replacement, arm that must fail)
     # trick play (dvd/fw/trick.h)
     ('tk_cur',   'emu',  r'dsi_nv_pck_lbn,( +)// 28 IN_TRK_CUR', r'scrub_cur_rbn,\1// 28 IN_TRK_CUR', '[map]'),
     ('tk_nav',   'emu',  r'trick_nav_w,( +)// 27 IN_TRK_NAV', r'dsi_nv_pck_lbn,\1// 27 IN_TRK_NAV', '[map]'),
-    ('tk_flag',  'emu',  r"28'd0, trick_edge_w, trick_allowed,", "28'd0, trick_allowed, trick_edge_w,", '[map]'),
+    ('tk_flag',  'emu',  r"trick_edge_w, trick_allowed,", "trick_allowed, trick_edge_w,", '[map]'),
     ('tk_ioh',   'ioh',  r'#define TRK_F_EDGE   0x8u', '#define TRK_F_EDGE   0x10u', '[map]'),
     ('ov_notick', 'emu', r'cdda_mode_w \| toc_nav_on, trick_active,', 'cdda_mode_w, trick_active,', '[map]'),
     ('tk_nin',   'emu',  r'\.NIN\(39\)', '.NIN(38)', '[map]'),

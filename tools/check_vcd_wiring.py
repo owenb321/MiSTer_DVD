@@ -12,6 +12,8 @@ emu.sv has no bench, and bench/dvd/vcd_player_tb.sv is handed these values:
   [ch]     one channel for both sides: nothing but the select itself reads the decoder's own pair
   [plane]  a raw disc's overlays are 704 wide whatever its picture is, on every output
   [hl2]    a subtitle's second highlighted area reaches the compositor, and only off a menu
+  [pause]  the disc's own pause: the triggered sector's mark to the firmware, its level's edges to pause_q
+  [trick]  a raw disc's trick play: who may, the segment's reset, the filter's cut, no junction, no filler
   [sub]    a raw disc's subtitles: demux -> cd_sub -> firmware -> spu_decode, and its choice of stream
 --red: one mutation a check, each failing exactly its own."""
 import re, sys
@@ -95,10 +97,36 @@ def run(emu, pbc):
             bad.append(f'[hl2] {k} is {ports.get(k)}')
     if '.hl_hit (hl_hit_q | hl2_hit_q), .coli (hl_coli_w)' not in e:
         bad.append('[hl2] the compositor')
+    m = re.search(r'cd_trig cd_trig_inst \((.*?)\); ', e)
+    ports = dict(re.findall(r'\.(\w+) \(([^()]*)\)', m.group(1))) if m else {}
+    for k, v in dict(rst_n='pipe_rst_n', trig='rd_trig_w & ~trick_hold', pts='ps_vid_pts[23:11]', pts_valid='ps_vid_pts_valid',
+                     mark='trig_mark').items():
+        if ports.get(k) != v:
+            bad.append(f'[pause] cd_trig {k} is {ports.get(k)}')
+    for need, what in (('.trig_o (rd_trig_w)', 'the reader\'s bit'), ('vcd_pause_w = fw_out_flat[714] & raw_mode_w;', 'the level'),
+                       ('else if (vcd_pause_w ^ vcd_pause_q) pause_q <= vcd_pause_w; vcd_pause_q <= vcd_pause_w;', 'its edges')):
+        if need not in e:
+            bad.append('[pause] ' + what)
+    for need, what in (('vcd_trick_w = fw_out_flat[715] & raw_mode_w;', 'the level'),
+                       ('|| vcd_trick_w) && !stopped_w && !status[30];', 'trick_allowed'),
+                       ('wire front_rst_n = pipe_rst_n & ~seg_ack_w;', 'the reset'), ('.seg_ack (seg_ack_w)', 'the segment\'s start'),
+                       ('.seg_cut (seg_cut_w)', 'the cut to the reader'), ('.cut_o (seg_cut_w)', 'the cut from the filter'),
+                       ('.once (raw_mode_w)', 'one picture a segment'), ('.jn_en (lin_mode_w & ~trick_hold)', 'a junction in trick play')):
+        if need not in e:
+            bad.append('[trick] ' + what)
+    if e.count('.rst_n (front_rst_n)') != 3:
+        bad.append('[trick] the FIFO, the demux and the filter are not what a segment empties')
     return bad
 
 
-RED = [('plane', EMU, r"raw_mode_w \? 8'd44 :", "1'b0 ? 8'd44 :"),
+RED = [('pause', EMU, r'rd_trig_w & ~trick_hold', 'rd_trig_w'),
+       ('pause', EMU, r'fw_out_flat\[714\]', 'fw_out_flat[715]'),
+       ('pause', EMU, r'vcd_pause_w \^ vcd_pause_q', 'vcd_pause_w'),
+       ('trick', EMU, r'\|\| vcd_trick_w\)', ')'),
+       ('trick', EMU, r'\.once( +)\(raw_mode_w\)', r".once\1(1'b0)"),
+       ('trick', EMU, r"\.rst_n( +)\(front_rst_n\),(\s+)// Input side", r".rst_n\1(pipe_rst_n),\2// Input side"),
+       ('trick', EMU, r'= pipe_rst_n & ~seg_ack_w', '= pipe_rst_n'),
+       ('plane', EMU, r"raw_mode_w \? 8'd44 :", "1'b0 ? 8'd44 :"),
        ('plane', EMU, r'sif_hfill_eff \| raw_mode_w\)', 'sif_hfill_eff)'),
        ('hl2', EMU, r'\(hl_hit_q \| hl2_hit_q\)', '(hl_hit_q)'),
        ('hl2', EMU, r'raw_mode_w && !vcd_menu\)', 'raw_mode_w)'),

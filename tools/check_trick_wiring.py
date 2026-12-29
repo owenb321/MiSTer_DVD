@@ -23,7 +23,7 @@ Checked:
   * the reader's trick ports are the controller's nets (not the tie-offs);
   * ps_demux: .aud_drop(trick_active); sp_enable and pci_enable gated by ~trick_active;
   * the ES filter sits between ps_demux and es_stuff, enabled by trick_active and
-    reset by pipe_rst_n (the entry seek restarts its hunt);
+    reset by front_rst_n = pipe_rst_n & ~seg_ack_w (the entry seek restarts its hunt);
   * mpeg2video .trick_cad is trick_active crossed into clk_dec by two flops;
   * DVD.qsf names dvd/trick_es_filter.sv, kbd_hold, pad_hold and fw_io (a file it does
     not name is invisible to Quartus), and no longer compiles dvd/trick_ctrl.sv;
@@ -217,7 +217,8 @@ def check(emu_src, qsf_src):
 
     # the ES filter between the demux and the shim
     want(port(tf, 'en') == 'trick_hold', f"trick_es_filter .en is {port(tf, 'en')!r}")
-    want(port(tf, 'rst_n') == 'pipe_rst_n', f"trick_es_filter .rst_n is {port(tf, 'rst_n')!r}, must be pipe_rst_n")
+    want(port(tf, 'rst_n') == 'front_rst_n' and re.search(r'wire\s+front_rst_n\s*=\s*pipe_rst_n\s*&\s*~seg_ack_w\s*;', src),
+         f"trick_es_filter .rst_n is {port(tf, 'rst_n')!r}, must be front_rst_n = the pipe reset or a raw disc's segment start")
     for dp, fi, fo, sp in (('vid_byte', 'in_byte', 'out_byte', 'in_byte'),
                            ('vid_mark', 'in_mark', 'out_mark', 'in_mark'),
                            ('vid_valid', 'in_valid', 'out_valid', 'in_valid'),
@@ -338,11 +339,11 @@ RED = [
      'assign trick_tail       = trick_exit_p | trick_tail_q;'),
     ('R38 the seek on entry only', 'assign trick_seek_pulse = trick_enter_p | trick_exit_p;',
      'assign trick_seek_pulse = trick_enter_p;'),
-    ('R39 the edge flag never reaches the firmware', "28'd0, trick_edge_w, trick_allowed,", "28'd0, 1'b0, trick_allowed,"),
+    ('R39 the edge flag never reaches the firmware', "                trick_edge_w, trick_allowed,", "                1'b0, trick_allowed,"),
     ('R32 the exit forgets the HUD pair', 'wire hud_use_l = hud_pair_v | hud_keep;', 'wire hud_use_l = hud_pair_v;'),
     ('R33 the reader kept in trick play through the tail', '.trick_en       (trick_active),', '.trick_en       (trick_hold),'),
     ('R7 the filter bypassed', '.in_byte    (tf_byte),', '.in_byte    (ps_vid_byte),'),
-    ('R8 the filter never reset', '.rst_n     (pipe_rst_n),\n    .en        (trick_hold),',
+    ('R8 the filter never reset', '.rst_n     (front_rst_n),\n    .en        (trick_hold),',
      '.rst_n     (reset_n),\n    .en        (trick_hold),'),
     ('R9 the cadence from clk_sys', '.trick_cad    (trick_cad_dec),', '.trick_cad    (trick_active),'),
     ('R10 a still allowed', '!hl_btns_armed && !still_active && !stopped_w &&', '!hl_btns_armed && !stopped_w &&'),

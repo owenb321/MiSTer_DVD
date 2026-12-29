@@ -85,7 +85,7 @@ def port_net(body, port):
 
 
 PORTS = {
-    'ps_demux':     {'jn_en': 'lin_mode_w', 'jn_go': 'dmx_jn_go', 'jn_wait': 'dmx_jn_wait'},
+    'ps_demux':     {'jn_en': 'lin_mode_w&~trick_hold', 'jn_go': 'dmx_jn_go', 'jn_wait': 'dmx_jn_wait'},
     'lin_junction': {'clk': 'clk_sys', 'rst_n': 'pipe_rst_n', 'jn_wait': 'dmx_jn_wait',
                      'aud_drained': 'aud_drained_w', 'vbuf_empty': 'vbuf_empty',
                      'junction': 'lin_junction', 'go': 'dmx_jn_go'},
@@ -138,9 +138,9 @@ def red(raw, qsf):
     """Each plausible miswiring must fail the check."""
     cases = [
         ('jn_en tied high (parks DVD too)',
-         r'\.jn_en(\s*)\(\s*lin_mode_w\s*\)', r".jn_en\1(1'b1)", 'emu'),
+         r'\.jn_en(\s*)\(\s*lin_mode_w & ~trick_hold\s*\)', r".jn_en\1(1'b1)", 'emu'),
         ('jn_en tied low (issue #188 back)',
-         r'\.jn_en(\s*)\(\s*lin_mode_w\s*\)', r".jn_en\1(1'b0)", 'emu'),
+         r'\.jn_en(\s*)\(\s*lin_mode_w & ~trick_hold\s*\)', r".jn_en\1(1'b0)", 'emu'),
         ('lin_mode_w admits cell mode',
          r'(wire\s+lin_mode_w\s*=\s*lin_seek_ok_w)\s*&&\s*!cell_ready', r'\1', 'emu'),
         ('controller on the core reset',
@@ -194,7 +194,7 @@ def main():
     if bad:
         print('\n'.join('FAIL: ' + b for b in bad))
         return 1
-    print('OK: ps_demux .jn_en(lin_mode_w) parks on 0xB9 -> lin_junction (pipe_rst_n; '
+    print('OK: ps_demux .jn_en(lin_mode_w & ~trick_hold) parks on 0xB9 -> lin_junction (pipe_rst_n; '
           'aud_drained_w && vbuf_empty) -> flush_ctl .lin_junction + av_vid_hold; go -> demux')
     return 0
 

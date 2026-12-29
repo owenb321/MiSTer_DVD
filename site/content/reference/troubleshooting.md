@@ -885,7 +885,7 @@ only one recording it never shows. See [DVD recorder discs](../formats/dvd-vr.md
 
 On a DVD, a scrub and the D-pad seek to an exact **time**, looked up in the disc's own time
 map, so the time the seek bar showed is the time you land on, give or take about half a
-second. (Holding Fast Fwd or Rewind in a film plays it at speed instead, and letting go
+second. (Holding Fast Fwd or Rewind in a DVD, VCD or SVCD film plays it at speed instead, and letting go
 carries on from the picture on screen; see [Controls](../playback/controls.md).)
 
 A small number of discs author a time map that disagrees with their own clock by a few

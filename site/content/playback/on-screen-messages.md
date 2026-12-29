@@ -67,7 +67,7 @@ check the current track, and are not errors:
 | `TR 3/12` | Track, on an audio CD — it replaces `CH`, since a CD has no chapters. A Video CD or SVCD counts its films and chapters the same way |
 | `TT 2/6` | Title (recording) 2 of 6, on a [DVD recorder disc](../formats/dvd-vr.md) — it replaces `CH`. The recorder's chapter marks are skip stops but are not counted |
 | `TITLE 3/6` | A new recording has begun on a recorder disc with several titles, whether you skipped to it or it came next. Shown with the status line, a second or two before the new recording is on screen |
-| `►►►` | Speed while fast-forwarding or rewinding — two to five arrows, more the longer you hold (on a DVD film: 16×, 40×, 120×, 480×) |
+| `►►►` | Speed while fast-forwarding or rewinding — two to five arrows, more the longer you hold (on a DVD, VCD or SVCD film: 16×, 40×, 120×, 480×) |
 
 
 The status line along the bottom — `► 0:12:34/1:37:05 CH 12/23` — is toggled with **B9**

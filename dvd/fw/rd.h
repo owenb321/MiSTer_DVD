@@ -37,6 +37,7 @@
 
 #define JOB_ON       0x80000000u
 #define JOB_BUSY     0x40000000u
+#define JOB_SEG      (1u << 27)        /* trick play on a raw disc: the segment has given its picture */
 #define JOB_ITEM     0x10000000u       /* a raw image's play item has been handed out to its end (4r) */
 #define JOB_MAP      0x20000000u       /* no job: the mapped stream wants its next run (rd_vr.h) */
 

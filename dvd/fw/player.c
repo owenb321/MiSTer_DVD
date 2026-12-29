@@ -71,7 +71,8 @@ static uint32_t sk_map(uint32_t i)
 }
 /* trick play's two seek targets, read at the decision (trick.h) */
 static uint32_t tk_in_nav(void) { return FW_IN(IN_TRK_NAV); }
-static uint32_t tk_in_cur(void) { return FW_IN(IN_TRK_CUR); }
+static uint32_t tk_in_cur(void);               /* own_trick's, below */
+static FW_XGP struct { uint32_t pos, lo, hi, t; } vt;          /* its: blocks; when the last segment began */
 static void dp_dsi(uint32_t *ea, uint32_t *next, uint32_t *prev)
 {
     *ea = FW_IN(IN_DSI_EA); *next = FW_IN(IN_DSI_NEXT); *prev = FW_IN(IN_DSI_PREV);
@@ -138,6 +139,7 @@ static void read_lin_in(lin_in_t *in)
      * floored at the track start (a previous-track target lies before it) */
     uint32_t hdr = FW_IN(IN_TOC_HDR), lin = FW_IN(IN_TOC_LIN), prev = FW_IN(IN_PREV_RBN);
     uint32_t s, e;
+    if (vcd_on && tk.active) lin = vt.pos;      /* where trick play is going: the reader may not be there yet */
     if (toc_bounds(&tc, hdr, &s, &e)) {
         in->lin_blk   = lin - s;
         in->total_blk = e - s;
@@ -216,6 +218,40 @@ FW_XMEM static void own_scrub(void)
     if (!vc.srn || !scr.off || k == vc.srs) return;
     vc.srs = k;
     scr.off = sr_off(scr.bar_base, scr.dir, scr.pend_t);
+}
+/* FF/REW held on a raw disc (docs/firmware_model.md 4r): trick.h's entry, tiers and exit, and here its
+ * walk, a segment every 250 ms: from a sector until one I picture is through */
+FW_XMEM static uint32_t tk_in_cur(void)        /* trick.h's two seeks: in, and out again */
+{
+    if (!vcd_on) return FW_IN(IN_TRK_CUR);
+    if (tk.active) {
+        vt.pos = FW_IN(IN_CUR_RBN); vt.t = FW_CYCLES;
+        vt.lo = FW_IN(IN_T_FIRST); vt.hi = FW_IN(IN_T_LAST);                /* a lone track */
+        if (vcd_on == 2u) {
+            uint32_t l = pb.mode == PB_LINEAR;                 /* its film; without a list, all of them */
+            vt.lo = SR_BLK(xd_vtrk[l ? vc.first : pb.trk].start);
+            vt.hi = SR_BLK(xd_vtrk[l ? vc.last : pb.trk].end);
+        }
+    }
+    return vt.pos + (vt.pos >> 11) + (vt.pos >> 13);           /* vc_rbn's */
+}
+/* 0: no trick play; 1: it goes on; 2: it has come to the film's edge */
+FW_XMEM static uint32_t own_trick(uint32_t now, uint32_t job)
+{
+    uint32_t k = tk.tier, dt = now - vt.t, o;
+    if (!tk.active) return 0;
+    if (dt < TRK_GO_PERIOD || (!(job & (JOB_SEG | JOB_ITEM)) && dt < 12u * TRK_GO_PERIOD)) return 1;
+    for (;; k--) {                             /* the speed's step (4, 10, 30, 120 s: 16, 40, 120, 480 times), or the longest that stays inside */
+        o = (0x781E0A04u >> 8u * k & 255u) << 4;
+        o = vcd_on == 2u && vc.srn ? sr_off(vt.pos, !tk.rev, o) : o * 689u >> 7;
+        if (tk.rev ? vt.pos > vt.lo + o : vt.pos + o + 86u < vt.hi) break;
+        if (!k) { if (tk.rev) vt.pos = vt.lo; return 2; }
+    }
+    vt.pos = tk.rev ? vt.pos - o : vt.pos + o;
+    vt.t = dt < 2u * TRK_GO_PERIOD ? vt.t + TRK_GO_PERIOD : now;
+    pb_at((vt.pos * 2048u + 2351u) / 2352u);
+    lin.req |= LIN_J_CUR;                      /* the clock goes with it */
+    return 1;
 }
 
 static void read_scrub_in(scrub_in_t *in)

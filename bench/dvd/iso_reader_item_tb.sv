@@ -48,7 +48,7 @@ module iso_reader_item_tb;
     dvd_iso_reader dut (
         .rw_stb(tb_own ? ts : rfw_stb), .rw_we(tb_own ? tw : rfw_we), .rw_addr(tb_own ? ta : rfw_addr),
         .rw_wdata(tb_own ? td : rfw_wdata), .rw_ack(w_ack), .rw_rdata(w_rd), .fw_open(rfw_open), .fw_bad(rfw_bad),
-        .trick_en(1'b0), .trick_tier(2'd0), .trick_rev(1'b0), .trick_go(1'b0),
+        .trick_en(1'b0), .trick_tier(2'd0), .trick_rev(1'b0), .trick_go(1'b0), .seg_cut(1'b0),
         .cc_btns(1'b0), .agl_vm(4'd0), .agl_vm_en(1'b0), .vm_pre_done(1'b1),
         .clk(clk), .rst_n(rst_n), .start(start), .file_size({32'd0, fsz}),
         .title_sel(7'd0), .aud_drained(1'b1), .vbuf_empty(1'b0),

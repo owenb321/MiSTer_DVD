@@ -256,7 +256,7 @@ class List:
         if self.kind == 'play':
             self.items = [w(14 + 2 * k) for k in range(b(1))]
             self.prev, self.next, self.ret, self.dflt, self.tout = w(4), w(6), w(8), 0xffff, 0xffff
-            self.time, self.wait = w(10), b(12)
+            self.time, self.wait, self.apause = w(10), b(12), b(13)
         elif self.kind == 'select':
             self.base, n = b(3), b(2)
             self.links = {self.base + k: w(20 + 2 * k) for k in range(n)}
@@ -289,8 +289,46 @@ class Player:
         self.choice = (0, 0); self.met = self.film_met = 0; self.aud = 0;
         self.go = False; self.play_ = (0, 0)
         self.pos = self.end = 0; self.parked = 0; self.dries = True
+        self.paused = self.asked = False; self.clock = 0; self.flushed(0)
         if not (menus and disc.psd and self.goto(0)):
             self.linear(disc.films[min(disc.films)][0])
+
+    # ---- the pretend clock, and the triggered sectors met since the last jump
+    def flushed(self, zero):
+        self.zero, self.heard, self.paused = zero, 0, False
+        self.marks, self.mark, self.last, self.before, self.late = [], None, None, False, 0
+
+    def trigger(self, n):
+        self.mark = (self.zero + self.heard // 2 + n) % 8192
+
+    def own_pause(self, held):
+        """a trigger bit pauses the play: the play list's time, or for as long as the viewer likes"""
+        new, self.mark = self.mark, None
+        if self.asked:
+            if self.pause_left is not None:
+                self.pause_left -= 1
+            if not held or not self.in_list() or self.pause_left == 0:
+                self.asked = self.paused = False
+                held = True
+        if not self.in_list() or self.state != 'plays':
+            self.marks = []
+            return
+        if new is not None and new != self.last:
+            self.last = new
+            if len(self.marks) < 8:
+                self.marks.append(new)
+        if not self.marks or held:
+            return
+        if (self.clock - self.marks[0]) % 8192 >= 4096:
+            self.before = True
+            return
+        self.late += 1
+        if not self.before and self.late < 70:
+            return
+        self.marks.pop(0)
+        self.before, self.late = False, 0
+        self.pause_left = wait_ticks(self.list.apause) if self.list.kind == 'play' else None
+        self.asked = self.paused = self.pause_left != 0
 
     # ---- the pretend reader
     def play(self, s, e, sid, film):
@@ -299,7 +337,7 @@ class Player:
         self.play_, self.sid, self.film, self.go = (s, e), sid, film, True
         self.met = 0
         self.pos, self.end, self.parked = s * 2352 // 2048, ((e + 1) * 2352 - 1) // 2048 + 1, 0
-        self.lit = None
+        self.lit = None; self.asked = False; self.flushed(s)
         self.state, self.dry, self.since, self.ran, self.cutdone = 'plays', 0, 0, 0, False
         self.sound()
 
@@ -610,12 +648,15 @@ class Player:
         self.end = ((self.play_[1] + 1) * 2352 - 1) // 2048 + 1
 
     # ---- time
-    def tick(self):
+    def digits(self):
         if self.first is not None:
             self.first_left -= 1
             if not self.first_left:
                 self.first = None
                 self.commit(self.shown)
+
+    def tick(self):
+        self.digits()
         self.rnd = self.rnd * 5 + 1 & 255
         if not self.parked_now:
             if self.state != 'plays' and not self.stopped and self.film:
@@ -629,7 +670,7 @@ class Player:
         elif self.state == 'plays':
             self.dry = self.dry + 1 if self.dry_now else 0
             self.since += 1
-            if self.dry >= 30 or self.since >= 500:
+            if self.dry >= 30 and not self.marks or self.since >= 500:
                 self.over()
         elif self.state == 'waits':
             if self.left:
@@ -641,11 +682,11 @@ class Player:
         l = self.list
         if not self.shown:
             self.lit = None
-        return '%s list %X item %d %s num %d%s pops %d:%d box %s out %d play %d-%d' % (
+        return '%s list %X item %d %s num %d%s pops %d:%d box %s out %d play %d-%d%s' % (
             'stopped' if self.stopped else 'in' if l else 'linear', l.at if l else 0,
             self.idx if self.in_list('play') else 0, self.state, self.shown, '-' if self.first is not None else '',
             len(self.pops), self.pops[-1] if self.pops else 0, self.box(),
-            self.sid | 4 * self.in_list('select') | self.aud, *self.play_)
+            self.sid | 4 * self.in_list('select') | self.aud, *self.play_, ' paused' * self.paused)
 
 
 def run(image, script):
@@ -656,14 +697,17 @@ def run(image, script):
     ev = [(int(a), c, int(v)) for a, c, v in (x.split() for x in open(script))]
     menus, p, old, t = 1, None, None, 0
     while ev:
-        if p and t:
+        if p and t and not p.paused:
             p.step_reader()
+            p.heard += 1
         skip, keys = None, []
         while ev and ev[0][0] == t:
             _, c, v = ev.pop(0)
             if c == 'K': keys.append(v)
             if c in 'NP': skip = (1 if c == 'N' else -1, v)
-            if c == 'S' and p: p.pos = v * 2352 // 2048; p.parked = 0
+            if c == 'S' and p: p.pos = v * 2352 // 2048; p.parked = 0; p.flushed(v)
+            if c == 'G' and p: p.trigger(v)
+            if c == 'Z' and p: p.paused = not p.paused
             if c == 'M': menus = v
             if c == 'A' and p: p.audio()
             if c in 'NPS' and p: p.met = 0
@@ -673,6 +717,9 @@ def run(image, script):
         if p is None:
             p = Player(d, menus)
         else:
+            if p.heard >= 5:
+                p.clock = p.zero + p.heard // 2
+            held = p.paused
             p.parked_now, p.dry_now = p.parked > 0, p.parked > 20 and p.dries
             p.job = p.parked_now
             p.film_met |= p.met
@@ -680,7 +727,9 @@ def run(image, script):
             p.set_menus(menus)
             if skip: p.skip(*skip)
             if keys: p.key(keys[-1])
-            p.tick()
+            p.own_pause(held)
+            if not held: p.tick()
+            elif p.asked: p.digits()
         s = p.show()
         if s != old or p.go:
             out.append('%d %s%s' % (t, 'GO ' if p.go else '', s))
@@ -734,7 +783,7 @@ def make(out, seed, variant):
             b += bytes(at * unit - len(b))
             wait = r.choice((0, 1, 2, 5, 61, 255))
             if k == 'play':
-                b += struct.pack('>BBHHHHHBB', 0x10, m, 1, link(), link(.9), link(), r.choice((0, 0, 0, 20, 90, 400)), wait, 0)
+                b += struct.pack('>BBHHHHHBB', 0x10, m, 1, link(), link(.9), link(), r.choice((0, 0, 0, 20, 90, 400)), wait, r.choice((0, 1, 2, 3, 61, 255)))
                 b += b''.join(struct.pack('>H', item()) for _ in range(m))
             elif k == 'end':
                 b += struct.pack('>BBH4x', 0x1f, 0, still())
@@ -854,6 +903,8 @@ def script(image, seed, path, ticks=30000):
     while t < ticks and d.ok:
         t += 1 + int(r.expovariate(1 / busy))
         k = r.random()
+        if r.random() < .15: f.write('%d G %d\n' % (t, r.choice((r.randrange(300), r.randrange(60), 20, 20, 0, 8191, 8150)))); continue
+        if r.random() < .03: f.write('%d Z 0\n' % t); continue
         if k < .06: f.write('%d A 0\n' % t)
         elif k < .12: f.write('%d V %d\n' % (t, r.choice((1, 1, 2, 33))))
         elif k < .60: f.write('%d K %d\n' % (t, r.choice((1, 1, 2, 3, 4, 0, 5, 9, 10, 10, 11, 12, 13, 14, 14, 14, 17, 18, 19))))

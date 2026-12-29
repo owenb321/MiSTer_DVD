@@ -66,6 +66,7 @@ def synthetic():
     out.append(('syn_mpeg1', r * 2, (seq_hdr(False) + pic(I, 3, False)) * 2, 0, 0))
     # a read ending with a dangling 00 00 01 (the next read's 00 00 01 B3 follows it)
     r = seq_hdr() + pic(I, 3) + b'\x00\x00\x01'
+    out.append(('syn_all_i', (seq_hdr() + pic(I, 3)) * 3, (seq_hdr() + pic(I, 3)) * 3, 0, 0))
     out.append(('syn_dangling', r * 3, (seq_hdr() + pic(I, 3)) * 3, 0, 0))
     # a read ending in zero stuffing: legal, kept
     r = seq_hdr() + pic(I, 3) + b'\x00\x00'

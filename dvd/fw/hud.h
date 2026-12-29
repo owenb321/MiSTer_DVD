@@ -247,6 +247,7 @@ FW_XOV static void hud_slot(ov_t *o)
 FW_XOV static void hud_vis(ov_t *o, uint32_t ev, uint32_t g, uint32_t ba, uint32_t now)
 {
     uint32_t disp = ev & EV_DISP, was = o->persist;
+    if (vcd_on > 1u && pb.ap) g &= ~OVG_PAUSE;                 /* the disc's own pause is no news */
     if (!(g & OVG_PAUSE)) o->pshow = 0;
     else if (!o->paused) o->pshow = (g & OVG_SEED) != 0;
     else if (disp) o->pshow ^= 1u;

@@ -81,7 +81,7 @@ static inline uint32_t tk_word(const trick_t *t)
 
 /* ENTER: ONE seek to the playhead (its flush throws away the normal video buffered
  * ahead); emu raises trick_active in the strobe's cycle */
-FW_COLD static void tk_enter(trick_t *t, uint32_t now, uint32_t rew)
+FW_XMEM static void tk_enter(trick_t *t, uint32_t now, uint32_t rew)
 {
     t->active = 1; t->rev = rew; t->tier = 0;
     t->t_e = now; t->held3 = 0; t->next_go = now + TRK_GO_PERIOD;
@@ -95,7 +95,7 @@ FW_COLD static void tk_enter(trick_t *t, uint32_t now, uint32_t rew)
  * (trick_ctrl.sv's header: "THE EXIT GOES WHERE THE HUD CLOCK SAYS"); then idle until
  * both buttons are released. emu drops trick_active and raises trick_tail in the
  * strobe's cycle; need_rel goes out in OUT_TRICK before it */
-FW_COLD static void tk_exit(trick_t *t, uint32_t now, uint32_t edge)
+FW_XMEM static void tk_exit(trick_t *t, uint32_t now, uint32_t edge)
 {
     t->active = 0; t->need_rel = 1;
     t->tail_on = 1; t->tail_until = now + TRK_TAIL_MAX;
