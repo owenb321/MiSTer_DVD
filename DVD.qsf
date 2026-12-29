@@ -1719,4 +1719,7 @@ set_global_assignment -name PHYSICAL_SYNTHESIS_COMBO_LOGIC OFF
 # 0 warn). releases/DVD_fwspike_20261226_0824.rbf.
 # feature/vcd-player: SEED 7 first in the sweep, clk_dec 95.92/91.85, clk_mem 101.08/102.1
 # (@100C / @-40C), 34,442 / 41,910 ALMs (82 %), 528 / 553 M10K.
+# With SEARCH.DAT, Auto Pause and the VCD/SVCD trick play (17042e7a): SEED 7 holds, clk_dec
+# 95.78/90.94, clk_mem 101.6/102.19 (@100C / @-40C), 34,586 / 41,910 ALMs (83 %), 528 / 553 M10K,
+# 80 / 112 DSP.
 set_global_assignment -name SEED 7
