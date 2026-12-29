@@ -82,7 +82,7 @@ fw_par mut_fw cross     scrub.h  's/int hi = s->dir \&\& b <= in->end \&\& acc >
 # the edge handled at the time the loop noticed it, not at its stamp
 fw_par mut_fw stamp     player.c 's/scr_edge(\&scr, \&in, e, /scr_edge(\&scr, \&in, now, /' "seek outputs bcd"
 # the strobe before the data: the seek pulse fires with the previous target
-fw_par mut_fw strobe    player.c 's|            if (scr.pulse) FW_OUT(OUT_SEEK_RBN) = scr.seek_rbn;|            if (0) {}|; s|            FW_PULSE = pul;|            FW_PULSE = pul; if (scr.pulse) FW_OUT(OUT_SEEK_RBN) = scr.seek_rbn;|' "seek"
+fw_par mut_fw strobe    player.c 's|            if (scr.pulse) vc_rbn(OUT_SEEK_RBN, scr.seek_rbn);|            if (0) {}|; s|            FW_PULSE = pul;|            { uint32_t sp = scr.pulse; FW_PULSE = pul; if (sp) vc_rbn(OUT_SEEK_RBN, scr.seek_rbn); }|' "seek"
 # a jump outside a title is taken (its target then shows in the third clock slot too)
 fw_par mut_fw jump_gate scrub.h  's/if (!in->in_title || s->want) return;/if (s->want) return;/' "seek outputs bcd ack"
 # a refused or taken jump never acknowledged: emu's CD window would never close
