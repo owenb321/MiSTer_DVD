@@ -39,13 +39,19 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
     all along: it checks the registers, not the pixels. Its corners were in 720x480 too, where the overlay asks in decoded pixels.
   - A still after a film showed black, then half pictures: `vcd_svcd.md` §3d "A menu's still after a film".
   - Freeing code space moved the overlays in the I-cache and put one HUD pass 5 % over budget; two functions now start on a cache line.
-- **Code space is used up:** about 120 bytes of the 64 KB XMEM window left, after `-fno-move-loop-invariants` and `gp` (`firmware_model.md` §4c).
-  The next firmware feature needs room first.
+- **Code space:** 80 KB since the second round below (`firmware_model.md` §4c); it had come down to 120 bytes of 64 KB.
 - **On a 240 or 288 line raster the HUD has a DVD's proportions** (`ov_draw.short_h`; `transport_hud.md`). The idle logo is unchanged, still tall there.
 - **Fit:** 34,442 ALMs (82 %), 528 M10K, 80 DSP, SEED 7, clk_dec 95.92/91.85, clk_mem 101.08/102.1: +185 ALM, +0 M10K on the firmware model.
 - **HW:** `vcd_svcd.md` §3d, §3e. 23.976 fps VCDs needed nothing: 23.975 frames a second, 0 lates, on the control too.
 - **DVD against the firmware model's own build:** `smoke_matrix` 76 checks, 0 regressions; `hil_suite` quick 0 FAIL. Mad Dog's two capture rows were
   NODATA once (0.8 s of the scene aligned) and PASS on a repeat with a control.
+- **Second round, from the published specifications (2026-12-28), ⏳ no fit or HW yet:**
+  - Next and Previous follow the play list's own rule (`vcd_svcd.md` §3d).
+  - **SVCD subtitles were wrong and every test passed.** The converter had been written from VLC's decoder, and the test model from the same
+    source, so both had its mistakes: a 480-wide plane for text placed on 704, no page flags, Cr and Cb swapped. Rewritten from the
+    specification, tests first (§3e). **Lesson:** an oracle taken from the same reading as the code proves only that the code was copied well.
+  - A mutant in `run_vcd_sub.sh` printed for ever and its checker read it all, to 14 GB; the kernel then killed other programs. A runner that pipes a mutant
+    into a program caps both ends.
 - **Left:** a physical disc in the drive, a real disc with subtitles, by eye on a CRT and by ear.
 - **Gates:** `run_vcd_fw.sh --red`, `run_vcd_player.sh --red`, `run_vcd_sub.sh --red`, `run_item.sh --red`, `check_vcd_wiring.py --red`.
 

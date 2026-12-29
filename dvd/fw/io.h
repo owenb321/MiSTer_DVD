@@ -151,7 +151,6 @@
 #define VCD_I_STC    19  /*        [31:19] the clock pictures are shown by, 90 kHz / 2048 */
 #define IN_SUB       37  /* dvd/cd_sub.sv, a VCD's subtitles: [7:0] a byte, and */
 #define SUB_I_PTS32  8   /*        bit 32 of its packet's PTS */
-#define SUB_I_HSZ    9   /*        [19:9] the picture's width */
 #define SUB_I_LAST   0x10000000u /* it is its packet's last */
 #define SUB_I_PTS    0x20000000u /* the packet has a PTS */
 #define SUB_I_FIRST  0x40000000u /* it is its packet's first */
@@ -254,7 +253,11 @@
 #define SUB_O_POP    0x400u /*     changes: IN_SUB's byte has been read */
 #define SUB_O_PTS32  11
 #define OUT_SUB_PTS  24  /*        the unit's PTS, [31:0] */
-#define FW_NOUT      25
+#define OUT_SUB_HX   25  /* an SVCD subtitle's second highlighted area (dvd/cd_hl2.sv): [31] there is
+                          *        one [29:20] first [17:8] last column, 704 to a line */
+#define OUT_SUB_HY   26  /*        [21:12] first [9:0] last line */
+#define OUT_SUB_HC   27  /*        its colours, as HW_COLI */
+#define FW_NOUT      28
 
 /* ---- PULSE bits (fw_io NPULSE) ---- */
 #define PULSE_SEEK    0x1u   /* scrub_seek_pulse */

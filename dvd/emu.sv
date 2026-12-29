@@ -2292,7 +2292,7 @@ wire        menu_nav = menus_on && menu_active && hl_btns_armed;
 // / PCI forwarding is O[1]-gated) and menu_active must be OFF (this is the title,
 // not a menu). hl_btns_armed only asserts on VOBUs that actually carry HLI, so
 // normal titles (no in-title button) are unaffected.
-wire        in_title_hli = menus_on && !menu_active && hl_btns_armed && !vcd_menu;   // a VCD list's box: pbc.h has its keys
+wire        in_title_hli = menus_on && !menu_active && hl_btns_armed && !raw_mode_w;   // a VCD list's box and an SVCD subtitle's highlight are no buttons
 
 // IN-TITLE MULTI-BUTTON MENU (DVD-game discs, e.g. Scene It). Unlike the white
 // rabbit (a lone auto-selected button riding a movie), these are full menus
@@ -2671,7 +2671,7 @@ end
 // Numpad entry is live only when a menu HLI is armed (menu-domain menu OR in-title
 // HLI menu - both set hl_btns_armed). Out-of-range button numbers are dropped by
 // nav_pci, so no menu-side range gate is needed here.
-wire num_input_en = menus_on && hl_btns_armed && !vcd_menu;
+wire num_input_en = menus_on && hl_btns_armed && !raw_mode_w;
 
 always @(posedge clk_sys or negedge reset_n) begin
     if (!reset_n) begin
@@ -6604,9 +6604,15 @@ assign      act_w_eff = (sif_hfill_eff || hsz_s2 == 14'd0 || hsz_s2 >= 14'd720) 
 // (x0=0, hsrc=352, hextra=368) and Crop+SIF composes (x0=48, hsrc=256, hextra=464) —
 // exactly matching mpeg2video's disp_hsrc_w/disp_hdst_w forward geometry.
 wire [9:0]  ov_mb_width = (hsz_s2 + 14'd15) >> 4;
-wire [7:0]  ov_hcrop_mb = analog_crop ? ((ov_mb_width[7:0] + 8'd4) >> 3) : 8'd0;
+// ★ A VCD/SVCD's overlays are 704 WIDE whatever its picture is (docs/vcd_svcd.md 3e): an SVCD's
+// subtitle plane is 704x480 or 704x576 exactly over the 480-wide picture. So on a raw disc the
+// inverse map's SOURCE is 704 columns and only its target is the picture's (or the fill's 720). On
+// a filled raster the text keeps its own resolution; on the 480-wide window of Progressive a third
+// of the columns goes, as the window has no more.
+wire [7:0]  ov_src_mb   = raw_mode_w ? 8'd44 : ov_mb_width[7:0];
+wire [7:0]  ov_hcrop_mb = analog_crop ? ((ov_src_mb + 8'd4) >> 3) : 8'd0;
 wire [11:0] ov_hcrop_x0 = {ov_hcrop_mb[7:0], 4'b0000};              // crop window origin (96; 0 unless Crop)
-wire [11:0] ov_hsrc_w   = {ov_mb_width[7:0], 4'b0000} - {ov_hcrop_mb[6:0], 5'b00000}; // source width (528 crop / 352 SIF)
+wire [11:0] ov_hsrc_w   = {ov_src_mb, 4'b0000} - {ov_hcrop_mb[6:0], 5'b00000}; // source width (528 crop / 352 SIF)
 wire [11:0] ov_hdst_w   = sif_hfill_eff ? 12'd720 : {ov_mb_width[7:0], 4'b0000};      // stretch target
 // DVD-FORK FIX (aspect ratio): sequence-header display aspect (clk_dec), 2-FF synced
 // into clk_sys (same CDC pattern as core_vertical_size -> pal_det_s2 above). DVD MPEG-2
@@ -7040,7 +7046,7 @@ crt_ov_map crt_ov_map_inst (
     .clk          (clk_sys),
     .rst_n        (reset_n),
     .letterbox_en ((disp_vscale_en | ovs_ok_v) & sp_map_en),   // DVD-FORK FIX (subtitle sawtooth): raw in pure-subtitle context; any vertical scale (Letterbox or Standard Convert)
-    .crop_en      (((analog_crop | ovs_ok_h) & sp_map_en) | sif_hfill_eff), // DVD-FORK FIX (SIF analog fill): SIF drives the same inverse (x0=0)
+    .crop_en      (((analog_crop | ovs_ok_h) & sp_map_en) | sif_hfill_eff | raw_mode_w), // DVD-FORK FIX (SIF analog fill): SIF drives the same inverse (x0=0)
     .vs_num       (ovs_ok_v ? ovs_nlines[10:0] : ovm_num_leg),   // disp_vscale's (N, D, bottom phase)
     .vs_den       (ovs_ok_v ? ovs_dlines[10:0] : ovm_den_leg),
     .vs_bot       (ovs_ok_v | ovm_bot_leg),
@@ -7543,12 +7549,19 @@ always @(posedge clk_sys)
 // the subpicture pixel (T2's root menu, HW-confirmed PR fj#83). When the highlight owns
 // a pixel it drives subpic_blend.ov_force so a background-class (idx 0) highlight can
 // blend. Gate: bench/dvd/run_flashlight.sh.
+wire        hl2_hit_q;
+wire [31:0] hl_coli_w;
+cd_hl2 cd_hl2_inst (                      // an SVCD subtitle's second highlighted area
+    .clk (clk_sys), .en (hl_on_w && video_live_s2 && raw_mode_w && !vcd_menu),
+    .w_x (fw_out_flat[831:800]), .w_y (fw_out_flat[863:832]), .w_coli (fw_out_flat[895:864]),
+    .qx (ov_qx), .qy (ov_qy), .coli1 (hl_coli), .hit (hl2_hit_q), .coli (hl_coli_w)
+);
 hl_compose hl_compose_inst (
     .idx      (sp_q_idx),
     .col0(sp_col0), .col1(sp_col1), .col2(sp_col2), .col3(sp_col3),
     .a0(sp_a0),     .a1(sp_a1),     .a2(sp_a2),     .a3(sp_a3),
-    .hl_hit   (hl_hit_q),
-    .coli     (hl_coli),
+    .hl_hit   (hl_hit_q | hl2_hit_q),
+    .coli     (hl_coli_w),
     .spu_col  (sp_spu_col),
     .spu_alpha(sp_spu_alpha),
     .hl_col   (hl_ci),
@@ -7673,7 +7686,7 @@ wire       fw_rst = fw_rst_q[1];
 wire [31:0] fw_io_addr, fw_io_wdata, fw_io_rdata;
 wire  [3:0] fw_io_sel;
 wire        fw_io_we, fw_io_stb, fw_io_ack;   // fw_io_err: declared by ovs_bad (telemetry)
-wire [799:0] fw_out_flat;                 // NOUT * 32 (tools/check_fw_io_wiring.py [map])
+wire [895:0] fw_out_flat;                 // NOUT * 32 (tools/check_fw_io_wiring.py [map])
 // lin_rate's position inputs. ★ On an audio CD the CLOCK is TRACK-relative -- a CD
 // player counts within the track -- and so is the seek bar (per-track since
 // 2026-09-10): lin_rate's MEASUREMENT is bypassed in cdda mode (the fixed-rate arm),
@@ -7753,7 +7766,7 @@ fw_cpu_sys #(.FW_HEX("dvd/fw/player.hex")) fw_cpu_inst (
     .x_data   (xm_data)
 );
 
-fw_io #(.NIN(39), .NOUT(25), .NEV(32), .NPULSE(16), .NCAP(2), .NEVS(4), .NDAT(3), .RW_EN(1)) fw_io_inst (
+fw_io #(.NIN(39), .NOUT(28), .NEV(32), .NPULSE(16), .NCAP(2), .NEVS(4), .NDAT(3), .RW_EN(1)) fw_io_inst (
     .clk      (clk_sys),
     .rst      (fw_rst),
     .io_addr  (fw_io_addr),
@@ -7765,7 +7778,7 @@ fw_io #(.NIN(39), .NOUT(25), .NEV(32), .NPULSE(16), .NCAP(2), .NEVS(4), .NDAT(3)
     .io_rdata (fw_io_rdata),
     // IN[38..0] (io.h, highest slot first)
     .in_flat  ({ps_sp_pts[31:0],                                 // 38 IN_SUB_PTS
-                cd_sub_in[31:28], 8'd0, hsz_s2[10:0], cd_sub_in[8:0],     // 37 IN_SUB
+                cd_sub_in,                                                // 37 IN_SUB
                 av_stc[23:11], ps_strm_seen, menus_on, vcd_seq, vcd_key, // 36 IN_VCD
                 logo_hdr_col,                                    // 35 IN_LOGO_COL
                 logo_hdr,                                        // 34 IN_LOGO

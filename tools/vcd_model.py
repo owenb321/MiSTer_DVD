@@ -410,8 +410,8 @@ class Player:
         if not self.lit:
             return 'none'
         x1, y1, x2, y2 = self.lit
-        # in the decoded picture's own pixels
-        w, h = (704, 480) if self.sid == 2 else (480, 480) if self.d.svcd else (352, 240)
+        # a plane 704 wide, the decoded picture's own lines
+        w, h = 704, 480 if self.sid == 2 or self.d.svcd else 240
         h = h * 6 // 5 if self.pal else h
         return '%d-%d,%d-%d' % (x1 * w // 256, x2 * w // 256, y1 * h // 256, y2 * h // 256)
 

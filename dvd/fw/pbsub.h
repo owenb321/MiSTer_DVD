@@ -7,10 +7,13 @@
  *                 -> sb_conv: the oldest one becomes xd_spu, a few symbols a visit
  *                 -> sb_send: just before its time, because spu_decode holds one unit
  *
- * OGT packet: stream, packet number (bit 7: the last), image number; the unit is then its size,
- * options (bit 3: a duration follows), 0, [duration], x, y, w, h, four colours {Y, Cr, Cb,
- * opacity}, a command (not 0: four bytes follow), the odd lines' offset, the even lines, the odd
- * lines. Two bits a pixel; a 0 is followed by two bits of run length less one. Lines end on a byte.
+ * OGT packet: stream, packet number (bit 7: the last), page number (two bytes); the page is then
+ * its size, flags, and what the flags say is there: a duration; the area (x, y, w, h) and its four
+ * colours {Y, Cb, Cr, opacity}; one or two highlighted areas inside it, each with four of its own;
+ * the picture, which is a byte (a scroll, shown at once here; its time follows), the odd lines'
+ * offset, the even lines, the odd lines. Two bits a pixel; a 0 is followed by two bits of run
+ * length less one. Lines end on a byte. A page without a picture recolours (or moves) the one of
+ * the same number; without that, or with nothing at all, it takes the old one away.
  * CVD: the unit is its size less 4, the offset of its commands (4 bytes each), the lines. A nibble
  * is two bits of count, two of colour; 0 fills the line with the next one's colour.
  * ⚠ A read from DDR3 costs 15 to 25 cycles, so what the loops use is in the TCM (si, sc: 84 of its
@@ -18,8 +21,10 @@
  * and the main loop evicts it, about 1,000 cycles a visit: hence few long visits, not many short
  * ones. While a unit is on its way a pass is up to 10,000 cycles (0.4 ms) and not the usual 5,400;
  * the overlays, which set that limit, can wait 1.2 ms (docs/vcd_svcd.md 3e).
- * There is no public description of either: both follow VLC's decoders, and no real disc has
- * been tried.
+ * Positions of both are on a plane 704 pixels wide, whatever the picture's width: emu.sv maps it.
+ * The OGT part follows the SVCD specification (1.0, chapter V.5). ⚠ It has Cb before Cr, and so do
+ * VLC's notes on the format; VLC's own code reads them the other way round. The CVD part follows
+ * VLC, there being no description. No real disc of either has been tried.
  *
  * ⚠ A DVD unit's length is 16 bits and spu_decode holds 52 KB of it. An image whose DVD form is
  * longer (a screen of noise) is left out and raises the firmware fault.
@@ -32,14 +37,16 @@
 #define SB_TIME   5000u                        /* cycles a visit's loop may start a turn in (above) */
 #define SB_LEAD   4u                           /* sent this long before its time, x 22.8 ms */
 
-typedef struct { uint32_t at, len, pts, hi, cvd; } sb_u_t;     /* a unit in the ring */
+typedef struct { uint32_t at, len, pts, hi, cvd, page; } sb_u_t;       /* a unit in the ring */
+typedef struct { uint32_t x, y, cal[4]; } sb_hl_t;             /* a highlighted area, as HW_X and HW_Y; x 0: none */
 static struct {                                /* the unit arriving */
     uint32_t at, len, out;                     /* its place, its bytes so far; OUT_SUB as written */
     uint16_t sz;                               /* a CVD's size */
     uint8_t  h, on, skip, last, img, pkt;      /* the packet: bytes so far, a unit is arriving, not ours, ... */
+    uint32_t page;                             /* the page's number */
 } si;
 static struct {                                /* the unit being converted */
-    uint32_t at, len, cvd, half, wd, ow, oh;   /* the unit; the source's width, the box's size */
+    uint32_t at, len, cvd, wd, ow, oh;         /* the unit; the source's width, the box's size */
     uint32_t p, bits, b, x, y;                 /* reading: the next byte, bits left of the last one, it; pixel, line */
     uint32_t col, xs, n, nib;                  /* a run not written yet, from xs; xd_spu: bytes, a nibble waiting */
 } sc;
@@ -50,6 +57,9 @@ typedef struct {
     uint32_t st;                               /* 0 nothing, 1 converting, 2 ready, 3 being sent */
     uint32_t base, o2, hg, ox, oy, odd;        /* the image, its odd lines; its height, its place; xd_spu's odd lines */
     uint32_t dur, cal[4], set, pv, s, sent;        /* duration, colours, the palette half, sending: next byte, count */
+    uint32_t held, end, hdur, only;            /* xd_spu's page and where its commands go; its duration; only areas change */
+    sb_hl_t  hl[2], hp[2];                     /* the converted unit's areas; the sent one's, */
+    uint32_t hw, hon;                          /* waiting for its time (pv); some are on the screen */
 } sb_t;
 static FW_XGP sb_t sb;
 static FW_XDATA uint8_t xd_spu[SB_CAP];
@@ -58,9 +68,14 @@ static FW_XDATA uint8_t xd_spu[SB_CAP];
 FW_XMEM static uint8_t *sb_at(uint32_t i) { return (uint8_t *)xd_run + (i >= SB_RING ? i - SB_RING : i); }
 FW_XMEM static uint32_t sb_b(uint32_t i)       /* byte i of the unit being converted; past its end 0 */
 {
-    return i < SB_U->len ? *sb_at(SB_U->at + i) : 0u;
+    return i < sc.len ? *sb_at(sc.at + i) : 0u;
 }
 FW_XMEM static uint32_t sb_h(uint32_t i) { return sb_b(i) << 8 | sb_b(i + 1u); }
+FW_XMEM static uint32_t sb_cal(uint32_t i)     /* an OGT colour, as a DVD palette has it: Y Cr Cb, opacity */
+{
+    uint32_t v = sb_h(i + 2u);
+    return sb_b(i) << 24 | (v & 0xFF00u) << 8 | sb_b(i + 1u) << 8 | (v & 255u);
+}
 FW_XMEM static uint32_t sb_full(void)          /* no room for another visit's bytes, or no slot */
 {
     uint32_t n = sb.r == sb.w ? 0u : si.at + SB_RING - SB_U->at;
@@ -72,7 +87,7 @@ FW_XMEM static uint32_t sb_full(void)          /* no room for another visit's by
 FW_XMEM static void sb_open(uint32_t v)        /* a unit starts in this packet */
 {
     sb_u_t *u = &sb.q[sb.w % SB_Q];
-    u->pts = FW_IN(IN_SUB_PTS); u->hi = v >> SUB_I_PTS32 & 1u; u->cvd = sb.sel > 4u;
+    u->pts = FW_IN(IN_SUB_PTS); u->hi = v >> SUB_I_PTS32 & 1u; u->cvd = sb.sel > 4u; u->page = VC_NONE;
     u->at = si.at; si.len = 0; si.on = 1;
 }
 FW_XMEM static void sb_take(void)
@@ -103,9 +118,11 @@ FW_XMEM static void sb_take(void)
             if (!b) sb_open(v);
             else if (!si.on || b != si.pkt + 1u) si.on = 0, si.skip = 1;
             si.pkt = b;
-        } else if (si.h == 2u) {
-            if (!si.pkt) si.img = b; else if (b != si.img) si.on = 0, si.skip = 1;
-        } else if (si.h > 3u) {
+        } else if (si.h == 2u) si.img = b;
+        else if (si.h == 3u) {
+            b |= (uint32_t)si.img << 8;
+            if (!si.pkt) si.page = sb.q[sb.w % SB_Q].page = b; else if (b != si.page) si.on = 0, si.skip = 1;
+        } else {
             *sb_at(si.at + si.len) = (uint8_t)b;
             if (si.len < 2u) si.sz = (uint16_t)(si.sz << 8 | b);
             si.len++;
@@ -137,11 +154,7 @@ FW_XMEM static __attribute__((noinline)) void sb_nib(uint32_t v, uint32_t k)    
         }
     }
 }
-FW_XMEM static uint32_t sb_x(uint32_t x)       /* a column of the source, in the box */
-{
-    if (sc.half) x = (x + 1u) >> 1;
-    return x > sc.ow ? sc.ow : x;
-}
+FW_XMEM static uint32_t sb_x(uint32_t x) { return x > sc.ow ? sc.ow : x; }     /* a column, inside the box */
 FW_XMEM static __attribute__((noinline)) void sb_flush(uint32_t x, uint32_t eol)      /* the run up to x, as DVD codes */
 {
     uint32_t n = sb_x(x) - sb_x(sc.xs), k;
@@ -169,32 +182,57 @@ FW_XMEM static __attribute__((noinline)) uint32_t sb_get(void)                  
 }
 FW_XMEM static void sb_area(uint32_t x, uint32_t y)
 {
-    uint32_t w = FW_IN(IN_SUB) >> SUB_I_HSZ & 0x7FFu;  /* the picture's */
-    sc.half = SB_U->cvd && w && x + sc.wd > w;         /* a CVD's picture is 352 wide, its text up to 704 */
-    sb.ox = sc.half ? x >> 1 : x; sb.oy = y;
-    sc.ow = sc.half ? (sc.wd + 1u) >> 1 : sc.wd; sc.oh = sb.hg;
+    sb.ox = x; sb.oy = y; sc.ow = sc.wd; sc.oh = sb.hg;
     if (sb.ox >= 720u || sb.oy >= 576u) sc.ow = 0;
     else {
         if (sc.ow > 720u - sb.ox) sc.ow = 720u - sb.ox;
         if (sc.oh > 576u - sb.oy) sc.oh = 576u - sb.oy;
     }
 }
-FW_XMEM static int sb_head(void)               /* the unit's own fields; 0: there is no picture in it */
+/* highlighted area k, at i. It is relative to the picture's box (x, y) and stays inside it */
+FW_XMEM static void sb_hl(sb_hl_t *h, uint32_t i, uint32_t x, uint32_t y)
+{
+    uint32_t a = sb_h(i), b = sb_h(i + 2u), w = sb_h(i + 4u), t = sb_h(i + 6u), k;
+    if (a >= sc.ow || b >= sc.oh || !w || !t) return;
+    if (w > sc.ow - a) w = sc.ow - a;
+    if (t > sc.oh - b) t = sc.oh - b;
+    h->x = 0x80000000u | (x + a) << 20 | (x + a + w - 1u) << 8;
+    h->y = (y + b) << 12 | (y + b + t - 1u);
+    for (k = 0; k < 4u; k++) h->cal[k] = sb_cal(i + 8u + 4u * k);
+}
+enum { SB_NONE, SB_PIC, SB_SAME, SB_AREAS };   /* a unit: takes the picture away; has one; changes it; its areas only */
+FW_XMEM static uint32_t sb_ogt(void)
+{
+    uint32_t f = sb_h(2), i = 4, k, x, y, same = SB_U->page == sb.held;
+    if (f & 0x800u) { sb.dur = sb_h(4) << 16 | sb_h(6); i = 8; }
+    if (!(f & 0xF80u) || !(f & 0x200u ? f & 0x400u : same)) return SB_NONE;
+    if (f & 0x400u) {
+        x = sb_h(i); y = sb_h(i + 2u);
+        for (k = 0; k < 4u; k++) sb.cal[k] = sb_cal(i + 8u + 4u * k);
+        if (f & 0x200u) {
+            sc.wd = sb_h(i + 4u); sb.hg = sb_h(i + 6u);
+            if (!sc.wd || !sb.hg || sc.wd > 2048u || sb.hg > 2048u) return SB_NONE;
+            sb_area(x, y);
+            if (!sc.ow) return SB_NONE;
+        } else if (x + sc.ow <= 720u && y + sc.oh <= 576u) { sb.ox = x; sb.oy = y; }
+        i += 24u;
+    }
+    for (k = 0; k < 2u; k++) if (f & 0x100u >> k) { sb_hl(&sb.hl[sb.hl[0].x != 0], i, sb.ox, sb.oy); i += 24u; }
+    if (!(f & 0x200u)) return f & 0x400u || sb.dur || sb.hdur ? SB_SAME : SB_AREAS;
+    i += sb_b(i) & 0x70u ? 5u : 1u;                            /* a scroll has its time after it */
+    sb.base = i + 2u; sb.o2 = sb.base + sb_h(i);
+    return SB_PIC;
+}
+FW_XMEM static uint32_t sb_head(void)          /* the unit's own fields */
 {
     uint32_t i, x = 0, y = 0;
-    sc.wd = sb.hg = sb.dur = sb.o2 = 0;
+    sb.dur = sb.o2 = sb.hl[0].x = sb.hl[1].x = 0;
+    if (!SB_U->cvd) return sb_ogt();
+    sc.wd = sb.hg = 0;
     for (i = 0; i < 4u; i++) sb.cal[i] = 0;
-    if (!SB_U->cvd) {
-        i = 4;
-        if (sb_b(2) & 8u) { sb.dur = sb_h(4) << 16 | sb_h(6); i = 8; }
-        x = sb_h(i); y = sb_h(i + 2u); sc.wd = sb_h(i + 4u); sb.hg = sb_h(i + 6u);
-        i += 8u;
-        for (uint32_t k = 0; k < 4u; k++, i += 4u) sb.cal[k] = sb_h(i) << 16 | sb_h(i + 2u);
-        i += sb_b(i) ? 5u : 1u;
-        sb.base = i + 2u; sb.o2 = sb.base + sb_h(i);
-    } else {
+    {   /* a CVD's: commands in any order */
         uint32_t t = 0, xe = 0, ye = 0;
-        for (i = sb_h(2); i + 4u <= SB_U->len; i += 4u) {
+        for (i = sb_h(2); i + 4u <= sc.len; i += 4u) {
             uint32_t c = sb_b(i), a = sb_b(i + 1u), l = sb_h(i + 2u);
             if (c == 0x04u) sb.dur = a << 16 | l;
             else if (c == 0x17u) { x = (a & 15u) << 6 | l >> 10; y = l & 1023u; }
@@ -205,22 +243,35 @@ FW_XMEM static int sb_head(void)               /* the unit's own fields; 0: ther
         }
         for (i = 0; i < 4u; i++) sb.cal[i] |= (t >> 4u * i & 15u) << 4;
         sc.wd = xe + 1u - x; sb.hg = ye + 1u - y; sb.base = 4;
-        if (xe < x || ye < y) return 0;
+        if (xe < x || ye < y) return SB_NONE;
     }
-    if (!sc.wd || !sb.hg || sc.wd > 2048u || sb.hg > 2048u) return 0;
     sb_area(x, y);
-    return sc.ow != 0;
+    return sc.ow ? SB_PIC : SB_NONE;
 }
+FW_XMEM static void sb_end(void);
 FW_XMEM static void sb_begin(void)
 {
-    if (!sb_head()) { sb.r++; return; }
-    sc.at = SB_U->at; sc.len = SB_U->len; sc.cvd = SB_U->cvd;
-    sc.p = sb.base; sc.bits = sc.x = sc.y = sc.xs = sc.col = sc.nib = 0; sc.n = 4;
-    sb.st = 1;
+    uint32_t k;
+    sc.at = SB_U->at; sc.len = SB_U->len; sc.cvd = SB_U->cvd;      /* here, in the TCM: a page has 80 bytes of fields */
+    k = sb_head();
+    sb.only = k == SB_AREAS;
+    if (sb.only) { sb.st = 2; return; }
+    sc.nib = 0;
+    if (k == SB_SAME) { sc.n = sb.end; sb_end(); return; }
+    if (k == SB_NONE) {                                        /* a DVD's way: an invisible picture, two lines of two */
+        for (k = 0; k < 4u; k++) sb.cal[k] = 0;
+        sb.ox = sb.oy = sb.dur = 0; sc.ow = sc.oh = 2; sb.held = VC_NONE;
+        sc.n = 4; sb_put(0, 4); sb.odd = 6;
+        sb_end();
+        return;
+    }
+    sc.p = sb.base; sc.bits = sc.x = sc.y = sc.xs = sc.col = 0; sc.n = 4;
+    sb.st = 1; sb.held = SB_U->page;
 }
 FW_XMEM static void sb_end(void)               /* the commands after the picture: DVD's */
 {
     uint32_t c = sc.n, k = sb.set ? 8u : 4u, d = sb.dur >> 10, i, a = 0;
+    sb.end = c; sb.hdur = d;
     for (i = 0; i < 4u; i++) a |= (sb.cal[i] >> 4 & 15u) << 4u * i;
     if (d > 0xFFFFu) d = 0xFFFFu;
     sb_put(d ? c + 24u : c, 4);                                                 /* 24 bytes: at once; where the next is */
@@ -231,7 +282,7 @@ FW_XMEM static void sb_end(void)               /* the commands after the picture
     sb_put(0x040000FFu | sb.odd << 8, 4);
     if (d) { sb_put(d << 16 | (c + 24u), 4); sb_put(0x02FFu, 2); }              /* hide */
     sb.st = 2;
-    if (sc.n > SB_CAP) { RD_W(W_FAULT) = 1u; sb.st = 0; sb.r++; return; }
+    if (sc.n > SB_CAP) { RD_W(W_FAULT) = 1u; sb.st = 0; sb.r++; sb.held = VC_NONE; return; }
     d = sc.n;
     sc.n = 0; sb_put(d << 16 | c, 4); sc.n = d;
 }
@@ -270,6 +321,28 @@ FW_XMEM static void sb_conv(void)
 }
 
 /* ---- out ---- */
+/* the highlighted areas change, at their unit's time. The first is the menus' highlight, colours
+ * 12-15; the second is dvd/cd_hl2.sv's, colours 0-3. A list on the screen has both for its box */
+FW_XMEM static void sb_light(void)
+{
+    uint32_t i, k, c;
+    sb.hw = 0;
+    if (PB_SEL || !(sb.hp[0].x | sb.hon)) return;
+    FW_OUT(OUT_SUB_HX) = 0;
+    for (i = 0; i < 2u; i++) {
+        sb_hl_t *h = &sb.hp[i];
+        if (!h->x) continue;
+        c = i ? 0x32100000u : 0xFEDC0000u;
+        for (k = 0; k < 4u; k++) {
+            FW_OV(OV_PAL + (i ? k : 12u + k)) = pal_rgb(h->cal[k] >> 8);
+            c |= (h->cal[k] >> 4 & 15u) << 4u * k;
+        }
+        if (i) { FW_OUT(OUT_SUB_HY) = h->y; FW_OUT(OUT_SUB_HC) = c; FW_OUT(OUT_SUB_HX) = h->x; }
+        else { HL_W(HW_X, h->x & 0x7FFFFFFFu); HL_W(HW_Y, h->y); HL_W(HW_COLI, c); }
+    }
+    sb.hon = sb.hp[0].x != 0;
+    HL_W(HW_STATE, sb.hon << 12);
+}
 FW_XMEM static void sb_send(uint32_t k)
 {
     uint32_t i;
@@ -278,9 +351,13 @@ FW_XMEM static void sb_send(uint32_t k)
         uint32_t full = sb_full(), e = (SB_U->pts >> 11) - sb.pv - 1u;                 /* not before the last one's time */
         if (d > 440) { sb.st = 0; sb.r++; return; }            /* ten seconds ahead: the viewer jumped back */
         if (d > (int32_t)(e < SB_LEAD ? e : SB_LEAD) && !full) return;
+        if (sb.hw) sb_light();                                 /* the last one's, if this could not wait */
+        for (i = 0; i < sizeof sb.hp / 4u; i++) ((uint32_t *)sb.hp)[i] = ((uint32_t *)sb.hl)[i];
+        sb.hw = 1; sb.pv = SB_U->pts >> 11;
+        if (sb.only) { sb.st = 0; sb.r++; return; }
         for (i = 0; i < 4u; i++) FW_OV(OV_PAL + (sb.set ? 8u : 4u) + i) = pal_rgb(sb.cal[i] >> 8);
         FW_OUT(OUT_SUB_PTS) = SB_U->pts;
-        sb.st = 3; sb.s = 0; sb.pv = SB_U->pts >> 11;
+        sb.st = 3; sb.s = 0; return;                       /* its bytes from the next visit on */
     }
     uint32_t s = sb.s, n = sc.n, o = (si.out & (SUB_O_PUSH | SUB_O_POP)) | SB_U->hi << SUB_O_PTS32;
     for (i = 0; i < SB_SLICE && s < n; i++, s++) {
@@ -296,10 +373,13 @@ FW_XMEM static uint32_t sb_pass(uint32_t k)
     uint32_t full;
     if (sb.sel != pb.sub) {                                    /* another stream, or none */
         uint32_t o = si.out & (SUB_O_PUSH | SUB_O_POP), s = sb.set;
+        sb.hp[0].x = 0; sb_light();
         for (uint32_t i = 0; i < sizeof sb / 4u; i++) ((uint32_t *)&sb)[i] = 0;
+        sb.held = VC_NONE;
         si.at = si.len = si.on = 0; si.skip = 1; si.out = o; sb.set = s & 1u; sb.sel = pb.sub;
     }
     if (!sb.sel) return 0;
+    if (sb.hw && !(((k >> VCD_I_STC) - sb.pv) & 0x1000u)) { sb_light(); return 1; }
     full = FW_IN(IN_SUB) & SUB_I_FULL;
     sb.turn ^= 1u;                                             /* in and across by turns, when there is both */
     if (full && (sb.turn || sb.r == sb.w)) sb_take();

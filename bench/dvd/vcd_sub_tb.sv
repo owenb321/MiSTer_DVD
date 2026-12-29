@@ -18,7 +18,7 @@ module vcd_sub_tb;
     reg [1023:0] fn;
     // ---- the firmware ----
     wire [31:0] io_addr, io_wdata, io_rdata;  wire [3:0] io_sel;  wire io_we, io_stb, io_ack;
-    wire [25*32-1:0] out_flat;  wire [15:0] pulse;  wire io_err;
+    wire [28*32-1:0] out_flat;  wire [15:0] pulse;  wire io_err;
     wire        rw_stb, vw_stb, hw_stb, ov_we, rw_ack, fw_open, fw_bad;
     wire [13:2] rw_addr;  wire [31:0] rw_wdata, rw_rdata;
     reg         start = 0, skip = 0, skip_dir = 0;
@@ -32,7 +32,7 @@ module vcd_sub_tb;
     wire        dry = it_end && quiet > 20 * TICK;
     wire [39*32-1:0] in_flat = {
         sp_pts[31:0],                                    // 38 IN_SUB_PTS
-        sub_in[31:28], 8'd0, hsz, sub_in[8:0],           // 37 IN_SUB
+        sub_in,                                          // 37 IN_SUB
         stc[23:11], seen, menus, seq, key,               // 36 IN_VCD
         {8{32'd0}},                                       // 35..28
         32'd0, 32'd0, 32'd0,                             // 27..25
@@ -53,7 +53,7 @@ module vcd_sub_tb;
         .io_ack(io_ack), .io_rdata(io_rdata), .irq(32'd0),
         .x_stb(x_stb), .x_addr(x_addr), .x_ack(x_ack), .x_data(x_data),
         .x_we(x_we), .x_wdata(x_wdata), .x_sel(x_sel));
-    fw_io #(.NIN(39), .NOUT(25), .NEV(32), .NPULSE(16), .NCAP(2), .NEVS(4), .NDAT(3), .RW_EN(1)) io (
+    fw_io #(.NIN(39), .NOUT(28), .NEV(32), .NPULSE(16), .NCAP(2), .NEVS(4), .NDAT(3), .RW_EN(1)) io (
         .clk(clk), .rst(rst),
         .io_addr(io_addr), .io_wdata(io_wdata), .io_sel(io_sel), .io_we(io_we),
         .io_stb(io_stb), .io_ack(io_ack), .io_rdata(io_rdata), .in_flat(in_flat), .out_flat(out_flat),
@@ -70,7 +70,6 @@ module vcd_sub_tb;
     integer     credit = 0;                              // the far end takes 2,048 bytes a tick, and
     wire        busy = credit <= 0 || !fifo_room;        // what the demux makes room for
     reg         press = 0;  reg [32:0] stc = 0;  integer sc = 0;
-    reg  [10:0] hsz = 480;
     wire [8:0]  seen;  wire [31:0] sub_in;  wire [32:0] sp_pts;
     dvd_iso_reader dut (
         .rw_stb(rw_stb), .rw_we(rw_we_w), .rw_addr(rw_addr), .rw_wdata(rw_wdata), .rw_ack(rw_ack), .rw_rdata(rw_rdata),
@@ -134,6 +133,10 @@ module vcd_sub_tb;
     // ---- what comes out ----
     reg [23:0] pal [0:15];  integer n = 0, x, y, last = 0, gap = 0, worst = 0, up = 0;  reg cv = 0;
     reg [7:0]  plane [0:63];  reg [31:0] flags = 0;  integer pc = 0, i;  reg [8*18:1] txt = 0, old = 0;
+    reg [31:0] hlw [0:7];
+    task area(input [31:0] ax, ay, ac); begin
+        $fwrite(fl, " %0d %0d %0d %0d %04X %06X %06X %06X %06X", ax[29:20], ax[17:8], ay[21:12], ay[9:0], ac[15:0],
+            pal[ac[19:16]], pal[ac[23:20]], pal[ac[27:24]], pal[ac[31:28]]); end endtask
     function [7:0] ch(input [7:0] g); reg [5:0] c; begin c = g[5:0];
         ch = c < 10 ? 8'h30 + c : c >= 16 && c < 42 ? 8'h41 + (c - 16) : c == 13 ? "-" : c == 11 ? "/" : " "; end endfunction
     always @(posedge clk) if (!rst) begin
@@ -144,7 +147,16 @@ module vcd_sub_tb;
         // the main loop reads EVENTS once a pass: the longest pass while subtitles are on
         gap <= gap + 1;
         if (io_stb && io_ack && !io_we && io_addr == 32'h30000300) begin
-            if (out_flat[710] && up < 3) up <= up + 1; if (up == 3 && gap > worst) worst <= gap; gap <= 0; end
+            if (out_flat[710] && up < 3) up <= up + 1; if (up == 3 && gap > worst) begin worst <= gap; if (gap > 15000) $display("pass %0d at clock %0d", gap, stc); end gap <= 0; end
+        if (hw_stb && rw_we_w && rw_addr[13] && rw_addr[12:6] == 7'd0) begin
+            hlw[rw_addr[4:2]] <= rw_wdata;
+            if (rw_addr[5:2] == 4'd8 && fl != 0) begin        // HW_STATE: the areas change now
+                $fwrite(fl, "light clock %0d %0d", stc, rw_wdata[12]);
+                if (rw_wdata[12]) area(hlw[2], hlw[3], hlw[4]);
+                if (rw_wdata[12] && out_flat[831]) area(out_flat[831:800], out_flat[863:832], out_flat[895:864]); else $fwrite(fl, " -");
+                $fdisplay(fl, "");
+            end
+        end
         if (ov_we && rw_addr[8:6] == 3'd7) pal[rw_addr[5:2]] <= rw_wdata[23:0];
         cv <= spu.state == spu.COMMIT;
         if (cv && fl != 0) begin
@@ -170,7 +182,6 @@ module vcd_sub_tb;
         if (!$value$plusargs("LOG=%s", fn)) $fatal(1, "+LOG");  fl = $fopen(fn, "w");
         if (!$value$plusargs("PRESS=%d", presses)) presses = 2;
         if (!$value$plusargs("UNTIL=%d", stop_at)) stop_at = 1500;
-        if ($value$plusargs("WIDTH=%d", k)) hsz = k[10:0];
         repeat (20) @(posedge clk); rst <= 0;
         repeat (60000) @(posedge clk); start <= 1; @(posedge clk); start <= 0;
         wait (seen != 0); repeat (40000) @(posedge clk);

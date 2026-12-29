@@ -1,11 +1,11 @@
 // vcd_sub_host.cpp -- the firmware's subtitle converter (dvd/fw/pbsub.h) on the host: packets in
 // through a pretend dvd/cd_sub.sv, DVD units out, as text for tools/vcd_sub.py to judge.
 //   vcd_sub_host <script>      S <stream>          the Subtitle choice (pb.sub)
-//                              W <width>           the picture's
 //                              C <clock>           the display clock, 90 kHz, at once
 //                              P <pts or -1> <hex> a packet, from the byte after its substream
 //                              T <n>               n visits
-// out: "unit pts <p> clock <c> pal <4 x RRGGBB> <hex>", then "fault <n> visits <most a unit took>"
+// out: "light clock <c> <on> {<x1> <x2> <y1> <y2> <contrasts> <4 x RRGGBB>, or -} x 2", the areas; and
+//      "unit pts <p> clock <c> pal <4 x RRGGBB> <hex>", then "fault <n> visits <most a unit took>"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -25,13 +25,13 @@
 #undef FW_CYCLES
 static uint32_t cyc;                              // a loop turn is about 45 cycles
 #define FW_CYCLES (cyc += 45u)
-static uint32_t fault, ovw[128], outs[32], hsz = 720, held;
+static uint32_t fault, ovw[128], outs[32], held, hlw[8];
 static uint64_t clk90;
 struct B { uint32_t v; uint64_t pts; };
 static std::deque<B> fifo;
 static uint32_t fw_in(uint32_t k)
 {
-	if (k == IN_SUB) return (fifo.empty() ? 0 : fifo.front().v | 0x80000000u | (uint32_t)(fifo.front().pts >> 32 & 1) << SUB_I_PTS32) | hsz << SUB_I_HSZ;
+	if (k == IN_SUB) return (fifo.empty() ? 0 : fifo.front().v | 0x80000000u | (uint32_t)(fifo.front().pts >> 32 & 1) << SUB_I_PTS32);
 	if (k == IN_SUB_PTS) return fifo.empty() ? 0xDEADBEEFu : (uint32_t)fifo.front().pts;
 	printf("FAIL input %u\n", k); exit(1);
 }
@@ -59,6 +59,25 @@ static Out &fw_out(uint32_t k) { out_.k = k; return out_; }
 #define FW_OV(k) ovw[k]
 #define OV_PAL 0x70u
 #define W_FAULT 0
+#define VC_NONE 0xFFFFFFFFu
+#define PB_SEL 0
+enum { HW_X, HW_Y, HW_COLI, HW_STATE };
+static void area(uint32_t x, uint32_t y, uint32_t c)
+{
+	printf(" %u %u %u %u %04X", x >> 20 & 1023, x >> 8 & 1023, y >> 12 & 1023, y & 1023, c & 0xFFFF);
+	for (int i = 0; i < 4; i++) printf(" %06X", ovw[0x70 + (c >> (16 + 4 * i) & 15)]);
+}
+static void hl_w(uint32_t a, uint32_t v)
+{
+	hlw[a] = v;
+	static int n; if (a != HW_STATE) return;
+	if (++n > 1000) { printf("FAIL the areas change without end\n"); exit(1); }
+	printf("light clock %llu %u", (unsigned long long)clk90, v >> 12 & 1);
+	if (v >> 12 & 1) area(hlw[HW_X], hlw[HW_Y], hlw[HW_COLI]);
+	if ((v >> 12 & 1) && outs[OUT_SUB_HX] >> 31) area(outs[OUT_SUB_HX], outs[OUT_SUB_HY], outs[OUT_SUB_HC]); else printf(" -");
+	printf("\n");
+}
+#define HL_W(a, v) hl_w(a, v)
 static uint32_t &rdw(uint32_t) { return fault; }
 #define RD_W(k) rdw(k)
 static struct { uint32_t sub; } pb;
@@ -89,7 +108,6 @@ int main(int argc, char **argv)
 	while (fgets(line, sizeof line, f)) {
 		char *p = line + 1; c = line[0];
 		if (c == 'S') pb.sub = strtoul(p, 0, 0);
-		else if (c == 'W') hsz = strtoul(p, 0, 0);
 		else if (c == 'C') clk90 = strtoull(p, 0, 0);
 		else if (c == 'T') visit(strtoul(p, 0, 0));
 		else if (c == 'P') {

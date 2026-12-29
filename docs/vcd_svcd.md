@@ -639,7 +639,7 @@ the nearest box within two across for one along, else the numbers are stepped. T
 differ by a line or two), so without that cone Up walked along the row. Two things the box needs that a DVD's does not:
 - it draws with **no subpicture under it** (`sp_on_q` takes `hl_use_e & vcd_menu`). `subpic_blend` paints only where `ov_on` is high, which was
   the subpicture's area alone, so on a VCD the box was armed and never seen (first HW round);
-- its corners are **the decoded picture's pixels** (352x240, 480x480, 704x480 and PAL's), as `crt_ov_map` maps the raster back to them, not 720x480.
+- its corners are on **the overlay plane**: 704 across whatever the picture's width (§3e), and the decoded picture's own lines.
 `Disc Menus` Off plays straight through; switched while a film plays, the film goes on. Three choices that are ours:
 - a silent still is shown once however many loops the list asks for;
 - a play list's own play time ends an item only when more than three seconds are left, because discs write the item's length there, rounded down;
@@ -685,7 +685,18 @@ ps_demux (0x70 + stream, or 0x00-0x03) -> cd_sub.sv, one byte -> pbsub.h: ring, 
 - **The Subtitle button** steps over the streams met so far (`strm_seen`), then off; off at every mount.
 - **A unit is sent up to 91 ms ahead of its PTS and never before the one before it is due:** `spu_decode` holds one waiting unit, and a
   second one overwrote it (found by the end-to-end bench, two pictures 100 ms apart).
-- **A CVD's picture is 352 wide and its text up to 704:** a box that does not fit the picture is halved across.
+- **⚠ The overlay plane is 704 wide, not the picture's width.** An SVCD's subtitles are placed on 704x480 (704x576), which lies exactly over the
+  480-wide picture; the first version took them for picture pixels, so a line of text came out half as wide again and ran off the right edge
+  (VLC does the same). A CVD's text goes up to 704 over 352. `emu.sv` now gives `crt_ov_map` a source of 704 columns on every raw disc
+  (`ov_src_mb`); the target stays the picture's window or the filled 720. On 480i the text keeps all its columns; on Progressive the window is
+  480 wide, so a third of them goes. A menu's number box is placed on the same plane.
+- **A page may have no picture (OGT).** One with the last picture's page number changes its colours, place, time or lit areas; any other takes the
+  old picture away. A recoloured page is the same DVD bitmap sent again with new commands (`sb.end`), over itself, so nothing blinks. A page
+  that changes only the areas sends nothing.
+- **Lit areas (karaoke).** Up to two boxes inside the picture have four colours of their own. A DVD unit has no such thing that `spu_decode` reads, so
+  the first is the DVD menu highlight (`nav_pci`'s rectangle, colours 12-15) and the second a rectangle of its own (`dvd/cd_hl2.sv`, colours 0-3,
+  OUT words 25-27). They change at their page's time, to 23 ms. So on a raw disc an armed highlight is never a DVD button (`!raw_mode_w`).
+- **Not done:** scrolling a page in (it is shown at once), which the specification leaves to the player, and CVD's highlight commands.
 - **⚠ Visits are long on purpose.** The firmware's main loop evicts the converter from the 4 KB instruction cache, and loading it back
   costs ~1,000 cycles a visit. Visits of 5,000 cycles waste a fifth, visits of 1,000 half. So **while a unit is on its way a pass is
   up to ~10,000 cycles (0.4 ms), not 5,400** (`firmware_model.md` §4b). The limit comes from the overlays, which reload in 1.2 ms; an overlay
@@ -697,13 +708,18 @@ ps_demux (0x70 + stream, or 0x00-0x03) -> cd_sub.sv, one byte -> pbsub.h: ring, 
 - **Bounds.** Pictures up to 65,535 bytes and 720x576. ⚠ One that is longer than 52 KB as a DVD unit (`spu_decode`'s memory) is left out
   and raises the firmware fault. Only a screenful of noise is: 480x400 random pixels. Subtitles are a few KB.
 
-⚠ **No real disc has been tried.** Neither format has a public description; both follow VLC's decoders (`svcdsub.c`, `cvdsub.c`),
-which were themselves reverse engineered. Not done: OGT's palette-change commands and CVD's highlight commands, which VLC skips too.
+⚠ **No real disc has been tried.** SVCD subtitles are described in the Super Video CD specification (1.0, V.5), and the converter and its test
+model follow that. The first version had followed VLC's `svcdsub.c` and shared its mistakes, as did the tests built from it. CVD has no
+description; that part still follows VLC's `cvdsub.c`.
 
-**Verified in simulation** (`run_vcd_sub.sh --red`, 16 mutants): random units of both kinds, whole, damaged and too big, against an
-independent writer and `tools/spu_ref.py`; and reader, demux, mailbox, CPU and `spu_decode` together, bitmap for bitmap.
+⚠ **The colour order is a decision.** The specification has Y, Cb, Cr, opacity. VLC's notes on the format, taken from discs, agree (Y, U, V); VLC's
+code reads Cr before Cb. We follow the specification. Grey text looks the same either way. If a real disc shows red where blue should be, it is this
+(`sb_cal`, `dvd/fw/pbsub.h`).
 
-**✅ On hardware, an authored SVCD (2026-12-28):** both streams, their colours and times, on 480i and Progressive.
+**Verified in simulation** (`run_vcd_sub.sh --red`, 27 mutants): random pages of both kinds, whole, damaged, too big, without a picture and with lit areas, against
+`tools/vcd_sub.py`'s own reading of the specification and `tools/spu_ref.py`; and reader, demux, mailbox, CPU and `spu_decode` together, bitmap for bitmap.
+
+**On hardware (2026-12-28):** the first version, with an authored SVCD whose text was placed for a 480-wide plane. The version above: ⏳.
 
 ## 4. Tests
 

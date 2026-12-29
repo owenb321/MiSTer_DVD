@@ -103,7 +103,7 @@ PYEOF
   ov_mut "R9 no step of 2"           crt_ov_map "if (cstep2 && ((cx + 12'd2) < hsrc_w))      cx <= cx + 12'd2;" "if (1'b0) cx <= cx;" T13
   ov_mut "R10 walk seeded at 0, not h_org" crt_ov_map "if (h_pos_in == h_org) begin" "if (h_pos_in == 12'd0) begin" T13
   ov_mut "R11 raw_dx ignored"        crt_ov_map ": (h_pos_in - raw_dx);" ": h_pos_in;" T13
-  ov_mut "R4 offset not in the read" spu_decode "bmp_rd <= bmp[q_row_base + q_off_base + {{(ABW-12){1'b0}}, q_x}];" "bmp_rd <= bmp[q_row_base + {{(ABW-12){1'b0}}, q_x}];" T11
+  ov_mut "R4 offset not in the read" spu_decode ": q_row_base + q_off_base + {{(ABW-12){1'b0}}, q_x}];" ": q_row_base + {{(ABW-12){1'b0}}, q_x}];" T11
   ov_mut "R5 area test unoffset"     spu_decode "(q_y_eff >= c_sy) && (q_y_eff <= c_ey);" "(q_y >= c_sy) && (q_y <= c_ey);" T11
   ov_mut "R6 no sentinel guard"      spu_decode "wire in_y = (q_y != 12'hFFF) && " "wire in_y = " T11
   ov_mut "R7 offset not sign-extended" spu_decode "{{20{q_y_off[11]}}, q_y_off}" "{20'd0, q_y_off}" T11

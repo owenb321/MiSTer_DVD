@@ -78,7 +78,8 @@ SVCDs) offers the same three for `2/2` after it.
 ## Subtitles
 
 An SVCD or CVD can carry up to four subtitle tracks. **Subtitle** shows and steps through them
-as on a DVD (`SUB 1/2`, then `SUB OFF`). They are off when a disc is loaded. These discs are rare and the
+as on a DVD (`SUB 1/2`, then `SUB OFF`). They are off when a disc is loaded. The lit-up words of a karaoke
+SVCD are shown too. These discs are rare and the
 player's support is written without one to test on: if yours shows subtitles
 wrongly, please [report it](../reference/reporting-a-bug.md).
 

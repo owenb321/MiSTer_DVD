@@ -10,6 +10,8 @@ emu.sv has no bench, and bench/dvd/vcd_player_tb.sv is handed these values:
   [sid]    the item's video stream reaches the demux
   [aud]    on a raw disc the firmware picks the audio stream; the streams met go back to it
   [ch]     one channel for both sides: nothing but the select itself reads the decoder's own pair
+  [plane]  a raw disc's overlays are 704 wide whatever its picture is, on every output
+  [hl2]    a subtitle's second highlighted area reaches the compositor, and only off a menu
   [sub]    a raw disc's subtitles: demux -> cd_sub -> firmware -> spu_decode, and its choice of stream
 --red: one mutation a check, each failing exactly its own."""
 import re, sys
@@ -47,8 +49,8 @@ def run(emu, pbc):
         bad.append('[menu] a selection list does not own the D-pad')
     if '(menus_on && menu_active) | vcd_menu' not in e:
         bad.append('[menu] OVG_MENU does not know a selection list')
-    for need, what in (('hl_btns_armed && !vcd_menu; wire', 'a press on its box is a DVD button too'),
-                       ('num_input_en = menus_on && hl_btns_armed && !vcd_menu;', 'a digit is a DVD button too'),
+    for need, what in (('hl_btns_armed && !raw_mode_w; wire', 'a press on its box is a DVD button too'),
+                       ('num_input_en = menus_on && hl_btns_armed && !raw_mode_w;', 'a digit is a DVD button too'),
                        ('sp_on_e | (hl_use_e & vcd_menu);', 'its box needs a subpicture under it')):
         if need not in e:
             bad.append('[box] ' + what)
@@ -79,12 +81,30 @@ def run(emu, pbc):
                        ('.sp_byte (sd_sp_byte)', 'spu_decode\'s bytes'), ('.sp_pts (sd_sp_pts)', 'spu_decode\'s time')):
         if need not in e:
             bad.append('[sub] ' + what)
+    for need, what in (("ov_src_mb = raw_mode_w ? 8'd44 : ov_mb_width[7:0];", 'the source is not 704'),
+                       ("ov_hcrop_mb = analog_crop ? ((ov_src_mb", 'Crop cuts another plane'),
+                       ("ov_hsrc_w = {ov_src_mb, 4'b0000}", 'the walk\'s source'),
+                       ('| sif_hfill_eff | raw_mode_w)', 'the walk is off on Progressive')):
+        if need not in e:
+            bad.append('[plane] ' + what)
+    m = re.search(r'cd_hl2 cd_hl2_inst \((.*?)\); ', e)
+    ports = dict(re.findall(r'\.(\w+) \(([^()]*)\)', m.group(1))) if m else {}
+    for k, v in dict(en='hl_on_w && video_live_s2 && raw_mode_w && !vcd_menu', w_x='fw_out_flat[831:800]', w_y='fw_out_flat[863:832]',
+                     w_coli='fw_out_flat[895:864]', qx='ov_qx', qy='ov_qy', coli1='hl_coli').items():
+        if ports.get(k) != v:
+            bad.append(f'[hl2] {k} is {ports.get(k)}')
+    if '.hl_hit (hl_hit_q | hl2_hit_q), .coli (hl_coli_w)' not in e:
+        bad.append('[hl2] the compositor')
     return bad
 
 
-RED = [('box', EMU, r'sp_on_e \| \(hl_use_e & vcd_menu\)', 'sp_on_e'),
-       ('box', EMU, r'hl_btns_armed && !vcd_menu;( +//)', r'hl_btns_armed;\1'),
-       ('box', EMU, r'num_input_en = menus_on && hl_btns_armed && !vcd_menu', 'num_input_en = menus_on && hl_btns_armed'),
+RED = [('plane', EMU, r"raw_mode_w \? 8'd44 :", "1'b0 ? 8'd44 :"),
+       ('plane', EMU, r'sif_hfill_eff \| raw_mode_w\)', 'sif_hfill_eff)'),
+       ('hl2', EMU, r'\(hl_hit_q \| hl2_hit_q\)', '(hl_hit_q)'),
+       ('hl2', EMU, r'raw_mode_w && !vcd_menu\)', 'raw_mode_w)'),
+       ('box', EMU, r'sp_on_e \| \(hl_use_e & vcd_menu\)', 'sp_on_e'),
+       ('box', EMU, r'hl_btns_armed && !raw_mode_w;( +//)', r'hl_btns_armed;\1'),
+       ('box', EMU, r'num_input_en = menus_on && hl_btns_armed && !raw_mode_w', 'num_input_en = menus_on && hl_btns_armed'),
        ('key', EMU, r"ret_edge \? 5'd17", "ret_edge ? 5'd18"),
        ('key', EMU, r'\(vcd_digit \| up_edge', '(vcd_digit'),
        ('key', PBC, r'K_RET = 17', 'K_RET = 16'),

@@ -56,13 +56,13 @@ typedef struct {
     uint32_t t10, key, out, rnd, on;           /* bookkeeping: tick, key and output words, Disc Menus */
 } pbc_t;
 static FW_XGP pbc_t pb;
+#define PB_SEL (pb.type == 0x18u || pb.type == 0x1Au)
 #ifndef PB_NO_SUB                              /* bench/dvd/vcd_fw_host.cpp: the menus alone */
 #include "pbsub.h"
 #endif
 
 FW_XMEM static __attribute__((noinline)) uint32_t p16(uint32_t o) { return o + 2u <= vc.psd ? i16(o) : PB_OFF; }
 FW_XMEM static __attribute__((noinline)) uint32_t p8(uint32_t o) { return o < vc.psd ? xd_ifo[o] : 0u; }
-#define PB_SEL (pb.type == 0x18u || pb.type == 0x1Au)
 
 /* Audio: the stream as recorded, its left channel alone, its right, then the same of a second
  * stream if there is one. Always all three: a disc with a language a side, or a karaoke voice on
@@ -157,16 +157,14 @@ FW_XMEM static uint32_t pb_area(uint32_t n)
 FW_XMEM static __attribute__((noinline)) uint32_t pb_ends(uint32_t o, uint32_t m, uint32_t s) { return (p8(o) * m >> s) << 12 | p8(o + 2u) * m >> s; }
 FW_XMEM static __attribute__((noinline)) int32_t pb_mid(uint32_t o) { return (int32_t)(p8(o) + p8(o + 2u)); }
 /* the number shown gets its box lit, through the menu highlight (hli.h's registers): white at a
- * third on whatever is there. Its corners are pixels of the decoded picture, as crt_ov_map asks for
- * them: 704 wide with every line for a high-resolution still, else 480 on an SVCD, and 352 with
- * half the lines on a VCD. A list's start has flushed the last one away already */
+ * third on whatever is there. Across, a raw disc's overlays are 704 wide whatever the picture is
+ * (emu.sv, ov_src_mb); down, they are the decoded picture's lines, half as many on a VCD's film. A list's start has flushed the last one away already */
 FW_XMEM static void pb_box(void)
 {
-    uint32_t a = pb.num ? pb_area(pb.num) : 0u, m = pb.pal ? 18u : 15u, hi = pb.sid == 2u, w = vc.svcd && !hi ? 15u : 11u, s = hi ? 2u : 3u;
+    uint32_t a = pb.num ? pb_area(pb.num) : 0u, m = pb.pal ? 18u : 15u, s = pb.sid == 2u || vc.svcd ? 3u : 4u;
     if (a) {
         FW_OV(OV_PAL + 1u) = 0xFFFFFFu;
-        HL_W(HW_X, pb_ends(a, w, s) << 8);
-        s = hi | vc.svcd ? 3u : 4u;
+        HL_W(HW_X, pb_ends(a, 11u, 2u) << 8);
         HL_W(HW_Y, pb_ends(a + 1u, m, s));
         HL_W(HW_COLI, 0x11115555u);
     }

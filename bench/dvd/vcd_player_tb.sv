@@ -19,7 +19,7 @@ module vcd_player_tb;
     reg [1023:0] fn;
     // ---- the firmware ----
     wire [31:0] io_addr, io_wdata, io_rdata;  wire [3:0] io_sel;  wire io_we, io_stb, io_ack;
-    wire [25*32-1:0] out_flat;  wire [15:0] pulse;  wire io_err;
+    wire [28*32-1:0] out_flat;  wire [15:0] pulse;  wire io_err;
     wire        rw_stb, vw_stb, hw_stb, ov_we, rw_ack, fw_open, fw_bad;
     wire [13:2] rw_addr;  wire [31:0] rw_wdata, rw_rdata;
     reg         start = 0, skip = 0, skip_dir = 0;
@@ -53,7 +53,7 @@ module vcd_player_tb;
         .io_ack(io_ack), .io_rdata(io_rdata), .irq(32'd0),
         .x_stb(x_stb), .x_addr(x_addr), .x_ack(x_ack), .x_data(x_data),
         .x_we(x_we), .x_wdata(x_wdata), .x_sel(x_sel));
-    fw_io #(.NIN(39), .NOUT(25), .NEV(32), .NPULSE(16), .NCAP(2), .NEVS(4), .NDAT(3), .RW_EN(1)) io (
+    fw_io #(.NIN(39), .NOUT(28), .NEV(32), .NPULSE(16), .NCAP(2), .NEVS(4), .NDAT(3), .RW_EN(1)) io (
         .clk(clk), .rst(rst),
         .io_addr(io_addr), .io_wdata(io_wdata), .io_sel(io_sel), .io_we(io_we),
         .io_stb(io_stb), .io_ack(io_ack), .io_rdata(io_rdata), .in_flat(in_flat), .out_flat(out_flat),

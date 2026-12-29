@@ -51,9 +51,9 @@ if [ "${1:-}" = "--red" ]; then
     mutant R12_lone_stream  pbc.h    's/(pb.seen \& 1u) || pb.t < PB_LOOK/1/'                         # silence where it is absent
     mutant R13_seen_stays   pbc.h    's/if (!trk || trk != pb.trk) pb.seen = 0;//'
     mutant R14_channel      pbc.h    's/w |= a << VCD_O_CH;//'
-    mutant R15_box_720      pbc.h    's/w = vc.svcd \&\& !hi ? 15u : 11u/w = 15u/'                         # not the picture's pixels
+    mutant R15_box_720      pbc.h    's/pb_ends(a, 11u, 2u)/pb_ends(a, 720u, 8u)/'                         # not the plane's 704
     mutant R19_wait_runs    pbc.h    's/if (pb.st == PS_WAIT) pb_wait();//'
-    mutant R18_box_lines    pbc.h    's/s = hi | vc.svcd ? 3u : 4u;/s = 3u;/'
+    mutant R18_box_lines    pbc.h    's/s = pb.sid == 2u || vc.svcd ? 3u : 4u;/s = 3u;/'
     mutant R16_no_cone      pbc.h    's/if (dx <= dy) continue;/if (dx <= 0) continue;/'                # up along an uneven row
     mutant R17_arrow_stuck  pbc.h    's/} else pb_num(k == K_UP || k == K_RT);/} else if (!a) pb_num(k == K_UP || k == K_RT);/'
     mutant R20_list_left    pbc.h    's/if (next ? pb.i + 1u < pb.n : pb.i) {/if (0) {/'                    # Next leaves a list's other items unplayed
