@@ -51,7 +51,7 @@ if [ "${1:-}" = "--red" ]; then
     # the user's seek does not outrank an item just asked for
     par red M4_item_wins "seek wins" 's/^\( *\)it_l         <= 1.b0;          \/\/ the user.s seek outranks.*$//'
     # it_l stays up after the item has started
-    par red M5_sticky_l "seek wins" 's/it_start_o   <= it_l;/it_start_o   <= it_l; it_stk <= it_stk | it_l;/; s/^reg         it_l; .*$/reg it_l; reg it_stk = 0;/; s/strm_blk     <= it_l ?/strm_blk     <= (it_l | it_stk) ?/'
+    par red M5_sticky_l "seek wins" 's/it_start_o   <= it_l \& ~seg_go;/it_start_o   <= it_l; it_stk <= it_stk | it_l;/; s/^reg         it_l; .*$/reg it_l; reg it_stk = 0;/; s/strm_blk     <= it_l ?/strm_blk     <= (it_l | it_stk) ?/'
     # a user's seek in a RIFF/CDXA file forgets its header (the bug this bench found)
     par red M7_riff "seek wins" 's/raw_riff <= |rw_wdata\[11:0\];//' 44
     # a mount's end does not show as parked
