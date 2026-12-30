@@ -20,6 +20,16 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
 
 ---
 
+## Direct Video at 480p: pixels sent twice at 54 MHz (`feature/dv-480p`, not merged; ✅ HW on a capture card 2026-12-30, ⏳ RetroTINK-4K)
+
+RT4K owners report no picture in Direct Video at 480p while 480i works. A USB capture card
+fails the same way, so the fault is in our signal. The line gap was 66 clocks (480i: 134); the
+last HDMI output registers now run at 54 MHz in Direct Video (`dvd/dv_clkfwd.sv`) and the
+31 kHz rasters send each pixel twice. The control build fails, this one gives picture and
+sound. "The data islands do not fit" is refuted as the whole cause: `dvi_mode=1` fails too.
+Ships in the next release, after the firmware model merges. Tables, untested modes and the
+next step: `docs/direct_video.md`. Gate: `run_dv_clkfwd.sh --red`.
+
 ## Firmware model: ✅ HW, merge gate closed, not merged (2026-12-23/28; local branch)
 
 - **The slow timers count one 10 ms tick, and `vm_snap` lost its staged load header (2026-12-28; `firmware_model.md` §7d).**

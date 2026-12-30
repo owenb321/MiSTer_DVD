@@ -1,4 +1,4 @@
-# Direct Video at 480p (experiment, `feature/dv-480p`)
+# Direct Video at 480p (`feature/dv-480p`)
 
 **Status: ✅ HW-confirmed on a capture card (2026-12-30); ⏳ a RetroTINK-4K owner.** Not merged. Rebase onto `main` once `feature/fw-spike` lands.
 
@@ -62,5 +62,7 @@ two; 480i working at 27 MHz points at the gap.
 **Not tested:** a RetroTINK-4K; 576p, film 24p, HDMI passthrough and the DV1 metadata's effect
 on a scaler that reads it (the capture card ignores it); analog output on this build.
 
-**Next step:** an RT4K owner's report, then rebase onto `main` after `feature/fw-spike` lands,
-with the manual's Direct Video notes and the status index row.
+**Next step (decided 2026-12-30):** ships in the next release, without waiting for an RT4K
+report. After `feature/fw-spike` lands: rebase onto `main`, re-fit, repeat the 480p / 480i rows
+plus 576p, film 24p and the analog output, then PR. The release notes should ask RT4K owners to
+report back.
