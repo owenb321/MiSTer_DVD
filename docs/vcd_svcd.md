@@ -654,6 +654,7 @@ stream falls back to the first after 2 s.
 exact on a VCD and wrong on an SVCD, whose stream is variable-rate: on a real one (140 sectors a second) a film of 58 s read 1:47, and a 10 s
 jump went 5. The disc's own table has the sector for every half second (two seconds on that disc, so the interval is read, not assumed).
 Elapsed, total, preview, D-pad jumps and the held scrub all go by it.
+- ✅ On the rig (2026-12-29): the intro reads 0:57 and Right moves it 10 s; a jump past its end goes on to the next film.
 - Checked against that disc's timestamps, all eight films: within 1 s of the film's start everywhere. The table's *running* total loses
   about a second a film (9 s after eight), so times count from the film's start.
 - **Not covered:** an SVCD without the file (the specification lets some leave it out) and a lone "Track 2" `.bin`, which has no tables: the constant rate,
@@ -671,7 +672,10 @@ picture through. Before this FF/REW held was a scrub there; it still is with `Tr
 - **Gate:** `run_vcd_trick.sh --red`: both features over discs of real MPEG packs, with the reader, demux, filter and CPU. Every segment's
   bytes must be exactly the first I picture at or after its place. It found two faults nothing else could: Next pressed during a hold ended
   the hold and was then lost to the track table's code, and behind a slow disc the clock ran one step late.
-- ⏳ No hardware round yet.
+- ✅ On the rig (2026-12-29): QG0012 held through all five speeds both ways, pictures clean; release goes on from there; REW runs into 0:00 and
+  FF into the film's end (then the menu); Next during a hold follows the list. The SVCD through its intro. `Trick Play` Off: a held key is one 10 s jump.
+- ✅ Auto Pause on the rig, a `vcdimager` disc of numbered frames: a mark at 5.0 s stops on frame 149 (4.97 s) for the list's 3 s; the
+  selection list's mark at 4.0 s on frame 119 until Play, and Next leaves it too.
 
 **Verified in simulation:** the C against `tools/vcd_model.py`, an independent reading of the format, over random discs of twelve kinds with
 random keys, and over four real ones (`run_vcd_fw.sh --red`); reader, table store and CPU together (`run_vcd_player.sh --red`);
@@ -750,7 +754,10 @@ code reads Cr before Cb. We follow the specification. Grey text looks the same e
 **Verified in simulation** (`run_vcd_sub.sh --red`, 27 mutants): random pages of both kinds, whole, damaged, too big, without a picture and with lit areas, against
 `tools/vcd_sub.py`'s own reading of the specification and `tools/spu_ref.py`; and reader, demux, mailbox, CPU and `spu_decode` together, bitmap for bitmap.
 
-**On hardware (2026-12-28):** the first version, with an authored SVCD whose text was placed for a 480-wide plane. The version above: ⏳.
+**On hardware (2026-12-28):** the first version, with an authored SVCD whose text was placed for a 480-wide plane. The version above:
+✅ 2026-12-29, an authored SVCD (704 plane, two streams, a highlighted run of words, a red border on the edge): the border is at x 41 to 678
+on 480i and 28 to 453 on the 480-wide Progressive raster, y 300 to 429, which is 40 to 663 of 704 exactly; colours, both streams and
+the clearing on time. ⏳ A real disc with subtitles.
 
 ## 4. Tests
 

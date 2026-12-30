@@ -1722,4 +1722,6 @@ set_global_assignment -name PHYSICAL_SYNTHESIS_COMBO_LOGIC OFF
 # With SEARCH.DAT, Auto Pause and the VCD/SVCD trick play (17042e7a): SEED 7 holds, clk_dec
 # 95.78/90.94, clk_mem 101.6/102.19 (@100C / @-40C), 34,586 / 41,910 ALMs (83 %), 528 / 553 M10K,
 # 80 / 112 DSP.
+# With geom_stale (76b5f400): SEED 7 holds, clk_dec 94.98/90.57, clk_mem 102.82/103.06, 34,584 ALMs,
+# 528 M10K, 80 DSP; clock_check PASS (0 fail, 0 warn). DVD_vcdplayer_20261230_0246.
 set_global_assignment -name SEED 7

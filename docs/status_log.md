@@ -45,7 +45,7 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
 - **HW:** `vcd_svcd.md` §3d, §3e. 23.976 fps VCDs needed nothing: 23.975 frames a second, 0 lates, on the control too.
 - **DVD against the firmware model's own build:** `smoke_matrix` 76 checks, 0 regressions; `hil_suite` quick 0 FAIL. Mad Dog's two capture rows were
   NODATA once (0.8 s of the scene aligned) and PASS on a repeat with a control.
-- **Second round, from the published specifications (2026-12-28), ⏳ no fit or HW yet:**
+- **Second round, from the published specifications (2026-12-28/29), ✅ HW from images:**
   - Next and Previous follow the play list's own rule (`vcd_svcd.md` §3d).
   - **SVCD subtitles were wrong and every test passed.** The converter had been written from VLC's decoder, and the test model from the same
     source, so both had its mistakes: a 480-wide plane for text placed on 704, no page flags, Cr and Cb swapped. Rewritten from the
@@ -54,8 +54,14 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
   - **Auto Pause**, and **fast forward and rewind at the DVD's speeds** (§3d; `run_vcd_trick.sh`).
   - A mutant in `run_vcd_sub.sh` printed for ever and its checker read it all, to 14 GB; the kernel then killed other programs. A runner that pipes a mutant
     into a program caps both ends.
+  - **On the rig** the hardware round found one thing no bench could: the old picture shown at the next stream's line stride, sheared and green
+    below (`vcd_svcd.md` §3d "The old picture at the new width"; `run_geom_stale.sh`). 480 wide to 704 put the edge at 480/704 of the height, which
+    named the cause before any code was read. After the fix: 48 shots right after film/menu changes, none green.
+  - **HIL:** `mister.py launch` took the previous launch's "MGL finished" for its own, so back-to-back launches shot the idle logo. Fixed; the key agent
+    can now hold one key and press another (`down` / `up`).
+  - Fit 76b5f400, SEED 7: 34,584 ALMs (83 %), 528 M10K, 80 DSP; clk_dec 94.98/90.57, clk_mem 102.82/103.06; `clock_check` PASS.
 - **Left:** a physical disc in the drive, a real disc with subtitles, by eye on a CRT and by ear.
-- **Gates:** `run_vcd_fw.sh --red`, `run_vcd_player.sh --red`, `run_vcd_trick.sh --red`, `run_vcd_sub.sh --red`, `run_item.sh --red`, `check_vcd_wiring.py --red`.
+- **Gates:** `run_vcd_fw.sh --red`, `run_vcd_player.sh --red`, `run_vcd_trick.sh --red`, `run_vcd_sub.sh --red`, `run_item.sh --red`, `run_geom_stale.sh --red`, `check_vcd_wiring.py --red`.
 
 ## Firmware model: ✅ HW, merge gate closed, not merged (2026-12-23/28; local branch)
 
