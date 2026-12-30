@@ -2227,9 +2227,13 @@ restarted the player with its state wiped, under a disc still playing, and raise
   and `ro_err` raises `fw_fault`.
 - **The stack is measured.** `tools/check_fw_stack.py` walks the built image's call graph and fails the build within
   128 bytes of the end; it refuses recursion, unknown pointer calls and computed frames. Today: the main stack
-  400 of 692 bytes, the coroutine 400 of 956. At run time `stack_ok()` reads a guard word below the
-  stack once a pass and stops the CPU when it has changed. One word only catches an overflow that
-  writes over it: a frame can step across. The build check is the proof, the word is the second line.
+  400 of 592 bytes, the coroutine 400 of 956. At run time `stack_ok()` reads a 16-byte guard below the
+  stack once a pass and stops the CPU when it has changed. It was one word first, and in another image of this
+  firmware a frame's padding fell on it and the overflow stepped across (2026-12-30). 16 bytes can still be
+  stepped over, so the build check is the proof and the guard is the second line.
+- ⚠ **`stack_ok()` runs from the TCM.** From XMEM its cache misses made the longest pass up to 240 cycles longer, and since
+  the overlays give way to a long pass (`OV_BUSY`), the seek bar's worst lag went from ~65,000 cycles to 110,000. To make room, the
+  linker's stack floor went from 640 to 576 bytes; the measured need is 400, and the check wants 128 more.
 
 **What it does not cover.**
 

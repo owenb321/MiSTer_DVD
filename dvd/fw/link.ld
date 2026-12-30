@@ -17,9 +17,9 @@ SECTIONS {
                *(.xtext .xtext.*) } > XMEM   /* FW_XHOT first (xmem.h) */
     .data : { *(.data*) *(.sdata*) } > TCM
     /* never below 0x2800: dvd/fw_cpu_sys.sv drops a store under it (a stray pointer must not
-     * change the code, which no reset restores). BSS_MIN=0: the bench images, whose tables are large. The guard word is the stack's last. */
+     * change the code, which no reset restores). BSS_MIN=0: the bench images, whose tables are large. The guard is the stack's last 16 bytes. */
     .bss MAX(__text_end, DEFINED(BSS_MIN) ? BSS_MIN : 0x2800) (NOLOAD) : { __bss_start = .; *(.bss*) *(.sbss*) *(COMMON) . = ALIGN(4); __bss_end = .;
-                                     __stack_guard = .; . += 4; __stack_limit = .; } > TCM
+                                     . = ALIGN(16); __stack_guard = .; . += 16; __stack_limit = .; } > TCM
     /* tables in DDR3 (xdata.h): no contents in the image, none at reset */
     .xdata (NOLOAD) : { *(.xdata.cf) *(.xdata.lg) *(.xdata) } > XDATA   /* xd_cfirst first, at 0x4001_0000, then
                                                * the logo's state, 0x4001_0400: the benches' addresses */
@@ -34,6 +34,6 @@ SECTIONS {
  * .rodata) or initialize at run time (zeroed .bss). */
 /* The stack is what .bss leaves of the TCM. tools/check_fw_stack.py measures the deepest call
  * chain at every build and fails if it comes near this; a table that eats into it fails here. */
-ASSERT(__stack_top - __stack_limit >= (DEFINED(STACK_MIN) ? STACK_MIN : 640), "link.ld: less than 640 bytes of TCM left for the stack")
+ASSERT(__stack_top - __stack_limit >= (DEFINED(STACK_MIN) ? STACK_MIN : 576), "link.ld: too little TCM left for the stack")   /* tools/check_fw_stack.py: 400 used + 128 to spare */
 ASSERT(SIZEOF(.vmstate) <= 96, "link.ld: the VM's state outgrew its 96 bytes")
 ASSERT(SIZEOF(.data) == 0, "link.ld: .data/.sdata must be empty (no copy at reset; see the comment)")

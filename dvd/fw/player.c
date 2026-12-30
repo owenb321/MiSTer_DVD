@@ -248,11 +248,15 @@ FW_XOV static void ov_run(void)
     ov_next(&ov);
 }
 
-/* start.S's mark under the stack. An overflow has already run over .bss, so nothing here can be
- * trusted: stop, and let dvd/fw_guard.sv reset the core. Once a pass, from XMEM: the TCM's last
- * bytes are the stack itself. */
-extern uint32_t __stack_guard;
-FW_XHOT static void stack_ok(void) { if (__stack_guard != 0x5AFE5000u) for (;;) ; }
+/* start.S's mark under the stack, 16 bytes: one word was stepped over when it fell on a frame's
+ * padding (2026-12-30). An overflow has already run over .bss, so nothing here can be
+ * trusted: stop, and let dvd/fw_guard.sv reset the core. Once a pass, from the TCM: fetched from
+ * XMEM it made the longest pass 240 cycles longer and the seek bar late (run_fw_ov.sh [vis]). */
+extern uint32_t __stack_guard[4];
+static __attribute__((noinline)) void stack_ok(void) {
+    const uint32_t *g = __stack_guard, m = 0x5AFE5000u;
+    if ((g[0] ^ m) | (g[1] ^ m) | (g[2] ^ m) | (g[3] ^ m)) for (;;) ;
+}
 
 #ifdef HANG_TEST
 /* Never in a shipped image: `make HANG=<n>` builds one whose A-B Repeat key stops the CPU in one
@@ -265,9 +269,11 @@ FW_XMEM static uint32_t hang_deep(uint32_t n)
     return n ? hang_deep(n - 1u) + a[n % 12u] : a[0];
 }
 #endif
-FW_XMEM static void hang(uint32_t ev)
+FW_XMEM static void hang(void)
 {
-    if (!(ev & (HANG_TEST == 6 ? EV_MOUNT : EV_AB))) return;    /* 6: a disc that stops it at every mount */
+    const uint32_t e = HANG_TEST == 6 ? EV_MOUNT : EV_AB;       /* 6: a disc that stops it at every mount */
+    if (!(FW_EVENTS & e)) return;
+    FW_EVENTS = e;                                  /* taken: a restarted firmware must not see it again */
 #if HANG_TEST == 1 || HANG_TEST == 6
     for (;;) ;                                      /* a plain loop */
 #elif HANG_TEST == 2
@@ -293,6 +299,9 @@ int main(void)
         uint32_t cs = FW_CAP_STAT;
         uint32_t ev = FW_EVENTS;          /* before the inputs: a jump's operands are
                                            * registered with its pulse */
+#ifdef HANG_TEST
+        hang();
+#endif
         lin_in_t li;
         read_lin_in(&li);
         scrub_in_t in;
@@ -350,9 +359,6 @@ int main(void)
          * !menu_nav, i.e. scrub_in_title && cell_ready && !menu_nav */
         uint32_t aev = ev & (EV_AB | EV_AB_CXL);
         if (aev) FW_EVENTS = aev;
-#ifdef HANG_TEST
-        hang(ev);
-#endif
         uint32_t ab_in = (fl & SCR_F_IN_TITLE) && (fl & SCR_F_TM_TITLE) && !(fl & SCR_F_MENU_NAV);
         ab_pass(&ab, (ev & (EV_AB_CXL | EV_MOUNT)) || !ab_in, (ev & EV_AB) != 0, dp.fresh);
         /* The HUD word: once before the strobe and, on a fire, once after it. emu reads the

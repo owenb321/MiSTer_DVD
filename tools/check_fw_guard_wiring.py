@@ -12,8 +12,8 @@ live in C, assembly, a linker script and two RTL files. Docs: docs/firmware_mode
   [act]   core_rst joins user_rst_q; remount joins start_streaming and reloads the file size
   [ro]    fw_cpu_sys's TCM_RO default = link.ld's lowest .bss, not overridden, and its ro_err
           reaches fw_fault
-  [trap]  start.S points mtvec at _trap, a loop; the guard word start.S writes is the one
-          player.c's stack_ok compares, and main() calls stack_ok
+  [trap]  start.S points mtvec at _trap, a loop; the four guard words start.S writes are the
+          ones player.c's stack_ok compares (one alone was stepped over), and main() calls stack_ok
   [telem] bitten is telemetry word 14's bit 15; DVD.qsf compiles fw_guard.sv
 Exit 0 = wired; 1 = named failures. --red mutates copies; each must fail exactly its arm.
 """
@@ -85,10 +85,12 @@ def check(src):
 
     if not re.search(r'la\s+t0\s*,\s*_trap\s+\.word\s+0x30529073', st) or not re.search(r'_trap:\s*j\s+_trap\b', st):
         bad.append('[trap] start.S does not point mtvec at a _trap loop')
-    a = re.search(r'la\s+t0\s*,\s*__stack_guard\s+lui\s+t1\s*,\s*0x([0-9a-fA-F]+)\s+sw\s+t1\s*,\s*0\(t0\)', st)
-    b = re.search(r'void\s+stack_ok\(void\)\s*\{\s*if\s*\(__stack_guard\s*!=\s*0x([0-9a-fA-F]+)u\)\s*for\s*\(;;\)\s*;', pl)
+    a = re.search(r'la\s+t0\s*,\s*__stack_guard\s+lui\s+t1\s*,\s*0x([0-9a-fA-F]+)\s+sw\s+t1\s*,\s*0\(t0\)\s+sw\s+t1\s*,\s*4\(t0\)\s+sw\s+t1\s*,\s*8\(t0\)\s+sw\s+t1\s*,\s*12\(t0\)', st)
+    b = re.search(r'void\s+stack_ok\(void\)\s*\{\s*const uint32_t \*g = __stack_guard, m = 0x([0-9a-fA-F]+)u;\s*if \(\(g\[0\] \^ m\) \| \(g\[1\] \^ m\) \| \(g\[2\] \^ m\) \| \(g\[3\] \^ m\)\) for \(;;\) ;', pl)
     if not a or not b or int(a.group(1), 16) << 12 != int(b.group(1), 16):
-        bad.append('[trap] the stack guard word is not written and compared alike')
+        bad.append('[trap] the four stack guard words are not written and compared alike')
+    if not re.search(r'\. = ALIGN\(16\);\s*__stack_guard = \.;\s*\. \+= 16;\s*__stack_limit = \.;', ld):
+        bad.append('[trap] link.ld does not keep the guard\'s 16 bytes')
     if not re.search(r'\bstack_ok\(\);', pl.split('int main(void)')[-1]):
         bad.append('[trap] main() does not call stack_ok')
 
@@ -113,6 +115,9 @@ MUT = [
     ('ro', 'emu', r'\| fw_ro_err', ''),
     ('trap', 'st', r'\.word 0x30529073', 'nop'),
     ('trap', 'pl', r'0x5AFE5000u', '0x5AFE5001u'),
+    ('trap', 'st', r'sw    t1, 8\(t0\)', 'nop'),
+    ('trap', 'pl', r' \| \(g\[2\] \^ m\)', ''),
+    ('trap', 'ld', r'\. \+= 16', '. += 4'),
     ('trap', 'pl', r'\{ stack_ok\(\); hli_pass', '{ hli_pass'),
     ('telem', 'emu', r'\{fwg_bitten,', "{1'b0,"),
     ('telem', 'qsf', r'SYSTEMVERILOG_FILE dvd/fw_guard\.sv', 'SYSTEMVERILOG_FILE dvd/fw_gone.sv'),
