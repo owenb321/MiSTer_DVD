@@ -2,7 +2,8 @@
 // Input:  50 MHz (FPGA_CLK2_50 via sys_top)
 // Output: 27 MHz (MPEG2 system clock)
 //         108 MHz (clk_mem — f2sdram burst bridge + decoder mem_clk)
-//         25.175 MHz (VGA 640x480 pixel clock)
+//         54 MHz (VCO 810/15; Direct Video's HDMI output registers, docs/direct_video.md.
+//         Was an unused 25.175 MHz until 2026-12-30)
 //
 // *** clk_mem = 90 MHz (f2sdram burst-bridge ceiling on this board) ***
 // History: clk_mem was 108 (core native), dropped to 90 for the SDRAM add-on
@@ -24,7 +25,7 @@ module sys_pll (
 	input  wire rst,
 	output wire outclk_0, // 27 MHz
 	output wire outclk_1, // 90 MHz — clk_mem (burst bridge + decoder mem_clk)
-	output wire outclk_2, // ~25.175 MHz
+	output wire outclk_2, // 54 MHz (2x outclk_0, same VCO)
 	output wire outclk_3, // 81 MHz (VCO 810 / 10) — decoder COMPUTE clock (mpeg2video.clk).
 	                      // The decode domain closes ~81 MHz with little margin, so a bad
 	                      // placement over-clocks it -> intermittent green chroma fringe.
@@ -51,7 +52,7 @@ module sys_pll (
 		.output_clock_frequency1("90.000000 MHz"),
 		.phase_shift1("0 ps"),
 		.duty_cycle1(50),
-		.output_clock_frequency2("25.116279 MHz"),
+		.output_clock_frequency2("54.000000 MHz"),
 		.phase_shift2("0 ps"),
 		.duty_cycle2(50),
 		.output_clock_frequency3("81.000000 MHz"),
