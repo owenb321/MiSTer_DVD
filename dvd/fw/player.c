@@ -312,11 +312,15 @@ FW_XOV static void ov_run(void)
     ov_next(&ov);
 }
 
-/* start.S's mark under the stack. An overflow has already run over .bss, so nothing here can be
- * trusted: stop, and let dvd/fw_guard.sv reset the core. Once a pass, from XMEM: the TCM's last
- * bytes are the stack itself. */
-extern uint32_t __stack_guard;
-FW_XHOT static void stack_ok(void) { if (__stack_guard != 0x5AFE5000u) for (;;) ; }
+/* start.S's mark under the stack, 16 bytes: one word was stepped over when it fell on a frame's
+ * padding (2026-12-30). An overflow has already run over .bss, so nothing here can be
+ * trusted: stop, and let dvd/fw_guard.sv reset the core. Once a pass, from the TCM: in XMEM it
+ * moved the I-cache's lines and the seek bar came up 5 ms late (run_fw_ov.sh [vis]). */
+extern uint32_t __stack_guard[4];
+static __attribute__((noinline)) void stack_ok(void) {
+    const uint32_t *g = __stack_guard, m = 0x5AFE5000u;
+    if ((g[0] ^ m) | (g[1] ^ m) | (g[2] ^ m) | (g[3] ^ m)) for (;;) ;
+}
 
 #ifdef HANG_TEST
 /* Never in a shipped image: `make HANG=<n>` builds one whose A-B Repeat key stops the CPU in one

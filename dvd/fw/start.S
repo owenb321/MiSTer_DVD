@@ -53,6 +53,9 @@ _start:
 2:  la    t0, __stack_guard        /* player.c looks at it once a pass */
     lui   t1, 0x5AFE5
     sw    t1, 0(t0)
+    sw    t1, 4(t0)            /* four: a frame need not write every word of itself */
+    sw    t1, 8(t0)
+    sw    t1, 12(t0)
     call  main
     li    t0, 0x10000004       /* main returned: DONE(return value) */
     sw    a0, 0(t0)
