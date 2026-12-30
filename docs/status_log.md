@@ -20,7 +20,7 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
 
 ---
 
-## VCD and SVCD as a player: ✅ HW from images, not merged (2026-12-28; `feature/vcd-player`, on the firmware model)
+## VCD and SVCD as a player: ✅ HW from images and a physical VCD, not merged (2026-12-28; `feature/vcd-player`, on the firmware model)
 
 - **What:** the disc's own menus, stills, entry points, both audio streams with a channel choice, and SVCD/CVD subtitles, all read
   and run by the player firmware. A whole-disc `.bin` has everything on a stock Main. Design: [`vcd_svcd.md`](vcd_svcd.md) §3d and §3e,
@@ -79,7 +79,8 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
   - First picture 18 s after the core load on v0.12.0 and the firmware model, 29 s here. The blank-sector heal of PR #212 took the disc's own empty
     sectors 0-15 for the stuck drive: a respin and 10 waits of 0.5 s, each time the core read block 0, and this firmware reads it three times.
     Its premise ("a VCD's empty sectors are Form 2 with a non-zero subheader") came from one CD-i disc; two of the three White Book images here have these.
-  - Now a blank sector is judged by one the disc cannot leave empty (`VCD_WITNESS`, `vcd_svcd.md` §3b "Blank on the disc itself"): first picture 9 to 11 s.
+  - Now a blank sector is judged by one the disc cannot leave empty (`VCD_WITNESS`, `vcd_svcd.md` §3b "Blank on the disc itself"): first picture 8 to 11 s.
+  - On the disc: a choice by number, D-pad and held FF, pause, the audio channels, Return; 0 lates and 0 drops over 45 s, 44.1 kHz.
     ⏳ The drive that sticks (the DW316) was not on hand; its case is covered by the host tests only.
 - **Left:** a real disc with subtitles, by eye on a CRT and by ear.
 - **Gates:** `run_vcd_fw.sh --red`, `run_vcd_player.sh --red`, `run_vcd_trick.sh --red`, `run_vcd_sub.sh --red`, `run_item.sh --red`, `run_geom_stale.sh --red`, `check_vcd_wiring.py --red`.
