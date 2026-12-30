@@ -1253,8 +1253,11 @@ wire [127:0] status;
 wire         rdr_dvd_video_w;     // dvd_iso_reader: this mount is DVD-Video (OSD menu mask bit 1)
 
 // OSD R0 Reset -> core reset (see the reset_n comment near the top)
+// ... and so does the player CPU's watchdog (dvd/fw_guard.sv, instance by fw_cpu_inst), which
+// then mounts the image again: fwg_remount is one more start_streaming.
+wire       fwg_rst, fwg_remount, fwg_bitten;
 reg user_rst_q = 1'b0;
-always @(posedge clk_sys) user_rst_q <= status[0];
+always @(posedge clk_sys) user_rst_q <= status[0] | fwg_rst;
 assign user_rst_qn = ~user_rst_q;
 wire [31:0] joystick_0;
 wire [10:0] ps2_key;    // {toggle, pressed, extended, scancode[7:0]} (numpad menu input)
@@ -1447,7 +1450,7 @@ dvd_telem dvd_telem_inst (
     .disp_lag   (av_disp_lag[19:4]),     // clk_sys: displayed PTS - STC (word 11)
     .play_err   (dbg_aud_play_err),      // clk_sys: audio position vs anchor (word 12)
     .av_drift   (av_drift[19:4]),        // clk_sys: dispatched audio PTS - STC (word 13)
-    .sched_flags({1'b0, vmgm_title_ok_w, vmgm_probed_w, ifo_nogood_w, ifo_bup_vts_w, ifo_bup_vmg_w, pr_rmask_allp, core_bob_act, core_sched_flags}),   // [14] = the VMGM has a Title menu / [13] = the mount's Title-entry probe ran (audit 10b, sticky per mount), [12] = an IFO header was bad with no good .BUP, [11] = a VTSI / [10] = the VMGI is read from its .BUP (audit 8, sticky per mount), [9] = disc prohibits every region (SPRM20 fell back), [8] = progressive bob active   // clk_dec: what the scheduler saw (word 14)
+    .sched_flags({fwg_bitten, vmgm_title_ok_w, vmgm_probed_w, ifo_nogood_w, ifo_bup_vts_w, ifo_bup_vmg_w, pr_rmask_allp, core_bob_act, core_sched_flags}),   // [15] = the player CPU's watchdog has reset the core (sticky until the next configuration), [14] = the VMGM has a Title menu / [13] = the mount's Title-entry probe ran (audit 10b, sticky per mount), [12] = an IFO header was bad with no good .BUP, [11] = a VTSI / [10] = the VMGI is read from its .BUP (audit 8, sticky per mount), [9] = disc prohibits every region (SPRM20 fell back), [8] = progressive bob active   // clk_dec: what the scheduler saw (word 14)
     .sched_dur  (core_sched_dur),             // clk_dec: the duration it applied (word 15)
     // words 16..19, clk_dec: dec_duty's cycle counts /4096 (docs/decode_pacing.md)
     .dec_disp   (core_duty_disp),
@@ -1622,7 +1625,7 @@ wire signed [31:0] av_drift;
 // three cannot disagree about whether a disc arrived.
 reg        img_mounted_prev;
 wire       img_evt        = img_mounted[0] && !img_mounted_prev;   // slot changed
-wire       start_streaming = img_evt &&  (img_size != 64'd0);      // ...with media
+wire       start_streaming = (img_evt && (img_size != 64'd0)) || fwg_remount;   // ...with media
 wire       img_ejected     = img_evt && !(img_size != 64'd0);      // ...without
 // DVD-FORK FIX (single-raster analog): the analog_want latch (see its declaration
 // near the top). Follows the cfg-derived request while nothing is mounted and once
@@ -1652,7 +1655,7 @@ always @(posedge clk_sys or negedge reset_n) begin
         current_file_size <= 64'd0;
     end else begin
         img_mounted_prev <= img_mounted[0];
-        if (img_mounted[0])
+        if (img_mounted[0] || fwg_remount)                // hps_io keeps img_size
             current_file_size <= img_size;
     end
 end
@@ -1787,7 +1790,7 @@ wire       still_active;     // level: reader holds a menu still (watchdog-suppr
 wire       it_end_w;         // level: a VCD play item (or the stream) has ended, all of it handed out
 wire       it_start_w;       // one clk, with seek_ack: a VCD play item starts
 wire       vcd_menu;         // level: a VCD's selection list is up (firmware: OUT_VCD); the D-pad is its
-wire       seg_ack_w;        // one clk: a trick-play segment of a raw CD image starts (docs/firmware_model.md 4r)
+wire       seg_ack_w;        // one clk: a trick-play segment of a raw CD image starts (docs/firmware_model.md 4s)
 wire       seg_cut_w;        // one clk: its picture is through the ES filter
 wire       rd_trig_w;        // one clk: a sector with the auto pause bit leaves the reader
 wire [16:0] trig_mark;       // cd_trig: {count, that picture's time}
@@ -1843,6 +1846,7 @@ wire       chap_at_start;            // 1 = <~5 s into the current chapter (from
 // because the chapter burst and its HUD projection read it, and they sit above
 // the instance -- a CD's track skip IS this burst.
 wire        cdda_toc_valid_w;
+wire        toc_main_w;                // the Main sent it (a VCD's own tables make one too)
 wire [7:0]  cdda_ntracks_w, cdda_curtrk_w;
 wire        cdda_past_start_w;       // >~3 s into the track (cdda_toc's own rule)
 // the store's side of the firmware window, and the firmware's words back (fw_io below)
@@ -2842,6 +2846,7 @@ toc_store toc_store_inst (
     .fw_wdata       (fw_rw_wdata),
     .mount          (start_streaming),   // a table belongs to ONE disc
     .toc_valid      (cdda_toc_valid_w),
+    .from_main      (toc_main_w),
     .kind           (toc_kind_w),
     .nav_on         (toc_nav_w),
     .n_ent          (toc_n_ent_w),
@@ -4310,7 +4315,7 @@ dvd_iso_reader dvd_iso_reader_inst (
     .flat_seek_en         (ps_saw_pack),
     .lin_seek_ok_o        (lin_seek_ok_w),
     .lin_blk_o            (lin_blk_w),
-    .it_end_o             (it_end_w),         // a VCD play item is parked at its end (§4r)
+    .it_end_o             (it_end_w),         // a VCD play item is parked at its end (§4s)
     .it_start_o           (it_start_w),
     .seg_cut              (seg_cut_w),        // trick play there
     .seg_ack              (seg_ack_w),
@@ -4331,7 +4336,7 @@ dvd_iso_reader dvd_iso_reader_inst (
 // STC; aud_frame_pts tags each audio_ring frame). aud_ready is tied high so audio
 // PES never stalls the shared in_ready.
 // =========================================================================
-// A trick-play segment on a raw CD image (seg_ack, docs/firmware_model.md 4r) empties what is in front of
+// A trick-play segment on a raw CD image (seg_ack, docs/firmware_model.md 4s) empties what is in front of
 // the decoder and nothing behind it: this FIFO, the demux, the ES filter. Everything else keeps playing.
 wire front_rst_n = pipe_rst_n & ~seg_ack_w;
 ps_stream_fifo ps_stream_fifo_inst (
@@ -4934,6 +4939,7 @@ assign DDRAM2_CLK = clk_sys;
 
 wire        xm_h_own, xm_h_we, xm_h_we2, xm_cpu_hold, xm_xok;
 wire [16:0] xm_h_raddr, xm_h_waddr;
+wire        fw_ro_err;                    // a store into the firmware's code (fw_cpu_inst)
 wire  [7:0] xm_h_q;
 wire  [1:0] xm_h_q2;
 wire [31:0] xm_sum;                       // what the copy summed (not in telemetry: full)
@@ -4972,7 +4978,7 @@ fw_xmem #(.DDR_BASE(29'h0610_2000), .XBYTES(81920), .HBYTES(53248)) fw_xmem_inst
     .ddr_rvalid   (xm_ddr_rvalid)
 );
 // (xok is meaningful once the copy is done: cpu_hold low)
-assign      fw_fault = fw_io_err | (~xm_cpu_hold & ~xm_xok) | ram2_own_ovr | rd_fw_bad | hli_ovr;
+assign      fw_fault = fw_io_err | (~xm_cpu_hold & ~xm_xok) | ram2_own_ovr | rd_fw_bad | hli_ovr | fw_ro_err;
 
 audio_ring #(.BYTE_DEPTH(32768), .FRAME_DEPTH(128),
              .CB_INIT("dvd/dts/cb_host_ring.mem")) audio_ring_inst (   // D4: the VQ codebook
@@ -7799,6 +7805,7 @@ fw_cpu_sys #(.FW_HEX("dvd/fw/player.hex")) fw_cpu_inst (
     .io_ack   (fw_io_ack),
     .io_rdata (fw_io_rdata),
     .irq      (32'd0),
+    .ro_err   (fw_ro_err),                // -> fw_fault
     .x_stb    (xm_stb),
     .x_we     (xm_we),
     .x_addr   (xm_addr),
@@ -7806,6 +7813,21 @@ fw_cpu_sys #(.FW_HEX("dvd/fw/player.hex")) fw_cpu_inst (
     .x_sel    (xm_sel),
     .x_ack    (xm_ack),
     .x_data   (xm_data)
+);
+
+// The CPU's watchdog: OUT_SEC0's store, once a main-loop pass, is the kick (docs/firmware_model.md 4r).
+fw_guard fw_guard_inst (
+    .clk         (clk_sys),
+    .tick        (tick10),
+    .hold        (xm_cpu_hold),
+    .rst         (fw_rst),
+    .kick        (fw_io_stb & fw_io_we & fw_io_ack & (fw_io_addr == 32'h3000_0100)),
+    .mounted     (start_streaming),
+    .ejected     (img_ejected),
+    .no_remount  (cdda_toc_valid_w & toc_main_w & ~toc_kind_w[0]),   // CD-DA, a VCD without tables: the Main's
+    .core_rst    (fwg_rst),
+    .remount     (fwg_remount),
+    .bitten      (fwg_bitten)
 );
 
 fw_io #(.NIN(39), .NOUT(28), .NEV(32), .NPULSE(16), .NCAP(2), .NEVS(4), .NDAT(3), .RW_EN(1)) fw_io_inst (

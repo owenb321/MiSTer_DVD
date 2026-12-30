@@ -187,7 +187,7 @@ FW_XMEM static void pb_box(void)
     if (a || pb.box) HL_W(HW_STATE, (uint32_t)(a != 0) << 12);
     pb.box = a;
 }
-FW_XMEM static void pb_ended(void);
+FW_XMEM static void pb_over(void);
 /* the stream ends here, a few blocks on: the end is an equality, so it must not be behind already */
 FW_XMEM static void pb_cut(void) { RD_W(W_IT_END) = RD_R(R_MAPBLK) + 4u; pb.cut = 1; }
 FW_XMEM static void pb_start(uint32_t id)
@@ -195,7 +195,7 @@ FW_XMEM static void pb_start(uint32_t id)
     if (pb_item(id)) return;
     if (!(RD_JOB & JOB_ITEM)) pb_cut();        /* nothing to play: what plays now is over */
     pb.trk = 0; pb_out();
-    pb_ended();
+    pb_over();                                 /* not pb_ended: nothing can be waiting here, and it would recurse */
 }
 
 FW_XMEM static void pb_linear(uint32_t s)      /* from sector s to the end of the disc */
@@ -301,14 +301,19 @@ FW_XMEM static void pb_skip(uint32_t next, uint32_t n)
     if (!pb_go(pb_link((sel ? 6u : 4u) + 2u * next))) (void)pb_step(next, n, 0, !next);
 }
 /* the item is over (or its loop is) */
-FW_XMEM static void pb_ended(void)
+FW_XMEM static void pb_over(void)
 {
-    uint32_t w;
     pb.st = PS_HOLD;
     if (pb.mode != PB_LIST) return;
-    if (pb.pend != PB_OFF) { w = pb.pend; pb.pend = PB_OFF; if (pb_goto(w)) return; }
     if (PB_SEL && pb.loops != 1u) { if (pb.loops) pb.loops--; if (pb_item(p16(pb.o + 18u))) return; }
     pb_wait();
+}
+/* ... and a selection may have waited for that (only a selection list's: pb_go) */
+FW_XMEM static void pb_ended(void)
+{
+    uint32_t w = pb.pend;
+    pb.st = PS_HOLD; pb.pend = PB_OFF;
+    if (w == PB_OFF || !pb_goto(w)) pb_over();
 }
 /* the wait is over */
 FW_XMEM static void pb_timeout(void)
@@ -404,7 +409,7 @@ FW_XMEM static void pb_key(uint32_t k, uint32_t n)
     } else { pb.dig = 0; pb_arrow(k); }
 }
 FW_XMEM static void pb_digt(void) { if (pb.dig && !--pb.digt) pb_pick(); }
-/* Auto Pause (docs/firmware_model.md 4r), once a tick: a triggered sector's picture comes up, and the disc
+/* Auto Pause (docs/firmware_model.md 4s), once a tick: a triggered sector's picture comes up, and the disc
  * pauses itself for its play list's time, or on a selection list until the viewer plays on */
 FW_XMEM static void pb_trig(uint32_t paused)
 {
@@ -485,7 +490,7 @@ FW_XMEM static uint32_t vcd_pass(uint32_t now, uint32_t ev)
         return ev;
     }
     pb.seen |= k >> VCD_I_SEEN & 0x1FFu;
-    /* FF/REW held: trick play (docs/firmware_model.md 4r). It has a film that plays; not a still, not a
+    /* FF/REW held: trick play (docs/firmware_model.md 4s). It has a film that plays; not a still, not a
      * menu, not in the disc's own pause. A key for elsewhere ends it first, and is taken once it is over */
     pb.tk = vcd_on == 3u ? !(job & JOB_ITEM)
           : pb.st == PS_PLAY && !(job & JOB_ITEM) && !pb.ap && (pb.mode == PB_LINEAR || (pb.trk && !PB_SEL));

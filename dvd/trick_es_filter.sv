@@ -47,7 +47,7 @@ module trick_es_filter (
     input  wire       rst_n,          // pipe reset: a seek or trick entry restarts the hunt
     input  wire       en,             // trick play active; 0 = transparent
     input  wire       once,           // one picture a reset (a raw CD image's segments,
-                                      // docs/firmware_model.md 4r): after the cut, nothing
+                                      // docs/firmware_model.md 4s): after the cut, nothing
 
     input  wire [7:0] in_byte,        // <- ps_demux vid_*
     input  wire       in_mark,

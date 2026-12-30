@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """vcd_trick_model.py -- discs whose films are real MPEG packs, for bench/dvd/vcd_trick_tb.sv, and what that
-bench's log has to say (docs/firmware_model.md 4r, "Auto Pause" and "Fast forward and rewind").
+bench's log has to say (docs/firmware_model.md 4s, "Auto Pause" and "Fast forward and rewind").
 
   vcd_trick_model.py make <dir> menus|search|lone|slow     disc.bin, script.txt
   vcd_trick_model.py check <dir> <log> <es>           PASS, or one [name] line per broken rule

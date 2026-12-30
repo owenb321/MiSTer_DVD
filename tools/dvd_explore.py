@@ -106,6 +106,10 @@ class Explorer:
         self.findings = []
         self.last_clock = None
         self.clock_stuck = 0
+        self.epoch = None          # host time minus the rig's uptime: a reboot moves it
+        self.no_telem = 0
+        self.faults = {}
+        self.watched = {'s': 0.0, 'lates': 0, 'drops': 0, 'n': 0}
         self.step = 0
         # Steps to skip telemetry oracles for after the harness perturbs the
         # core itself. A seek or a menu hop legitimately disturbs every counter.
@@ -265,6 +269,43 @@ exit 1
         if d_drop > 60:
             raise Finding(f'{d_drop} frames dropped between samples')
 
+    def check_alive(self, tel):
+        """The core and the rig themselves: judged on every step, whatever was pressed."""
+        if not tel:
+            self.no_telem += 1
+            if self.no_telem == 5:
+                raise Finding('no telemetry for 5 steps')
+            return
+        self.no_telem = 0
+        epoch = time.time() - tel['t']
+        was, self.epoch = self.epoch, epoch
+        if was is not None and abs(epoch - was) > 20:
+            raise Finding(f'the rig rebooted ({tel["t"]:.0f} s ago)')
+        now = {'fw_restart': tel.get('flags', {}).get('fw_restart', 0), 'fw_io_err': tel.get('fw_io_err', 0)}
+        was, self.faults = self.faults, now
+        for k, v in now.items():
+            if v and not was.get(k):
+                raise Finding(f'{k} rose: the player CPU ' + ('stopped and was restarted'
+                              if k == 'fw_restart' else 'reported a fault'))
+
+    def watch(self, secs):
+        """Leave the disc alone and count: the pacing half of a soak."""
+        time.sleep(3)
+        a = self.telem()
+        time.sleep(secs)
+        b = self.telem()
+        fl = [x.get('flags', {}) for x in (a, b)]
+        if not all(f.get('video_live') and not f.get('menu') and not f.get('still') and not f.get('pause') for f in fl):
+            return
+        d = {k: (b.get(k, 0) - a.get(k, 0)) & 0xFFFF for k in ('lates', 'drops', 'pickups')}
+        self.log(event='watch', secs=round(b['t'] - a['t'], 1), **d)
+        if d['pickups'] < 5 * secs:            # a still inside a title, or a change of disc timeline
+            return
+        self.watched['s'] += b['t'] - a['t']
+        self.watched['lates'] += d['lates']
+        self.watched['drops'] += d['drops']
+        self.watched['n'] += 1
+
     # -- the walk -----------------------------------------------------------
     def pick_action(self, tel):
         flags = tel.get('flags', {})
@@ -299,7 +340,7 @@ exit 1
         print(f'dvd_explore: {self.args.image}')
         print(f'  seed {self.args.seed}, budget {self.args.minutes} min, out {self.out}')
         M.cmd_launch(argparse.Namespace(
-            image=self.args.image, opt=['Debug Overlay=On', 'Video Output=Progressive'],
+            image=self.args.image, opt=self.args.opt or ['Debug Overlay=On', 'Video Output=Progressive'],
             delay=2, timeout=90, no_wait=False))
         self.log(event='launch', image=self.args.image, seed=self.args.seed)
         # Let the disc get past its boot chain before judging anything: a First
@@ -321,6 +362,7 @@ exit 1
                 if png:
                     hud = self.check_frame(png)
                     self.check_hud(hud, tel)
+                self.check_alive(tel)
                 self.check_telem(tel, prev_tel)
             except Finding as f:
                 self.record_finding(str(f), png, tel, hud)
@@ -346,6 +388,9 @@ exit 1
             if png and os.path.exists(png):
                 os.remove(png)                          # keep only findings
             time.sleep(self.args.settle)
+            if self.args.watch and self.rng.random() < 0.08:
+                self.watch(self.args.watch)
+                self.quiet, prev_tel = 1, {}
 
         # ⚠ LIVENESS: an oracle whose input never moved could not have fired,
         # however green its selftest is. This is what would have caught the
@@ -368,6 +413,11 @@ exit 1
         print(f'\ndvd_explore: {self.step} steps, {len(self.findings)} finding(s)')
         for i, f in enumerate(self.findings, 1):
             print(f'  {i}. {f}')
+        w = self.watched
+        if w['n']:
+            print(f"  watched {w['s']:.0f} s in {w['n']} stretches: {w['lates']} lates, {w['drops']} drops")
+        json.dump({'image': self.args.image, 'seed': self.args.seed, 'steps': self.step,
+                   'findings': self.findings, 'watched': w}, open(os.path.join(self.out, 'summary.json'), 'w'), indent=1)
         print(f'  log: {self.log_path}')
         return 1 if self.findings else 0
 
@@ -473,6 +523,22 @@ def selftest():
         e.frozen_for = 0
     arm('CONTROL: same, but the picture is a still', lag_frozen, False)
 
+    print('[the core and the rig]')
+    now = time.time()
+    def alive(*tels):
+        def f():
+            e.epoch, e.no_telem, e.faults = None, 0, {}
+            for x in tels:
+                e.check_alive(x)
+        return f
+    up = lambda t, **k: dict(base, t=t, fw_io_err=k.get('err', 0), flags=dict(playing['flags'], fw_restart=k.get('rs', 0)))
+    arm('a reboot', alive(up(5000.0), up(12.0)), True)
+    arm('the player CPU was restarted', alive(up(50.0), up(50.0, rs=1)), True)
+    arm('the player CPU raised its fault flag', alive(up(50.0), up(50.0, err=1)), True)
+    arm('no telemetry', alive(up(50.0), {}, {}, {}, {}, {}), True)
+    arm('CONTROL: the uptime runs with the clock', alive(up(50.0), up(50.1), {}, up(50.2)), False)
+    arm('CONTROL: a sticky flag is one finding', lambda: e.check_alive(up(50.2)), False)
+
     print('[liveness guard]')
     # The failure this exists for: an oracle wired to a RETIRED telemetry word.
     e2 = Explorer(args)
@@ -509,6 +575,9 @@ def main():
     ap.add_argument('--out')
     ap.add_argument('--settle', type=float, default=2.5,
                     help='seconds between actions (a seek needs time to land)')
+    ap.add_argument('--watch', type=float, default=0, metavar='SECS',
+                    help='now and then leave the disc alone this long and count lates and drops')
+    ap.add_argument('--opt', action='append', help='OSD setting(s) for the launch, instead of the default two')
     args = ap.parse_args()
     if args.image == 'selftest':
         return selftest()

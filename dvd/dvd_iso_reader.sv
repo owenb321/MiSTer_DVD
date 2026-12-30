@@ -636,12 +636,12 @@ module dvd_iso_reader #(
     input             flat_seek_en,
     output            lin_seek_ok_o,
     output     [31:0] lin_blk_o,
-    // PLAY ITEMS on a raw CD image (docs/firmware_model.md 4r): the firmware starts one at an
+    // PLAY ITEMS on a raw CD image (docs/firmware_model.md 4s): the firmware starts one at an
     // exact sector and the stream stops exactly at its last. it_end_o: parked there, everything
     // read delivered (or the file's own end). it_start_o: one cycle, with seek_ack, when one starts.
     output            it_end_o,
     output reg        it_start_o,
-    // Trick play there (4r "Fast forward and rewind"): with trick_en up a play item is a SEGMENT.
+    // Trick play there (4s "Fast forward and rewind"): with trick_en up a play item is a SEGMENT.
     // It starts with seg_ack, which empties what is in front of the decoder and nothing else, and
     // seg_cut (the ES filter has let one I picture through) stops the reads.
     input             seg_cut,
@@ -672,7 +672,7 @@ reg         map_on, map_ok;
 reg  [31:0] map_end;
 reg  [1:0]  map_asp;                 // the run's aspect: into lin_asp when its first byte leaves
 reg         asp_pend;
-// A raw CD image's PLAY ITEM (4r) borrows map_end: the block after the one holding the item's
+// A raw CD image's PLAY ITEM (4s) borrows map_end: the block after the one holding the item's
 // last byte, 0 for none. A sector is longer than a block, so at most one starts in that last
 // block, and it is never the item's.
 wire        blk_last;                // strm_blk is the last block of the run / of the item
@@ -1635,7 +1635,7 @@ wire [31:0] sec_sum_w = sec_base + sec_off;
 // bounded by DRAIN_WD); and ~jump_pending makes the "jump outranks seek" rule
 // explicit - the pending-jump window used to be ~us wide, but a gated natural
 // jump now pends for seconds, during which a latched seek must not slip past it.
-wire       seg_go    = raw_mode && trick_en && it_l;   // a play item in trick play (4r)
+wire       seg_go    = raw_mode && trick_en && it_l;   // a play item in trick play (4s)
 wire       seek_jump = seek_pending && ~blk_inflight && ~jump_pending &&
                        (~snat_l || nat_done || drain_wd_hit);
 // A VM jump executes at a block boundary too, but only from a SETTLED state
@@ -2505,7 +2505,7 @@ always @(posedge clk or negedge rst_n) begin
                     11'h41D: map_on     <= 1'b1;                            // (§4q)
                     11'h40C: map_end    <= rw_wdata;
                     11'h40D: map_asp    <= rw_wdata[1:0];
-                    11'h40F: it_pos     <= rw_wdata[11:0];                  // a play item (§4r)
+                    11'h40F: it_pos     <= rw_wdata[11:0];                  // a play item (§4s)
                     11'h404: begin
                                  seek_pending <= 1'b1;
                                  seek_is_rbn  <= 1'b1;
@@ -4502,7 +4502,7 @@ always @(posedge clk or negedge rst_n) begin
     else if (map_go)                         begin asp_pend <= (map_asp != lin_asp); asp_at <= wr_ptr; end
     else if (asp_pend && rd_ptr == asp_at)   begin lin_asp <= map_asp; asp_pend <= 1'b0; end
 end
-// A raw image's auto pause (4r), the same way: where the triggered sector's payload begins in the
+// A raw image's auto pause (4s), the same way: where the triggered sector's payload begins in the
 // cache. One at a time: a second before the first has left is the same moment on the screen.
 reg                  tr_pend;
 reg [ADDR_WIDTH-1:0] tr_at;

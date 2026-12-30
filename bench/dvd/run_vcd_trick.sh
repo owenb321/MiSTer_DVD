@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # run_vcd_trick.sh -- a VCD/SVCD's Auto Pause and its fast forward and rewind, end to end in simulation
-# (docs/firmware_model.md 4r): reader, demux, ES filter, trigger marks and the player firmware on its CPU
+# (docs/firmware_model.md 4s): reader, demux, ES filter, trigger marks and the player firmware on its CPU
 # (bench/dvd/vcd_trick_tb.sv), over the MPEG discs of tools/vcd_trick_model.py: a menu disc, an SVCD with a
 # SEARCH.DAT, a lone track, and that one again from a slow disc. Every segment's bytes must be exactly one
 # whole I picture, the first at or after the place its speed goes to. Also dvd/cd_trig.sv alone.

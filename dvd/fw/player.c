@@ -11,7 +11,7 @@
  * updated. Each OUT word is one full-word store, so a reader never sees it torn. */
 #include "io.h"
 #include "xform.h"
-/* an SVCD's own times (rd_vcd.h, docs/firmware_model.md 4r), at the end of this file: a block of this
+/* an SVCD's own times (rd_vcd.h, docs/firmware_model.md 4s), at the end of this file: a block of this
  * film in seconds, and a D-pad jump */
 static uint32_t vcd_on;
 static uint32_t own_secs(uint32_t blk, uint32_t b10);
@@ -219,7 +219,7 @@ FW_XMEM static void own_scrub(void)
     vc.srs = k;
     scr.off = sr_off(scr.bar_base, scr.dir, scr.pend_t);
 }
-/* FF/REW held on a raw disc (docs/firmware_model.md 4r): trick.h's entry, tiers and exit, and here its
+/* FF/REW held on a raw disc (docs/firmware_model.md 4s): trick.h's entry, tiers and exit, and here its
  * walk, a segment every 250 ms: from a sector until one I picture is through */
 FW_XMEM static uint32_t tk_in_cur(void)        /* trick.h's two seeks: in, and out again */
 {
@@ -312,6 +312,42 @@ FW_XOV static void ov_run(void)
     ov_next(&ov);
 }
 
+/* start.S's mark under the stack. An overflow has already run over .bss, so nothing here can be
+ * trusted: stop, and let dvd/fw_guard.sv reset the core. Once a pass, from XMEM: the TCM's last
+ * bytes are the stack itself. */
+extern uint32_t __stack_guard;
+FW_XHOT static void stack_ok(void) { if (__stack_guard != 0x5AFE5000u) for (;;) ; }
+
+#ifdef HANG_TEST
+/* Never in a shipped image: `make HANG=<n>` builds one whose A-B Repeat key stops the CPU in one
+ * of the ways dvd/fw_guard.sv must recover from (bench/dvd/run_fw_guard.sh, and on the board). */
+#if HANG_TEST == 3
+FW_XMEM static uint32_t hang_deep(uint32_t n)
+{
+    volatile uint32_t a[12];
+    for (uint32_t i = 0; i < 12u; i++) a[i] = n;    /* whole frames, as a real one writes */
+    return n ? hang_deep(n - 1u) + a[n % 12u] : a[0];
+}
+#endif
+FW_XMEM static void hang(uint32_t ev)
+{
+    if (!(ev & (HANG_TEST == 6 ? EV_MOUNT : EV_AB))) return;    /* 6: a disc that stops it at every mount */
+#if HANG_TEST == 1 || HANG_TEST == 6
+    for (;;) ;                                      /* a plain loop */
+#elif HANG_TEST == 2
+    __asm__ volatile (".word 0");                   /* an illegal instruction */
+#elif HANG_TEST == 3
+    ov.p = hang_deep(24);                           /* 24 frames: past the end of the stack */
+#elif HANG_TEST == 4
+    uint32_t a = 0x100u;                            /* a stray store into the code */
+    __asm__ ("" : "+r"(a));                         /* (gcc refuses a constant one) */
+    *(volatile uint32_t *)a = 0xFFFFFFFFu;
+#else
+    ((void (*)(void))0x50000000u)();                /* a jump to where no bus answers */
+#endif
+}
+#endif
+
 int main(void)
 {
     vm_init();
@@ -366,7 +402,7 @@ int main(void)
                              | tier << SCRUB_O_TIER;
 
         /* the clocks, in seconds: the status line's turn makes the digits (hud_clock) */
-        FW_OUT(OUT_SEC0) = lin.cur_secs;
+        FW_OUT(OUT_SEC0) = lin.cur_secs;     /* every pass: also dvd/fw_guard.sv's kick */
         FW_OUT(OUT_SEC1) = lin.total_secs;
         FW_OUT(OUT_SEC2) = ov.tsec = tok ? ts : lin.prev_secs;     /* the held scrub's target */
 
@@ -379,6 +415,9 @@ int main(void)
          * !menu_nav, i.e. scrub_in_title && cell_ready && !menu_nav */
         uint32_t aev = ev & (EV_AB | EV_AB_CXL);
         if (aev) FW_EVENTS = aev;
+#ifdef HANG_TEST
+        hang(ev);
+#endif
         uint32_t ab_in = (fl & SCR_F_IN_TITLE) && (fl & SCR_F_TM_TITLE) && !(fl & SCR_F_MENU_NAV);
         ab_pass(&ab, (ev & (EV_AB_CXL | EV_MOUNT)) || !ab_in, (ev & EV_AB) != 0, dp.fresh);
         /* The HUD word: once before the strobe and, on a fire, once after it. emu reads the
@@ -449,7 +488,7 @@ int main(void)
         uint32_t vm_on = fw_xok();
         /* The menus' buttons (hli.h, 4n) before it, so a button's command runs in the pass
          * that saw the key. */
-        if (vm_on) hli_pass(&hl, now);
+        if (vm_on) { stack_ok(); hli_pass(&hl, now); }
         if (vm_on) vm_pass();
         rd_pass(&rd);
         if (vm_on) vm_pass();

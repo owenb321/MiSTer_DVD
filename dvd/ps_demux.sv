@@ -246,7 +246,7 @@ module ps_demux (
     input  wire         jn_go,
     output logic        jn_wait,
 
-    // A PLAY ITEM's end (docs/firmware_model.md 4r). it_end (the reader's level): the item's
+    // A PLAY ITEM's end (docs/firmware_model.md 4s). it_end (the reader's level): the item's
     // last byte has been handed out. Once the input has run dry the demux gives the decoder a
     // sequence end code and the still-frame filler, so its last picture comes out, once.
     input  wire         it_end,

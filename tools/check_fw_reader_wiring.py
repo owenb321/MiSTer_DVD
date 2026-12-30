@@ -48,7 +48,7 @@ RW = ['rw_stb', 'rw_we', 'rw_addr', 'rw_wdata', 'rw_ack', 'rw_rdata']
 W_TARGET = {
     # phase 6: the mapped stream (rd_udf.h; its table words are a strobe, checked below)
     'W_MAP_END': 'map_end<=rw_wdata;', 'W_MAP_ASP': 'map_asp<=rw_wdata[1:0];',
-    # a play item, between jobs (rd_vcd.h, 4r)
+    # a play item, between jobs (rd_vcd.h, 4s)
     'W_IT_POS': 'it_pos<=rw_wdata[11:0];', 'W_IT_GO': 'seek_rbn_l<=rw_wdata;', 'W_IT_END': 'map_end<=rw_wdata;',
     'W_MAP_OK': "if(map_go)map_ok<=1'b1;", 'W_MAP_ON': "map_on<=1'b1;",
     'W_ISO': 'iso_mode<=', 'W_VMGI': "vmgi_found<=1'b1",

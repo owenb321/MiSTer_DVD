@@ -616,7 +616,7 @@ second is worked out by the core itself since the firmware model (`docs/firmware
 
 The disc's own tables, read by the player firmware at the mount. The Main needs to know nothing, so a whole-disc `.bin`
 has all of this on a stock Main; a lone "Track 2" `.bin` has no tables and stays linear. Contract with the reader and the
-demux: `docs/firmware_model.md` §4r.
+demux: `docs/firmware_model.md` §4s.
 
 **Tables** (`dvd/fw/rd_vcd.h`): INFO at address 150, ENTRIES at 151, the menus' lists (PSD) from 184, and a VCD's extended lists
 from `EXT/PSD_X.VCD` (an SVCD's PSD holds its button areas itself). Sized to the White Book's most: 98 films, 500 entry points, 1,980 segments, 512 KB of lists.
@@ -650,7 +650,7 @@ seen to carry one. Left and right are always offered: a disc with a language a s
 The channel is picked on the decoder's output in `emu.sv` (`vcd_ch`), ahead of every PCM consumer. A film without the chosen second
 stream falls back to the first after 2 s.
 
-**An SVCD's clock** (`SEARCH.DAT`; `rd_vcd.h` `sr_*`, contract `firmware_model.md` §4r). The clock was 75 sectors a second on every raw disc,
+**An SVCD's clock** (`SEARCH.DAT`; `rd_vcd.h` `sr_*`, contract `firmware_model.md` §4s). The clock was 75 sectors a second on every raw disc,
 exact on a VCD and wrong on an SVCD, whose stream is variable-rate: on a real one (140 sectors a second) a film of 58 s read 1:47, and a 10 s
 jump went 5. The disc's own table has the sector for every half second (two seconds on that disc, so the interval is read, not assumed).
 Elapsed, total, preview, D-pad jumps and the held scrub all go by it.

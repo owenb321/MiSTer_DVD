@@ -65,6 +65,7 @@ module toc_store #(
     input  wire        mount,
 
     output reg         toc_valid,
+    output wire        from_main,      // the table came by download: only the Main can send it again (fw_guard)
     output reg  [1:0]  kind,           // 0 CD-DA, 1 DVD-VR, 2 VCD, 3 flat
     output wire        nav_on,         // valid && kind != flat: skips, span, label
     output reg  [10:0] n_ent,          // 1..1024 while valid
@@ -250,6 +251,7 @@ module toc_store #(
         end
     end
 
+    assign from_main = dl_own;
     assign nav_on = toc_valid && (kind != 2'd3);
 
     // ---- the output stage ------------------------------------------------------

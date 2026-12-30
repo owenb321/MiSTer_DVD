@@ -1,5 +1,5 @@
 `include "bench/dvd/reader_fw_mods.svh"   // the CPU box behind reader_fw.svh
-// iso_reader_item_tb.sv -- a raw CD image's PLAY ITEMS (docs/firmware_model.md 4r): the reader starts
+// iso_reader_item_tb.sv -- a raw CD image's PLAY ITEMS (docs/firmware_model.md 4s): the reader starts
 // at an exact sector, hands out exactly the item's Form-2 payload and parks with it_end_o up.
 //
 // The image is made here: every payload byte is a hash of (sector, offset), so a byte from any
@@ -98,7 +98,7 @@ module iso_reader_item_tb;
         @(negedge clk); ts = 1; tw = 1; ta = {1'b1, k}; td = v; i = 0;
         while (!w_ack && i < 100) begin @(negedge clk); i = i + 1; end
         ts = 0; tw = 0; if (i == 100) bad("window write not acked", k, 0); @(negedge clk); end endtask
-    task setup(input integer s, input integer e);    // the firmware's sum, 4r
+    task setup(input integer s, input integer e);    // the firmware's sum, 4s
         integer p; begin
             p = s * 2352 + ofs;
             wr(11'h40C, e < 0 ? 0 : (((e + 1) * 2352 + ofs - 1) >> 11) + 1);

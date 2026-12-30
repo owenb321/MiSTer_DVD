@@ -182,6 +182,7 @@ set_global_assignment -name SYSTEMVERILOG_FILE dvd/seek_map.sv
 set_global_assignment -name VERILOG_FILE dvd/cpu/VexRiscv_Lite.v
 set_global_assignment -name SYSTEMVERILOG_FILE dvd/fw_cpu_sys.sv
 set_global_assignment -name SYSTEMVERILOG_FILE dvd/fw_xmem.sv
+set_global_assignment -name SYSTEMVERILOG_FILE dvd/fw_guard.sv
 set_global_assignment -name SYSTEMVERILOG_FILE dvd/ram2_arb.sv
 set_global_assignment -name SYSTEMVERILOG_FILE dvd/fw_io.sv
 set_global_assignment -name MIF_FILE dvd/fw/tcm.mif

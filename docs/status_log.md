@@ -24,7 +24,7 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
 
 - **What:** the disc's own menus, stills, entry points, both audio streams with a channel choice, and SVCD/CVD subtitles, all read
   and run by the player firmware. A whole-disc `.bin` has everything on a stock Main. Design: [`vcd_svcd.md`](vcd_svcd.md) §3d and §3e,
-  the reader's contract `firmware_model.md` §4r. It supersedes the November idea of a PBC engine in Main (`experiments.md`).
+  the reader's contract `firmware_model.md` §4s. It supersedes the November idea of a PBC engine in Main (`experiments.md`).
 - **Decided (maintainer):** Up/Down steps a number and Select takes it; the start follows `Disc Menus`; CD audio tracks of a mixed
   disc stay out.
 - **RTL:** a *play item* in the reader and demux (exact first and last sector), the video stream select, the output channel select, and
@@ -62,11 +62,20 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
   - Fit 76b5f400, SEED 7: 34,584 ALMs (83 %), 528 M10K, 80 DSP; clk_dec 94.98/90.57, clk_mem 102.82/103.06; `clock_check` PASS.
   - **DVD on that build (2026-12-29):** `hil_suite` quick 14 of 14; the format matrix clean, 0 lates once playing. `film_ac3` starves for ~2 s after its
     first picture on some launches (12 to 20 lates): 9 of 20 here, 8 of 20 on the refactor build, interleaved, and in v0.12.0's saved run. Not this work's.
+- **The watchdog and the stack check merged in from the firmware model (2026-12-30), and what they found here:**
+  - `check_fw_stack.py` refused the build: the play-list code called itself in a ring. One turn at most, now none (`pb_over`).
+  - The one-word stack guard fell on a frame's padding and the overflow in `[k3]` went by unseen; it is 16 bytes now (`firmware_model.md` §4r).
+  - After a CPU stop a VCD with tables of its own is mounted again; one whose track table is the Main's is not (`toc_store.from_main`).
 - **Left:** a physical disc in the drive, a real disc with subtitles, by eye on a CRT and by ear.
 - **Gates:** `run_vcd_fw.sh --red`, `run_vcd_player.sh --red`, `run_vcd_trick.sh --red`, `run_vcd_sub.sh --red`, `run_item.sh --red`, `run_geom_stale.sh --red`, `check_vcd_wiring.py --red`.
 
-## Firmware model: ✅ HW, merge gate closed, not merged (2026-12-23/28; local branch)
+## Firmware model: ✅ HW, merge gate reopened by review, not merged (2026-12-23/29; local branch)
 
+- **A stopped CPU now recovers (2026-12-29; `firmware_model.md` §4r).** Nothing restarted it, and an exception silently restarted the
+  firmware instead: `mtvec` powers up as 0, its own entry point. `dvd/fw_guard.sv` resets the core and mounts the image again; the
+  code half of the TCM refuses stores; the build measures the stack. Gate: `run_fw_guard.sh --red`. ✅ Rig: 13 deliberate stops, all recovered
+  (`tools/hil_recover.py`). ✅ An encrypted DVD in the drive = v0.12.0. The review also
+  asked for physical discs, hours of play and everyday use before the merge (§7b).
 - **The slow timers count one 10 ms tick, and `vm_snap` lost its staged load header (2026-12-28; `firmware_model.md` §7d).**
   `nav_trace` and `dvd_telem` stay in logic: §7d says why the shared-memory idea did not hold up. Gates: `check_tick10_wiring.py --red`,
   `run_vm_snap.sh --red`. The track table stays too (§7d).

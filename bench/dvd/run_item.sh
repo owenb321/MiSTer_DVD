@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# run_item.sh -- a VCD's play items in the reader (docs/firmware_model.md 4r): exact first
+# run_item.sh -- a VCD's play items in the reader (docs/firmware_model.md 4s): exact first
 # and last sector, the park, and what a user's seek does to one. bench/dvd/iso_reader_item_tb.sv
 # has the arms. --red: one mutant per claim, each failing exactly the arms beside it.
 # Usage: bench/dvd/run_item.sh [--red]

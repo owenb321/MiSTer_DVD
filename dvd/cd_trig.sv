@@ -1,5 +1,5 @@
 // cd_trig.sv -- a VCD/SVCD's Auto Pause: which picture a triggered sector belongs to
-// (docs/firmware_model.md 4r).
+// (docs/firmware_model.md 4s).
 //
 // The reader pulses `trig` as a sector with the submode's trigger bit leaves its cache. The next
 // video time out of the demux is taken as the picture's. The FIFO between the two can make that one

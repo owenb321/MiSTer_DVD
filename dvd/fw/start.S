@@ -34,6 +34,11 @@ _start:
     li    x29, 0
     li    x30, 0
     li    x31, 0
+    /* An exception would otherwise go to mtvec's power-up value, 0: this file, so the firmware
+     * would start over with its state gone and nothing would know. _trap never kicks
+     * dvd/fw_guard.sv, which resets the core. (csrw mtvec, t0: gcc's rv32im has no Zicsr) */
+    la    t0, _trap
+    .word 0x30529073
     la    sp, __stack_top
     .option push
     .option norelax
@@ -45,7 +50,13 @@ _start:
     sw    zero, 0(t0)
     addi  t0, t0, 4
     j     1b
-2:  call  main
+2:  la    t0, __stack_guard        /* player.c looks at it once a pass */
+    lui   t1, 0x5AFE5
+    sw    t1, 0(t0)
+    call  main
     li    t0, 0x10000004       /* main returned: DONE(return value) */
     sw    a0, 0(t0)
 3:  j     3b
+    .balign 4                  /* mtvec's low two bits are its mode */
+_trap:
+    j     _trap

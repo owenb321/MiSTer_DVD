@@ -1,4 +1,4 @@
-// ps_demux_item_tb.sv -- the demux's half of a VCD play item (docs/firmware_model.md 4r):
+// ps_demux_item_tb.sv -- the demux's half of a VCD play item (docs/firmware_model.md 4s):
 // the selected video stream alone reaches the decoder, and an item's end brings out the
 // last picture (one sequence end code, then the still-frame filler, once).
 //   [sid]   a segment interleaving 0xE0..0xE3: only 0xE0 + vid_sid, whole, for each value

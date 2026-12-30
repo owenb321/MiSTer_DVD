@@ -231,8 +231,10 @@ static void telem_read()
 		// = it found an entry-2 (Title) PGC, so the Title key is live -- 0 with
 		// title_probed 1 means the key is a no-op on this disc (audit 10b,
 		// docs/dvd_vm.md "Title key"; word 14 bits 13/14, sticky per mount).
+		// flags.fw_restart = the core's player CPU stopped and its watchdog reset the
+		// core (docs/firmware_model.md 4r; word 14 bit 15, set until the core is loaded again).
 		"\"still\":%u,\"menu\":%u,\"blend\":%u,\"tmap\":%u,\"tmap_fb\":%u,\"bob\":%u,\"rgn_allp\":%u,"
-		"\"bup_vmg\":%u,\"bup_vts\":%u,\"ifo_nogood\":%u,\"title_probed\":%u,\"title_menu\":%u}}\n",
+		"\"bup_vmg\":%u,\"bup_vts\":%u,\"ifo_nogood\":%u,\"title_probed\":%u,\"title_menu\":%u,\"fw_restart\":%u}}\n",
 		t, duty, w[1], w[2], w[3], w[4],
 		(int)(int16_t)w[5],                       // vid_err is SIGNED
 		(int)((w[6] >> 11) & 0x1F) - (((w[6] >> 15) & 1) ? 32 : 0),
@@ -252,8 +254,13 @@ static void telem_read()
 		(unsigned)((w[14] >> 8) & 1), (unsigned)((w[14] >> 9) & 1),
 		(unsigned)((w[14] >> 10) & 1), (unsigned)((w[14] >> 11) & 1),
 		(unsigned)((w[14] >> 12) & 1),
-		(unsigned)((w[14] >> 13) & 1), (unsigned)((w[14] >> 14) & 1));
+		(unsigned)((w[14] >> 13) & 1), (unsigned)((w[14] >> 14) & 1),
+		(unsigned)((w[14] >> 15) & 1));
 	if (len <= 0 || len >= (int)sizeof(line)) return;
+
+	static unsigned fwr_seen = 0;
+	if ((w[14] >> 15) & ~fwr_seen & 1) ctl_log("DVD_CTL: the player CPU stopped; the core reset itself");
+	fwr_seen = w[14] >> 15;
 
 	// The IFO header gate's flags are sticky per mount: log each one's rising edge
 	// once, so a fallback shows up in dvd_report.log, not only in the JSON.

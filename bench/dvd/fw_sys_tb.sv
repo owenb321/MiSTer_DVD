@@ -16,7 +16,7 @@ module fw_sys_tb;
     reg         io_ack = 0;  reg [31:0] io_rdata = 0;
 
     `include "fw_xmem_bm.svh"
-    fw_cpu_sys #(.TCM_BYTES(16384), .FW_HEX(FW_HEX)) dut (
+    fw_cpu_sys #(.TCM_BYTES(16384), .TCM_RO(16'h0), .FW_HEX(FW_HEX)) dut (
         .clk(clk), .reset(reset),
         .io_addr(io_addr), .io_wdata(io_wdata), .io_sel(io_sel), .io_we(io_we),
         .io_stb(io_stb), .io_ack(io_ack), .io_rdata(io_rdata), .irq(32'h0),

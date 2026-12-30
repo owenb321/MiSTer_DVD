@@ -1,4 +1,4 @@
-/* rd_vcd.h -- a VCD or SVCD's own tables (docs/firmware_model.md 4r, docs/vcd_svcd.md).
+/* rd_vcd.h -- a VCD or SVCD's own tables (docs/firmware_model.md 4s, docs/vcd_svcd.md).
  *
  * A raw (2352-byte) image that starts at the disc's first track holds, at fixed sectors, what a
  * player needs: INFO (LSN 150), ENTRIES (151: where the films and their chapters start) and the
@@ -14,7 +14,7 @@
  * 512 KB (it shares xd_ifo with the DVD-VR index: a disc is never both).
  */
 #pragma once
-#define W_IT_GO    0x04u                       /* start the item: its first block. Last (4r) */
+#define W_IT_GO    0x04u                       /* start the item: its first block. Last (4s) */
 #define W_IT_END   0x0Cu                       /* the block after the one with its last byte; 0: none */
 #define W_IT_POS   0x0Fu                       /* raw_pos at the first block's first byte */
 #define TOC_FORCE  (1u << 31)                  /* on W_TOC_START: our table replaces the Main's */
@@ -189,7 +189,7 @@ FW_XMEM static uint32_t vc_psd(uint32_t lsn, uint32_t size)
     k = xd_ifo[0];
     return k == 0x10u || k == 0x18u || k == 0x1Au ? size : 0u;    /* list 1 is where a disc starts */
 }
-/* An SVCD's times (4r): SEARCH.DAT has the address of the picture nearest every srq/16 seconds, over
+/* An SVCD's times (4s): SEARCH.DAT has the address of the picture nearest every srq/16 seconds, over
  * all its films. Kept as file sectors, three bytes each, where a UDF file's runs go on other discs */
 #define VC_MAXPT 32767u
 _Static_assert(sizeof xd_fx >= 3u * VC_MAXPT, "SEARCH.DAT's most points");

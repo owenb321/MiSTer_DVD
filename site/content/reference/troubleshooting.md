@@ -504,6 +504,17 @@ appreciably longer than a frame, or if the picture does not recover on its own.
 Changing `Video Output` mid-title goes through the same landing sequence — see
 [Switching mid-title](../video/interlaced.md).
 
+### The disc starts over by itself
+
+The core watches its own player software. If that stops for half a second, the core resets
+itself and starts the disc from the beginning, instead of playing on with menus and buttons
+dead. An audio CD, or a Video CD played from the drive or a `.cue` file, returns to the logo
+instead: load it again.
+
+This should not happen in normal use. If you see it, please send a
+[support bundle](reporting-a-bug.md) with the disc's title
+and what you were doing.
+
 ### Playback pauses or skips for a moment on a physical disc or an `.iso`
 
 With `MiSTer_DVDcss` installed, the player reads up to about 25 seconds ahead into
