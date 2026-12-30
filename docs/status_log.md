@@ -60,6 +60,8 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
   - **HIL:** `mister.py launch` took the previous launch's "MGL finished" for its own, so back-to-back launches shot the idle logo. Fixed; the key agent
     can now hold one key and press another (`down` / `up`).
   - Fit 76b5f400, SEED 7: 34,584 ALMs (83 %), 528 M10K, 80 DSP; clk_dec 94.98/90.57, clk_mem 102.82/103.06; `clock_check` PASS.
+  - **DVD on that build (2026-12-29):** `hil_suite` quick 14 of 14; the format matrix clean, 0 lates once playing. `film_ac3` starves for ~2 s after its
+    first picture on some launches (12 to 20 lates): 9 of 20 here, 8 of 20 on the refactor build, interleaved, and in v0.12.0's saved run. Not this work's.
 - **Left:** a physical disc in the drive, a real disc with subtitles, by eye on a CRT and by ear.
 - **Gates:** `run_vcd_fw.sh --red`, `run_vcd_player.sh --red`, `run_vcd_trick.sh --red`, `run_vcd_sub.sh --red`, `run_item.sh --red`, `run_geom_stale.sh --red`, `check_vcd_wiring.py --red`.
 
