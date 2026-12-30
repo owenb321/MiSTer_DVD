@@ -72,8 +72,9 @@ fw_par mut forever   policy $G 's/ \&\& bites != 2.d3;/;/' "repeat"
 fw_par mut forget    policy $G 's/assign bitten   = seen;/assign bitten   = seen \& (well != HEALTHY);/' "sticky"
 # 2: without the trap vector an exception restarts the firmware with nobody told: no bite
 fw_par mut notrap 2 dvd/fw/start.S 's/^( *)\.word +0x30529073/\1nop/' "bite back"
-# 3: without the stack check the overflow runs into the data and nothing notices
-fw_par mut nocheck 3 dvd/fw/player.c 's/if \((\(g\[0\] \^ m\).*)\) for/if (0 \&\& (\1)) for/' "bite back"
+# 3: without the stack check the overflow runs into the data and the CPU carries on with it. What it
+# hits depends on the image's layout: here a later access goes wrong too, and is flagged
+fw_par mut nocheck 3 dvd/fw/player.c 's/if \((\(g\[0\] \^ m\).*)\) for/if (0 \&\& (\1)) for/' "bite back flag"
 # 4: a TCM that takes every store
 fw_par mut writable 4 dvd/fw_cpu_sys.sv "s/TCM_RO *= *16'h2800/TCM_RO = 16'h0/" "code flag"
 fw_par_wait
