@@ -2246,8 +2246,13 @@ flagged, and the CPU runs on; the shipped image is never bitten. `tools/check_fw
 and the constants. ⚠ The bench sets `mtvec` to 0 by hand: the simulator randomises it, and with a random vector
 the missing-trap mutant hangs and passes.
 
-**On the board:** a `HANG` image goes into a fitted core with `quartus_cdb --update_mif` (§4a), so no shipped
-build carries the trigger.
+**On the board (✅ 2026-12-30, `DVD_fwspike_20261230_0437`: 34,258 ALMs, one more than without the guard).**
+`tools/fw_hang_rbf.sh` swaps a `HANG` image into the fitted core with `quartus_cdb --update_mif` (§4a), so no
+shipped build carries the trigger, and `tools/hil_recover.py` presses the key and judges 20 ms telemetry. 12 stops
+(a loop, an illegal instruction, a stack overflow; playing, in a menu, while loading; from the drive and
+from an image): the reset came 0.52 to 0.56 s after the press, a picture 0.3 to 0.8 s after that, and Next Chapter or
+the menu's highlight worked again. An image that stops at every mount (`HANG=6`) is reset twice and stays at the
+logo. The Main logs "the player CPU stopped; the core reset itself" and sets `flags.fw_restart`.
 
 ## 5. Firmware structure and responsiveness
 
@@ -2512,8 +2517,8 @@ deleted. `tools/check_vr_oracles.py` and `tools/lin_toc_ref.py` become the firmw
 | `nav_offline --library --ab`, the C against the microcode | ✅ 1,597 images, 0 differences (2026-12-28; 1,591 compared, 6 the tool cannot read: a truncated rip, a bad test image, four without ISO 9660) |
 | `nav_diff` on the rig | ✅ 2026-12-27: 30 button landings on 13 discs, all libdvdnav's. Not compared: Toy Story 2 (a button there plays trailers, no menu to land on; the path is v0.12.0's) and Simpsons Christmas 2 (no confirmed menu in 300 s) |
 | Stock Main: recorder disc, UDF-only disc | ✅ (§4q) |
-| A stopped CPU recovers by itself: playing, in a menu, while a disc loads (§4r) | 🔧 sim; ⏳ rig |
-| Physical discs in the drive against v0.12.0: an encrypted DVD, a VCD, an audio CD (`tools/hil_drive.py`) | ⏳ |
+| A stopped CPU recovers by itself: playing, in a menu, while a disc loads (§4r) | ✅ 2026-12-30, 13 stops, from the drive and from an image |
+| Physical discs in the drive against v0.12.0 (`tools/hil_drive.py`) | ✅ an encrypted DVD (2026-12-30, below); ⏳ a VCD, an audio CD |
 | Hours of unattended play, menus and seeking, both builds (`tools/dvd_explore.py`) | ⏳ |
 | Everyday use by the maintainer | ⏳ |
 | Stock Main: a flat file's total | ✅ two SVCD `.mpg` files: 3:32 and 4:07 from the first frame, as on the custom Main; v0.12.0 there starts at 3:41 and 4:16 and drifts down |
@@ -2524,6 +2529,16 @@ passing (§7d); `nav_offline`, `nav_diff` and the stock-Main rows were not, beca
 (the reader's walk only gained two stores, the palette and the seek bar's cell starts).
 
 `nav_trace` stays in logic (§7d).
+
+**An encrypted DVD in the drive (2026-12-30).** The Force Awakens, three interleaved rounds a build (the 2026-12-28
+build and v0.12.0): the seven jumps of each round took 0.57 to 0.90 s on the firmware build and 0.56 to 0.81 s on v0.12.0, medians
+0.68 on both; 45 s of plain play after them had 0 lates, 0 drops, 48,000 Hz and no drive errors in every round. The menu
+came up on both.
+
+**The rig resets by itself now and then, on v0.12.0's logic too.** 2026-12-30 04:32 UTC, during a drive run on the firmware
+build, and earlier on 2026-12-27 12:22 UTC in the middle of a `DVD_fwbaseline` run, which has no CPU in it (telemetry
+normal until about 2 s before the new boot, so not a hang: the armed watchdog takes over 10 s). The maintainer suspects the USB supply it
+shares. `tools/hil_soak.py` and `dvd_explore.py` now report a reboot, a restart and a fault flag as findings.
 
 **Lates at the midpoint (2026-12-27): v0.12.0 has them too.** THE_OFFICE on Progressive showed
 2 lates and 1 drop on a start whose pictures fell due exactly halfway between two refreshes
