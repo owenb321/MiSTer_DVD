@@ -2557,8 +2557,8 @@ to the core comes at 3.5 s instead of 1.6 s, before the core has a disc. It is n
 
 **The rig resets by itself now and then, on v0.12.0's logic too.** 2026-12-30 04:32 UTC, during a drive run on the firmware
 build, and earlier on 2026-12-27 12:22 UTC in the middle of a `DVD_fwbaseline` run, which has no CPU in it (telemetry
-normal until about 2 s before the new boot, so not a hang: the armed watchdog takes over 10 s). The maintainer suspects the USB supply it
-shares. `tools/hil_soak.py` and `dvd_explore.py` now report a reboot, a restart and a fault flag as findings.
+normal until about 2 s before the new boot, so not a hang: the armed watchdog takes over 10 s). The likely cause is the USB supply it
+shares: on 2026-12-30 plugging another device into that supply restarted the rig, though nobody did so during those two runs. `tools/hil_soak.py` and `dvd_explore.py` now report a reboot, a restart and a fault flag as findings.
 
 **Lates at the midpoint (2026-12-27): v0.12.0 has them too.** THE_OFFICE on Progressive showed
 2 lates and 1 drop on a start whose pictures fell due exactly halfway between two refreshes
