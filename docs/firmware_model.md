@@ -2246,11 +2246,14 @@ restarted the player with its state wiped, under a disc still playing, and raise
   does not reload the TCM, so a stray store into the code would survive every recovery. The store is dropped
   and `ro_err` raises `fw_fault`.
 - **The stack is measured.** `tools/check_fw_stack.py` walks the built image's call graph and fails the build within
-  128 bytes of the end; it refuses recursion, unknown pointer calls and computed frames. With the VCD player: the main stack
-  464 of 736 bytes, the coroutine 496 of 956 (400 and 400 before it). At run time `stack_ok()` reads 16 guard bytes below the
-  stack once a pass and stops the CPU when they have changed. It was one word, and `[k3]` caught it out as soon as `main`'s frame changed
-  size (2026-12-30): the word fell on the four bytes of padding each frame never writes, so the overflow stepped across and
-  ran on into the track record, unnoticed. A frame that skips 16 bytes can still get past; the build check is the proof, the guard is the second line.
+  128 bytes of the end; it refuses recursion, unknown pointer calls and computed frames. Today: the main stack
+  400 of 592 bytes, the coroutine 400 of 956 (with the VCD player 464 of 672 and 496 of 956). At run time `stack_ok()` reads a 16-byte guard below the
+  stack once a pass and stops the CPU when it has changed. It was one word first, and in another image of this
+  firmware a frame's padding fell on it and the overflow stepped across (2026-12-30). 16 bytes can still be
+  stepped over, so the build check is the proof and the guard is the second line.
+- ⚠ **`stack_ok()` runs from the TCM.** From XMEM its cache misses made the longest pass up to 240 cycles longer, and since
+  the overlays give way to a long pass (`OV_BUSY`), the seek bar's worst lag went from ~65,000 cycles to 110,000. To make room, the
+  linker's stack floor went from 640 to 576 bytes; the measured need is 400, and the check wants 128 more.
 - **The first build with the VCD player failed the check:** `pb_goto`, `pb_start` and `pb_ended` called each other. One turn at most in
   fact, but nothing proved it; `pb_over` is the half that cannot jump, and the ring is gone.
 

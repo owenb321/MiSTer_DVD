@@ -37,6 +37,6 @@ SECTIONS {
  * .rodata) or initialize at run time (zeroed .bss). */
 /* The stack is what .bss leaves of the TCM. tools/check_fw_stack.py measures the deepest call
  * chain at every build and fails if it comes near this; a table that eats into it fails here. */
-ASSERT(__stack_top - __stack_limit >= (DEFINED(STACK_MIN) ? STACK_MIN : 640), "link.ld: less than 640 bytes of TCM left for the stack")
+ASSERT(__stack_top - __stack_limit >= (DEFINED(STACK_MIN) ? STACK_MIN : 576), "link.ld: too little TCM left for the stack")   /* tools/check_fw_stack.py: 400 used + 128 to spare */
 ASSERT(SIZEOF(.vmstate) <= 96, "link.ld: the VM's state outgrew its 96 bytes")
 ASSERT(SIZEOF(.data) == 0, "link.ld: .data/.sdata must be empty (no copy at reset; see the comment)")

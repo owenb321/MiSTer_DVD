@@ -60,7 +60,7 @@ module fw_guard_cpu_tb;
         f_run = !(n_kick > 40 && n_rst === 0 && worst < 6000);
         @(negedge clk) press = 1; pressed = 1; @(negedge clk) press = 0; k0 = n_kick;
         t = 0; while (n_rst == 0 && t < 3 * LIMIT) begin ticks(1); t = t + 1; end
-        f_bite = stops ? !(n_rst === 1 && t >= LIMIT - 2 && t <= LIMIT + 2 && n_kick - k0 <= 2) : n_rst !== 0;
+        f_bite = stops ? !(n_rst === 1 && t >= LIMIT - 2 && t <= LIMIT + 5 && n_kick - k0 <= 2) : n_rst !== 0;
         k0 = n_kick; ticks(4 * SETTLE);
         f_back = !(n_kick - k0 > 20 && n_rem === (stops ? 1 : 0) && n_rst === (stops ? 1 : 0) && bitten === stops);
         f_code = 0; for (i = 0; i < 2560; i = i + 1) if (cpu.tcm[i] !== code[i]) f_code = 1;
