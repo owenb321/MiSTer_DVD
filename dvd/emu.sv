@@ -6305,6 +6305,7 @@ mpeg2video mpeg2video_inst (
     .dbg_frames_dropped(core_frames_dropped),          // DVD-FORK (frame-drop O[12]): B-frames dropped count (clk_dec)
     .dbg_drop_costs    (core_drop_costs),              // DVD-FORK (round 9): drop acks split by debit {cost3, cost2}
     .dbg_vbuf_fill     (core_vbuf_fill),               // DVD-FORK DEBUG: VBUF bitstream-cushion occupancy (0xFF = full)
+    .geom_stale        (core_geom_stale),              // DVD-FORK FIX (2026-12-29): the held picture's width is not the stream's (clk_dec)
     .video_live        (core_video_live),              // DVD-FORK (av_sync STC): "first frame displayed" (clk_dec; re-armed per load)
     .pickup_hold       (vid_hold_s2),                  // DVD-FORK (STD mux-lead hold): defer first display until audio caught up
     .pause             (pause_dec),                    // DVD-FORK (gamepad transport): freeze frame while paused (clk_dec-synced)
@@ -6436,6 +6437,19 @@ reg  video_live_s1, video_live_s2;
 always @(posedge clk_sys) begin
     if (!reset_n) begin video_live_s1 <= 1'b0; video_live_s2 <= 1'b0; end
     else          begin video_live_s1 <= core_video_live; video_live_s2 <= video_live_s1; end
+end
+// DVD-FORK FIX (2026-12-29): black while the picture on screen cannot be read (its width is not the
+// stream's any more: a VCD/SVCD film and its menu, dvd/resample_addrgen.v geom_stale). It ends at a
+// vsync, not at the pickup: the new picture is picked up while the old one's last lines still go out.
+wire core_geom_stale;         // clk_dec
+reg  geom_s1, geom_s2, geom_blank;
+always @(posedge clk_sys) begin
+    if (!reset_n) begin geom_s1 <= 1'b0; geom_s2 <= 1'b0; geom_blank <= 1'b0; end
+    else begin
+        geom_s1 <= core_geom_stale; geom_s2 <= geom_s1;
+        if (geom_s2)                       geom_blank <= 1'b1;
+        else if (av_refresh_tick)          geom_blank <= 1'b0;
+    end
 end
 reg frame_drop_s1, frame_drop_s2;
 always @(posedge clk_dec or negedge reset_n) begin
@@ -8563,6 +8577,7 @@ assign VGA_CS_EN = csync_smpte_en;
 //     exactly when a switch happens would blind the one instrument pointed at it.
 //   - BEFORE sub_r, so it takes out the picture, subtitles, HUD and idle logo together.
 //     That is the intent: everything content-derived goes dark as one.
+// geom_blank (beside video_live's sync, above) shares its place and its reasons.
 // ⚠ RGB ONLY — vga_hs_q/vga_vs_q/vga_de_q below are UNTOUCHED. Dropping sync across a
 // raster change is the re_interlace S_HUNT defect (docs/single_raster_analog.md §3.2):
 // it lengthens the display's lock-up instead of hiding it.
@@ -8575,9 +8590,9 @@ assign VGA_CS_EN = csync_smpte_en;
 reg [7:0] vga_r_q, vga_g_q, vga_b_q;
 reg       vga_hs_q, vga_vs_q, vga_de_q, ce_pix_q;
 always @(posedge clk_sys) begin
-    vga_r_q  <= cc_on ? cc_level : (~core_pixel_en | hs_blank) ? 8'd0 : dbg_px_q ? dbg_r_q : sw_blank ? 8'd0 : sub_r;
-    vga_g_q  <= cc_on ? cc_level : (~core_pixel_en | hs_blank) ? 8'd0 : dbg_px_q ? dbg_g_q : sw_blank ? 8'd0 : sub_g;
-    vga_b_q  <= cc_on ? cc_level : (~core_pixel_en | hs_blank) ? 8'd0 : dbg_px_q ? dbg_b_q : sw_blank ? 8'd0 : sub_b;
+    vga_r_q  <= cc_on ? cc_level : (~core_pixel_en | hs_blank) ? 8'd0 : dbg_px_q ? dbg_r_q : (sw_blank | geom_blank) ? 8'd0 : sub_r;
+    vga_g_q  <= cc_on ? cc_level : (~core_pixel_en | hs_blank) ? 8'd0 : dbg_px_q ? dbg_g_q : (sw_blank | geom_blank) ? 8'd0 : sub_g;
+    vga_b_q  <= cc_on ? cc_level : (~core_pixel_en | hs_blank) ? 8'd0 : dbg_px_q ? dbg_b_q : (sw_blank | geom_blank) ? 8'd0 : sub_b;
     vga_hs_q <= core_h_sync;
     vga_vs_q <= core_v_sync;
     vga_de_q <= core_pixel_en;

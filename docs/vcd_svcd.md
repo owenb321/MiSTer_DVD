@@ -685,6 +685,14 @@ the `emu.sv` seams (`tools/check_vcd_wiring.py --red`, `check_fw_io_wiring.py`).
 - A held picture is repeated in the form the raster scans now, not the one it was first shown in (`held_raster_tb`).
 - ⚠ A Video Output change within 0.3 s of a menu choice gets no re-align.
 
+**The old picture at the new width** (found on the rig 2026-12-29, CSVCD: its intro is 480 wide, its menu 704). `mb_width` is the line stride
+of every memory address and comes from the latest sequence header, which the decoder reads while the old picture is still on screen, for as long
+as the new one takes to decode and come due. Until then the old one was shown sheared, and green from 480/704 of the height down. The
+picture's own width now travels with it (`motcomp_picbuf.output_mbw`, the PTS tag's route); `resample_addrgen.geom_stale` compares it with the
+stream's, and `emu.sv` shows black until a vsync after they agree. Any stream whose width changes had this, a DVD's too; one with a single width
+never sees the signal. Showing the old picture at its own stride was the alternative: every size after the walker (raster width, crop,
+overlay maps) follows the header too, so it would have meant a second copy of all of them. Gate: `run_geom_stale.sh --red`.
+
 **✅ On hardware (2026-12-28, images, scored from screenshots and HDMI capture):** QG0012's menu by number, digits, arrows and Select, its
 box lit and exactly inside the frames drawn on the picture, on 480i and Progressive; timeout, Return, Next, Menu; seeking inside a film; Disc Menus Off.
 CSVCD (PAL SVCD): the 7-item menu and both streams. A PAL VCD 1.1: its 7 chapters. An authored SVCD with four tones: all six

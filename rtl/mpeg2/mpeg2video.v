@@ -74,6 +74,7 @@ module mpeg2video(clk, mem_clk, dot_clk, dot_ce,
              dbg_pickups,                                         // DVD-FORK (telemetry): content frames picked up for display
              dbg_drop_costs,                                      // DVD-FORK (round 9): drop acks split by the debit actually applied
              dbg_vbuf_fill,                                        // DVD-FORK DEBUG: VBUF occupancy (slideshow-decay diagnosis)
+             geom_stale,                                           // DVD-FORK FIX (2026-12-29): the picture on screen has another width than the stream now
              video_live,                                           // DVD-FORK (av_sync STC reference): sticky "first frame displayed"
              pickup_hold,                                          // DVD-FORK (STD mux-lead hold): defer the FIRST display pickup
              pause,                                                // DVD-FORK (gamepad transport): freeze the displayed frame while paused
@@ -225,6 +226,7 @@ module mpeg2video(clk, mem_clk, dot_clk, dot_ce,
    * the STC at its anchor PTS until this asserts, so the STC references what is ON
    * SCREEN rather than the demux parse position (which leads by the buffering window). */
   output           video_live;
+  output           geom_stale;     // DVD-FORK FIX (2026-12-29), clk domain: dvd/resample_addrgen.v
   /* DVD-FORK (STD mux-lead hold, clk domain — 2-FF synced in emu): while high and
    * no frame has been displayed yet, the display governor defers its FIRST pickup
    * so video starts ~the DVD mux offset behind the demux position (audio for the
@@ -521,6 +523,7 @@ module mpeg2video(clk, mem_clk, dot_clk, dot_ce,
   wire        [32:0]output_pts;         // DVD-FORK (PTS association): tag of the picture at picbuf's output
   wire              output_pts_valid;
   wire              output_pts_2nd;
+  wire         [7:0]output_mbw;         // DVD-FORK FIX (2026-12-29): coded width of the picture at picbuf's output
   /* DVD-FORK (line-21 CC): straight passthrough of the VLD's user_data snoop to
    * the top level. Sniffed in the clk_dec domain and crossed to clk_sys by the
    * inserter's own fifo_dc — see dvd/cc_line21.sv. */
@@ -1556,6 +1559,7 @@ module mpeg2video(clk, mem_clk, dot_clk, dot_ce,
     .output_pts(output_pts),                                 // DVD-FORK (PTS association): to resample
     .output_pts_valid(output_pts_valid),
     .output_pts_2nd(output_pts_2nd),
+    .output_mbw(output_mbw),                                 // DVD-FORK FIX (2026-12-29): to resample
     .progressive_sequence(progressive_sequence),             // from vld
     .progressive_frame(progressive_frame),                   // from vld
     /* DVD-FORK FIX (field-coded field order, 2026-09-18 — THE SEAM): motcomp
@@ -1732,6 +1736,8 @@ module mpeg2video(clk, mem_clk, dot_clk, dot_ce,
     .output_pts(output_pts),                                 // DVD-FORK (PTS association): from motcomp_picbuf
     .output_pts_valid(output_pts_valid),
     .output_pts_2nd(output_pts_2nd),
+    .output_mbw(output_mbw),                                 // DVD-FORK FIX (2026-12-29): from motcomp_picbuf
+    .geom_stale(geom_stale),                                 // ... to emu
     .top_field_first(output_top_field_first),                // from motcomp_picbuf
     .repeat_first_field(output_repeat_first_field),          // from motcomp_picbuf
     .mb_width(mb_width),                                     // from vld

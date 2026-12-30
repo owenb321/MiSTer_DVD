@@ -42,7 +42,7 @@ module motcomp(
   second_field, update_picture_buffers, progressive_sequence, progressive_frame, top_field_first, repeat_first_field, last_frame,
   flags_commit,                                                  // DVD-FORK (round 11): vld's per-picture display flags valid (coding ext parsed)
   pic_informative, informative_commit, output_informative,       // DVD-FORK (film evidence gate): per-picture evidence verdict
-  vld_pic_pts, vld_pic_pts_valid, vld_pic_pts_2nd, pts_commit, output_pts, output_pts_valid, output_pts_2nd,   // DVD-FORK (PTS association)
+  vld_pic_pts, vld_pic_pts_valid, vld_pic_pts_2nd, pts_commit, output_pts, output_pts_valid, output_pts_2nd, output_mbw,   // DVD-FORK (PTS association)
   vbuf_flush,                               // DVD-FORK FIX (2026-09-18): un-tag picbuf on a VBUF flush
   idct_rd_dta_empty, idct_rd_dta_en, idct_rd_dta, idct_rd_dta_valid, frame_idct_wr_overflow, dct_block_wr_overflow, mvec_wr_almost_full, mvec_wr_overflow, dst_wr_overflow,
   source_select,
@@ -105,6 +105,7 @@ module motcomp(
   output       [32:0]output_pts;        // DVD-FORK (PTS association): the tag of the picture at picbuf's output
   output             output_pts_valid;
   output             output_pts_2nd;
+  output        [7:0]output_mbw;        // DVD-FORK FIX (2026-12-29): the output picture's coded width
   input              progressive_sequence;
   input              progressive_frame;
   input              top_field_first;
@@ -434,6 +435,7 @@ module motcomp(
     .output_pts(output_pts),
     .output_pts_valid(output_pts_valid),
     .output_pts_2nd(output_pts_2nd),
+    .output_mbw(output_mbw),                                 // DVD-FORK FIX (2026-12-29)
     .motion_vector_valid(mvec_rd_motion_vector_valid),
 
     .source_select(source_select),

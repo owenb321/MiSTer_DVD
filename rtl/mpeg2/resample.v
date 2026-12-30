@@ -35,6 +35,7 @@ module resample(
   output_frame, output_frame_valid, output_frame_rd,
   progressive_sequence, progressive_frame, top_field_first, repeat_first_field, mb_width, mb_height, horizontal_size, vertical_size, resample_wr_overflow,
   informative,                    // DVD-FORK (film evidence gate): this displayed picture carried real evidence
+  output_mbw, geom_stale,                           // DVD-FORK FIX (2026-12-29): the held picture is not laid out as mb_width says
   output_pts, output_pts_valid, output_pts_2nd,     // DVD-FORK (PTS association): the picture's PTS tag (through to addrgen)
   pickup_tick,                                      // DVD-FORK (PTS scheduling): one pulse per pickup, to disp_sched
   sched_due, sched_next_due,                        // DVD-FORK (PTS scheduling): from disp_sched
@@ -72,6 +73,8 @@ module resample(
   input       [32:0]output_pts;       // DVD-FORK (PTS association): tag of the picture at picbuf's output
   input             output_pts_valid;
   input             output_pts_2nd;
+  input        [7:0]output_mbw;       // DVD-FORK FIX (2026-12-29): width the output picture was decoded at
+  output            geom_stale;       // ... see dvd/resample_addrgen.v
   input             sched_due;        // DVD-FORK (PTS scheduling): the waiting picture is due
   input             sched_next_due;   // DVD-FORK (PTS scheduling): the timeline has passed the next picture
   input             top_field_first;
@@ -172,6 +175,8 @@ module resample(
     .output_pts(output_pts),                                 // DVD-FORK (PTS association)
     .output_pts_valid(output_pts_valid),
     .output_pts_2nd(output_pts_2nd),
+    .output_mbw(output_mbw),                                 // DVD-FORK FIX (2026-12-29)
+    .geom_stale(geom_stale),
     .sched_due(sched_due),                                   // DVD-FORK (PTS scheduling)
     .sched_next_due(sched_next_due),
     .top_field_first(top_field_first), 

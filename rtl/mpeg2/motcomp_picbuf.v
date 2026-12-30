@@ -42,7 +42,8 @@ module motcomp_picbuf(
   flags_commit,                            // DVD-FORK (round 11): per-picture display flags valid (coding ext parsed)
   vld_pic_pts, vld_pic_pts_valid, vld_pic_pts_2nd, pts_commit,   // DVD-FORK (PTS association): this picture's PTS tag, from pts_assoc
   output_pts, output_pts_valid, output_pts_2nd,                   // DVD-FORK (PTS association): the tag of the picture at the output
-  vbuf_flush                                // DVD-FORK FIX (2026-09-18): a VBUF flush un-tags every slot
+  vbuf_flush,                               // DVD-FORK FIX (2026-09-18): a VBUF flush un-tags every slot
+  mb_width, output_mbw                      // DVD-FORK FIX (2026-12-29): the width a picture was decoded at travels with it
   );
 
   input              clk;                          // clock
@@ -100,6 +101,14 @@ module motcomp_picbuf(
   output reg   [32:0]output_pts;
   output reg         output_pts_valid;
   output reg         output_pts_2nd;
+  /* DVD-FORK FIX (2026-12-29): coded width in macroblocks, per picture, for resample_addrgen's
+   * geom_stale. It takes the PTS tag's route (current, prev_i_p, output), except that no flush
+   * clears it: a held picture keeps the size it has in memory. The vld stands still from the
+   * picture header to STATE_UPDATE, so its live width there is this picture's. */
+  input         [7:0]mb_width;
+  output reg    [7:0]output_mbw;
+  reg           [7:0]current_frame_mbw;
+  reg           [7:0]prev_i_p_frame_mbw;
   reg          [32:0]current_frame_pts;
   reg                current_frame_pts_valid;
   reg                current_frame_pts_2nd;
@@ -376,6 +385,20 @@ module motcomp_picbuf(
         output_pts_valid <= prev_i_p_frame_pts_valid;
         output_pts_2nd   <= prev_i_p_frame_pts_2nd;
       end
+
+  always @(posedge clk)
+    if (~rst) current_frame_mbw <= 8'd0;
+    else if (clk_en && (state == STATE_UPDATE) && ~vld_last_frame) current_frame_mbw <= mb_width;
+
+  always @(posedge clk)
+    if (~rst) prev_i_p_frame_mbw <= 8'd0;
+    else if (clk_en && update_picture_buffers && (current_frame_coding_type != B_TYPE) && ~vld_last_frame) prev_i_p_frame_mbw <= current_frame_mbw;
+
+  always @(posedge clk)
+    if (~rst) output_mbw <= 8'd0;
+    else if (clk_en && (state == STATE_LAST_FRAME)) output_mbw <= prev_i_p_frame_mbw;
+    else if (clk_en && (state == STATE_B_FRAME_1) && (next == STATE_WAIT_0)) output_mbw <= current_frame_mbw;
+    else if (clk_en && (state == STATE_UPDATE) && (next == STATE_IP_FRAME_0)) output_mbw <= prev_i_p_frame_mbw;
 
   /*
    * current frame
