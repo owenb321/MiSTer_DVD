@@ -16,6 +16,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <fcntl.h>
 #include <unistd.h>
 #include <limits.h>          // INT_MAX -- CDSL_CURRENT expands to it via <linux/cdrom.h>
@@ -40,9 +41,9 @@ static int vcd_src_read(void *buf, uint32_t lba, uint32_t cnt);
 // A frame the drive hands back BLANK -- its sync and header right, every byte after
 // the header (16..2351: subheader, data, EDC/ECC) zero -- with GOOD status. Served
 // as read, blank frames starve the decoder; cold starts ended in UNSUPPORTED IMAGE
-// (docs/vcd_svcd.md §3b "A drive that reads zeros"). A real disc almost never holds
-// such a frame: the CD-i image has 0 of 288,450, and a VCD's empty sectors are Form 2
-// with a non-zero subheader.
+// (docs/vcd_svcd.md §3b "A drive that reads zeros"). A real disc can hold such frames
+// too: sectors 0-15 of two of three White Book VCDs here (the empty area ahead of
+// the volume descriptor), and one's last 150. See healthy() for how the two are told apart.
 // MEASURED on the rig's drive (Dell DW316, the CD-i CD-R, 2026-12-13): after a read
 // far out on the disc followed by ~6 s idle (4 of 4 trials), or after the probe's
 // far samples, the sectors near the START of the disc read blank and STAY blank --
@@ -57,6 +58,13 @@ static int vcd_src_read(void *buf, uint32_t lba, uint32_t cnt);
 #define VCD_BLANK_TRIES     3    // re-reads of one blank frame (the 2nd after a respin)
 #define VCD_BLANK_BUDGET   12    // re-reads per vcd_src_read() call
 #define VCD_RESPIN_OFF    256    // calls without respins after one that did not help
+// The stuck mode blanks the whole start of the disc, so one frame there that a disc never
+// leaves empty tells it from a frame AUTHORED blank: the span's 16th, a VCD's volume
+// descriptor. It reads as data = the drive is well, and the blank frame is the disc's own:
+// served at once. Without this the empty lead-in of a White Book VCD cost ~5 s each time
+// the core read block 0 (HW, 2026-12-30: first picture 18 s, 29 s where it reads it thrice).
+#define VCD_WITNESS        16
+#define VCD_RUN_MS       1000    // an authored blank run goes on over calls this close
 
 // The span's FIRST frame decides the whole mount: dvd_iso_reader.sv reads block 0
 // once and takes the raw-CD path only if the CD sync is there. Served blank or
@@ -76,6 +84,8 @@ static char          g_dev[16] = {0};
 static uint8_t      *g_scratch = 0;      // VCD_BURST_MAX frames
 static int           g_readfail = 0;     // rate-limited logging
 static int           g_blanklog = 0;     // rate-limited logging
+static int           g_run_next = -1;    // the frame after an authored blank run...
+static uint32_t      g_run_ms = 0;       // ...and when it was served (VCD_RUN_MS)
 static int           g_respin_off = 0;   // calls left with respins off (VCD_RESPIN_OFF)
 // A non-drive source (dvd_vcd_open_source). NULL = the drive.
 static dvd_vcd_frames_fn g_src_rd = 0;
@@ -239,8 +249,29 @@ static int drive_respin(void)
 }
 #endif
 
-// One source call's allowance: re-reads left, and whether it has respun the disc.
-struct heal_state { int budget; int respun; };
+static uint32_t vcd_ms(void)
+{
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (uint32_t)(ts.tv_sec * 1000 + ts.tv_nsec / 1000000);
+}
+
+// One source call's allowance: re-reads left, whether it has respun the disc, and
+// whether the witness frame read as data (VCD_WITNESS).
+struct heal_state { int budget; int respun; int well; };
+
+// 1 when the drive is reading the start of the disc, so a blank frame is the disc's own.
+// Asked once per call when the answer is yes; again after a respin when it was no.
+static int healthy(heal_state *h)
+{
+	static uint8_t w[2 * DVD_VCD_RAW];
+	if (h->well) return 1;
+	if (g_trk.len <= VCD_WITNESS) return 0;
+	read_frames(g_trk.lba + VCD_WITNESS - 1, 2, w);     // one early: the start-LBA mode
+	const uint8_t *p = w + DVD_VCD_RAW;
+	h->well = frame_synced(p) && !frame_blank(p);
+	return h->well;
+}
 
 // Respin once per call, unless one that did not help switched respins off.
 static int may_respin(heal_state *h)
@@ -260,9 +291,20 @@ static void heal_blank_frames(int lba, int count, uint8_t *dst, heal_state *h)
 		uint8_t *p = dst + (size_t)i * DVD_VCD_RAW;
 		if (!frame_blank(p)) continue;
 
-		int t = 0, healed = 0, respun = 0;
+		// an authored blank run: this call's, or the last call's going on. Windows are not
+		// whole frames, so a call often starts on the last one's final frame again.
+		if ((lba + i == g_run_next || lba + i == g_run_next - 1) &&
+		    (h->well || vcd_ms() - g_run_ms < VCD_RUN_MS))
+		{
+			g_run_next = lba + i + 1;
+			g_run_ms = vcd_ms();
+			continue;
+		}
+
+		int t = 0, healed = 0, respun = 0, own = 0;
 		while (t < VCD_BLANK_TRIES && h->budget > 0)
 		{
+			if (t && (own = healthy(h))) break;
 			if (t == 1) respun = may_respin(h);
 			t++; h->budget--;
 			int at = lba + i > 0 ? lba + i - 1 : 0;   // one sector early
@@ -272,12 +314,14 @@ static void heal_blank_frames(int lba, int count, uint8_t *dst, heal_state *h)
 			if (!frame_synced(q)) { h->budget = 0; break; }
 			if (!frame_blank(q)) { memcpy(p, q, DVD_VCD_RAW); healed = 1; break; }
 		}
-		if (respun && !healed) g_respin_off = VCD_RESPIN_OFF;
+		if (own) { g_run_next = lba + i + 1; g_run_ms = vcd_ms(); }
+		if (respun && !healed && !own) g_respin_off = VCD_RESPIN_OFF;
 		if (g_blanklog < 20)
 		{
 			g_blanklog++;
 			if (healed) vcd_log(respun ? "read back blank -- clean after a respin, re-reads:"
 			                           : "read back blank -- clean on re-read", lba + i, t);
+			else if (own) vcd_log("blank on the disc itself; re-reads:", lba + i, t);
 			else        vcd_log("still blank, served as read; re-reads:", lba + i, t);
 		}
 	}
@@ -289,6 +333,8 @@ static void first_frame_guard(uint8_t *p, heal_state *h)
 	int t = 0;
 	while (t < VCD_FIRST_TRIES && (!frame_synced(p) || frame_blank(p)))
 	{
+		if (frame_blank(p) && healthy(h)) break;     // the disc's own: a White Book VCD
+
 		// blank: the stuck drive, a respin cures it; refused: busy, wait
 		if (!(frame_blank(p) && may_respin(h)) && VCD_FIRST_PAUSE_MS)
 			usleep(VCD_FIRST_PAUSE_MS * 1000);
@@ -296,7 +342,7 @@ static void first_frame_guard(uint8_t *p, heal_state *h)
 		read_frames(g_trk.lba, 1, p);
 	}
 	if (t)
-		vcd_log(frame_synced(p) && !frame_blank(p)
+		vcd_log(frame_synced(p) && (h->well || !frame_blank(p))
 		            ? "(the first) read on re-read" : "(the first) still unreadable, served as read; re-reads:",
 		        g_trk.lba, t);
 }
@@ -519,6 +565,7 @@ int dvd_vcd_open(void)
 	g_readfail = 0;
 	g_blanklog = 0;
 	g_respin_off = 0;
+	g_run_next = -1;
 	snprintf(g_dev, sizeof(g_dev), "%s", dev);
 
 	printf("DVD_VCD: track %d, %d sectors, %llu-byte virtual image\n",
@@ -576,6 +623,7 @@ void dvd_vcd_close(void)
 	g_readfail = 0;
 	g_blanklog = 0;
 	g_respin_off = 0;
+	g_run_next = -1;
 }
 
 // ---------------------------------------------------------------- the read hook

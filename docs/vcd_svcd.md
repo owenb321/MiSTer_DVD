@@ -461,9 +461,16 @@ v0.11.0, while the White Book VCD of the same film played. `dvd_cdi_probe()`
       then served as read with a log line in `/tmp/dvd_report.log` (`DVD_VCD: sector N
       ...`; the Main's stdout is `/dev/console`, seen by no one). A respin that did not
       help switches respins off for 256 calls, so a disc that really is blank somewhere
-      costs one respin, not ~3 s per window. ≤ 12 re-reads per call. Cost on a good
-      disc: none: the HFRO image has **0** blank-payload frames of 288,450, and a VCD's
-      empty sectors are Form 2 with a non-zero subheader. Drive source only.
+      costs one respin, not ~3 s per window. ≤ 12 re-reads per call. Drive source only.
+      ⚠ **Blank on the disc itself (HW, 2026-12-30).** This said it cost a good disc nothing, since a VCD's empty
+      sectors were thought to be Form 2 with a non-zero subheader. The HFRO image has none in 288,450, but two of three
+      White Book images here have sectors 0-15 blank in exactly this way, and one its last 150. On the first physical VCD
+      every read of block 0 then cost a respin and ten 0.5 s waits: first picture 18 s after the core load, 29 s with
+      the player firmware, which reads block 0 three times. A blank sector's content cannot tell the two apart, so
+      `healthy()` reads one the disc never leaves empty, the span's 16th (`VCD_WITNESS`, the volume descriptor): the stuck mode
+      blanks the whole start of the disc, so data there means the blank is the disc's own. It is then served at once, and so
+      is the rest of its run (`VCD_RUN_MS`). First picture 9 to 11 s. A disc with a blank 16th goes the old way.
+      Gates: `dvd_vcd_test` [19a]-[19e]; red `vcd-own-blank-*`, `vcd-witness-blank-ok`.
       Gates: `dvd_vcd_test` [14a]-[14j]; red `vcd-blank-*`, `vcd-respin-repeated`.
     - ⚠ **A first version broke a mid-core insert (HW, 2026-12-13).** It re-read with
       250 ms pauses (no respin) and took a frame the drive *refused* (zero-filled by

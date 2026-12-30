@@ -708,8 +708,42 @@ if [ "$RED" -eq 1 ]; then
     # that really is blank somewhere
     red_case dvd_vcd.cpp dvd_vcd_test.cpp \
         "FAIL \[14j\] a respin that did not help" \
-        's/^\t\tif (respun \&\& !healed) g_respin_off = VCD_RESPIN_OFF;$//' \
+        's/^\t\tif (respun \&\& !healed \&\& !own) g_respin_off = VCD_RESPIN_OFF;$//' \
         vcd-respin-repeated
+    # blank on the disc itself (VCD_WITNESS): a White Book VCD's empty first sectors.
+    # Never ask the witness: every healthy VCD is respun and waited on
+    red_case dvd_vcd.cpp dvd_vcd_test.cpp \
+        "FAIL \[19d\] never a respin" \
+        's/^\t\t\tif (t \&\& (own = healthy(h))) break;$//' \
+        vcd-own-blank-respun
+    red_case dvd_vcd.cpp dvd_vcd_test.cpp \
+        "FAIL \[19a\] ...after one re-read" \
+        's/^\t\tif (frame_blank(p) \&\& healthy(h)) break;  .*$//' \
+        vcd-own-blank-first-waits
+    # a run that ends with its call: the whole check again every window
+    red_case dvd_vcd.cpp dvd_vcd_test.cpp \
+        "FAIL \[19b\] ...with no re-read" \
+        's/(h->well || vcd_ms() - g_run_ms < VCD_RUN_MS)/h->well/' \
+        vcd-own-blank-run-per-call
+    # the frame two windows share judged afresh by the second
+    red_case dvd_vcd.cpp dvd_vcd_test.cpp \
+        "FAIL \[19b\] ...with no re-read" \
+        's/ || lba + i == g_run_next - 1)/)/' \
+        vcd-own-blank-run-shared
+    # a run that never ends: the drive may have stuck meanwhile
+    red_case dvd_vcd.cpp dvd_vcd_test.cpp \
+        "FAIL \[19c\] ...is asked again" \
+        's/^\t\t    (h->well || vcd_ms() - g_run_ms < VCD_RUN_MS))$/\t\t    1)/' \
+        vcd-own-blank-run-for-ever
+    # a blank witness taken for a healthy drive: the stuck drive is served as it is
+    red_case dvd_vcd.cpp dvd_vcd_test.cpp \
+        "FAIL \[14i\] a stuck drive" \
+        's/h->well = frame_synced(p) \&\& !frame_blank(p);/h->well = frame_synced(p);/' \
+        vcd-witness-blank-ok
+    red_case dvd_vcd.cpp dvd_vcd_test.cpp \
+        "FAIL \[19e\] ...which counts as help" \
+        's/ \&\& !own) g_respin_off/) g_respin_off/' \
+        vcd-own-blank-respin-off
     # the probe's stuck-drive cure, label and first frame
     red_case dvd_vcd_detect.cpp dvd_cdi_test.cpp \
         "FAIL \[12\] stuck from the start" \

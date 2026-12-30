@@ -75,7 +75,13 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
     its "load" press, and a VCD menu does not set `flags.menu`. Read the screen for those.
   - The VCD features and the format matrix as on the build before it, 0 lates once playing; `hil_suite` quick 14 of 14 on this and on the
     firmware model's build, 0 regressions.
-- **Left:** a physical disc in the drive, a real disc with subtitles, by eye on a CRT and by ear.
+- **The first physical VCD (2026-12-30, a burned QG0012, the .149 rig's HL-DT-ST GUD1N): ✅ its menu, and a slow start fixed in Main.**
+  - First picture 18 s after the core load on v0.12.0 and the firmware model, 29 s here. The blank-sector heal of PR #212 took the disc's own empty
+    sectors 0-15 for the stuck drive: a respin and 10 waits of 0.5 s, each time the core read block 0, and this firmware reads it three times.
+    Its premise ("a VCD's empty sectors are Form 2 with a non-zero subheader") came from one CD-i disc; two of the three White Book images here have these.
+  - Now a blank sector is judged by one the disc cannot leave empty (`VCD_WITNESS`, `vcd_svcd.md` §3b "Blank on the disc itself"): first picture 9 to 11 s.
+    ⏳ The drive that sticks (the DW316) was not on hand; its case is covered by the host tests only.
+- **Left:** a real disc with subtitles, by eye on a CRT and by ear.
 - **Gates:** `run_vcd_fw.sh --red`, `run_vcd_player.sh --red`, `run_vcd_trick.sh --red`, `run_vcd_sub.sh --red`, `run_item.sh --red`, `run_geom_stale.sh --red`, `check_vcd_wiring.py --red`.
 
 ## Firmware model: ✅ HW, merge gate reopened by review, not merged (2026-12-23/29; local branch)

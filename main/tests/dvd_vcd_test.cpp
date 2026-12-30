@@ -140,10 +140,22 @@ static int g_blank_lo = -1, g_blank_hi = -1;
 static int g_fail_lba = -1, g_fail_left = 0, g_refuse_from = 0;
 // The rig's stuck drive: frames in [g_stuck_lo, g_stuck_hi] read blank until a respin.
 static int g_stuck_lo = -1, g_stuck_hi = -1, g_respins = 0;
-static int drive_respin(void) { g_respins++; g_stuck_lo = g_stuck_hi = -1; return 0; }
+static int g_stuck_wit = 0;     // the witness is stuck too, until the respin
+static int g_wit_blank = 1;     // the witness (below) reads blank
+static int drive_respin(void)
+{
+	g_respins++;
+	g_stuck_lo = g_stuck_hi = -1;
+	if (g_stuck_wit) g_wit_blank = 0;
+	return 0;
+}
+// The witness (VCD_WITNESS: span LBA 200, so 216, read from 215). g_wit_blank: it is
+// stuck like the frames in question, as on the rig; a respin cures it with them.
+static int g_wits = 0;
 static int read_frames(int lba, int count, uint8_t *dst)
 {
-	g_reads++;
+	int wit = lba == 215 && count == 2;
+	if (wit) g_wits++; else g_reads++;
 	g_frames_read += count;
 	if (count > g_max_burst) g_max_burst = count;
 	for (int i = 0; i < count; i++)
@@ -151,7 +163,7 @@ static int read_frames(int lba, int count, uint8_t *dst)
 		int l = lba + i;
 		int blank = (l >= g_blank_lo && l <= g_blank_hi) ||
 		            (l >= g_stuck_lo && l <= g_stuck_hi) ||
-		            (l == g_blank_start && i == 0);
+		            (l == g_blank_start && i == 0) || (wit && i && g_wit_blank);
 		if (l == g_blank_lba && g_blank_left > 0) { g_blank_left--; blank = 1; }
 		int refused = g_refuse_from && g_reads >= g_refuse_from;
 		if (l == g_fail_lba && g_fail_left) { refused = 1; if (g_fail_left > 0) g_fail_left--; }
@@ -644,6 +656,41 @@ int main(void)
 			g_blank_lba = 200; g_blank_left = 6; g_reads = 0; g_respin_off = 0;
 			check("[15c] first frame blank past the blank re-reads: served right", window_ok(0), 1);
 			g_blank_lba = -1; g_blank_left = 0; g_respin_off = 0;
+
+			// ================================================ blank on the disc itself
+			// [19] a White Book VCD's empty first 16 sectors: the witness reads, so
+			// they are served at once, the first frame too, and the run goes on
+			// into the next call
+			g_wit_blank = 0;
+			g_blank_lo = 200; g_blank_hi = 214; g_run_next = -1;
+			g_reads = 0; g_respins = 0; g_wits = 0;
+			{
+				uint8_t w[8 * 2048];
+				check("[19a] an authored blank start is served", dvd_vcd_read(w, 0, 8), 8);
+				check("[19a] ...after one re-read, not a wait", g_reads, 2);
+				check("[19a] ...and one look at the witness", g_wits, 1);
+				g_run_ms = vcd_ms(); g_reads = g_wits = 0;
+				check("[19b] the run's next window, one frame shared", dvd_vcd_read(w, 8, 7), 7);
+				check("[19b] ...with no re-read", g_reads + g_wits, 1);
+				g_run_ms = vcd_ms() - VCD_RUN_MS; g_run_next = 207; g_reads = g_wits = 0;
+				check("[19c] the same after a pause", dvd_vcd_read(w, 9, 7), 7);
+				check("[19c] ...is asked again", g_wits, 1);
+			}
+			check("[19d] never a respin", g_respins, 0);
+			check("[19d] ...nor respins switched off", g_respin_off, 0);
+
+			// stuck AND authored blank: the respin cures the drive, and what stays
+			// blank is then the disc's own
+			g_wit_blank = 1; g_stuck_wit = 1; g_run_next = -1;
+			g_reads = 0; g_respins = 0; g_wits = 0; g_respin_off = 0;
+			{
+				uint8_t w[8 * 2048];
+				check("[19e] stuck, over an authored blank start", dvd_vcd_read(w, 0, 8), 8);
+			}
+			check("[19e] ...one respin", g_respins, 1);
+			check("[19e] ...which counts as help", g_respin_off, 0);
+			check("[19e] ...and no wait after it", g_reads <= 3, 1);
+			g_blank_lo = g_blank_hi = -1; g_stuck_wit = 0; g_run_next = -1;
 		}
 
 		free(g_scratch); g_scratch = 0; g_open = 0;
