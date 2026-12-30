@@ -1,6 +1,6 @@
 # Direct Video at 480p (experiment, `feature/dv-480p`)
 
-**Status: 🔧 bench-proven, HW pending.** Rebase onto `main` once `feature/fw-spike` lands.
+**Status: ✅ HW-confirmed on a capture card (2026-12-30); ⏳ a RetroTINK-4K owner.** Not merged. Rebase onto `main` once `feature/fw-spike` lands.
 
 ## The report and what was measured (2026-12-29, v0.12.0)
 
@@ -41,4 +41,26 @@ input on the HDMI clock mux is not possible: two PLL inputs are all it takes, an
 
 Gate: `bench/dvd/run_dv_clkfwd.sh --red`.
 
-**Next step:** repeat the table above on the board, `feature/fw-spike` first as the control.
+## Result (2026-12-30)
+
+Same disc, settings and capture card; the control is `feature/fw-spike` unmodified.
+
+| Build, Direct Video on | Picture | Sound | ADV7513 detected VIC | CTS |
+|---|---|---|---|---|
+| Control, 480p | **no** | **no** | 3 (720x480p) | 27000 |
+| This branch, 480p | yes | yes | 15 (1440x480p) | 54000 |
+| This branch, 480i | yes | yes | 7 (1440x480i) | 27000 |
+
+Switching Video Output live between 480i and 480p, twice each way, came back with picture and
+sound each time. Normal HDMI (scaler), Progressive, is unchanged. Zero lates in every run.
+Fit: SEED 7, 34,260 ALMs, clock_check PASS.
+
+**What this does and does not prove.** Sending the pixels twice fixes the sink we have. It
+changes the gap (66 -> 132 clocks) and the pixel clock together, so it does not separate the
+two; 480i working at 27 MHz points at the gap.
+
+**Not tested:** a RetroTINK-4K; 576p, film 24p, HDMI passthrough and the DV1 metadata's effect
+on a scaler that reads it (the capture card ignores it); analog output on this build.
+
+**Next step:** an RT4K owner's report, then rebase onto `main` after `feature/fw-spike` lands,
+with the manual's Direct Video notes and the status index row.
