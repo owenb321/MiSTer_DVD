@@ -23,6 +23,7 @@
 // a module's other inferred RAMs (CLAUDE.md, cross-cutting lessons).
 module fw_cpu_sys #(
     parameter TCM_BYTES = 16384,
+    parameter TCM_RO    = 16'h2800,         // no store below this: the code (dvd/fw/link.ld), 2 KiB steps
     parameter FW_HEX    = "dvd/fw/selftest.hex"
 ) (
     input             clk,
@@ -36,6 +37,7 @@ module fw_cpu_sys #(
     input             io_ack,         // one cycle; io_rdata valid with it
     input      [31:0] io_rdata,
     input      [31:0] irq,            // externalInterruptArray (unused by the spike firmware)
+    output            ro_err,         // sticky until the reset: a store into the code, dropped
 
     output            x_stb,          // XMEM/XDATA access, held until x_ack
     output            x_we,           // an XDATA store
@@ -94,7 +96,13 @@ module fw_cpu_sys #(
     wire       g_d   = d_req;                    // the grant, this cycle
     wire       g_i   = i_req & ~d_req;
     wire [AW-1:0] t_a = g_d ? d_adr[AW-1:0] : i_adr[AW-1:0];
-    wire       t_we  = g_d & d_we;
+    // A stray pointer must not change the code: the TCM's contents come from configuration, so
+    // no reset would put them back (dvd/fw_guard.sv). The store is acked, dropped and flagged.
+    wire       t_ro  = {d_adr[AW-1:9], 11'd0} < TCM_RO;
+    wire       t_we  = g_d & d_we & ~t_ro;
+    reg        ro_bad = 1'b0;
+    always @(posedge clk) if (reset) ro_bad <= 1'b0; else if (g_d & d_we & t_ro) ro_bad <= 1'b1;
+    assign     ro_err = ro_bad;
     reg [31:0] q;
     always @(posedge clk) begin
         if (t_we) begin

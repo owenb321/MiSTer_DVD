@@ -155,6 +155,8 @@ class ISS:
             elif key == (7, 0): r = a & b
             else: raise RuntimeError('bad op %08x at %08x' % (ins, pc))
             r &= MASK
+        elif ins == 0x30529073:                    # csrw mtvec, t0 (start.S): no traps here
+            pass
         elif op == 0x0f:
             pass                                    # fence: no-op here
         else:

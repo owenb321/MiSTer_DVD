@@ -1248,8 +1248,11 @@ wire [127:0] status;
 wire         rdr_dvd_video_w;     // dvd_iso_reader: this mount is DVD-Video (OSD menu mask bit 1)
 
 // OSD R0 Reset -> core reset (see the reset_n comment near the top)
+// ... and so does the player CPU's watchdog (dvd/fw_guard.sv, instance by fw_cpu_inst), which
+// then mounts the image again: fwg_remount is one more start_streaming.
+wire       fwg_rst, fwg_remount, fwg_bitten;
 reg user_rst_q = 1'b0;
-always @(posedge clk_sys) user_rst_q <= status[0];
+always @(posedge clk_sys) user_rst_q <= status[0] | fwg_rst;
 assign user_rst_qn = ~user_rst_q;
 wire [31:0] joystick_0;
 wire [10:0] ps2_key;    // {toggle, pressed, extended, scancode[7:0]} (numpad menu input)
@@ -1442,7 +1445,7 @@ dvd_telem dvd_telem_inst (
     .disp_lag   (av_disp_lag[19:4]),     // clk_sys: displayed PTS - STC (word 11)
     .play_err   (dbg_aud_play_err),      // clk_sys: audio position vs anchor (word 12)
     .av_drift   (av_drift[19:4]),        // clk_sys: dispatched audio PTS - STC (word 13)
-    .sched_flags({1'b0, vmgm_title_ok_w, vmgm_probed_w, ifo_nogood_w, ifo_bup_vts_w, ifo_bup_vmg_w, pr_rmask_allp, core_bob_act, core_sched_flags}),   // [14] = the VMGM has a Title menu / [13] = the mount's Title-entry probe ran (audit 10b, sticky per mount), [12] = an IFO header was bad with no good .BUP, [11] = a VTSI / [10] = the VMGI is read from its .BUP (audit 8, sticky per mount), [9] = disc prohibits every region (SPRM20 fell back), [8] = progressive bob active   // clk_dec: what the scheduler saw (word 14)
+    .sched_flags({fwg_bitten, vmgm_title_ok_w, vmgm_probed_w, ifo_nogood_w, ifo_bup_vts_w, ifo_bup_vmg_w, pr_rmask_allp, core_bob_act, core_sched_flags}),   // [15] = the player CPU's watchdog has reset the core (sticky until the next configuration), [14] = the VMGM has a Title menu / [13] = the mount's Title-entry probe ran (audit 10b, sticky per mount), [12] = an IFO header was bad with no good .BUP, [11] = a VTSI / [10] = the VMGI is read from its .BUP (audit 8, sticky per mount), [9] = disc prohibits every region (SPRM20 fell back), [8] = progressive bob active   // clk_dec: what the scheduler saw (word 14)
     .sched_dur  (core_sched_dur),             // clk_dec: the duration it applied (word 15)
     // words 16..19, clk_dec: dec_duty's cycle counts /4096 (docs/decode_pacing.md)
     .dec_disp   (core_duty_disp),
@@ -1613,7 +1616,7 @@ wire signed [31:0] av_drift;
 // three cannot disagree about whether a disc arrived.
 reg        img_mounted_prev;
 wire       img_evt        = img_mounted[0] && !img_mounted_prev;   // slot changed
-wire       start_streaming = img_evt &&  (img_size != 64'd0);      // ...with media
+wire       start_streaming = (img_evt && (img_size != 64'd0)) || fwg_remount;   // ...with media
 wire       img_ejected     = img_evt && !(img_size != 64'd0);      // ...without
 // DVD-FORK FIX (single-raster analog): the analog_want latch (see its declaration
 // near the top). Follows the cfg-derived request while nothing is mounted and once
@@ -1643,7 +1646,7 @@ always @(posedge clk_sys or negedge reset_n) begin
         current_file_size <= 64'd0;
     end else begin
         img_mounted_prev <= img_mounted[0];
-        if (img_mounted[0])
+        if (img_mounted[0] || fwg_remount)                // hps_io keeps img_size
             current_file_size <= img_size;
     end
 end
@@ -4867,6 +4870,7 @@ ram2_arb ram2_arb_inst (
 assign DDRAM2_CLK = clk_sys;
 
 wire        xm_h_own, xm_h_we, xm_cpu_hold, xm_xok;
+wire        fw_ro_err;                    // a store into the firmware's code (fw_cpu_inst)
 wire [15:0] xm_h_raddr, xm_h_waddr;
 wire  [7:0] xm_h_q;
 wire [31:0] xm_sum;                       // what the copy summed (not in telemetry: full)
@@ -4903,7 +4907,7 @@ fw_xmem #(.DDR_BASE(29'h0610_2000), .XBYTES(53248)) fw_xmem_inst (
     .ddr_rvalid   (xm_ddr_rvalid)
 );
 // (xok is meaningful once the copy is done: cpu_hold low)
-assign      fw_fault = fw_io_err | (~xm_cpu_hold & ~xm_xok) | ram2_own_ovr | rd_fw_bad | hli_ovr;
+assign      fw_fault = fw_io_err | (~xm_cpu_hold & ~xm_xok) | ram2_own_ovr | rd_fw_bad | hli_ovr | fw_ro_err;
 
 audio_ring #(.BYTE_DEPTH(32768), .FRAME_DEPTH(128),
              .CB_INIT("dvd/dts/cb_host_ring.mem")) audio_ring_inst (   // D4: the VQ codebook
@@ -7665,6 +7669,7 @@ fw_cpu_sys #(.FW_HEX("dvd/fw/player.hex")) fw_cpu_inst (
     .io_ack   (fw_io_ack),
     .io_rdata (fw_io_rdata),
     .irq      (32'd0),
+    .ro_err   (fw_ro_err),                // -> fw_fault
     .x_stb    (xm_stb),
     .x_we     (xm_we),
     .x_addr   (xm_addr),
@@ -7672,6 +7677,21 @@ fw_cpu_sys #(.FW_HEX("dvd/fw/player.hex")) fw_cpu_inst (
     .x_sel    (xm_sel),
     .x_ack    (xm_ack),
     .x_data   (xm_data)
+);
+
+// The CPU's watchdog: OUT_SEC0's store, once a main-loop pass, is the kick (docs/firmware_model.md 4r).
+fw_guard fw_guard_inst (
+    .clk         (clk_sys),
+    .tick        (tick10),
+    .hold        (xm_cpu_hold),
+    .rst         (fw_rst),
+    .kick        (fw_io_stb & fw_io_we & fw_io_ack & (fw_io_addr == 32'h3000_0100)),
+    .mounted     (start_streaming),
+    .ejected     (img_ejected),
+    .no_remount  (cdda_toc_valid_w & ~toc_kind_w[0]),   // CD-DA, VCD: the Main's own table
+    .core_rst    (fwg_rst),
+    .remount     (fwg_remount),
+    .bitten      (fwg_bitten)
 );
 
 fw_io #(.NIN(36), .NOUT(22), .NEV(32), .NPULSE(16), .NCAP(2), .NEVS(4), .NDAT(3), .RW_EN(1)) fw_io_inst (
