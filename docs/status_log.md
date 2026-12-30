@@ -67,8 +67,14 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
   - The one-word stack guard fell on a frame's padding and the overflow in `[k3]` went by unseen; it is 16 bytes now (`firmware_model.md` §4r).
   - After a CPU stop a VCD with tables of its own is mounted again; one whose track table is the Main's is not (`toc_store.from_main`).
   - `stack_ok` in XMEM put the seek bar 5 ms late; it runs from the TCM (`firmware_model.md` §4r).
-  - Fit c067734b, SEED 7: 34,608 ALMs (83 %), 528 M10K, 80 DSP; clk_dec 91.39/87.23, clk_mem 104.33/104.7; `clock_check` PASS. ⏳ Not on the rig yet: a
-    CPU stop during a VCD (with and without its own tables), then the VCD and DVD smoke checks again.
+  - Fit c067734b, SEED 7: 34,608 ALMs (83 %), 528 M10K, 80 DSP; clk_dec 91.39/87.23, clk_mem 104.33/104.7; `clock_check` PASS.
+  - ✅ **HW (2026-12-30, that build):** the CPU stopped on purpose 24 times on VCDs (`tools/fw_hang_rbf.sh` cores; playing, right after the
+    load, at two discs' menus, at the mount). Timed runs: reset 0.51 to 0.55 s after the stop, a picture again by 0.91 s. The menus came back and took
+    keys; a stop at every mount ends at the logo. A lone track without tables is mounted again; a `.cue` of several films with only the Main's
+    table ends at the logo, as designed. `hil_recover.py` judges by DVD rules and calls two of these FAIL: a VCD's picture is up before
+    its "load" press, and a VCD menu does not set `flags.menu`. Read the screen for those.
+  - The VCD features and the format matrix as on the build before it, 0 lates once playing; `hil_suite` quick 14 of 14 on this and on the
+    firmware model's build, 0 regressions.
 - **Left:** a physical disc in the drive, a real disc with subtitles, by eye on a CRT and by ear.
 - **Gates:** `run_vcd_fw.sh --red`, `run_vcd_player.sh --red`, `run_vcd_trick.sh --red`, `run_vcd_sub.sh --red`, `run_item.sh --red`, `run_geom_stale.sh --red`, `check_vcd_wiring.py --red`.
 
