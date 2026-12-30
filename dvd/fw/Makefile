@@ -15,9 +15,10 @@ CFLAGS   = $(ARCH) -Os -ffreestanding -fno-builtin -nostdlib -Wall -Wextra -Werr
            -ffunction-sections -fdata-sections -fno-jump-tables -fno-tree-switch-conversion -std=c11
 # HANG=<n>: a test image that stops on the A-B Repeat key (player.c). Never committed
 HANG    ?=
+COMMA   := ,
 CFLAGS  += $(if $(HANG),-DHANG_TEST=$(HANG))
 STACKCHK = $(if $(HANG),true,python3) $(ROOT)/tools/check_fw_stack.py
-LDFLAGS  = $(ARCH) -nostdlib -nostartfiles -Wl,--gc-sections,-T,link.ld,--build-id=none,--no-warn-rwx-segments -lgcc
+LDFLAGS  = $(ARCH) -nostdlib -nostartfiles $(if $(HANG),-Wl$(COMMA)--defsym$(COMMA)STACK_MIN=560) -Wl,--gc-sections,-T,link.ld,--build-id=none,--no-warn-rwx-segments -lgcc
 # a bench image's .bss may start right after its code (link.ld); fw_sys_tb.sv sets TCM_RO 0
 LOWBSS   = -Wl,--defsym,BSS_MIN=0
 

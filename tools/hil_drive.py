@@ -123,4 +123,5 @@ def main():
     print('runs:', base)
 
 
-main()
+if __name__ == '__main__':
+    main()
