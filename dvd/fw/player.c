@@ -267,7 +267,7 @@ FW_XMEM static uint32_t hang_deep(uint32_t n)
 #endif
 FW_XMEM static void hang(void)
 {
-#if HANG_TEST == 1
+#if HANG_TEST == 1 || HANG_TEST == 6
     for (;;) ;                                      /* a plain loop */
 #elif HANG_TEST == 2
     __asm__ volatile (".word 0");                   /* an illegal instruction */
@@ -350,7 +350,7 @@ int main(void)
         uint32_t aev = ev & (EV_AB | EV_AB_CXL);
         if (aev) FW_EVENTS = aev;
 #ifdef HANG_TEST
-        if (aev & EV_AB) hang();
+        if (HANG_TEST == 6 ? (ev & EV_MOUNT) : (aev & EV_AB)) hang();   /* 6: a disc that stops it at every mount */
 #endif
         uint32_t ab_in = (fl & SCR_F_IN_TITLE) && (fl & SCR_F_TM_TITLE) && !(fl & SCR_F_MENU_NAV);
         ab_pass(&ab, (ev & (EV_AB_CXL | EV_MOUNT)) || !ab_in, (ev & EV_AB) != 0, dp.fresh);
