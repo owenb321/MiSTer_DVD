@@ -2524,7 +2524,7 @@ deleted. `tools/check_vr_oracles.py` and `tools/lin_toc_ref.py` become the firmw
 | `nav_diff` on the rig | ✅ 2026-12-27: 30 button landings on 13 discs, all libdvdnav's. Not compared: Toy Story 2 (a button there plays trailers, no menu to land on; the path is v0.12.0's) and Simpsons Christmas 2 (no confirmed menu in 300 s) |
 | Stock Main: recorder disc, UDF-only disc | ✅ (§4q) |
 | A stopped CPU recovers by itself: playing, in a menu, while a disc loads (§4r) | ✅ 2026-12-30, 13 stops, from the drive and from an image; 8 more on the final build |
-| Physical discs in the drive against v0.12.0 (`tools/hil_drive.py`) | ✅ an encrypted DVD (2026-12-30, below); ⏳ a VCD, an audio CD |
+| Physical discs in the drive against v0.12.0 (`tools/hil_drive.py`) | ✅ an encrypted DVD and a VCD (2026-12-30, below); ⏳ an audio CD |
 | Hours of unattended play, menus and seeking, both builds (`tools/hil_soak.py`) | ✅ 2026-12-30, 6.7 h (below) |
 | Everyday use by the maintainer | ⏳ |
 | Stock Main: a flat file's total | ✅ two SVCD `.mpg` files: 3:32 and 4:07 from the first frame, as on the custom Main; v0.12.0 there starts at 3:41 and 4:16 and drifts down |
@@ -2545,6 +2545,11 @@ came up on both. The final build's round is the same (0.55 to 0.72 s against 0.6
 10 images, 16 blocks of 12 minutes a build, the same seeded walk on each. Firmware: 1,001 steps, 0 findings, 0 drops, no CPU restart;
 v0.12.0: 1,000 steps, 0 findings, 0 drops. Lates were 1,536 and 1,553, all but one a build in The Weakest Link's single 45 s
 watch, which counts the same on both; probably the held-still count of `decode_pacing.md` §2c, not confirmed.
+
+**A VCD in the drive (2026-12-30).** A one-track film VCD, two alternating rounds a build and one of time seeks: 0 lates, 0 drops, 44,100 Hz,
+no drive errors on either; pause holds; four time seeks took 0.47 to 0.59 s on the firmware build and 0.46 to 0.58 s on v0.12.0. Next and Previous
+do nothing on either, since the disc has one track, so track jumps from the drive are untested. The first picture comes about 18 s after the
+load on both: the Main spends about 15 s re-reading blank sectors 0 to 15 of the track (`DVD_VCD: sector N still blank`), in v0.12.0's logic too.
 
 **First picture from the drive: 2.36 s against 2.63 s** (medians of 8 alternating starts, final build and v0.12.0). Now and then a start
 takes 2.4 s longer (5.33 s on the 2026-12-28 build, 4.99 s on v0.12.0, 4.88 and 4.94 s on this branch's last two): the Main's first word
