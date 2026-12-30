@@ -58,7 +58,7 @@ if [ "${1:-}" = "--red" ]; then
     fw_par red R1_never_done  "few pace"      lone   rd       "s/else if (raw_mode && seg_cut)        seg_done <= 1'b1;//"
     fw_par red R2_whole_flush "entry"      lone   rd       "s/seek_ack     <= ~seg_go;/seek_ack     <= 1'b1;/"
     fw_par red R3_item_starts "item items"      menus  rd       "s/it_start_o   <= it_l & ~seg_go;/it_start_o   <= it_l;/"
-    fw_par red R4_any_sector  "holds pauses step"    menus  rd       's/(&sd_buff_dout\[5:4\])/sd_buff_dout[5]/'
+    fw_par red R4_any_sector  "pauses step +"    menus  rd       's/(&sd_buff_dout\[5:4\])/sd_buff_dout[5]/'
     fw_par red R5_done_stays  "clock picture"    lone   rd       "s/if (!trick_en || start || seek_jump) seg_done/if (!trick_en || start) seg_done/"
     fw_par red R6_last_time   "when"       menus  tr       's/if (arm && pts_valid)/if (trig)/;s/t <= pts;/t <= prev;/;s/arm <= trig/if (pts_valid) prev <= pts; arm <= trig/;s/reg        arm;/reg arm; reg [12:0] prev;/'
     sed -e "s/(&n) ? 4'd1 : n + 4'd1/n + 4'd1/" $TR >"$OUT/wrap.sv"; cmp -s $TR "$OUT/wrap.sv" && { echo "  FAIL C1: the sed matched nothing"; fail=1; }
@@ -70,7 +70,11 @@ for k in $KINDS; do v=$OUT/green/$k/verdict
     if grep -q "^vcd_trick $k: PASS" "$v"; then echo "  ok   $(cat "$v")"; else echo "  FAIL $k"; head -8 "$v"; fail=1; fi; done
 for w in "$OUT"/[TR][0-9]*/want; do [ -f "$w" ] || continue; d=$(dirname "$w")
     got=$(grep -oE '^\[[a-z]+\]' "$d/$(cat "$d/kind")/verdict" | tr -d '[]' | sort -u | tr '\n' ' '); got=${got% }
-    if [ "$got" = "$(cat "$w")" ]; then echo "  ok   $(basename "$d") -> fails [$got]"
-    else echo "  FAIL $(basename "$d"): failed [$got], expected [$(cat "$w")]"; fail=1; fi; done
+    want=$(cat "$w")
+    # "a b +": at least a and b. Only for a mutant whose damage lands on whatever key is next
+    if [ "${want% +}" != "$want" ]; then want=${want% +}; for a in $want; do case " $got " in *" $a "*) ;; *) got="$got (no $a)";; esac; done
+        case $got in *"(no "*) ;; *) want=$got;; esac; fi
+    if [ "$got" = "$want" ]; then echo "  ok   $(basename "$d") -> fails [$got]"
+    else echo "  FAIL $(basename "$d"): failed [$got], expected [$want]"; fail=1; fi; done
 [ $fail = 0 ] && echo "RESULT: PASS" || echo "RESULT: FAIL"
 exit $fail
