@@ -2203,6 +2203,52 @@ fewer reads than today.
 firmware C over the same images; the real D1–D3 images. **Gate:** on the custom Main no change against v0.12.0,
 and a new stock-Main arm on the rig.
 
+### 4r. When the CPU stops: the watchdog, the trap vector, the stack (2026-12-29)
+
+**Why.** Before this branch each control function was its own logic, so a fault in one left the others
+working. Now one CPU runs the menus, the seeks, the transport and the status line. If it stops, the
+disc plays on and nothing answers the remote. A review before the merge asked what restarts it. Nothing did.
+
+**What was found.** A CPU exception did not even stop it. VexRiscv's `mtvec` has no reset and no initial
+value, so the FPGA powers it up as 0, which is the firmware's own `_start`. An illegal instruction or a bad jump
+restarted the player with its state wiped, under a disc still playing, and raised no fault.
+
+**What there is now.**
+
+- **`dvd/fw_guard.sv`.** The main loop writes `OUT_SEC0` once a pass (~100 us). After 0.5 s without that
+  write the guard resets the core through `user_rst_q`, the OSD Reset's own path, waits for 0.2 s of running
+  firmware, and mounts the image again (`fwg_remount` joins `start_streaming`). The disc starts over by itself.
+- **It cannot loop.** A second stop within 30 s resets without mounting again, because the disc may be what
+  stops it. After a third the guard gives up. 30 s of running clears the count.
+- **It is never silent.** `fwg_bitten` is telemetry word 14 [15], set until the FPGA is configured again.
+- **`mtvec` points at `_trap`** (`dvd/fw/start.S`), a loop the guard sees.
+- **The code half of the TCM refuses stores** (`fw_cpu_sys.sv` `TCM_RO` = 0x2800, link.ld's lowest `.bss`). A reset
+  does not reload the TCM, so a stray store into the code would survive every recovery. The store is dropped
+  and `ro_err` raises `fw_fault`.
+- **The stack is measured.** `tools/check_fw_stack.py` walks the built image's call graph and fails the build within
+  128 bytes of the end; it refuses recursion, unknown pointer calls and computed frames. Today: the main stack
+  400 of 692 bytes, the coroutine 400 of 956. At run time `stack_ok()` reads a guard word below the
+  stack once a pass and stops the CPU when it has changed. One word only catches an overflow that
+  writes over it: a frame can step across. The build check is the proof, the word is the second line.
+
+**What it does not cover.**
+
+- A loop that still runs but decides wrongly keeps kicking.
+- Corrupted data in the DDR3 half of the image is not repaired: the copy runs once, at configuration.
+- An audio CD, or a VCD whose track table the Main sent, is reset but not mounted again (`no_remount`): the
+  Main sends the table once, at its own mount, and without it the disc plays wrong. It ends at the logo.
+- The place in the film is lost.
+
+**Gate:** `bench/dvd/run_fw_guard.sh` (`--red`: ten mutants). It builds the player with `HANG=1..5`, runs each on
+the real CPU and stops it with the A-B Repeat key: a loop, an illegal instruction, a stack overflow, a store into
+the code, a jump to nowhere. The first, second, third and fifth are bitten once and come back; the fourth is dropped,
+flagged, and the CPU runs on; the shipped image is never bitten. `tools/check_fw_guard_wiring.py --red` holds emu.sv
+and the constants. ⚠ The bench sets `mtvec` to 0 by hand: the simulator randomises it, and with a random vector
+the missing-trap mutant hangs and passes.
+
+**On the board:** a `HANG` image goes into a fitted core with `quartus_cdb --update_mif` (§4a), so no shipped
+build carries the trigger.
+
 ## 5. Firmware structure and responsiveness
 
 Users praise how responsive the player is. Firmware adds microseconds to milliseconds (estimates:
@@ -2466,6 +2512,10 @@ deleted. `tools/check_vr_oracles.py` and `tools/lin_toc_ref.py` become the firmw
 | `nav_offline --library --ab`, the C against the microcode | ✅ 1,597 images, 0 differences (2026-12-28; 1,591 compared, 6 the tool cannot read: a truncated rip, a bad test image, four without ISO 9660) |
 | `nav_diff` on the rig | ✅ 2026-12-27: 30 button landings on 13 discs, all libdvdnav's. Not compared: Toy Story 2 (a button there plays trailers, no menu to land on; the path is v0.12.0's) and Simpsons Christmas 2 (no confirmed menu in 300 s) |
 | Stock Main: recorder disc, UDF-only disc | ✅ (§4q) |
+| A stopped CPU recovers by itself: playing, in a menu, while a disc loads (§4r) | 🔧 sim; ⏳ rig |
+| Physical discs in the drive against v0.12.0: an encrypted DVD, a VCD, an audio CD (`tools/hil_drive.py`) | ⏳ |
+| Hours of unattended play, menus and seeking, both builds (`tools/dvd_explore.py`) | ⏳ |
+| Everyday use by the maintainer | ⏳ |
 | Stock Main: a flat file's total | ✅ two SVCD `.mpg` files: 3:32 and 4:07 from the first frame, as on the custom Main; v0.12.0 there starts at 3:41 and 4:16 and drifts down |
 | Release smoke's format matrix (`.claude/skills/release-smoke`) | ✅ 2026-12-27: `tools/smoke_matrix.py`, 20 entries against v0.12.0, all pass. One Progressive film run had 2 lates and 1 drop; v0.12.0 does the same (see "Lates at the midpoint" below) |
 
