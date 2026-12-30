@@ -1713,4 +1713,6 @@ set_global_assignment -name PHYSICAL_SYNTHESIS_COMBO_LOGIC OFF
 # clk_mem 80.9 @100C); SEED 7 first in the sweep: clk_dec 89.75/88.99, clk_mem 98.97/102.32
 # (@100C / @-40C), 39,086 / 41,910 ALMs (93 %), 548 / 553 M10K; clock_check PASS (0 fail,
 # 0 warn). releases/DVD_fwspike_20261226_0824.rbf.
+# feature/dv-480p (Direct Video 480p at 54 MHz, dv_clkfwd): SEED 7 holds, clk_dec 95.65/91.99,
+# clk_mem 102.84/103.22 (@100C / @-40C), 34,260 / 41,910 ALMs (82 %), 527 / 553 M10K, clock_check PASS
 set_global_assignment -name SEED 7
