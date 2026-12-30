@@ -1725,4 +1725,7 @@ set_global_assignment -name PHYSICAL_SYNTHESIS_COMBO_LOGIC OFF
 # 80 / 112 DSP.
 # With geom_stale (76b5f400): SEED 7 holds, clk_dec 94.98/90.57, clk_mem 102.82/103.06, 34,584 ALMs,
 # 528 M10K, 80 DSP; clock_check PASS (0 fail, 0 warn). DVD_vcdplayer_20261230_0246.
+# With the CPU watchdog and the 16-byte stack guard (c067734b): SEED 7 passes, clk_dec 91.39/87.23 (floor
+# 86: the thinnest of this branch), clk_mem 104.33/104.7, 34,608 ALMs, 528 M10K, 80 DSP; clock_check PASS.
+# DVD_vcdplayer_20261230_0548. Sweep if the next change drops clk_dec further.
 set_global_assignment -name SEED 7

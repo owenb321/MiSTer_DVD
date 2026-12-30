@@ -66,6 +66,9 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
   - `check_fw_stack.py` refused the build: the play-list code called itself in a ring. One turn at most, now none (`pb_over`).
   - The one-word stack guard fell on a frame's padding and the overflow in `[k3]` went by unseen; it is 16 bytes now (`firmware_model.md` §4r).
   - After a CPU stop a VCD with tables of its own is mounted again; one whose track table is the Main's is not (`toc_store.from_main`).
+  - `stack_ok` in XMEM put the seek bar 5 ms late; it runs from the TCM (`firmware_model.md` §4r).
+  - Fit c067734b, SEED 7: 34,608 ALMs (83 %), 528 M10K, 80 DSP; clk_dec 91.39/87.23, clk_mem 104.33/104.7; `clock_check` PASS. ⏳ Not on the rig yet: a
+    CPU stop during a VCD (with and without its own tables), then the VCD and DVD smoke checks again.
 - **Left:** a physical disc in the drive, a real disc with subtitles, by eye on a CRT and by ear.
 - **Gates:** `run_vcd_fw.sh --red`, `run_vcd_player.sh --red`, `run_vcd_trick.sh --red`, `run_vcd_sub.sh --red`, `run_item.sh --red`, `run_geom_stale.sh --red`, `check_vcd_wiring.py --red`.
 
