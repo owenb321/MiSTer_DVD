@@ -50,6 +50,7 @@ set_global_assignment -name SYSTEMVERILOG_FILE dvd/cc_vbi.sv
 set_global_assignment -name SYSTEMVERILOG_FILE dvd/csync_smpte.sv
 set_global_assignment -name SYSTEMVERILOG_FILE dvd/dv_clkfwd.sv
 set_global_assignment -name SYSTEMVERILOG_FILE dvd/yc_subc.sv
+set_global_assignment -name SYSTEMVERILOG_FILE dvd/yc_exact.sv
 set_global_assignment -name SYSTEMVERILOG_FILE dvd/dac_dither.sv
 set_global_assignment -name SYSTEMVERILOG_FILE dvd/ps_stream_fifo.sv
 # AC-3 reframer: re-frame demuxed AC-3 on 0x0B77 boundaries so audio_ring drops
