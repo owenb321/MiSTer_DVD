@@ -20,7 +20,7 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
 
 ---
 
-## VCD and SVCD as a player: ✅ HW from images and a physical VCD, not merged (2026-12-28; `feature/vcd-player`, on the firmware model)
+## VCD and SVCD as a player: ✅ HW from images, a physical VCD and an audio CD, not merged (2026-12-28; `feature/vcd-player`, on the firmware model)
 
 - **What:** the disc's own menus, stills, entry points, both audio streams with a channel choice, and SVCD/CVD subtitles, all read
   and run by the player firmware. A whole-disc `.bin` has everything on a stock Main. Design: [`vcd_svcd.md`](vcd_svcd.md) §3d and §3e,
@@ -75,13 +75,18 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
     its "load" press, and a VCD menu does not set `flags.menu`. Read the screen for those.
   - The VCD features and the format matrix as on the build before it, 0 lates once playing; `hil_suite` quick 14 of 14 on this and on the
     firmware model's build, 0 regressions.
-- **The first physical VCD (2026-12-30, a burned QG0012, the .149 rig's HL-DT-ST GUD1N): ✅ its menu, and a slow start fixed in Main.**
+- **The first physical VCD (2026-12-30, a burned QG0012, an HL-DT-ST GUD1N drive): ✅ its menu, and a slow start fixed in Main.**
   - First picture 18 s after the core load on v0.12.0 and the firmware model, 29 s here. The blank-sector heal of PR #212 took the disc's own empty
     sectors 0-15 for the stuck drive: a respin and 10 waits of 0.5 s, each time the core read block 0, and this firmware reads it three times.
     Its premise ("a VCD's empty sectors are Form 2 with a non-zero subheader") came from one CD-i disc; two of the three White Book images here have these.
   - Now a blank sector is judged by one the disc cannot leave empty (`VCD_WITNESS`, `vcd_svcd.md` §3b "Blank on the disc itself"): first picture 8 to 11 s.
   - On the disc: a choice by number, D-pad and held FF, pause, the audio channels, Return; 0 lates and 0 drops over 45 s, 44.1 kHz.
     ⏳ The drive that sticks (the DW316) was not on hand; its case is covered by the host tests only.
+- **An audio CD in the drive (2026-12-30, 18 tracks): ✅ the same as the firmware model build, step for step.** Next/Previous, FF/REW taps, pause,
+  a track running into the next, the disc's end, Next on the last track, and the captured sound (both builds' captures correlate; the pause is digital
+  silence). Three deliberate CPU stops each end at the logo after one reset, by design (`no_remount`), and the next core load plays.
+  ⚠ A FF tap *after* the disc's end starts track 1 at 0:10 on both builds. A fixed count of taps near the end can land one there, and reads as "this
+  build loops the disc": read the clock before each burst.
 - **Left:** a real disc with subtitles, by eye on a CRT and by ear.
 - **Gates:** `run_vcd_fw.sh --red`, `run_vcd_player.sh --red`, `run_vcd_trick.sh --red`, `run_vcd_sub.sh --red`, `run_item.sh --red`, `run_geom_stale.sh --red`, `check_vcd_wiring.py --red`.
 
