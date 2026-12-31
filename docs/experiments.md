@@ -325,8 +325,8 @@ clock, on the DAC word only:
   improvement on the CRT.
 
 **Status:** evaluated 2026-10-06. The as-is port was ruled out (weaker than `dac_dither`).
-The faster-clock variant is not scheduled; revisit only if the CRT still shows dither
-texture worth removing.
+**2026-12-31:** the Direct Video 480p work adds a 54 MHz clock locked to `CLK_VIDEO`, and the firmware
+model freed fabric, so the 54 MHz variant is now planned: `docs/roadmap.md` "Analog PWM".
 
 ---
 
