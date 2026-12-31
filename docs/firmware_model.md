@@ -2280,6 +2280,8 @@ shipped build carries the trigger, and `tools/hil_recover.py` presses the key an
 from an image): the reset came 0.52 to 0.56 s after the press, a picture 0.3 to 0.8 s after that, and Next Chapter or
 the menu's highlight worked again. An image that stops at every mount (`HANG=6`) is reset twice and stays at the
 logo. The Main logs "the player CPU stopped; the core reset itself" and sets `flags.fw_restart`.
+The final build (`DVD_fwspike_20261230_0642`, the 16-byte stack guard) repeats it from the drive: 8 stops, reset after 0.52 to
+0.54 s (1.01 s for `HANG=6`), a picture 0.8 to 1.3 s after the press.
 
 ### 4s. VCD and SVCD as a player (contract, written before any firmware code)
 
@@ -2617,7 +2619,7 @@ deleted. `tools/check_vr_oracles.py` and `tools/lin_toc_ref.py` become the firmw
 |---|---|
 | A timing-clean fit of the final tree, headroom floor met (≤ 90 % ALMs, ≥ 20 M10K free) | ✅ (§7d: 82 %, 25 free) |
 | Every bench gate and its `--red` arm on the final tree, the four that timed out under load included | ✅ 2026-12-27: 139 gates in the sweep, plus `run_field_order --red` and `run_field_parity` (its `--red` only replays a historical build), and every `tools/check_*.py`. Nine gates had a stale arm and were fixed (tests, not the core), one of them blind: `vm_ab --mutate` set a global that Python 3.14's forkserver workers never see |
-| `hil_suite` quick and full tiers against v0.12.0 | ✅ 2026-12-27, on the final tree: 17 checks, build FAIL 0. Mad Dog's two capture checks read NODATA in one run of each build and PASS in the others: the aligner swaps cells 1 and 22, whose pictures match, so a "REGRESSION" there needs a rerun |
+| `hil_suite` quick and full tiers against v0.12.0 | ✅ 2026-12-27, on the final tree: 17 checks, build FAIL 0. Mad Dog's two capture checks read NODATA in one run of each build and PASS in the others: the aligner swaps cells 1 and 22, whose pictures match, so a "REGRESSION" there needed a rerun until 2026-12-30, when the check learned about such twins (`docs/hil_play_harness.md`) |
 | `fw_bench` latency, interleaved with v0.12.0: mount | ✅ (§4e) |
 | `fw_bench` latency, interleaved: chapter skip, time seek | ✅ (§4e) |
 | `fw_bench` latency, interleaved: menu entry, button jump | ✅ (§4e) |
@@ -2626,9 +2628,9 @@ deleted. `tools/check_vr_oracles.py` and `tools/lin_toc_ref.py` become the firmw
 | `nav_offline --library --ab`, the C against the microcode | ✅ 1,597 images, 0 differences (2026-12-28; 1,591 compared, 6 the tool cannot read: a truncated rip, a bad test image, four without ISO 9660) |
 | `nav_diff` on the rig | ✅ 2026-12-27: 30 button landings on 13 discs, all libdvdnav's. Not compared: Toy Story 2 (a button there plays trailers, no menu to land on; the path is v0.12.0's) and Simpsons Christmas 2 (no confirmed menu in 300 s) |
 | Stock Main: recorder disc, UDF-only disc | ✅ (§4q) |
-| A stopped CPU recovers by itself: playing, in a menu, while a disc loads (§4r) | ✅ 2026-12-30, 13 stops, from the drive and from an image |
-| Physical discs in the drive against v0.12.0 (`tools/hil_drive.py`) | ✅ an encrypted DVD (2026-12-30, below); ⏳ a VCD, an audio CD |
-| Hours of unattended play, menus and seeking, both builds (`tools/dvd_explore.py`) | ⏳ |
+| A stopped CPU recovers by itself: playing, in a menu, while a disc loads (§4r) | ✅ 2026-12-30, 13 stops, from the drive and from an image; 8 more on the final build |
+| Physical discs in the drive against v0.12.0 (`tools/hil_drive.py`) | ✅ an encrypted DVD, a VCD and an audio CD (2026-12-30, below) |
+| Hours of unattended play, menus and seeking, both builds (`tools/hil_soak.py`) | ✅ 2026-12-30, 6.7 h (below) |
 | Everyday use by the maintainer | ⏳ |
 | Stock Main: a flat file's total | ✅ two SVCD `.mpg` files: 3:32 and 4:07 from the first frame, as on the custom Main; v0.12.0 there starts at 3:41 and 4:16 and drifts down |
 | Release smoke's format matrix (`.claude/skills/release-smoke`) | ✅ 2026-12-27: `tools/smoke_matrix.py`, 20 entries against v0.12.0, all pass. One Progressive film run had 2 lates and 1 drop; v0.12.0 does the same (see "Lates at the midpoint" below) |
@@ -2642,12 +2644,30 @@ passing (§7d); `nav_offline`, `nav_diff` and the stock-Main rows were not, beca
 **An encrypted DVD in the drive (2026-12-30).** The Force Awakens, three interleaved rounds a build (the 2026-12-28
 build and v0.12.0): the seven jumps of each round took 0.57 to 0.90 s on the firmware build and 0.56 to 0.81 s on v0.12.0, medians
 0.68 on both; 45 s of plain play after them had 0 lates, 0 drops, 48,000 Hz and no drive errors in every round. The menu
-came up on both.
+came up on both. The final build's round is the same (0.55 to 0.72 s against 0.60 to 0.85 s, 0 lates, 0 drops).
+
+**Hours of play (2026-12-30).** `tools/hil_soak.py` on `DVD_fwspike_20261230_0437`, the build before the narrower stack guard:
+10 images, 16 blocks of 12 minutes a build, the same seeded walk on each. Firmware: 1,001 steps, 0 findings, 0 drops, no CPU restart;
+v0.12.0: 1,000 steps, 0 findings, 0 drops. Lates were 1,536 and 1,553, all but one a build in The Weakest Link's single 45 s
+watch, which counts the same on both; probably the held-still count of `decode_pacing.md` §2c, not confirmed.
+
+**A VCD in the drive (2026-12-30).** A one-track film VCD, two alternating rounds a build and one of time seeks: 0 lates, 0 drops, 44,100 Hz,
+no drive errors on either; pause holds; four time seeks took 0.47 to 0.59 s on the firmware build and 0.46 to 0.58 s on v0.12.0. Next and Previous
+do nothing on either, since the disc has one track, so track jumps from the drive are untested. The first picture comes about 18 s after the
+load on both: the Main spends about 15 s re-reading blank sectors 0 to 15 of the track (`DVD_VCD: sector N still blank`), in v0.12.0's logic too.
+
+**An audio CD in the drive (2026-12-30).** 18 tracks, one round of track jumps and one of time seeks a build. After Next, Next, Previous, pause and
+resume both show track 3 at 0:26; after five time seeks both show track 1 at 1:02. 44,100 Hz, sound on both at the same level, and sound 5.38 s
+after the load against 5.39 s (the very first run after the disc went in took 16.4 s, with the drive still spinning up).
+
+**First picture from the drive: 2.36 s against 2.63 s** (medians of 8 alternating starts, final build and v0.12.0). Now and then a start
+takes 2.4 s longer (5.33 s on the 2026-12-28 build, 4.99 s on v0.12.0, 4.88 and 4.94 s on this branch's last two): the Main's first word
+to the core comes at 3.5 s instead of 1.6 s, before the core has a disc. It is not the core's; what delays the Main is not known.
 
 **The rig resets by itself now and then, on v0.12.0's logic too.** 2026-12-30 04:32 UTC, during a drive run on the firmware
 build, and earlier on 2026-12-27 12:22 UTC in the middle of a `DVD_fwbaseline` run, which has no CPU in it (telemetry
-normal until about 2 s before the new boot, so not a hang: the armed watchdog takes over 10 s). The maintainer suspects the USB supply it
-shares. `tools/hil_soak.py` and `dvd_explore.py` now report a reboot, a restart and a fault flag as findings.
+normal until about 2 s before the new boot, so not a hang: the armed watchdog takes over 10 s). The likely cause is the USB supply it
+shares: on 2026-12-30 plugging another device into that supply restarted the rig, though nobody did so during those two runs. `tools/hil_soak.py` and `dvd_explore.py` now report a reboot, a restart and a fault flag as findings.
 
 **Lates at the midpoint (2026-12-27): v0.12.0 has them too.** THE_OFFICE on Progressive showed
 2 lates and 1 drop on a start whose pictures fell due exactly halfway between two refreshes

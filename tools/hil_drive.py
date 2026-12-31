@@ -13,7 +13,7 @@ Reported per run: seconds from the core load to the first moving picture (or to 
 audio CD); per jump, seconds from the press to the picture running again; lates, drops and
 seconds of dead picture in the steady stretch; the CSS and nav flags seen.
 Scripts: dvd = chapter jumps, a time seek, pause, then a steady stretch; tracks = Next/Prev for a
-VCD or an audio CD; steady = no keys. Runs alternate between the cores (the drive warms up, and
+VCD or an audio CD; seek = time seeks only, for a one-track disc; steady = no keys. Runs alternate between the cores (the drive warms up, and
 the first read of a disc is slower than the next).
 """
 import argparse, json, os, sys, time
@@ -26,6 +26,7 @@ SCRIPTS = {   # (seconds since the last press, key)
     'dvd': [(25, 'next-chapter'), (9, 'next-chapter'), (9, 'next-chapter'), (9, 'prev-chapter'),
             (9, 'right'), (9, 'right'), (9, 'left'), (9, 'pause'), (4, 'pause')],
     'tracks': [(25, 'next-chapter'), (12, 'next-chapter'), (12, 'prev-chapter'), (12, 'pause'), (4, 'pause')],
+    'seek': [(24, 'right'), (6, 'right'), (6, 'left'), (6, 'right'), (6, 'left')],
     'steady': [],
 }
 

@@ -95,8 +95,8 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
 - **A stopped CPU now recovers (2026-12-29; `firmware_model.md` §4r).** Nothing restarted it, and an exception silently restarted the
   firmware instead: `mtvec` powers up as 0, its own entry point. `dvd/fw_guard.sv` resets the core and mounts the image again; the
   code half of the TCM refuses stores; the build measures the stack. Gate: `run_fw_guard.sh --red`. ✅ Rig: 13 deliberate stops, all recovered
-  (`tools/hil_recover.py`). ✅ An encrypted DVD in the drive = v0.12.0. The review also
-  asked for physical discs, hours of play and everyday use before the merge (§7b).
+  (`tools/hil_recover.py`), 8 more on the final build. ✅ An encrypted DVD in the drive = v0.12.0. ✅ 6.7 h of seeded play on both builds:
+  0 findings each. ✅ A VCD and an audio CD in the drive = v0.12.0. ⏳ Everyday use, before the merge (§7b).
 - **The slow timers count one 10 ms tick, and `vm_snap` lost its staged load header (2026-12-28; `firmware_model.md` §7d).**
   `nav_trace` and `dvd_telem` stay in logic: §7d says why the shared-memory idea did not hold up. Gates: `check_tick10_wiring.py --red`,
   `run_vm_snap.sh --red`. The track table stays too (§7d).

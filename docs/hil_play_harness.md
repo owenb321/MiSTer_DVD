@@ -262,7 +262,9 @@ assertion:
 - `arms_on_time` (every `HLI_ARM` within ±x s of its `hli_s_ptm`; catches an early lead
   and a late fallback alike);
 - `shots_scored` (each autoplayer shot activated its target before the cell's command);
-- `no_reader_still`, `no_silence` and `no_freeze` over named cells;
+- `no_reader_still`, `no_silence` and `no_freeze` over named cells. `twins` names cells whose pictures
+  look the same (Mad Dog VTS 15: 1 and 22), so the aligner may file the frames under either; they count only when the FIFO
+  shows the reader never entered them. Without it these two checks read NODATA on about half the runs, on any build;
 - `no_purple`.
 
 NODATA means the instrument was absent (no FIFO, no capture, scene never reached) and
