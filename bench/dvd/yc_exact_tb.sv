@@ -11,7 +11,7 @@ endmodule
 module yc_exact_tb;
 reg clk = 0; always #9.259259 clk = ~clk;
 reg [39:0] inc = 0; reg en = 0; wire o;
-yc_exact dut(.refclk(1'b0), .clk2x(clk), .phase_inc(inc), .en(en), .subc(o));
+yc_exact dut(.refclk(1'b0), .refclk_p(1'b0), .clk2x(clk), .phase_inc(inc), .en(en), .subc(o));
 integer errs = 0;
 task arm(input [255:0] name, input [39:0] i, input real mhz, input exact);
 	real a, t, h, hmin, hmax, f; integer k;

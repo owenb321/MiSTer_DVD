@@ -15,6 +15,7 @@
 `timescale 1ns/1ps
 module yc_exact (
 	input  wire        refclk,     // 50 MHz: the core PLL's own reference pin
+	input  wire        refclk_p,   // 50 MHz on another pin: one pin reaches only 3 PLL sites, and two are taken
 	input  wire        clk2x,      // 54 MHz
 	input  wire [39:0] phase_inc,  // the Main's PHASE_INC, 2^40 x Fsc / 27 MHz
 	input  wire        en,
@@ -25,7 +26,7 @@ localparam [39:0] INC_PAL  = 40'd180548717361;
 
 wire clk_n8, clk_p8;
 yc_pll #(.FRAC("false"), .FREQ("28.636363 MHz")) pll_ntsc (.refclk(refclk), .outclk(clk_n8));
-yc_pll #(.FRAC("true"),  .FREQ("35.468950 MHz")) pll_pal  (.refclk(refclk), .outclk(clk_p8));
+yc_pll #(.FRAC("true"),  .FREQ("35.468950 MHz")) pll_pal  (.refclk(refclk_p), .outclk(clk_p8));
 
 reg [2:0] dn = 3'd0;
 reg [2:0] dp = 3'd0;

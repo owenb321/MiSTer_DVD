@@ -1513,6 +1513,7 @@ reg  [39:0] PhaseInc;
 	yc_exact yc_exact
 	(
 		.refclk(FPGA_CLK2_50),        // emu's CLK_50M, the reference of the raster's PLL
+		.refclk_p(FPGA_CLK3_50),
 		.clk2x(clk_vid2x),
 		.phase_inc(PhaseInc),
 		.en(subcarrier & csync_en & ~ypbpr_en & ~forced_scandoubler & ~vgas_en),
