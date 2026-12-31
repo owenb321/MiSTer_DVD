@@ -8,6 +8,7 @@ run() { iverilog -g2012 -o "$T/$2" "$1" bench/dvd/yc_subc_tb.sv || return 9
 ex() { iverilog -g2012 -o "$T/$2" "$1" dvd/yc_subc.sv bench/dvd/yc_exact_tb.sv || return 9
 	timeout 120 vvp "$T/$2" > "$T/$2.log" 2>&1; grep -q '^PASS$' "$T/$2.log"; }
 fail=0
+python3 tools/check_yc_subc_wiring.py ${1:-} || fail=1
 if [ "${1:-}" != --red ]; then
 	run dvd/yc_subc.sv ntsc 145768587016 || fail=1
 	run dvd/yc_subc.sv pal 180548717361 || fail=1

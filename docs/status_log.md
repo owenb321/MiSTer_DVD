@@ -20,6 +20,37 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
 
 ---
 
+## Composite colour on an external encoder: exact subcarrier (`feature/yc-subcarrier`, stacked on `feature/dv-480p`; ✅ HW NTSC by eye 2026-12-31, ⏳ PAL, not merged)
+
+**Report:** faint diagonal lines on a CRT, SuperStation One, composite, v0.12.0 and the firmware build alike. Never seen on a
+DE10-Nano over S-video, where `yc_out` makes the colour in the FPGA as a multi-bit sine.
+
+**Cause:** with `vga_mode=subcarrier` sys_top sends the console's encoder chip a square wave, one bit of a phase accumulator on
+`clk_vid`. Our `clk_vid` is 27 MHz, 7.54 clocks a cycle, so the edges jitter and the 7th harmonic aliases to 1.94 MHz (-17 dB;
+in-band junk 22 % of the carrier in amplitude, calculated). Other cores escape it: PSX's `clk_vid` is 15 x Fsc.
+
+| Step | On the CRT |
+|---|---|
+| v0.12.0, firmware build | faint diagonal lines |
+| exact PHASE_INC through `yc.txt` | uneven vertical lines instead |
+| edges on 54 MHz, both edges (`yc_subc.sv`, `DVD_ycsub_20261231_0358`) | fainter, still on the OSD and a studio logo |
+| PSX core, same console and TV | clean |
+| `yc_exact.sv` (`DVD_ycsub2_20261231_0502`) | no noticeable lines |
+
+The slant came from the Main: this framework reports no `frame_clocks`, so PHASE_INC is estimated from one line, 60 to
+125 ppm off.
+
+**Fix:** `dvd/yc_exact.sv`, two PLLs at 8 x Fsc divided by 8. NTSC is an integer ratio of the raster's own reference (63/5/22), so
+exactly 227.5 cycles a line; PAL is fractional. PHASE_INC only selects the standard, within 488 ppm; other rates (PAL-M) keep
+`yc_subc.sv`'s accumulator. Fit: SEED 7, 34,296 ALMs, 527 M10K, 5 of 6 PLLs, 15 of 16 global clocks, clock_check PASS.
+⚠ One 50 MHz pin reaches three PLL sites and two were taken, so the PAL PLL is on FPGA_CLK3_50. Rejected: an output DDIO cell on
+VGA_VS, which would move the vertical sync of every other mode.
+
+**Open:** PAL on a PAL set. The `svideo`/`cvbs` modes still use the estimated PHASE_INC; reporting `frame_clocks` from
+`video_calc` (in plain `clk_vid` counts, not `dv_2x` ones) would fix that. Analog RGB/component on this build is not checked.
+**Next:** rebase with `feature/dv-480p` (it needs that branch's 54 MHz clock) after the firmware model merges.
+Gate: `run_yc_subc.sh --red` (runs `check_yc_subc_wiring.py`).
+
 ## Direct Video at 480p: pixels sent twice at 54 MHz (`feature/dv-480p`, not merged; ✅ HW on a capture card 2026-12-30, ⏳ RetroTINK-4K)
 
 RT4K owners report no picture in Direct Video at 480p while 480i works. A USB capture card
