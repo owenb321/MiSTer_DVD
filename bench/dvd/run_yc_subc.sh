@@ -16,7 +16,7 @@ else
 		grep -q "FAIL: $3" "$T/$1.log" && echo "killed $1" || { echo "WRONG ARM $1"; cat "$T/$1.log"; fail=1; }; }
 	mut one_edge 's/h1   <= mid\[41\]/h1   <= acc[41]/' 'edges spread'
 	mut wrong_half 's/n <= h1d ^ p/n <= h0 ^ p/' 'edges spread'
-	mut half_rate "s/{1'b0, phase_inc, 1'b0};/{2'b00, phase_inc};/" 'edges spread'
+	mut half_rate "s/{1'b0, phase_inc, 1'b0};/{2'b00, phase_inc};/" 'edges spread.*wrong rate'
 	mut idle_low 's/~en_r | (p ^ n)/en_r \& (p ^ n)/' 'disabled output'
 fi
 [ $fail = 0 ] && echo "RESULT: PASS" || { echo "RESULT: FAIL"; exit 1; }

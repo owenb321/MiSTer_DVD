@@ -18,6 +18,7 @@ initial begin
 		@(posedge o); t = $realtime; if (t - tl < per * 0.5 - 5.01) bad = bad + 1; tl = t;
 		e = (t - t0) - k * per;
 		if (e < lo) lo = e; if (e > hi) hi = e;
+		if (hi - lo > 100.0) $fatal(1, "FAIL: edges spread %.3f ns after %0d cycles: wrong rate", hi - lo, k);
 	end
 	$display("inc %0d: 200000 cycles, edge error %.3f .. %.3f ns, short halves %0d", inc, lo, hi, bad);
 	if (hi - lo > 5.01) $fatal(1, "FAIL: edges spread %.3f ns, one half cycle is 5", hi - lo);
