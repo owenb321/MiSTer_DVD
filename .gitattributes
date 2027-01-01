@@ -1,0 +1,7 @@
+# Built by dvd/fw/Makefile (the player firmware's images) or by SpinalHDL (the CPU).
+# GitHub collapses these in a diff. `git diff` still shows them.
+dvd/fw/*.hex          linguist-generated=true
+dvd/fw/*.xhex         linguist-generated=true
+dvd/fw/*.mif          linguist-generated=true
+dvd/fw/*.host.trace   linguist-generated=true
+dvd/cpu/VexRiscv*.v   linguist-generated=true
