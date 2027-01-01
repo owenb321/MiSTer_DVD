@@ -553,7 +553,7 @@ module transport_hud #(
             // appear for two different settings and neither would be findable
             // in the OSD afterwards.
             //   analog: "ANALOG AUTO|FIT|LETTERBOX|CROP"
-            //   hdmi:   "ASPECT AUTO|4:3|16:9"
+            //   hdmi:   "ASPECT AUTO|4:3|16:9|ZOOM"
             case (fmt_col[4:0])
                 5'd0:  fmt_g = {1'b0, f2_aspa ? a2g("A") : a2g("A")};
                 5'd1:  fmt_g = {1'b0, f2_aspa ? a2g("N") : a2g("S")};
@@ -569,6 +569,7 @@ module transport_hud #(
                                                             {1'b0, a2g("C")})
                                        : (f2_aspv == 2'd0 ? {1'b0, a2g("A")} :
                                           f2_aspv == 2'd1 ? {1'b0, 6'd4}     :  // '4'
+                                          f2_aspv == 2'd3 ? {1'b0, a2g("Z")} :
                                                             {1'b0, 6'd1});      // '1'
                 5'd8:  fmt_g = f2_aspa ? (f2_aspv == 2'd0 ? {1'b0, a2g("U")} :
                                           f2_aspv == 2'd1 ? {1'b0, a2g("I")} :
@@ -576,6 +577,7 @@ module transport_hud #(
                                                             {1'b0, a2g("R")})
                                        : (f2_aspv == 2'd0 ? {1'b0, a2g("U")} :
                                           f2_aspv == 2'd1 ? {1'b0, G_COLON}  :
+                                          f2_aspv == 2'd3 ? {1'b0, a2g("O")} :
                                                             {1'b0, 6'd6});      // '6'
                 5'd9:  fmt_g = f2_aspa ? (f2_aspv == 2'd0 ? {1'b0, a2g("T")} :
                                           f2_aspv == 2'd1 ? {1'b0, a2g("T")} :
@@ -583,6 +585,7 @@ module transport_hud #(
                                                             {1'b0, a2g("O")})
                                        : (f2_aspv == 2'd0 ? {1'b0, a2g("T")} :
                                           f2_aspv == 2'd1 ? {1'b0, 6'd3}     :  // '3'
+                                          f2_aspv == 2'd3 ? {1'b0, a2g("O")} :
                                                             {1'b0, G_COLON});
                 5'd10: fmt_g = f2_aspa ? (f2_aspv == 2'd0 ? {1'b0, a2g("O")} :
                                           f2_aspv == 2'd2 ? {1'b0, a2g("T")} :
@@ -590,6 +593,7 @@ module transport_hud #(
                                                             {1'b0, G_NONE})
                                        : (f2_aspv == 2'd0 ? {1'b0, a2g("O")} :
                                           f2_aspv == 2'd2 ? {1'b0, 6'd9}     :  // '9'
+                                          f2_aspv == 2'd3 ? {1'b0, a2g("M")} :
                                                             {1'b0, G_NONE});
                 5'd11: fmt_g = (f2_aspa && f2_aspv == 2'd2) ? {1'b0, a2g("E")} : {1'b0, G_NONE};
                 5'd12: fmt_g = (f2_aspa && f2_aspv == 2'd2) ? {1'b0, a2g("R")} : {1'b0, G_NONE};

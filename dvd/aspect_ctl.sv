@@ -4,7 +4,7 @@
 // A real remote has an aspect / "wide-normal" key. This core has TWO aspect
 // controls, and which one is live depends on the output in use:
 //
-//   Aspect Ratio  O[20:19]  Auto / 4:3 / 16:9   -- the scaler aspect (HDMI)
+//   Aspect Ratio  O[20:19]  Auto / 4:3 / 16:9 / Zoom -- the scaler aspect (HDMI)
 //   Analog Aspect O[4:3]    Auto / Fit / Letterbox / Crop
 //                                               -- the raster rescale. On the
 //                                                  interlaced raster every value
@@ -59,7 +59,7 @@ module aspect_ctl #(
     input  wire [1:0] osd_ar,         // status[20:19]  Aspect Ratio
     input  wire [1:0] osd_aa,         // status[4:3]    Analog Aspect
 
-    output wire [1:0] ar_sel,         // effective Aspect Ratio  (3 values: 0..2)
+    output wire [1:0] ar_sel,         // effective Aspect Ratio  (4 values: 0..3)
     output wire [1:0] aa_sel,         // effective Analog Aspect (4 values: 0..3)
     output reg        evt,            // one-cycle: the target moved (HUD popup)
     output reg        evt_analog,     // which control moved, valid at evt
@@ -78,11 +78,10 @@ module aspect_ctl #(
     assign ar_sel = ar_own ? ar_p : osd_ar;
     assign aa_sel = aa_own ? aa_p : osd_aa;
 
-    // Aspect Ratio has THREE values (Auto/4:3/16:9) and Analog Aspect FOUR
-    // (Auto/Fit/Letterbox/Crop), so the wrap differs -- a shared 2-bit
-    // increment would offer a 4th Aspect Ratio value the OSD does not have.
-    wire [1:0] ar_next = (ar_t == 2'd2) ? 2'd0 : ar_t + 2'd1;
-    wire [1:0] aa_next = aa_t + 2'd1;            // natural 2-bit wrap = 4 values
+    // Both have FOUR values (Auto/4:3/16:9/Zoom, Auto/Fit/Letterbox/Crop), so a 2-bit
+    // increment wraps by itself.
+    wire [1:0] ar_next = ar_t + 2'd1;
+    wire [1:0] aa_next = aa_t + 2'd1;
 
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
@@ -116,16 +115,16 @@ module aspect_ctl #(
                     // ownership; the target moves on ahead of it.
                     if (!aa_own) aa_p <= osd_aa;
                     aa_t    <= aa_own ? aa_next
-                                      : ((osd_aa == 2'd3) ? 2'd0 : osd_aa + 2'd1);
+                                      : osd_aa + 2'd1;
                     evt_val <= aa_own ? aa_next
-                                      : ((osd_aa == 2'd3) ? 2'd0 : osd_aa + 2'd1);
+                                      : osd_aa + 2'd1;
                     aa_own  <= 1'b1;
                 end else begin
                     if (!ar_own) ar_p <= osd_ar;
                     ar_t    <= ar_own ? ar_next
-                                      : ((osd_ar >= 2'd2) ? 2'd0 : osd_ar + 2'd1);
+                                      : osd_ar + 2'd1;
                     evt_val <= ar_own ? ar_next
-                                      : ((osd_ar >= 2'd2) ? 2'd0 : osd_ar + 2'd1);
+                                      : osd_ar + 2'd1;
                     ar_own  <= 1'b1;
                 end
             end else if (tick && settle != 6'd0) begin

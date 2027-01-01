@@ -168,6 +168,7 @@ set_global_assignment -name SYSTEMVERILOG_FILE dvd/pad_hold.sv
 # inline for the usual reason -- emu.sv has no bench.
 set_global_assignment -name SYSTEMVERILOG_FILE dvd/stop_ctl.sv
 set_global_assignment -name SYSTEMVERILOG_FILE dvd/aspect_ctl.sv
+set_global_assignment -name SYSTEMVERILOG_FILE dvd/zoom_ctl.sv
 # dvd/ab_repeat.sv: player firmware since phase 2 (dvd/fw/ab.h); kept as the bench oracle.
 # DVD-FORK (issue #35): keyboard / TV-remote transport. See docs/dvd_nav.md
 # "Keyboard / CEC input".

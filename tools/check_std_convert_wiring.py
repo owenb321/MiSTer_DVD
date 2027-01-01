@@ -138,14 +138,14 @@ def main():
          'the scaled content height: overscan\'s, else the legacy ratio\'s')
     has('map_band', "wire [11:0] ovm_band_leg = (disp_vscale_ratio == 2'd1) ? 12'd480 : (disp_vscale_ratio == 2'd2) ? 12'd360 : pal_eff ? 12'd432 : 12'd360;",
         'the scaled content height')
-    port('sub_ratio', 'sub_anchor_i', 'en', "(std_conv_an | ovs_ok_v) & ~sp_map_en",
+    port('sub_ratio', 'sub_anchor_i', 'en', "((std_conv_an | ovs_ok_v) & ~sp_map_en) | zoom_on",
          'only raw (dialogue) subtitles are moved; a mapped context already follows the scale')
-    port('sub_ratio', 'sub_anchor_i', 'rcp', "ovs_ok_v ? (ovs_lb_plain ? ovs_rcp_pic : ovs_rcp_con) : sub_rcp_leg",
-         'without Overscan the scale is Standard Convert\'s')
+    port('sub_ratio', 'sub_anchor_i', 'rcp', "zoom_on ? 16'd65535 : ovs_ok_v ? (ovs_lb_plain ? ovs_rcp_pic : ovs_rcp_con) : sub_rcp_leg",
+         'without Overscan or Zoom the scale is Standard Convert\'s')
     has('sub_ratio', "wire [15:0] sub_rcp_leg  = (disp_vscale_ratio == 2'd2) ? 16'd40960 : 16'd54615;",
         '576 source rows onto the scaled picture: 480 at 5/6 (54615), 360 at 5/8 (40960)')
-    port('sub_ratio', 'sub_anchor_i', 'a_top', "ovs_ok_v ? (ovs_lb_plain ? ovs_top : ovs_voff) : sub_top_leg",
-         'without Overscan the top is Standard Convert\'s')
+    port('sub_ratio', 'sub_anchor_i', 'a_top', "zoom_on ? 12'd0 : ovs_ok_v ? (ovs_lb_plain ? ovs_top : ovs_voff) : sub_top_leg",
+         'without Overscan or Zoom the top is Standard Convert\'s')
     has('sub_ratio', "wire [11:0] sub_top_leg  = (disp_vscale_ratio == 2'd2) ? 12'd60    : 12'd0;",
         'the 5/8 picture starts below a 60-line bar')
     port('sub_sy', 'sub_anchor_i', 'sy', 'sp_area_sy', 'the committed subtitle box')

@@ -59,12 +59,13 @@ module aspect_ctl_tb;
         ar_last = ar_sel; aa_last = aa_sel;
         repeat (4) @(posedge clk);
 
-        // ---- [A1] HDMI path: cycles Aspect Ratio, 3 values ---------------
-        $display("== A1: not analog -> cycles Aspect Ratio (Auto/4:3/16:9)");
+        // ---- [A1] HDMI path: cycles Aspect Ratio, 4 values ---------------
+        $display("== A1: not analog -> cycles Aspect Ratio (Auto/4:3/16:9/Zoom)");
         analog_live = 0;
         press; settle_wait; chki("A1a -> 4:3", ar_sel, 1);
         press; settle_wait; chki("A1b -> 16:9", ar_sel, 2);
-        press; settle_wait; chki("A1c wraps to Auto (3 values, not 4)", ar_sel, 0);
+        press; settle_wait; chki("A1c -> Zoom", ar_sel, 3);
+        press; settle_wait; chki("A1d wraps to Auto", ar_sel, 0);
 
         // ---- [A2] analog path: cycles Analog Aspect, 4 values ------------
         $display("== A2: analog live -> cycles Analog Aspect (4 values)");
@@ -125,7 +126,7 @@ module aspect_ctl_tb;
         repeat (20) @(posedge clk);
         chki("A7b still 16:9 during the settle window", ar_sel, 2);
         settle_wait;
-        chki("A7c then wraps to Auto", ar_sel, 0);
+        chki("A7c then Zoom", ar_sel, 3);
 
         if (errors == 0) $display("ASPECT_CTL_TB: ALL TESTS PASSED");
         else             $display("ASPECT_CTL_TB: FAILED (%0d errors)", errors);

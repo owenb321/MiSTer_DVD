@@ -50,7 +50,7 @@ FW_XSTR char hud_lbl[17][18] = {
     "AUDIO UNSUPPORTED", "TITLE VTS ", "SEEK BACK ", "LINK FAIL ", "STOP",
     "ASPECT ", "A-B  ", "DRIVE BUSY", "TITLE", "PROTECTED ", "SELECT " };
 FW_XSTR char hud_asp[8][10] = {
-    "AUTO", "4:3", "16:9", "16:9", "AUTO", "FIT", "LETTERBOX", "CROP" };
+    "AUTO", "4:3", "16:9", "ZOOM", "AUTO", "FIT", "LETTERBOX", "CROP" };
 FW_XSTR char hud_ch[3][7] = { "STEREO", "LEFT", "RIGHT" };
 FW_XSTR char hud_ab[4][6] = { "OFF", "A SET", "ON", "OFF" };
 /* the popup events in EVENTS order (EV_LINK first): transport_hud's ranking */
