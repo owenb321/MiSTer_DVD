@@ -740,5 +740,7 @@ A full fit was netlist-identical.
   earlier than the RTL. A word written into an EMPTY fifo is then read from the slot being
   written on the next edge, which is the normal path, not a corner. The pass-through is
   real; removing it means changing when `empty` falls, i.e. the fifo's timing.
+- ⚠ **Corrected 2027-01-01 (§12):** the `empty` timing was not the obstacle, the reset and
+  the load-when-not-empty of `dout` were. With those gone the warning goes, `empty` untouched.
 - The same holds for `dpram_sc` (same reset-on-`dout` shape). Do not retry either without
   changing that shape, and then it is not bit-identical.

@@ -554,6 +554,26 @@ measured). The larger cost is verification: zoom against Letterbox, Crop, Standa
 
 ---
 
+## HD MPEG-2 files (720p/1080i) in this core (⛔ dropped 2026-12-31, by user decision)
+
+**Idea:** the firmware model took the core from 99 % to 83 % ALMs, so bring in the MP@HL
+decoder from the sister HDHR core (an ATSC player) and play standalone `.mpg`/`.ts` up to 1080i.
+
+**Why not:** the free ALMs are not the limit. From the two cores' fit reports:
+
+| | This core | With the HD decoder (estimate) | Device |
+|---|---|---|---|
+| ALMs | 34.8k | ~40.6k (97 %) | 41.9k |
+| M10K | 529 | **~635** | 553 |
+| DSP | 80 | ~112 | 112 |
+| `clk_dec` | ~89 MHz reached | **96.4 MHz needed** | |
+
+- Block RAM alone rules it out, and the clock is a second independent miss.
+- It would also need an HD raster, which this core's fixed 27 MHz SD dot clock and shared
+  HDMI/analog path do not have, and the HD decoder itself was still below real time on
+  its hardest broadcast streams.
+- An HD file belongs in the HDHR core. This one stays SD.
+
 ## The firmware model: a soft CPU for the control plane
 
 **Idea:** run the player's control plane (the reader's parse states, the VM, `nav_pci`'s
