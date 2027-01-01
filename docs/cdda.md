@@ -149,8 +149,8 @@ cd_lookup.py (child) ──┴> dvd_cdinfo.cpp ─ioctl 249─> toc_store RAM 12
   whose lead-out is the data track less 11,400. A `.cue` rip leaves that gap out, so
   `dvd_cue_disc_toc()` puts it back, and it counts PREGAP.
 - **The lookup** is Python in a forked child (the rig's `curl` fails certificate checks, its
-  `python3` passes): CPU 0, nice 19, no inherited files (an open drive cannot eject), 15 s at
-  most, killed at an eject. A fuzzy match counts only if every track's length agrees within 3 s.
+  `python3` passes): CPU 0, nice 19, no inherited files (an open drive cannot eject), 75 s at
+  most, killed at an eject. A busy answer (503, seen on the rig) is asked again twice, 5 and 15 s later. A fuzzy match counts only if every track's length agrees within 3 s.
 
 Rejected: sending each track's text as it starts (needs the playhead in the Main, and lags a
 skip); a RAM of its own (+1 M10K); TheDiscDB (few discs, no CDs); the DVD disc's own text table

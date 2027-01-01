@@ -21,6 +21,7 @@ import os
 import re
 import signal
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -28,7 +29,9 @@ import urllib.request
 URL = 'https://musicbrainz.org/ws/2/discid/'
 AGENT = 'MiSTer_DVD/1.0 ( https://github.com/owenb321/MiSTer_DVD )'
 TIMEOUT = 10            # seconds, a socket operation
-OVERALL = 15            # seconds, everything
+OVERALL = 75            # seconds, everything
+WAITS = (5, 15)         # seconds before asking again when the service is busy (503): it says so
+WAIT_MAX = 20           # often (seen on the rig). Its Retry-After counts, up to this.
 SLACK_MS = 3000         # a fuzzy match's tracks may differ by this much
 MAX_BYTES = 4 << 20
 
@@ -88,13 +91,22 @@ def fetch(disc_id, toc):
                                 'inc': 'recordings artist-credits'})
     req = urllib.request.Request(URL + urllib.parse.quote(disc_id, safe='') + '?' + q,
                                  headers={'User-Agent': AGENT, 'Accept': 'application/json'})
-    try:
-        with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
-            return json.loads(r.read(MAX_BYTES).decode('utf-8'))
-    except urllib.error.HTTPError as e:
-        if e.code == 404:
-            return None
-        raise
+    for wait in WAITS + (None,):
+        try:
+            with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
+                return json.loads(r.read(MAX_BYTES).decode('utf-8'))
+        except urllib.error.HTTPError as e:
+            if e.code == 404:
+                return None
+            if e.code != 503 or wait is None:
+                raise
+            after = (e.headers or {}).get('Retry-After') or ''
+            if after.isdigit():
+                if int(after) > WAIT_MAX:
+                    raise
+                wait = max(wait, int(after))
+            print(f'busy, asking again in {wait} s', flush=True)
+            time.sleep(wait)
 
 
 def save(path, s):

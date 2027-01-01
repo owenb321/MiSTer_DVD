@@ -84,7 +84,28 @@ with tempfile.TemporaryDirectory() as d:
     def down(req, timeout):
         raise urllib.error.URLError('no network')
     ck('404 is not known', run({}, p('a'), err(404))[0], 1)
-    ck('503 is a failure', run({}, p('a'), err(503))[0], 2)
+    slept = []
+    L.time.sleep = slept.append
+    def busy(times, after=None, doc=None):
+        left = [times]
+        def f(req, timeout):
+            if left[0]:
+                left[0] -= 1
+                raise urllib.error.HTTPError(req.full_url, 503, 'x', {'Retry-After': after} if after else {}, None)
+            return io.BytesIO(json.dumps(doc).encode())
+        return f
+    good = {'releases': [rel('r', '1999')]}
+    ck('503 each time is a failure', run({}, p('a'), err(503))[0], 2)
+    ck('...after two more goes', slept, [5, 15])
+    slept.clear()
+    ck('busy once, then answered', run({}, p('busy'), busy(1, doc=good))[0], 0)
+    ck('...5 s later', slept, [5])
+    slept.clear()
+    run({}, p('b2'), busy(1, '12', good))
+    ck('as long as it asks for', slept, [12])
+    slept.clear()
+    ck('not if that is long', (run({}, p('b3'), busy(1, '600', good))[0], slept), (2, []))
+    ck('no other error is asked about again', (run({}, p('b4'), err(500))[0], slept), (2, []))
     ck('no network is a failure', run({}, p('a'), down)[0], 2)
     req, t = seen[0]
     ck('https, with a timeout', (req.full_url.startswith('https://musicbrainz.org/ws/2/discid/' + ID + '?'), t), (True, 10))
