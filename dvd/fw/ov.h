@@ -71,6 +71,7 @@ typedef struct {
     uint8_t  paused, pshow;         /* the pause as last seen; its own latch */
     uint8_t  pt, pt_on, ld, pr;     /* the slot's type (PT_*), taken; a mount to act on; the
                                      * type being formatted */
+    uint8_t  tx, tvis;              /* cdtext.h: TX_*; its rows are wanted with the line */
     uint32_t show_t0, pt_t0;
     uint8_t  row[32] __attribute__((aligned(4)));   /* the row being formatted, a glyph a byte */
 } ov_t;
@@ -91,12 +92,16 @@ typedef struct {
 #define OV_S_STAT2   13u
 #define OV_S_STAT3   14u
 #define OV_S_STATE   15u
-#define OV_S_FLAGS   16u             /* the bar's */
-#define OV_S_TICKS   17u
+#define OV_S_TXT     16u             /* an audio CD's names (cdtext.h): what to show, */
+#define OV_S_TXTC    17u             /* a piece of the copy, */
+#define OV_S_TXTR    18u             /* a row on screen */
+#define OV_S_FLAGS   19u             /* the bar's */
+#define OV_S_TICKS   20u
 #define OV_FR_FILL   1u
 #define OV_FR_CURS   2u
 #define OV_FR_STAT   4u
 #define OV_FR_POP    8u
+#define OV_FR_TXT    16u
 #define OV_PH_IDLE   0u
 #define OV_PH_CLEAR  1u
 #define OV_PH_CONV   2u
@@ -113,6 +118,7 @@ static uint32_t ov_trk(uint32_t *s, uint32_t *e);
 typedef void (*ov_turn_t)(ov_t *);
 #include "hud.h"
 #include "logo.h"
+#include "cdtext.h"
 
 /* the column of v: nine steps of long division, since delta <= span */
 FW_XOV FW_LINE static uint32_t ov_col(uint32_t v)
@@ -166,6 +172,7 @@ FW_XOV static void ov_geo(ov_t *o)
     FW_OV(OV_BOX)    = x0 | ((x0 + bw) & 0xfffu) << 12;
     FW_OV(OV_ROWS)   = ((h - 64u) & 0xfffu) | ((h - 78u) & 0xfffu) << 12;
     FW_OV(OV_POPROW) = (h - 112u) & 0xfffu;
+    FW_OV(OV_INFROW) = (h - 208u) & 0xfffu;
     if (FW_EVENTS & EV_PGC) {                  /* the maps are complete (the reader's order) */
         FW_EVENTS = EV_PGC;
         uint32_t n = FW_IN(IN_OV) & 0xffu;
@@ -199,7 +206,7 @@ FW_XOV static void ov_curs(ov_t *o)
 static inline uint32_t ov_unwanted(const ov_t *o)      /* OV_FR_* */
 {
     return (o->up ? 0u : OV_FR_FILL | OV_FR_CURS) | (o->svis ? 0u : OV_FR_STAT)
-         | (o->pvis ? 0u : OV_FR_POP);
+         | (o->pvis ? 0u : OV_FR_POP) | (o->svis && o->tvis ? 0u : OV_FR_TXT);
 }
 /* What is on screen. Each part appears when everything it shows has been worked out since it was
  * hidden, so it never shows a stale value. */
@@ -213,6 +220,7 @@ FW_XOV static void ov_flags(ov_t *o)
             | (o->curs ? OV_F_CURS : 0u);
     if (f & OV_FR_STAT) fl |= OV_F_STAT;
     if (f & OV_FR_POP)  fl |= OV_F_POP;
+    if (f & OV_FR_TXT)  fl |= OV_F_TXT;
     if (fl != o->flags) { FW_OV(OV_FLAGS) = fl; o->flags = (uint8_t)fl; }
     o->live = o->up | o->pop | o->ph | o->svis | o->show | o->pt_on | o->ld;
 }
@@ -244,7 +252,8 @@ FW_XOV static void ov_pope(ov_t *o)  { hud_emit(o, 1); ov_flags(o); }
  * fraction of a video frame. In DDR3: call only with fw_xok(). */
 FW_XSTR ov_turn_t ov_turn[OV_S_TICKS + 1u] = {              /* by OV_S_* */
     ov_ctl, ov_logo, ov_logo2, ov_geo, hud_slot, ov_flags, hud_popup, hud_popup2, ov_pope, ov_fill, ov_curs,
-    hud_stat, hud_stat1, hud_stat2, hud_stat3, ov_state, ov_flags, ov_ticks };
+    hud_stat, hud_stat1, hud_stat2, hud_stat3, ov_state, ov_txt, ov_txtc, ov_txtr,
+    ov_flags, ov_ticks };
 /* the next turn with something to do, and a notch step in between each while a set is built. An
  * event starts the round again: a press must find the popup slot as the last one left it, and a
  * row half formatted is on no screen yet. */
@@ -261,6 +270,9 @@ FW_XOV static void ov_next(ov_t *o)
     if (s == OV_S_POP && !o->pvis) s = OV_S_FILL;
     if (s == OV_S_FILL && !o->up) s = OV_S_STAT;
     if (s == OV_S_STAT && !o->svis) s = OV_S_FLAGS;
+    if (s == OV_S_TXT && !(o->g & OVG_CDDA) && !o->tvis) s = OV_S_FLAGS;
+    if (s == OV_S_TXTC && (o->tx & (TX_ON | TX_RDY | TX_BAD)) != TX_ON) s = OV_S_TXTR;
+    if (s == OV_S_TXTR && !(o->tvis && ct.dirty)) s = OV_S_FLAGS;
     if (s > OV_S_FLAGS) s = OV_S_CTL;
     o->step = (uint8_t)s;
 }

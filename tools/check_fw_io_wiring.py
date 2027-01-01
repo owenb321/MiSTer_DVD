@@ -144,13 +144,15 @@ LIN_POS = 'toc_nav_on?(lin_blk_w-cdda_cur_start_w):lin_blk_w'
 # IN_TOC_HDR: io.h field (mask/bit/shift name) -> (wire, width), contiguous from bit 0
 TOC_HDR = {'TOC_H_N': ('toc_n_ent_w', 11), 'TOC_H_VALID': ('cdda_toc_valid_w', 1),
            'TOC_H_GEN_SH': ('toc_gen_w', 4), 'TOC_H_DIR': ('chap_dir', 1),
-           'TOC_H_MAG_SH': ('chap_mag', 5), 'TOC_H_NAV': ('toc_nav_w', 1)}
+           'TOC_H_MAG_SH': ('chap_mag', 5), 'TOC_H_NAV': ('toc_nav_w', 1),
+           'TOC_H_TXT': ('toc_txt_v', 1), 'TOC_H_TXG_SH': ('toc_txt_gen', 3)}
 # toc_store: port -> net
 TOC_STORE = {'clk': 'clk_sys', 'rst_n': 'reset_n', 'ioctl_download': 'ioctl_download',
              'ioctl_wr': 'ioctl_wr', 'ioctl_addr': 'ioctl_addr', 'ioctl_dout': 'ioctl_dout',
              'ioctl_index': 'ioctl_index', 'mount': 'start_streaming',
              'toc_valid': 'cdda_toc_valid_w', 'kind': 'toc_kind_w', 'nav_on': 'toc_nav_w',
              'n_ent': 'toc_n_ent_w', 'total_blk': 'toc_total_w', 'gen': 'toc_gen_w',
+             'txt_valid': 'toc_txt_v', 'txt_gen': 'toc_txt_gen',
              'raddr': 'toc_raddr', 'rdata': 'toc_rdata_w', 'fw_start': 'toc_fw_start',
              'fw_end': 'toc_fw_end', 'fw_trk': 'toc_fw_trk', 'fw_echo': 'toc_echo',
              'fw_fire': 'toc_fw_fire', 'fw_fire_end': 'toc_fw_fire_end',
@@ -209,7 +211,7 @@ LOGO_DRAW = {'clk': 'clk_sys', 'rst_n': 'reset_n', 'h_pos': 'ov_hx', 'v_pos': 'o
              'ioctl_dout': 'ioctl_dout', 'ioctl_index': 'ioctl_index', 'hdr': 'logo_hdr',
              'hdr_col': 'logo_hdr_col', 'logo_on': 'logo_on_w', 'logo_rgb': '{logo_r_w,logo_g_w,logo_b_w}'}
 LOGO_BASE = ('(logo_hold||cd_screen||(!media_seen&&!video_live_s2&&!img_streaming))&&!img_unplayable&&'
-             '!ioctl_download')
+             "!(ioctl_download&&ioctl_index==16'd0)")
 # EVENT bits no port uses (returned): a zero literal in ev_pulse
 RESERVED_EV = {}
 # A-B repeat's event wires, as ab_repeat_inst's ports were (whitespace-free); its
@@ -414,7 +416,7 @@ def check(emu_p, ioh_p, qsf_p, sys_p, make_p, toc_p, pc_p, th_p):
         iob = io0[0][1] if io0 else ''
         for p, w in (('clk', 'clk_sys'), ('rst_n', 'reset_n'), ('h_pos', 'ov_hx'), ('v_pos', 'ov_vy'),
                      ('short_h', "act_h_eff<=12'd288?ov_ah:12'd0"),
-                     ('we', conn(iob, 'ov_we')), ('waddr', (conn(iob, 'rw_addr') or '') + '[8:2]'),
+                     ('we', conn(iob, 'ov_we')), ('waddr', (conn(iob, 'rw_addr') or '') + '[9:2]'),
                      ('wdata', conn(iob, 'rw_wdata')),
                      ('pal_idx', 'sp_sel_col'), ('pal_rgb', '{pal_r,pal_g,pal_b}'), ('bar_on', 'bar_on_w'),
                      ('bar_rgb', '{bar_r_w,bar_g_w,bar_b_w}'), ('bar_alpha', 'bar_alpha_w'),
@@ -845,7 +847,7 @@ RED = [  # (name, file key, regex, replacement, arm that must fail)
     ('rl_tot',   'pc',   r'in->total_blk = FW_IN\(IN_T_LAST\) \+ 1u;', 'in->total_blk = FW_IN(IN_T_LAST);', '[map]'),
     ('rl_floor', 'pc',   r'in->prev_rbn  = prev <= s \? 0u : prev - s;', 'in->prev_rbn  = prev - s;', '[map]'),
     ('tb_fresh', 'toch', r'\(\(hdr >> TOC_H_GEN_SH\) & 15u\) == t->echo;', '1;', '[map]'),
-    ('tc_nav',   'emu',  r"9'd0, toc_nav_w, chap_mag,", "9'd0, cdda_toc_valid_w, chap_mag,", '[map]'),
+    ('tc_nav',   'emu',  r"toc_txt_v, toc_nav_w, chap_mag,", "toc_txt_v, cdda_toc_valid_w, chap_mag,", '[map]'),
     ('flag_swap', 'emu', r"scrub_tm_title, menu_nav, scrub_in_title", "menu_nav, scrub_tm_title, scrub_in_title", '[map]'),
     ('ioh_flag', 'ioh',  r'#define SCR_F_TM_TITLE 0x04u', '#define SCR_F_TM_TITLE 0x02u', '[map]'),
     ('ctl_swap', 'emu',  r'cdda_mode_w,( +)// 12 IN_LIN_CTL\n( +)raw_mode_w,', r'raw_mode_w,\1// 12 IN_LIN_CTL\n\2cdda_mode_w,', '[map]'),
@@ -933,17 +935,19 @@ RED = [  # (name, file key, regex, replacement, arm that must fail)
     ('tk_ev',    'emu',  r'hud_user_evt, trick_brk_ev, ab_cxl_ev, ab_edge, toc_skip_ev,', "hud_user_evt, ab_cxl_ev, ab_edge, trick_brk_ev, toc_skip_ev,", '[map]'),
     ('tk_evres', 'emu',  r'hud_user_evt, trick_brk_ev, ab_cxl_ev, ab_edge, toc_skip_ev,', "hud_user_evt, trick_brk_ev, 1'd0, ab_edge, toc_skip_ev,", '[map]'),
     ('ov_evswap', 'emu', r'pgc_loaded, hud_user_evt,', 'hud_user_evt, pgc_loaded,', '[map]'),
+    ('ov_addr',  'emu',  r'fw_rw_addr\[9:2\]', 'fw_rw_addr[8:2]', '[ov]'),
+    ('ov_addrl', 'emu',  r'fw_rw_addr\[8:2\]', 'fw_rw_addr[9:3]', '[logo]'),
     ('ov_box',   'emu',  r'logo_tt, ov_ah\[10:0\],', 'logo_tt, act_h_eff[10:0],', '[map]'),
     ('ov_short', 'emu',  r'\.short_h    \(act_h_eff <= 12.d288 \? ov_ah : 12.d0\)', ".short_h    (12'd0)", '[ov]'),
     ('ov_we',    'emu',  r'\.we         \(fw_ov_we\)', '.we         (fw_rw_we)', '[ov]'),
-    ('ov_addr',  'emu',  r'fw_rw_addr\[8:2\]', 'fw_rw_addr[9:3]', '[ov]'),
     ('tk_nev',   'emu',  r'\.NEV\(32\)', '.NEV(31)', '[map]'),
     ('pal_idx',  'emu',  r'\.pal_idx    \(sp_sel_col\)', '.pal_idx    (sp_spu_col)', '[ov]'),
     ('pal_ioh',  'ioh',  r'#define OV_PAL       0x70u', '#define OV_PAL       0x60u', '[ov]'),
     ('lg_retired', 'emu', r'// LINEAR-MODE RATE \+ CLOCK', 'pgc_palette v (.clk(clk_sys));\n// LINEAR-MODE RATE + CLOCK', '[retired]'),
     ('lg_vis',   'emu',  r'\.vis            \(logo_base\)', '.vis            (1\'b1)', '[logo]'),
     ('lg_box',   'emu',  r'(logo_draw_inst \([\s\S]*?)\.h_pos          \(ov_hx\)', r'\1.h_pos          (ov_h_gen)', '[logo]'),
-    ('lg_unpl',  'emu',  r'!img_unplayable && !ioctl_download;', '!ioctl_download;', '[logo]'),
+    ('lg_unpl',  'emu',  r'!img_unplayable && !\(ioctl', '!(ioctl', '[logo]'),
+    ('lg_index', 'emu',  r"!\(ioctl_download && ioctl_index == 16'd0\)", '!ioctl_download', '[logo]'),
     ('lg_tick',  'emu',  r'else if \(av_refresh_tick && logo_base\) logo_tt', 'else if (av_refresh_tick) logo_tt', '[logo]'),
     ('lg_ioh',   'ioh',  r'1u << 19 \| 1u << 28', '1u << 19 | 1u << 27', '[logo]'),
     ('lg_qsf',   'qsf',  r'(?m)^.*dvd/logo_draw\.sv$', '', '[ov]'),
@@ -958,6 +962,8 @@ RED = [  # (name, file key, regex, replacement, arm that must fail)
     # the track table (dvd/fw/toc.h, dvd/toc_store.sv)
     ('tc_hdr',   'emu',  r'toc_nav_w, chap_mag, chap_dir, toc_gen_w,', "toc_nav_w, chap_dir, chap_mag, toc_gen_w,", '[map]'),
     ('tc_ioh',   'ioh',  r'#define TOC_H_MAG_SH 17', '#define TOC_H_MAG_SH 18', '[map]'),
+    ('tc_txt',   'emu',  r'toc_txt_gen, toc_txt_v, toc_nav_w', 'toc_txt_v, toc_txt_gen, toc_nav_w', '[map]'),
+    ('tc_txtv',  'emu',  r'\.txt_valid      \(toc_txt_v\)', '.txt_valid      ()', '[map]'),
     ('tc_lin',   'emu',  r'lin_blk_w,( +)// 24 IN_TOC_LIN', r'lin_pos_blk,\1// 24 IN_TOC_LIN', '[map]'),
     ('tc_hi',    'emu',  r"15'd0, toc_rdata_w\[48:32\],", "15'd0, toc_rdata_w[47:31],", '[map]'),
     ('tc_ev',    'emu',  r'wire        toc_skip_ev = chap_pulse & toc_nav_on;', 'wire        toc_skip_ev = chap_pulse;', '[map]'),

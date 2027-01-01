@@ -34,11 +34,24 @@
 //      download START, long before its commit).
 //============================================================================
 
+//
+//  THE AUDIO CD's TEXT (docs/cdda.md "Names on screen"). Names come by a second download,
+//  TXT_INDEX, and live in entries 128..1023 of the same RAM: an audio CD's table uses 99 at
+//  most, so they cost no block RAM. Six bytes an entry (bytes 0-3 in start_blk, 4-5 in
+//  blk10), the whole blob, header included; the firmware reads them through the same window
+//  (dvd/fw/cdtext.h). tools/cdtext_ref.py states the format.
+//    - committed (txt_valid, txt_gen + 1) only if the magic, the version, n >= 1 and the
+//      exact length, a multiple of 6, all check out; anything else leaves no text;
+//    - a mount clears it, and so does any table that reaches entry 128 (a DVD-VR disc's);
+//    - it never touches toc_valid, gen or an entry below 128: a CD plays the same with it.
+//============================================================================
+
 `timescale 1ns/1ps
 `default_nettype none
 
 module toc_store #(
-    parameter [15:0] TOC_INDEX = 16'd250   // clear of PSX's 251
+    parameter [15:0] TOC_INDEX = 16'd250,  // clear of PSX's 251
+    parameter [15:0] TXT_INDEX = 16'd249   // an audio CD's names (the header's last section)
 )(
     input  wire        clk,
     input  wire        rst_n,
@@ -71,6 +84,8 @@ module toc_store #(
     output reg  [10:0] n_ent,          // 1..1024 while valid
     output reg  [31:0] total_blk,
     output reg  [3:0]  gen,            // +1 at every commit
+    output reg         txt_valid,      // entries 128.. hold this disc's text
+    output reg  [2:0]  txt_gen,        // +1 at every text commit
 
     // the firmware's window: rdata = {start flag, blk10, start_blk} one cycle later
     input  wire [9:0]  raddr,
@@ -115,6 +130,17 @@ module toc_store #(
     reg [9:0]  ram_wa;
     reg [48:0] ram_wd;
 
+    // the text download: its index, still good, the byte within an entry, the entry, the
+    // declared length
+    reg        txt_q, txt_ok;
+    reg [2:0]  tb;
+    reg [9:0]  te;
+    reg [15:0] txt_len;
+    wire       txt_here = ioctl_download & txt_q;
+    // ram_we one cycle on: whatever wrote, a table entry up there is not text
+    reg        ram_txt;
+    wire       over_txt = ram_we & ~ram_txt & |ram_wa[9:7];
+
     wire dl_here = ioctl_download & idx_q;
     wire fw_take = (fw_wk == 2'd0) && fw_wdata[31];
     // v1: 12-byte header, 4-byte entries; v2: 16 and 8. The version byte (4)
@@ -147,12 +173,16 @@ module toc_store #(
             ram_we <= 1'b0; ram_wa <= 10'd0; ram_wd <= 49'd0;
             toc_valid <= 1'b0; kind <= 2'd0; n_ent <= 11'd0; total_blk <= 32'd0;
             gen <= 4'd0; dl_own <= 1'b0;
+            txt_q <= 1'b0; txt_ok <= 1'b0; tb <= 3'd0; te <= 10'd0; txt_len <= 16'd0;
+            txt_valid <= 1'b0; txt_gen <= 3'd0; ram_txt <= 1'b0;
         end else begin
             dl_prev <= ioctl_download;
             ram_we  <= 1'b0;
+            ram_txt <= 1'b0;
 
             // A new disc invalidates the old disc's tracks immediately.
             if (mount) begin toc_valid <= 1'b0; n_ent <= 11'd0; dl_own <= 1'b0; end
+            if (mount | over_txt) begin txt_valid <= 1'b0; txt_ok <= 1'b0; end
 
             if (ioctl_download & ~dl_prev) begin
                 // hps_io latches ioctl_index BEFORE raising download
@@ -160,6 +190,10 @@ module toc_store #(
                 mg_ok     <= 1'b0; ver_ok <= 1'b0; ver2 <= 1'b0;
                 b5 <= 8'd0; b6 <= 8'd0; b7 <= 8'd0; tot_raw <= 32'd0;
                 last_addr <= 27'd0;
+                txt_q     <= (ioctl_index == TXT_INDEX);
+                if (ioctl_index == TXT_INDEX) begin
+                    txt_valid <= 1'b0; txt_ok <= 1'b1; tb <= 3'd0; te <= 10'd128; txt_len <= 16'd0;
+                end
                 // ⚠ Invalidate up front: the entry RAM is about to be written
                 // byte by byte, so from here until a clean commit the table is
                 // NOT trustworthy (cdda_toc.sv's never-garbage note).
@@ -209,6 +243,47 @@ module toc_store #(
                               end
                         default: ;                         // byte 7 reserved
                     endcase
+                end
+            end
+
+            // ---- the text, six bytes an entry --------------------------------
+            if (ioctl_wr & txt_here) begin
+                last_addr <= ioctl_addr;
+                case (ioctl_addr)
+                    27'd0: if (ioctl_dout != "C") txt_ok <= 1'b0;
+                    27'd1: if (ioctl_dout != "D") txt_ok <= 1'b0;
+                    27'd2: if (ioctl_dout != "T") txt_ok <= 1'b0;
+                    27'd3: if (ioctl_dout != "X") txt_ok <= 1'b0;
+                    27'd4: if (ioctl_dout != 8'd1) txt_ok <= 1'b0;
+                    27'd5: if (ioctl_dout == 8'd0) txt_ok <= 1'b0;
+                    27'd6: txt_len[7:0]  <= ioctl_dout;
+                    27'd7: txt_len[15:8] <= ioctl_dout;
+                    default: ;
+                endcase
+                tb <= (tb == 3'd5) ? 3'd0 : tb + 3'd1;
+                case (tb)
+                    3'd0: word[7:0]   <= ioctl_dout;
+                    3'd1: word[15:8]  <= ioctl_dout;
+                    3'd2: word[23:16] <= ioctl_dout;
+                    3'd3: word[31:24] <= ioctl_dout;
+                    3'd4: bk[7:0]     <= ioctl_dout;
+                    default: begin
+                        // te is 0 past entry 1023: too long, and nothing below 128 is touched
+                        if (te[9:7] == 3'd0) txt_ok <= 1'b0;
+                        else begin
+                            ram_we <= 1'b1; ram_wa <= te; ram_txt <= 1'b1;
+                            ram_wd <= {1'b0, ioctl_dout, bk[7:0], word};
+                            te <= te + 10'd1;
+                        end
+                    end
+                endcase
+            end
+            if (fw_w & txt_here) txt_ok <= 1'b0;       // word was shared: the text is not whole
+            if (~ioctl_download & dl_prev & txt_q) begin
+                txt_q <= 1'b0;
+                if (txt_ok && tb == 3'd0 && (last_addr + 27'd1) == {11'd0, txt_len} && !mount) begin
+                    txt_valid <= 1'b1;
+                    txt_gen   <= txt_gen + 3'd1;
                 end
             end
 
