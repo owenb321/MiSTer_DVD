@@ -112,7 +112,7 @@ files mounted and read back through the REAL `dvd_cdda.cpp`, byte for byte; two 
 layouts of one disc must produce one stream) and 12 mutations in
 `main/tests/run_tests.sh --red`, each matched on its own `FAIL` line.
 
-## Names on screen (`dev-cdtext`, 2026-12-31) — title, artist, album
+## Names on screen (MERGED PR #227, 2026-12-31) — title, artist, album
 
 Status, gates and measurements: `docs/status_log.md`. Scope by user decision: audio CDs only,
 offline first with an opt-in lookup, rows up with the status line, lowercase in the font.

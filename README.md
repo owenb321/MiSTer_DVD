@@ -80,7 +80,7 @@ know. It is not an endorsement of the approach — draw your own conclusions.
   [CD-i Digital Video](https://owenb321.github.io/MiSTer_DVD/formats/vcd-svcd/#cd-i-digital-video-discs)
   movie discs play too, from a `.cue` or the drive.
 - **[Audio CDs](https://owenb321.github.io/MiSTer_DVD/formats/physical-discs/#audio-cds)** — put a music CD in
-  the drive and it plays, with track skip and a per-track clock, the way a DVD player always
+  the drive and it plays, with track skip, a per-track clock and the track names when they are known, the way a DVD player always
   did (needs `MiSTer_DVDcss`). A ripped CD plays the same way from its
   [`.cue` sheet](https://owenb321.github.io/MiSTer_DVD/getting-started/loading/#playing-a-cue), and a
   [`.wav` file](https://owenb321.github.io/MiSTer_DVD/getting-started/loading/#playing-a-wav) plays

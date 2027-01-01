@@ -20,7 +20,7 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
 
 ---
 
-## Audio CD names on screen (🔧 branch `dev-cdtext`, ✅ HW-CONFIRMED 2027-01-01)
+## Audio CD names on screen (✅ MERGED PR #227, ✅ HW-CONFIRMED 2027-01-01)
 
 An audio CD or `.cue` shows the track title, artist and album above the status line. Design:
 `docs/cdda.md` "Names on screen".
@@ -71,7 +71,7 @@ Rig, read-only: the drive reports CD-Text support; HTTPS to MusicBrainz works fr
 - `hil_suite` quick tier against `main`: 14 of 14 checks PASS, 0 regressions, same move counts.
 - New Main with `main`'s core plays. A DVD: telemetry = `main`, 0 lates.
 
-**Next:** merge; a pressed CD with CD-Text when one turns up. The rig was rebooted once
+**Next:** a pressed CD with CD-Text when one turns up. The rig was rebooted once
 during the maintainer's disc swaps, reason not known; nothing above reproduced a hang.
 
 ## Composite colour on an external encoder: exact subcarrier (✅ MERGED PR #225; ✅ HW NTSC by eye 2026-12-31, ⏳ PAL)
