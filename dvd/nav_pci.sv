@@ -1,17 +1,19 @@
-// nav_pci.sv - DVD NAV-pack PCI/HLI capture + button state machine
-// (Phase-3 disc menus: button highlights + gamepad navigation).
+// nav_pci.sv - DVD NAV-pack PCI/HLI capture and the highlight's registers: the logic half of
+// the disc-menu buttons. The decisions are firmware (dvd/fw/hli.h, docs/firmware_model.md §4n):
+// which authored window is on screen, which button is selected, what fires. The RTL that made
+// them until 2026-12-26 is bench/dvd/ref/nav_pci_hw.sv, the oracle bench/dvd/fw_hli_tb.sv runs
+// beside the firmware, and it still carries the reasoning for every rule hli.h ports.
 //
-// Consumes the PCI byte stream ps_demux forwards for private_stream_2
-// substream 0x00 (pci_byte/pci_valid/pci_frame_start, accept-always), keeps
-// the HLI (highlight information, PCI bytes 0x60..0x315) in a DOUBLE-BUFFERED
-// sync-read BRAM, and runs the button state: arm/expire against the
-// presentation STC, current-button selection, D-pad link walking, and
-// activation (manual / auto_action / forced-activate). The renderer gets
-// REGISTERS ONLY (rect comparators + one 32-bit colour word) - display-hotspot
-// safe; the 8-byte button command goes to emu's micro-bridge on activation.
+// Consumes the PCI byte stream ps_demux forwards for private_stream_2 substream 0x00
+// (accept-always) and stores the HLI (PCI bytes 0x60..0x315) with vobu_s_ptm (0x0C..0x0F) in one
+// of FIVE banks: the one on screen, two pending windows, one waiting for the firmware, one
+// filling. At byte 0x315 the filled bank and that cycle's STC wait in the commit latch.
 //
-// Field layout (rel. to PCI data start; verified against libdvdread
-// nav_types.h/nav_read.c and real discs via tools/nav_extract.py):
+// The renderer gets REGISTERS ONLY (rect comparators + one 32-bit colour word) - display-hotspot
+// safe; the 8-byte button command goes to dvd_vm on activation.
+//
+// Field layout (rel. to PCI data start; verified against libdvdread nav_types.h/nav_read.c and
+// real discs via tools/nav_extract.py):
 //   hl_gi:  hli_ss u16@0x60 (low 2 bits: 0=none 1=NEW 2=equal 3=equal-but-cmds)
 //           hli_s_ptm@0x62 hli_e_ptm@0x66 (BE u32, 90 kHz; 0xFFFFFFFF = forever)
 //           btn_ns@0x71 (low 6) fosl_btnn@0x74 foac_btnn@0x75
@@ -19,75 +21,12 @@
 //   btni     @0x8E: 36 x 18 B: b0-2 coln[1:0]+x1[9:0]+zz+x2[9:0];
 //           b3-5 auto[1:0]+y1+zz+y2; b6-9 up/dn/lf/rt (low 6); b10-17 command
 //
-// v2 (HW round 1): the stream runs SECONDS ahead of presentation (VBUF), and
-// discs like Matrix author a FINITE per-VOBU HLI window with ss=1 on EVERY
-// NAV - a single committed slot gets replaced before its window ever opens
-// (highlight never showed) and re-resetting the selection each VOBU snapped
-// it back (~2/s). So commits now land in a PENDING slot and PROMOTE to the
-// display slot when the STC reaches their start time (hli_s_ptm; ss=0 uses
-// vobu_s_ptm to schedule the disarm) - intermediate pendings are simply
-// overwritten (identical content on these discs). The SELECTION PERSISTS
-// across promotes like the VM's SPRM8 (reset only when invalid, or fosl
-// forces); e_ptm display-gating is dropped (a successor HLI or scheduled
-// disarm replaces it - real menus rely on that, not on going dark).
-// BUTTON GROUPS BY DISPLAY MODE (spec-hardening Phase 3, 2026-08-18): a disc
-// may author 1..3 button-record groups (hl_gi.btngr_ns @0x6E[5:4]) with
-// 36/18/12 records each, one group per display type (btngrX_dsp_ty, 3-bit:
-// 000=4:3-normal, bit0=wide, bit1=letterbox, bit2=pan&scan — nav_types.h).
-// The Phase-1 library audit measured btngr_ns=2 on 230/302 discs (anamorphic
-// menus: group 1 = wide rects, group 2 = letterbox or pan&scan rects). The
-// button record base selects the FIRST group whose dsp_ty matches the
-// disp_wide/disp_mode inputs (group 1 fallback when nothing matches,
-// bit-identical for btngr_ns==1 discs); a mode change while armed refetches
-// the current button from the new group (rects swap; links/commands are
-// authored identical across groups).
-// ★ HW ROUND 1 LESSON (2026-08-18): what the CALLER must feed disp_mode is
-// the verdict of the RENDERED SUBPICTURE VARIANT, not the raw display mode.
-// Display-space groups assume the player composites the highlight at display
-// resolution; this core composites in SOURCE space and scales the composite,
-// so the aspect transform already applies to the highlight — feeding the raw
-// display mode double-applied it (T2 Letterbox / MiB Crop: split highlights).
-// emu therefore forces the wide verdict for menu-domain highlights (menus
-// render source-space stream-0 art) and passes sp_disp_mode only for in-title
-// highlights (which render the PR #115 mode-mapped substream variant). NOTE
-// libdvdnav itself always reads group 1 (highlight.c btnit[button-1]) — for
-// composite-then-scale pipelines that is geometrically correct, which is WHY
-// it gets away with it.
-// v2 scope still deferred: btn_se_e_ptm/CHG_COLCON, 32-bit 90 kHz STC compare.
-//
-// FOREVER-HLI DISARM IMMUNITY (T2 boot-menu fix): a scheduled ss=0 disarm (off_v) must
-// not tear down a highlight the disc authored with hli_e_ptm == 0xFFFFFFFF ("forever").
-// Menus reached after a preceding animation cell (T2's "theatrical/special" selector sits
-// on an indefinite still after a ~9 s fly-in) leave that animation's trailing ss=0 parked
-// as a pending disarm on the OLD cell's presentation timeline; once we settle on the still
-// the STC keeps advancing (a real player freezes it on a still) and eventually crosses the
-// stale off time, disarming a forever highlight ~10 s in - after which Select mis-routed to
-// resume and the menu restarted. `h_forever` (captured from f_eptm) gates off_due so an
-// armed forever HLI is immune. See f_eptm capture + off_due below.
+// THE STORE: four byte lanes of 1K. Word address = {page[3:0], cur[7:2]}, page = 3*bank +
+// cur[9:8], and the last 22 bytes (0x300..0x315) wrap to the bank's page 0, whose first 0x60
+// bytes no HLI uses; vobu_s_ptm sits there too, at 0x4C. So the write address needs no
+// subtractor and a bank is 768 bytes, not 1,024.
 
-module nav_pci #(
-    // Fallback promotion timer (video live, STC never due). RE-TUNED 2026-08-05
-    // (highlight-early polish): the age starts when the HLI arms at the PARSE
-    // front — i.e. near the START of a menu transition, not its end — so a short
-    // timer promoted mid-animation on every disc. The settled-menu case now has
-    // its own trigger (menu_settled below, faster AND correct); this timer is
-    // only the safety net for LOOPING motion menus that never park on a still,
-    // RE-TUNED to ~1 s (2026-08-06): every PARKING menu promotes via settle now,
-    // so the timer's only clients are LOOPING motion menus (MiB pages/root) whose
-    // page transitions are sub-second — 2.5 s felt sluggish there (HW). A looping
-    // menu with a >1 s fly-in would highlight mid-animation; none observed (T2's
-    // long fly-ins PARK and ride settle).
-    parameter [26:0] PROMOTE_FALLBACK = 27'd27_000_000,
-    // How far ahead of the clock an authored window may sit and still be treated
-    // as "simply early" rather than "never coming due" -- 4 s of 90 kHz STC,
-    // comfortably above any real VBUF parse lead (~2 s) and far below the stuck
-    // compares the fallback exists to rescue. See nxt_future below.
-    parameter [31:0] FUTURE_HORIZON  = 32'd360_000,
-    // RE-JUDGE TOLERANCE (issue #176): at a content re-anchor, a pending window
-    // whose s_ptm sits at most this far BEHIND the new clock still belongs to the
-    // new timeline (its window opens with the cell's first picture). 0.1 s.
-    parameter [31:0] RJ_TOL          = 32'd9_000
-) (
+module nav_pci (
     input  wire        clk,           // clk_sys
     input  wire        rst_n,         // pipe_rst_n: a load/seek/jump clears nav state
 
@@ -206,7 +145,7 @@ module nav_pci #(
     // pgc_error reason latch. pend_age stays: it drives PROMOTE_FALLBACK.)
 
     // state read-backs
-    output wire        btns_armed,    // an HLI with buttons is committed
+    output reg         btns_armed,    // an HLI with buttons is committed
     // An HLI WITH BUTTONS is parsed and waiting to promote (either pending slot).
     // emu's user Still off needs "no buttons" to mean none on screen AND none on
     // the way: at a still's entry the menu's HLI is usually still pending until
@@ -214,7 +153,7 @@ module nav_pci #(
     output wire        btns_pend,
     output reg   [5:0] btn_sel,       // current button (1-based)
     output reg         user_move,     // pulse: a D-pad press moved btn_sel (dvd_vm: SPRM8 follows again)
-    output wire  [5:0] dbg_btn_ns,
+    output reg   [5:0] dbg_btn_ns,
     // EARLY "a multi-button in-title menu HLI has been parsed" — asserts as soon
     // as the PCI (NAV pack) is parsed, i.e. BEFORE the promotion the display path
     // waits on, and stays through commit. emu uses this to open the subpicture
@@ -232,810 +171,180 @@ module nav_pci #(
     // DVD-FORK DEBUG (nav_trace, docs/hil_play_harness.md): the promoted HLI's
     // authored start PTS (hli_s_ptm), valid from the hli_arm pulse on, so the
     // event log can say how late a menu's buttons went live against the STC.
-    output wire [31:0] dbg_h_sptm,
+    output wire [31:0] dbg_h_sptm,     // = dbg_nxt_sptm: one register, written before either pulse
     // DVD-FORK DEBUG (nav_trace X0/X1, issue #176): a re-judge at a content
     // re-anchor (pulse; dbg_rj_ok = the pending window was taken onto the new
     // timeline) and a FALLBACK promotion (pulse), with the head pending's s_ptm.
-    output wire        dbg_rj,
-    output wire        dbg_rj_ok,
-    output wire        dbg_fb_promo,
+    output reg         dbg_rj,
+    output reg         dbg_rj_ok,
+    output reg         dbg_fb_promo,
     output wire [31:0] dbg_nxt_sptm,
     // The newest PCI's vobu_s_ptm: the start PTS of the VOBU the demux front just
     // parsed. The VM snapshot latches it with the STC, so the host can take the demux
     // lead off the HUD clock and save the DISPLAYED picture's time (docs/nav_engine.md
     // §10). A debug-style read port: nothing in nav_pci changes.
-    output wire [31:0] vobu_sptm
+    output reg  [31:0] vobu_sptm,
+
+    // THE FIRMWARE'S WINDOW (docs/firmware_model.md §4n): fw_io's 0x2000_8000 range.
+    input  wire        hw_stb,        // held until hw_ack
+    input  wire        hw_we,
+    input  wire [13:2] hw_addr,
+    input  wire [31:0] hw_wdata,
+    output wire        hw_ack,
+    output reg  [31:0] hw_rdata,
+    output wire        hw_want,       // latched work is waiting (the benches' clock gate)
+    // Sticky, and it survives this module's reset: a commit arrived while one still waited
+    // for the firmware, and was dropped (telemetry word 26 [5]).
+    output reg         hli_ovr = 1'b0
 );
 
 // =========================================================================
-// HLI store: 4 banks x 1024 B, sync read. Fill writes PCI bytes 0x60..0x315
-// (694 B) at bank offset 0..693; fill_bank rotates avoiding the display and
-// pending banks.
+// THE STORE AND THE FILL
 // =========================================================================
-reg [7:0]  hbuf [0:4095];
-reg [1:0]  fill_bank;
-reg [1:0]  disp_bank;
-reg [11:0] h_raddr;
-reg [7:0]  h_rdata;
-always @(posedge clk) h_rdata <= hbuf[h_raddr];
+(* ramstyle = "M10K, no_rw_check" *) reg [7:0] hb0 [0:1023];
+(* ramstyle = "M10K, no_rw_check" *) reg [7:0] hb1 [0:1023];
+(* ramstyle = "M10K, no_rw_check" *) reg [7:0] hb2 [0:1023];
+(* ramstyle = "M10K, no_rw_check" *) reg [7:0] hb3 [0:1023];
 
-// ---- fill: byte index within the PCI packet + field capture ----
-reg [9:0]  fidx;               // current PCI byte index (0..979)
+reg  [9:0] fidx;                              // current PCI byte index (0..979)
 wire [9:0] cur = pci_frame_start ? 10'd0 : fidx;
-reg [23:0] facc;               // rolling accumulator (BE u32 assembly)
-reg [1:0]  f_ss;
-reg [31:0] f_vptm;             // pci_gi.vobu_s_ptm (schedules ss=0 disarms)
-reg [31:0] f_sptm;
-reg        f_forever;          // hli_e_ptm == 0xFFFFFFFF (area pass 2026-09-10: the only
-                               // use of the 32-bit e_ptm was this all-ones test)
-reg [5:0]  f_btn_ns, f_fosl, f_foac;
-reg [1:0]  f_grns;             // hl_gi.btngr_ns (1..3; 0 treated as 1)
-reg [2:0]  f_g1ty, f_g2ty, f_g3ty;   // btngrX_dsp_ty (bit0 wide, bit1 LB, bit2 P&S)
-
-// PENDING slots, waiting for the STC to reach their windows. ARM (ss=1/2/3)
-// and DISARM (ss=0) are held SEPARATELY (a cell-boundary ss=0 must not fight
-// the following re-arm). CRITICAL park policy (HW round 3, the Matrix
-// 'dark with blips' pattern): keep the EARLIEST-s_ptm pending, not the
-// newest - the stream front leads the screen by seconds, so newest-wins let
-// every VOBU overwrite the pending with a LATER start time before it came
-// due: promotion only fired when the stream STALLED (the observed blip
-// cadence). Earliest-wins promotes on the display schedule; later identical
-// commits simply re-park after each promote. A commit whose s_ptm is >0.7 s
-// BELOW the pending's is a TIMELINE RESTART (the menu cell-loop's backward
-// PTS jump): it replaces the pending and clears a stale disarm.
-reg        nxt_v;
-reg [1:0]  nxt_bank;
-reg [1:0]  nxt_ss;
-reg        seeded;       // btn_sel re-seeded from hl_btnn since the last reset
-reg [31:0] nxt_sptm;
-reg        nxt_pre;       // commit happened before its s_ptm (crossing-only schedule gate)
-reg [5:0]  nxt_btn_ns, nxt_fosl, nxt_foac;
-reg        nxt_forever;         // pending arm authored hli_e_ptm == 0xFFFFFFFF (never auto-disarm)
-reg [1:0]  nxt_grns;
-reg [2:0]  nxt_g1ty, nxt_g2ty, nxt_g3ty;
-// ★ SECOND PENDING STAGE (2026-09-14). One slot is not enough when the disc
-// authors a SEQUENCE of windows: the parse front runs a VBUF depth (~1.4 s on
-// this disc) ahead of the display, so SEVERAL authored windows are in flight at
-// once. With one slot the later ones were discarded for having a later s_ptm,
-// and by the time the head promoted the front had already moved past them --
-// nothing of that window was ever offered again, so it arrived on the ~1 s
-// fallback instead of on schedule. MEASURED over the real cell-17 NAV packs
-// (16 windows, the shortest 0.5/0.73 s): monster windows served on time were
-// 9/9 at a 300 ms lead but 8/9 at 600-1100 ms, 7/9 at 1300-1600 ms and 5/9 at
-// 1800 ms -- exactly the reported "I definitely hit it and it says I missed".
-// ⚠ Slot 1 holds only a commit strictly LATER than the head, so when it is
-// empty every rule below reduces EXACTLY to the one-slot behaviour -- which is
-// what lets the existing nav_pci_tb pass unchanged.
-// ⚠ Bank budget: 4 banks = display + head + slot 1 + fill, exactly. A third
-// pending stage would need the HLI store to grow.
-reg        nx2_v;
-reg [1:0]  nx2_bank;
-reg [1:0]  nx2_ss;
-reg [31:0] nx2_sptm;
-reg        nx2_pre;
-reg [5:0]  nx2_btn_ns, nx2_fosl, nx2_foac;
-reg        nx2_forever;
-reg [1:0]  nx2_grns;
-reg [2:0]  nx2_g1ty, nx2_g2ty, nx2_g3ty;
-reg        off_v;              // pending disarm
-reg [31:0] off_sptm;
-reg [26:0] pend_age;           // cycles the current ARM pending has waited (video live)
-
-always @(posedge clk)
-    if (pci_valid && cur >= 10'h060 && cur <= 10'h315)
-        hbuf[{fill_bank, cur - 10'h060}] <= pci_byte;
-
-// next fill bank: rotate, skipping the display and BOTH pending banks. With
-// 4 banks and 3 exclusions exactly one remains, which is the budget noted at
-// nx2_v above.
-function [1:0] next_bank(input [1:0] b, input [1:0] d, input [1:0] n,
-                         input [1:0] n2, input n2_used);
-    reg [1:0] c;
-    integer   k;
-    begin
-        c = b + 2'd1;
-        for (k = 0; k < 3; k = k + 1)
-            if (c == d || c == n || (n2_used && c == n2)) c = c + 2'd1;
-        next_bank = c;
-    end
-endfunction
+reg  [2:0] fill;                              // the bank being written
+reg  [2:0] spare;                             // ... and the next one (valid while !cm_v)
+wire       is_vptm = (cur[9:2] == 8'd3);      // 0x0C..0x0F -> 0x4C..0x4F
+wire       f_store = pci_valid &&
+                     (cur[9:8] == 2'd0 ? (is_vptm || cur[7:5] >= 3'd3) :
+                      cur[9:8] == 2'd3 ? (cur[7:0] <= 8'h15) : 1'b1);
+wire [3:0] f_page  = {fill, 1'b0} + {1'b0, fill} + ((cur[9:8] == 2'd3) ? 4'd0 : {2'd0, cur[9:8]});
+wire [9:0] f_wa    = {f_page, cur[7], cur[6] | is_vptm, cur[5:2]};
+reg [31:0] h_q;
+always @(posedge clk) begin
+    if (f_store && cur[1:0] == 2'd0) hb0[f_wa] <= pci_byte;
+    if (f_store && cur[1:0] == 2'd1) hb1[f_wa] <= pci_byte;
+    if (f_store && cur[1:0] == 2'd2) hb2[f_wa] <= pci_byte;
+    if (f_store && cur[1:0] == 2'd3) hb3[f_wa] <= pci_byte;
+    // big-endian, as the packet is: the firmware's fields are shifts of whole words
+    h_q <= {hb0[hw_addr[11:2]], hb1[hw_addr[11:2]], hb2[hw_addr[11:2]], hb3[hw_addr[11:2]]};
+end
 
 // =========================================================================
-// Committed (display) HLI state
+// THE COMMIT LATCH, the latched inputs, the window
 // =========================================================================
-reg        armed;
-reg [5:0]  h_btn_ns, h_foac;
-// The ARMED HLI's own s_ptm -- i.e. WHICH authored window is on screen. The
-// 2026-09-10 area pass removed this as write-only; it is load-bearing again,
-// and is now READ (see `arm_is_cont`), so it must not be reclaimed a second
-// time. Telling the window on screen apart from the one being committed is the
-// whole of the whack-a-mole fix.
-reg [31:0] h_sptm;
-reg [1:0]  h_grns;             // committed btngr_ns + per-group display types
-reg [2:0]  h_g1ty, h_g2ty, h_g3ty;
-// A committed HLI authored with hli_e_ptm == 0xFFFFFFFF ("forever" - buttons persist
-// until a jump/seek). Such a highlight must NOT be torn down by a scheduled ss=0
-// disarm: menus reached after a preceding animation/transition cell park the front's
-// trailing ss=0 (highlight-off) as a pending disarm on the OLD cell's presentation
-// timeline; once we settle on the (indefinite-still) menu the STC keeps advancing and
-// would eventually cross that stale off time and kill a highlight the disc authored to
-// hold forever (T2 boot "theatrical/special" selector - the highlight vanished ~10 s in,
-// then Select mis-routed to resume). Gating off_due on this preserves the forever HLI.
-reg        h_forever;
+reg        own;                               // the firmware has claimed since the last reset
+reg  [1:0] t = 2'd0;                          // cycles into the access
+assign     hw_ack = hw_stb && (t == 2'd2);
+wire       act    = hw_stb && (t == 2'd1);    // the access acts here, once
+wire       w_reg  = act && hw_we && hw_addr[13];
+wire       w_own  = w_reg && own;
+wire [3:0] ra     = hw_addr[5:2];
 
-// fetch FSM: pulls the selected button's 18-byte record + its colour group's
-// {sel, act} words out of the display bank into registers.
-localparam F_IDLE = 3'd0, F_BTN_A = 3'd1, F_BTN_D = 3'd2,
-           F_COL_A = 3'd3, F_COL_D = 3'd4, F_DONE = 3'd5;
-reg [2:0]  fstate;
-reg [4:0]  f_i;                // byte counter within the fetch
-reg [1:0]  b_coln;             // selected button's colour number (1..3)
-reg [1:0]  b_auto;             // auto_action_mode
-reg [5:0]  b_up, b_dn, b_lf, b_rt;
-reg [31:0] coli_sel, coli_act;
-reg [55:0] bsh;                // record assembly shift (cmd needs 7 bytes + current)
-reg        fetched;            // rect/links/cmd/coli regs are valid
-reg        fetch_req;          // (re)fetch the current button
-reg        auto_pend;          // numpad select+activate: fire once the fetch completes
-reg        moved;              // selection changed via nav (auto_action trigger)
+reg        f_nz, f_btn, f_multi;              // the filling HLI: hli_ss != 0, ... with buttons, ... > 1
+reg        cm_v, cm_btn, cm_multi;            // a commit waits for the firmware
+reg  [2:0] cm_bank;
+reg [31:0] cm_stc;                            // the STC at its commit ("before its window" is a fact
+                                              // about that cycle, not about the firmware's look)
+reg        fw_pend, fw_seen;                  // btns_pend / hli_seen as the firmware has them
+wire       commit = pci_valid && (cur == 10'h315);
+// TAKE (ra 1) frees the latch. A commit while one waits is dropped (hli_ovr) and its bank
+// refilled; one in TAKE's own cycle is not.
+wire       take   = w_own && (ra == 4'd1);
 
-// activation flash: show the ACT colour word for ~0.6 s
-reg [23:0] act_tmr;
-wire       act_hold = (act_tmr != 24'd0);
+// The latched inputs (STAT [8:0]); ACK clears, and a set in the same cycle wins.
+//   {settled, re-anchor, force, num, act, rt, lf, dn, up}
+reg  [8:0] lat;
+// A park or a re-anchor that comes while a commit waits belongs AFTER it (the park promotes that
+// window, not the one it replaces; the re-anchor is judged against it): held here, and latched
+// when the firmware takes the commit.
+reg        park_aft, ra_aft;
+wire       park_set = (menu_settled && (!cm_v || take)) || (park_aft && take);
+wire       ra_set   = (stc_reanchor && (!cm_v || take)) || (ra_aft && take);
+wire [8:0] lat_set = {park_set, ra_set,
+                      sel_force && (sel_force_btn != 6'd0), num_sel, nav_act, nav_rt, nav_lf, nav_dn, nav_up};
+reg  [5:0] force_q, num_q;
 
-assign btns_armed = armed && (h_btn_ns != 6'd0);
-assign btns_pend  = (nxt_v && (nxt_btn_ns != 6'd0)) || (nx2_v && (nx2_btn_ns != 6'd0));
-assign dbg_btn_ns = h_btn_ns;
-assign dbg_h_sptm = h_sptm;
-assign dbg_nxt_sptm  = nxt_sptm;
-assign vobu_sptm     = f_vptm;
-// early multi-button-menu detect: pending (parsed, pre-promote) OR committed.
-assign hli_seen   = (nxt_v && (nxt_btn_ns > 6'd1)) || (armed && (h_btn_ns > 6'd1));
+wire [31:0] stat = {own, 5'd0, fill, cm_bank, disp_mode, disp_wide, 1'b0, keep_sel, stc_fresh, video_live,
+                    1'b0, 1'b0, cm_v, 1'b0, lat};
 
-// pending slots due? (32-bit 90 kHz compare). Promotion is STRICTLY at
-// s_ptm - no apply-immediately-when-disarmed shortcut: at a menu (re)entry
-// the STC anchors on the first video PTS ~= the first NAV's s_ptm, so the
-// highlight appears WITH the video instead of floating over the old frame
-// during the load (MiB HW round 2). A disarm due at/before an arm applies
-// first (the authored gap).
-// SIGNED distance dues (robust across the loop's backward STC re-anchor)
-wire signed [31:0] nxt_dist = stc[31:0] - nxt_sptm;
-wire signed [31:0] off_dist = stc[31:0] - off_sptm;
-// STC-scheduled promotion (normal case: STC has reached hli_s_ptm). Two gates:
-//  - nxt_pre: the commit happened BEFORE the window start (only real crossings
-//    schedule; an already-due-at-arm compare carries no timing information);
-//  - clock trust: the STC is display-coherent — the load flushed (stc_fresh)
-//    or a still park has proven the display caught up (settled_seen). After a
-//    keep_vbuf hop the parse-anchored clock leads the screen, and per-VOBU
-//    re-commits straddle it, minting fake "crossings" early by the display lag
-//    (row-26 probe: src=sched age~0 through every transition).
-reg settled_seen;
-always @(posedge clk)
-    if (!rst_n)            settled_seen <= 1'b0;
-    else if (menu_settled) settled_seen <= 1'b1;
+// Early answers, both a superset for at most the pass that takes the commit: hli_seen must
+// open the subpicture gate before the next sector (faster than a pass), and a waiting HLI
+// with buttons already vetoes a user's Still off.
+assign hli_seen  = fw_seen || (cm_v && cm_multi);
+assign btns_pend = fw_pend || (cm_v && cm_btn);
+assign hw_want   = !own || cm_v || (|lat[7:0]);
 
-// ★ TIMELINE COHERENCE (2026-09-07). The scheduled path compares stc against an
-// s_ptm, and that comparison is only meaningful while both name the same timeline.
-// `hli_coherent` says the pending HLI was committed AFTER the clock's most recent
-// content re-anchor -- i.e. nothing has moved the clock off the timeline the PTM
-// was authored against since it arrived.
-//
-// This is what stc_fresh was reaching for with `~keep_vbuf` and could not express:
-// that was a guess about which HOPS tend to skew the clock, made when the clock was
-// anchored on the demux front and no signal existed for "the clock moved". The
-// free-running display-anchored STC exports one, so ask it directly.
-//
-// ⚠ The fallbacks below STAY. They are not redundant -- they are what covers the
-// incoherent case, which still exists: a menu hop re-anchors, and any HLI parsed
-// before that re-anchor is genuinely unschedulable. Deleting them (which tying
-// stc_fresh to 1 effectively did) is what cost Harry Potter and Scene It their
-// highlights on 20260907_1249 -- a stale ss=0 disarm is perpetually "due" against a
-// clock it does not share a timeline with, and off_due OUTRANKS nxt_due below.
-reg hli_commit_p;                       // one clk: a PTM was committed
-wire hli_commit = hli_commit_p;
-reg hli_coherent;
-// ★ RE-JUDGE AT A CONTENT RE-ANCHOR (issue #176, 2026-10-23). A cell whose PTS
-// RESTARTS sends its HLI while the clock still reads the previous cell's timeline
-// (the reader leads the display), so the commit cannot be scheduled, and the clock's
-// re-anchor at the new cell's first picture then declared it incoherent: only the
-// ~1 s fallback was left, timed from the commit, not from the picture. Mad Dog VTS 15
-// cell 2 is a 0.93 s window that armed 0.81 s late that way. So, shortly after a
-// re-anchor (once the new clock value has landed in av_sync), a pending window whose s_ptm
-// is no more than RJ_TOL BEHIND the NEW clock is taken onto the new timeline:
-// coherent, and nxt_pre = 1, so it promotes at its own s_ptm (at once if it opens with
-// the cell's first picture). A pending further behind is from some other timeline and
-// is left untrusted, exactly as before, for the fallback. One far AHEAD waits for its
-// s_ptm, and past FUTURE_HORIZON the fallback still rescues it (nxt_future). This replaces dev-cellcmdhold5's
-// "a scoring window committed past its start arms at once", which armed on the
-// commit, up to a reader lead before the picture.
-// ⚠ The clock and the re-anchor pulse cross from clk_dec on SEPARATE paths, and the
-// clock's path (emu pts_cdc_stc -> av_sync's mirror) only delivers a new value on
-// each 90 kHz STC tick, i.e. every ~300 clk_sys cycles. dev-cellcmdhold7..9 waited
-// 255 cycles -- less than one mirror period -- and so sometimes judged against the OLD
-// timeline (HIL, hold9: X0 ok=0 logged at STC 4.074, just before the jump to 0.108;
-// VTS 15 cell 2 then armed by the fallback, after its verdict). The re-judge now
-// waits 4095 cycles (~152 us at 27 MHz, ~13 mirror updates; nothing at a frame's
-// scale), so it always reads the NEW clock.
-reg [11:0] rj_cnt;
-always @(posedge clk)
-    if (!rst_n)               rj_cnt <= 12'd0;
-    else if (stc_reanchor)    rj_cnt <= 12'd4095;
-    else if (rj_cnt != 12'd0) rj_cnt <= rj_cnt - 12'd1;
-wire               rj_go  = (rj_cnt == 12'd1);
-wire signed [31:0] rj_d   = nxt_sptm - stc[31:0];
-wire signed [31:0] rj_d2  = nx2_sptm - stc[31:0];
-wire rj_ok  = nxt_v && (nxt_btn_ns != 6'd0) && (rj_d  >= -$signed(RJ_TOL));
-wire rj_ok2 = nx2_v && (nx2_btn_ns != 6'd0) && (rj_d2 >= -$signed(RJ_TOL));
-always @(posedge clk)
-    if (!rst_n)            hli_coherent <= 1'b0;
-    else if (stc_reanchor) hli_coherent <= 1'b0;   // the clock left this timeline
-    else if (hli_commit)   hli_coherent <= 1'b1;   // a PTM arrived on the current one
-    else if (rj_go && rj_ok) hli_coherent <= 1'b1; // the pending belongs to the new one
-assign dbg_rj    = rj_go && nxt_v;
-assign dbg_rj_ok = rj_ok;
+reg [31:0] trc_sptm;
+assign dbg_h_sptm   = trc_sptm;
+assign dbg_nxt_sptm = trc_sptm;
 
-wire stc_trusted = (stc_fresh || settled_seen) && hli_coherent;
-wire nxt_sched = nxt_v && nxt_pre && !nxt_dist[31] && stc_trusted;
-// FALLBACK promotion: an armed pending that has waited > PROMOTE_FALLBACK with
-// video live but the STC never became due (keep_vbuf STC/parse-front skew).
-// Only for a real ARM (buttons present) so an ss=0-style empty pending doesn't
-// spuriously "promote". Disarm (off_due) still wins below.
-// ★ A PENDING THAT IS STILL WAITING FOR ITS OWN FUTURE WINDOW IS NOT STUCK
-// (2026-09-14). The fallback exists for a pending whose STC compare will NEVER
-// come due -- the keep_vbuf skew, where the clock sits on another timeline. It
-// was firing on pendings that were simply EARLY: whenever the parse front leads
-// the display by more than PROMOTE_FALLBACK (~1 s, and a title at this disc's
-// ~10 Mbps mux buffers about that), every window was committed more than a
-// second before its start, aged out, and promoted EARLY -- the highlight ran
-// ahead of the picture by up to a second. On the whack-a-mole that means the
-// NEXT window's buttons answer a press aimed at the monster on screen.
-// The guard is a measurement, not a timer: with a TRUSTED clock (the same test
-// the scheduled path uses) and a commit made before its window, a compare that
-// says "not yet" is informative and must be waited out. An untrusted clock
-// still falls back, so the menu rescue this timer exists for is untouched.
-// ⚠ BOUNDED BY A HORIZON, and nav_pci_tb T7 is why. "Wait for a window that has
-// not started yet" must not become "wait for ever": an HLI whose s_ptm sits far
-// beyond the clock is not an early commit, it is a compare that will never come
-// due -- which is the case the fallback was built for (T7 parks one 28.7 s
-// ahead). A genuine parse-front lead is bounded by the VBUF: 2 MB at a DVD's
-// ~1 MB/s of video is ~2 s, so anything inside FUTURE_HORIZON is plausibly just
-// early and anything beyond it is not this mechanism.
-wire [31:0] nxt_ahead = nxt_sptm - stc[31:0];   // valid only while nxt_dist[31]
-wire nxt_future   = stc_trusted && nxt_pre && nxt_dist[31] &&
-                    (nxt_ahead < FUTURE_HORIZON);
-wire nxt_fallback = nxt_v && (nxt_btn_ns != 6'd0) && video_live && !nxt_future &&
-                    (menu_settled || (pend_age >= PROMOTE_FALLBACK));
-wire nxt_due = nxt_sched || nxt_fallback;
-// A forever-armed HLI (h_forever) is immune to a scheduled disarm - a stale ss=0 from a
-// preceding animation cell must not kill it (see h_forever). Only blocks the tear-down of
-// an ALREADY-armed forever highlight; a disarm arriving before any arm (armed==0) still
-// clears the pending slot as before.
-// DISARM also requires the TRUSTED clock (2026-08-05 round 3): on an untrusted
-// (keep_vbuf-hop) timeline the per-VOBU ss=0 disarms are perpetually "due"
-// (STC past their off_sptm), and because off_due OUTRANKS nxt_due in the apply
-// block, they cleared arms and starved pending promotions for tens of seconds
-// (MiB return-to-main: timer due at 2.5 s, applied at ~40 s — row-26 probe).
-// A disarm scheduled against a meaningless clock is itself meaningless; it
-// waits (new arms simply overwrite) until the clock is trusted again.
-wire off_due = off_v && !off_dist[31] && stc_trusted &&
-               (!nxt_due || $signed(off_sptm - nxt_sptm) <= 0) &&
-               !(armed && h_forever);
-assign dbg_fb_promo = nxt_fallback && !nxt_sched && !off_due;   // nav_trace X1
-// timeline restart: a new arm >0.7 s (63000 ticks) behind the parked one
-wire arm_restart = nxt_v && $signed(f_sptm - nxt_sptm) < -32'sd63000;
-
-// ★ A CONTINUATION OF THE WINDOW ALREADY ON SCREEN MUST NOT RE-PARK (2026-09-14,
-// the Scooby-Doo 2 whack-a-mole). The park policy above says a repeated commit
-// is harmless because "identical content re-parks after each promote anyway" --
-// true of a LOOPING MENU, which re-sends one HLI for ever, and false of a disc
-// that authors a SEQUENCE of windows. That game cuts each round cell into
-// consecutive HLI windows (hli_ss=1 one VOBU before each window starts, hli_ss=2
-// every VOBU in between); each window makes ONE direction a hit and the other
-// three a miss. Once a window is armed, its own continuation re-parked it with
-// nxt_pre=0 -- promotable ONLY through the ~1 s fallback timer -- and the single
-// slot then DISCARDED the next window's ss=1 for having a later s_ptm. The armed
-// set trailed the picture by up to ~1.5 s, so pressing the monster's direction
-// fired the previous window's miss: "I pressed the right button and it said I
-// missed".
-// ⚠ ss=3 is NOT suppressed: that is "same buttons, CHANGED commands", which must
-// take effect. ⚠ And a continuation while nothing is armed still parks -- a seek
-// landing mid-window has only continuations left to arm from (bench arm [E]).
-wire arm_is_cont = armed && (f_ss == 2'd2) && (f_sptm == h_sptm);
-
-// ★ A SCHEDULABLE COMMIT OUTRANKS ONE THAT CAN ONLY TIME OUT. A pending parked
-// with nxt_pre=0 has no authored presentation time left to wait for -- only
-// PROMOTE_FALLBACK -- so holding a still-schedulable commit behind it trades
-// real timing for a guess. Reachable when the clock is briefly untrusted, which
-// each round start is (a LinkCN seek re-anchors it).
-// ⚠ This cannot disturb the repeated-content case the earliest-wins rule exists
-// for: those commits SHARE an s_ptm, and stc only advances, so a later commit of
-// the same window can never regain the schedulability an earlier one lacked.
-wire sched_outranks = nxt_v && !nxt_pre && ($signed(stc[31:0] - f_sptm) < 0);
-
-
-// ---- button-group choice by display mode ------------------------------------
-// wanted display type: 4:3 content wants a plain-4:3 group (dsp_ty == 000);
-// 16:9 content wants the group whose dsp_ty bit matches the presentation.
-wire [2:0] want_ty = !disp_wide          ? 3'b000 :
-                     (disp_mode == 2'd1) ? 3'b010 :   // letterbox
-                     (disp_mode == 2'd2) ? 3'b100 :   // pan&scan
-                                           3'b001;    // wide
-wire g1_hit = (want_ty == 3'b000) ? (h_g1ty == 3'b000) : |(h_g1ty & want_ty);
-wire g2_hit = (want_ty == 3'b000) ? (h_g2ty == 3'b000) : |(h_g2ty & want_ty);
-wire g3_hit = (want_ty == 3'b000) ? (h_g3ty == 3'b000) : |(h_g3ty & want_ty);
-wire [1:0] grns_eff = (h_grns == 2'd0) ? 2'd1 : h_grns;   // 0 is illegal: treat as 1
-// first matching group wins; group 1 is the universal fallback (= v1 behaviour)
-wire [1:0] want_grp = g1_hit                          ? 2'd0 :
-                      (grns_eff >= 2'd2 && g2_hit)    ? 2'd1 :
-                      (grns_eff == 2'd3 && g3_hit)    ? 2'd2 : 2'd0;
-// group base: 36/btngr_ns records of 18 B each (2 groups: 18*18=324; 3: 12*18=216)
-wire [10:0] grp_off = (want_grp == 2'd0) ? 11'd0   :
-                      (grns_eff == 2'd2) ? 11'd324 :            // group 2 of 2
-                      (want_grp == 2'd1) ? 11'd216 : 11'd432;   // groups 2/3 of 3
-// selected button record base within the bank: 0x2E + group base + (btn_sel-1)*18
-wire [10:0] btn_base = 11'h02E + grp_off + ({5'd0, btn_sel} - 11'd1) * 11'd18;
-reg  [1:0]  grp_q;             // group the fetched registers came from
-// colour group base: 0x16 + (coln-1)*8  (coln 0 is treated as 1 - some discs
-// author coln=0 on buttons and players use group 1)
-wire [10:0] col_base = 11'h016 +
-                       {9'd0, (b_coln == 2'd0 ? 2'd0 : b_coln - 2'd1), 3'b000};
+// ⚠ NOT RESET. The flag must outlive the seek or jump that resets everything else here; and the
+// window must answer while rst_n is low, or the CPU (every transport function) stalls on it.
+always @(posedge clk) begin
+    if (rst_n && commit && cm_v && !take) hli_ovr <= 1'b1;
+    t <= (hw_stb && !hw_ack) ? t + 2'd1 : 2'd0;
+    if (act)
+        hw_rdata <= !hw_addr[13] ? h_q :
+                    (ra == 4'd0) ? stat :
+                    (ra == 4'd1) ? stc[31:0] :
+                    (ra == 4'd2) ? cm_stc : {14'd0, hl_btnn, num_q, force_q};
+end
 
 always @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
-        hli_commit_p <= 1'b0;
-        fidx      <= 10'd0;
-        facc      <= 24'd0;
-        f_ss      <= 2'd0;
-        f_vptm    <= 32'd0;
-        fill_bank <= 2'd0;
-        disp_bank <= 2'd3;
-        nxt_v     <= 1'b0;
-        nxt_pre   <= 1'b0;
-        nxt_bank  <= 2'd2;
-        nxt_ss    <= 2'd0;
-        nxt_sptm  <= 32'd0;
-        nxt_btn_ns<= 6'd0;
-        nxt_fosl  <= 6'd0;
-        nxt_foac  <= 6'd0;
-        nxt_forever<= 1'b0;
-        nx2_v     <= 1'b0;
-        nx2_bank  <= 2'd1;
-        nx2_ss    <= 2'd0;
-        nx2_sptm  <= 32'd0;
-        nx2_pre   <= 1'b0;
-        nx2_btn_ns<= 6'd0;
-        nx2_fosl  <= 6'd0;
-        nx2_foac  <= 6'd0;
-        nx2_forever<= 1'b0;
-        nx2_grns  <= 2'd0;
-        nx2_g1ty  <= 3'd0; nx2_g2ty <= 3'd0; nx2_g3ty <= 3'd0;
-        off_v     <= 1'b0;
-        off_sptm  <= 32'd0;
-        pend_age  <= 27'd0;
-        armed     <= 1'b0;
-        h_btn_ns  <= 6'd0;
-        h_sptm    <= 32'd0;
-        h_foac    <= 6'd0;
-        h_forever <= 1'b0;
-        btn_sel   <= 6'd1;
-        seeded    <= 1'b0;
-        fstate    <= F_IDLE;
-        fetched   <= 1'b0;
-        fetch_req <= 1'b0;
-        auto_pend <= 1'b0;
-        moved     <= 1'b0;
-        user_move <= 1'b0;
-        hl_on     <= 1'b0;
-        hl_x1 <= 10'd0; hl_x2 <= 10'd0; hl_y1 <= 10'd0; hl_y2 <= 10'd0;
-        hl_coli   <= 32'd0;
-        btn_cmd   <= 64'd0;
-        btn_cmd_valid <= 1'b0;
-        hli_arm   <= 1'b0;
-        act_tmr   <= 24'd0;
-        h_raddr   <= 12'd0;
-        f_i       <= 5'd0;
-        b_coln    <= 2'd0;
-        b_auto    <= 2'd0;
-        b_up <= 6'd0; b_dn <= 6'd0; b_lf <= 6'd0; b_rt <= 6'd0;
-        coli_sel  <= 32'd0;
-        coli_act  <= 32'd0;
-        bsh       <= 56'd0;
-        f_sptm    <= 32'd0;
-        f_forever <= 1'b0;
-        f_btn_ns  <= 6'd0;
-        f_fosl    <= 6'd0;
-        f_foac    <= 6'd0;
-        f_grns    <= 2'd0;
-        f_g1ty    <= 3'd0; f_g2ty <= 3'd0; f_g3ty <= 3'd0;
-        nxt_grns  <= 2'd0;
-        nxt_g1ty  <= 3'd0; nxt_g2ty <= 3'd0; nxt_g3ty <= 3'd0;
-        h_grns    <= 2'd0;
-        h_g1ty    <= 3'd0; h_g2ty <= 3'd0; h_g3ty <= 3'd0;
-        grp_q     <= 2'd0;
+        fidx <= 10'd0; fill <= 3'd0; spare <= 3'd1;
+        f_nz <= 1'b0; f_btn <= 1'b0; f_multi <= 1'b0;
+        cm_v <= 1'b0; cm_btn <= 1'b0; cm_multi <= 1'b0; cm_bank <= 3'd0; cm_stc <= 32'd0;
+        lat <= 9'd0; park_aft <= 1'b0; ra_aft <= 1'b0; force_q <= 6'd0; num_q <= 6'd0;
+        own <= 1'b0;
+        fw_pend <= 1'b0; fw_seen <= 1'b0;
+        hl_on <= 1'b0; hl_x1 <= 10'd0; hl_x2 <= 10'd0; hl_y1 <= 10'd0; hl_y2 <= 10'd0;
+        hl_coli <= 32'd0; btn_cmd <= 64'd0; btn_cmd_valid <= 1'b0;
+        btns_armed <= 1'b0; btn_sel <= 6'd1; user_move <= 1'b0; dbg_btn_ns <= 6'd0;
+        hli_arm <= 1'b0; dbg_rj <= 1'b0; dbg_rj_ok <= 1'b0; dbg_fb_promo <= 1'b0;
+        trc_sptm <= 32'd0; vobu_sptm <= 32'd0;
     end else begin
-        // ⚠ INSIDE the else, not before the `if`. An assignment ahead of an
-        // async-reset `if (!rst_n)` leaves the signal not holding its value outside
-        // the clock edge, and Quartus refuses to infer the register at all
-        // (Error 10818) -- while Icarus accepts it happily. Caught by the build,
-        // not by simulation.
-        hli_commit_p  <= 1'b0;                 // default: one-cycle pulse
-        btn_cmd_valid <= 1'b0;                 // default: one-cycle pulse
-        hli_arm       <= 1'b0;                 // default: one-cycle pulse
-        user_move     <= 1'b0;                 // default: one-cycle pulse
-        // RE-SEED the selection from the VM's HL_BTNN in the first cycle after a
-        // reset (see the hl_btnn port). An async reset value must be a constant,
-        // so the reset branch parks btn_sel at 1 and this overrides it one cycle
-        // later -- long before any NAV pack can arrive, since ps_demux is on the
-        // same pipe reset. FIRST in the block so that every later write in this
-        // same cycle (sel_force, the arm's persistence/fosl rule) still wins.
-        // A VM value of 0 means "no opinion" and leaves the default.
-        if (!seeded) begin
-            seeded <= 1'b1;
-            if (hl_btnn != 6'd0) btn_sel <= hl_btnn;
-        end
-        if (act_tmr != 24'd0) act_tmr <= act_tmr - 24'd1;
-
-        // Age the pending ARM while it waits with video live (fallback timer).
-        // Frozen if no pending, if the STC path is already due, or video dead.
-        // ⚠ frozen while the pending is legitimately early (nxt_future), so the
-        // timer cannot bank age against a window that has not happened yet and
-        // then fire the instant the clock loses trust.
-        if (nxt_v && nxt_btn_ns != 6'd0 && video_live && !nxt_sched && !nxt_future) begin
-            if (pend_age != 27'h7FFFFFF) pend_age <= pend_age + 27'd1;
-        end else
-            pend_age <= 27'd0;
-
-        // RE-JUDGE (see rj_go): a pending taken onto the new timeline is a
-        // commit made BEFORE its window. Placed ahead of FILL so a commit in the
-        // same cycle (which sets nxt_pre itself) wins.
-        if (rj_go && rj_ok)  nxt_pre <= 1'b1;
-        if (rj_go && rj_ok2) nx2_pre <= 1'b1;
-
-        // ------------------------------------------------------------
-        // FILL: capture header fields + store the HLI window. Commit at
-        // the last HLI byte (0x315).
-        // ------------------------------------------------------------
+        // ---- fill ----
         if (pci_valid) begin
             fidx <= cur + 10'd1;
-            facc <= {facc[15:0], pci_byte};
-            case (cur)
-            10'h00F: f_vptm   <= {facc, pci_byte};   // pci_gi.vobu_s_ptm
-            10'h061: f_ss     <= pci_byte[1:0];      // hli_ss (low 2 of u16)
-            10'h065: f_sptm   <= {facc, pci_byte};   // hli_s_ptm
-            10'h069: f_forever<= (&facc) && (&pci_byte); // hli_e_ptm == 0xFFFFFFFF
-            10'h06E: begin                           // btn_md hi: btngr_ns + gr1_dsp_ty
-                f_grns <= pci_byte[5:4];
-                f_g1ty <= pci_byte[2:0];
+            if (cur == 10'h061) f_nz <= (pci_byte[1:0] != 2'd0);
+            if (cur == 10'h071) begin
+                f_btn   <= f_nz && (pci_byte[5:0] != 6'd0);
+                f_multi <= f_nz && (pci_byte[5:1] != 5'd0);
             end
-            10'h06F: begin                           // btn_md lo: gr2/gr3 dsp_ty
-                f_g2ty <= pci_byte[6:4];
-                f_g3ty <= pci_byte[2:0];
+        end
+        // ---- the window ----
+        if (w_reg && ra == 4'd9) own <= 1'b1;                          // CLAIM
+        lat <= (lat & ~((w_own && ra == 4'd0) ? hw_wdata[8:0] : 9'd0)) | lat_set;
+        park_aft <= (park_aft || (menu_settled && cm_v)) && !take;
+        ra_aft   <= (ra_aft   || (stc_reanchor && cm_v)) && !take;
+        if (lat_set[6]) force_q <= sel_force_btn;
+        if (lat_set[5]) num_q   <= num_btn;
+        // ---- the commit latch ----
+        if (take) begin cm_v <= 1'b0; spare <= hw_wdata[2:0]; end
+        if (commit && (!cm_v || take)) begin
+            cm_v <= 1'b1; cm_bank <= fill; fill <= take ? hw_wdata[2:0] : spare; cm_stc <= stc[31:0];
+            cm_btn <= f_btn; cm_multi <= f_multi;
+        end
+        // ---- the outputs ----
+        if (w_own) case (ra)
+            4'd2: {hl_x1, hl_x2} <= {hw_wdata[29:20], hw_wdata[17:8]};   // the record's bytes 0-3, raw
+            4'd3: {hl_y1, hl_y2} <= {hw_wdata[21:12], hw_wdata[9:0]};    // ... and bytes 2-5
+            4'd4: hl_coli        <= hw_wdata;
+            4'd5: btn_cmd[63:32] <= hw_wdata;
+            4'd6: btn_cmd[31:0]  <= hw_wdata;
+            4'd7: trc_sptm       <= hw_wdata;
+            4'd8: begin                                                // STATE
+                btn_sel    <= hw_wdata[5:0];
+                dbg_btn_ns <= hw_wdata[11:6];
+                btns_armed <= hw_wdata[12];
+                hl_on      <= hw_wdata[12];
+                fw_pend    <= hw_wdata[13];
+                fw_seen    <= hw_wdata[14];
             end
-            10'h071: f_btn_ns <= pci_byte[5:0];
-            10'h074: f_fosl   <= pci_byte[5:0];
-            10'h075: f_foac   <= pci_byte[5:0];
-            10'h315: begin
-                // COMMIT into the matching PENDING slot (promotion below
-                // applies it at its presentation time). Newer commits of the
-                // same kind overwrite an unpromoted older one.
-                if (f_ss == 2'd0) begin
-                    // DISARM: keep the earliest scheduled one
-                    if (!off_v || $signed(f_vptm - off_sptm) < 0) begin
-                        off_v    <= 1'b1;
-                        off_sptm <= f_vptm;
-                    end
-                end else if (!arm_is_cont &&
-                             (!nxt_v || arm_restart || sched_outranks ||
-                              $signed(f_sptm - nxt_sptm) < 0)) begin
-                    // ARM: park if the slot is free, this one is EARLIER, or
-                    // the timeline restarted (menu loop) - else discard (the
-                    // parked earlier one promotes first; identical content
-                    // re-parks after each promote anyway)
-                    nxt_v     <= 1'b1;
-                    // CROSSING-ONLY SCHEDULE (2026-08-05, the highlight-early
-                    // branch regression — row-26 probe: EVERY promotion was
-                    // src=sched with age 0, i.e. stc >= s_ptm ALREADY AT ARM).
-                    // A compare that is already true when the HLI commits is a
-                    // stale/foreign-timeline artifact (the parse-anchored STC
-                    // lands at/past the cell's own start ptm), not an authored
-                    // schedule — promoting on it paints the highlight over the
-                    // still-playing transition. Only a GENUINE crossing (commit
-                    // with stc < s_ptm, then the STC reaches it — the Matrix
-                    // finite-window case) may use the scheduled path; an
-                    // already-due commit waits for menu_settled / the timer.
-                    hli_commit_p <= 1'b1;        // this PTM is on the clock's CURRENT timeline
-                    nxt_pre   <= $signed(stc[31:0] - f_sptm) < 0;
-                    nxt_bank  <= fill_bank;
-                    nxt_ss    <= f_ss;
-                    nxt_sptm  <= f_sptm;
-                    nxt_btn_ns<= f_btn_ns;
-                    nxt_fosl  <= f_fosl;
-                    nxt_foac  <= (f_ss == 2'd1) ? f_foac : 6'd0;
-                    nxt_forever<= f_forever;
-                    nxt_grns  <= f_grns;
-                    nxt_g1ty  <= f_g1ty;
-                    nxt_g2ty  <= f_g2ty;
-                    nxt_g3ty  <= f_g3ty;
-                    fill_bank <= next_bank(fill_bank, disp_bank, fill_bank, nx2_bank, nx2_v);
-                    if (arm_restart) off_v <= 1'b0;   // stale old-pass disarm
-                    // ⚠ TAKING A WINDOW INTO THE HEAD DROPS ITS DUPLICATE FROM
-                    // THE QUEUE. A window can legitimately reach the queue first
-                    // (it was later than the then-head) and the head afterwards
-                    // (sched_outranks, once the earlier head went stale). Left
-                    // in place, the duplicate SHIFTED BACK INTO THE HEAD when
-                    // the real one promoted, and blocked every later commit for
-                    // that window -- measured as an hli_ss=3 re-commit never
-                    // reaching the display (arm [F]).
-                    if (nx2_v && f_sptm == nx2_sptm) nx2_v <= 1'b0;
-                end else if (!arm_is_cont && nxt_v &&
-                             $signed(f_sptm - nxt_sptm) > 0 &&
-                             (!nx2_v || $signed(f_sptm - nx2_sptm) < 0)) begin
-                    // QUEUE BEHIND THE HEAD. A commit for a window strictly
-                    // LATER than the head used to be discarded here, and with a
-                    // VBUF lead longer than the head's window the front had
-                    // already passed it by the time the head promoted -- nothing
-                    // of that window was ever offered again. Keep the EARLIEST
-                    // such commit; anything later than slot 1 is still dropped
-                    // (it will be re-sent while slot 1 drains).
-                    nx2_v      <= 1'b1;
-                    nx2_pre    <= $signed(stc[31:0] - f_sptm) < 0;
-                    nx2_bank   <= fill_bank;
-                    nx2_ss     <= f_ss;
-                    nx2_sptm   <= f_sptm;
-                    nx2_btn_ns <= f_btn_ns;
-                    nx2_fosl   <= f_fosl;
-                    nx2_foac   <= (f_ss == 2'd1) ? f_foac : 6'd0;
-                    nx2_forever<= f_forever;
-                    nx2_grns   <= f_grns;
-                    nx2_g1ty   <= f_g1ty;
-                    nx2_g2ty   <= f_g2ty;
-                    nx2_g3ty   <= f_g3ty;
-                    fill_bank  <= next_bank(fill_bank, disp_bank, nxt_bank, fill_bank, 1'b1);
-                end
-            end
+            4'd10: vobu_sptm     <= hw_wdata;
             default: ;
-            endcase
-        end
-
-        // ------------------------------------------------------------
-        // PROMOTE the pending HLI when the presentation clock reaches it.
-        // Selection PERSISTS (SPRM8 semantics): reset only when invalid
-        // for the new HLI, or a forced-select (fosl) demands a button.
-        // ------------------------------------------------------------
-        if (off_due) begin
-            off_v   <= 1'b0;
-            armed   <= 1'b0;
-            fetched <= 1'b0;
-            h_forever <= 1'b0;
-        end else if (nxt_due) begin
-            // SHIFT slot 1 down into the head. When slot 1 is empty this is
-            // exactly the old `nxt_v <= 0`, which is why one-slot behaviour --
-            // and every existing nav_pci_tb scenario -- is unchanged.
-            // ⚠ pend_age belongs to the HEAD, so it restarts with the new one;
-            // leaving it would let a just-shifted pending fallback-promote at
-            // once on the previous head's accrued age.
-            nxt_v      <= nx2_v;
-            nxt_bank   <= nx2_bank;
-            nxt_ss     <= nx2_ss;
-            nxt_sptm   <= nx2_sptm;
-            nxt_pre    <= nx2_pre;
-            nxt_btn_ns <= nx2_btn_ns;
-            nxt_fosl   <= nx2_fosl;
-            nxt_foac   <= nx2_foac;
-            nxt_forever<= nx2_forever;
-            nxt_grns   <= nx2_grns;
-            nxt_g1ty   <= nx2_g1ty;
-            nxt_g2ty   <= nx2_g2ty;
-            nxt_g3ty   <= nx2_g3ty;
-            nx2_v      <= 1'b0;
-            pend_age   <= 27'd0;
-            if (nxt_btn_ns == 6'd0) begin
-                armed   <= 1'b0;
-                fetched <= 1'b0;
-                h_forever <= 1'b0;
-            end else begin
-                disp_bank <= nxt_bank;
-                armed     <= 1'b1;
-                hli_arm   <= 1'b1;
-                h_btn_ns  <= nxt_btn_ns;
-                h_sptm    <= nxt_sptm;      // which authored window is now on screen
-                h_foac    <= nxt_foac;
-                h_forever <= nxt_forever;
-                h_grns    <= nxt_grns;
-                h_g1ty    <= nxt_g1ty;
-                h_g2ty    <= nxt_g2ty;
-                h_g3ty    <= nxt_g3ty;
-                // DVD-FORK FIX: forced-select must apply on a NEW HLI
-                // (hli_ss==1), not only on a not-armed -> armed edge. `armed`
-                // reads its PRE-assignment value here, so the old `!armed` gate
-                // silently dropped fosl whenever one HLI replaced another while
-                // the highlight stayed armed -- which is exactly what a
-                // title-domain game does VOBU to VOBU. Scooby-Doo 2's Wickles
-                // Manor floor maze authors 5 buttons: 1-4 are the compass
-                // directions with auto-action (landing the highlight FIRES them)
-                // and 5 is the neutral centre, with fosl=5 to park there. Losing
-                // it defaulted the highlight to button 1 (= left), which
-                // self-activated and moved the player before any input.
-                // hli_ss==2/3 are CONTINUATIONS of the same HLI: re-applying
-                // fosl there would fight the player's own D-pad, so they are
-                // excluded (same test the foac commit above uses).
-                // A restore's landing keeps the restored selection when it is a
-                // button of this HLI (keep_sel; Mad Dog's route menu, fosl 1, saved
-                // on button 2). Otherwise the rules below, as on any entry.
-                if (keep_sel && btn_sel != 6'd0 && btn_sel <= nxt_btn_ns)
-                    ;                                // the restored button stands
-                else if (nxt_fosl != 6'd0 && nxt_fosl <= nxt_btn_ns &&
-                    (!armed || nxt_ss == 2'd1))
-                    btn_sel <= nxt_fosl;             // forced select on a NEW HLI
-                else if (btn_sel == 6'd0 || btn_sel > nxt_btn_ns)
-                    btn_sel <= 6'd1;
-                fetch_req <= 1'b1;
-                fetched   <= 1'b0;
-            end
-        end
-
-        // ------------------------------------------------------------
-        // NAV / ACTIVATE (only with a fetched button under an armed HLI)
-        // ------------------------------------------------------------
-        if (btns_armed && fetched) begin
-            if (nav_up || nav_dn || nav_lf || nav_rt) begin
-                // link 0 = stay; out-of-range links clamp to stay
-                if (nav_up && b_up != 6'd0 && b_up <= h_btn_ns && b_up != btn_sel) begin
-                    btn_sel <= b_up; fetch_req <= 1'b1; fetched <= 1'b0; moved <= 1'b1; user_move <= 1'b1;
-                end
-                if (nav_dn && b_dn != 6'd0 && b_dn <= h_btn_ns && b_dn != btn_sel) begin
-                    btn_sel <= b_dn; fetch_req <= 1'b1; fetched <= 1'b0; moved <= 1'b1; user_move <= 1'b1;
-                end
-                if (nav_lf && b_lf != 6'd0 && b_lf <= h_btn_ns && b_lf != btn_sel) begin
-                    btn_sel <= b_lf; fetch_req <= 1'b1; fetched <= 1'b0; moved <= 1'b1; user_move <= 1'b1;
-                end
-                if (nav_rt && b_rt != 6'd0 && b_rt <= h_btn_ns && b_rt != btn_sel) begin
-                    btn_sel <= b_rt; fetch_req <= 1'b1; fetched <= 1'b0; moved <= 1'b1; user_move <= 1'b1;
-                end
-            end
-            if (nav_act) begin
-                btn_cmd_valid <= 1'b1;
-                act_tmr       <= 24'hFFFFFF;       // ~0.62 s ACT-colour flash
-            end
-        end
-
-        // VM selection force (after the nav block: the VM's write wins a
-        // same-cycle race, matching SPRM8-is-authoritative semantics)
-        if (sel_force && sel_force_btn != 6'd0) begin
-            if (!armed) begin
-                btn_sel <= sel_force_btn;          // stored for the next arm
-            end else if (sel_force_btn <= h_btn_ns) begin
-                btn_sel   <= sel_force_btn;
-                fetch_req <= 1'b1;
-                fetched   <= 1'b0;
-            end
-        end
-
-        // NUMPAD select+activate (keyboard digit key). Force the selection to the
-        // typed button and mark it for activation once the fetch completes (auto_pend
-        // fires btn_cmd_valid in F_DONE with the freshly-loaded command). Only inside
-        // an armed HLI and in range; a no-op otherwise. Setting btn_sel here also
-        // updates dvd_vm's sprm8_eff (btns_armed shadow) so the command sees SPRM8=N.
-        if (num_sel && armed && num_btn != 6'd0 && num_btn <= h_btn_ns) begin
-            btn_sel   <= num_btn;
-            fetch_req <= 1'b1;
-            fetched   <= 1'b0;
-            auto_pend <= 1'b1;
-        end
-
-        // ------------------------------------------------------------
-        // FETCH: 18-byte button record, then the colour group's 8 bytes
-        // (sync-read BRAM: address one cycle ahead of data).
-        // ------------------------------------------------------------
-        case (fstate)
-        F_IDLE: if (fetch_req && armed) begin
-            fetch_req <= 1'b0;
-            f_i       <= 5'd0;
-            grp_q     <= want_grp;            // record which group this fetch reads
-            h_raddr   <= {disp_bank, 10'd0} + {1'b0, btn_base};
-            fstate    <= F_BTN_A;
-        end
-        F_BTN_A: begin                          // h_rdata lags h_raddr by 1
-            h_raddr <= h_raddr + 12'd1;
-            fstate  <= F_BTN_D;
-        end
-        F_BTN_D: begin
-            // consume byte f_i of the button record
-            bsh <= {bsh[47:0], h_rdata};
-            case (f_i)
-            5'd2: begin                          // b0-2: coln + x1 + x2
-                b_coln <= bsh[15:14];
-                hl_x1  <= bsh[13:4];
-                hl_x2  <= {bsh[1:0], h_rdata};
-            end
-            5'd5: begin                          // b3-5: auto + y1 + y2
-                b_auto <= bsh[15:14];
-                hl_y1  <= bsh[13:4];
-                hl_y2  <= {bsh[1:0], h_rdata};
-            end
-            5'd6: b_up <= h_rdata[5:0];
-            5'd7: b_dn <= h_rdata[5:0];
-            5'd8: b_lf <= h_rdata[5:0];
-            5'd9: b_rt <= h_rdata[5:0];
-            5'd17: btn_cmd <= {bsh[55:0], h_rdata};
-            default: ;
-            endcase
-            if (f_i == 5'd17) begin
-                f_i     <= 5'd0;
-                h_raddr <= {disp_bank, 10'd0} + {1'b0, col_base};
-                fstate  <= F_COL_A;
-            end else begin
-                f_i     <= f_i + 5'd1;
-                h_raddr <= h_raddr + 12'd1;
-                // stay in F_BTN_D (address already advanced in F_BTN_A/here)
-            end
-        end
-        F_COL_A: begin
-            h_raddr <= h_raddr + 12'd1;
-            fstate  <= F_COL_D;
-        end
-        F_COL_D: begin
-            bsh <= {bsh[47:0], h_rdata};
-            if (f_i == 5'd3) coli_sel <= {bsh[23:0], h_rdata};
-            if (f_i == 5'd7) coli_act <= {bsh[23:0], h_rdata};
-            if (f_i == 5'd7) begin
-                fetched <= 1'b1;
-                fstate  <= F_DONE;
-            end else begin
-                f_i     <= f_i + 5'd1;
-                h_raddr <= h_raddr + 12'd1;
-            end
-        end
-        F_DONE: begin
-            // Activate the freshly-fetched button when: a numpad digit forced it
-            // (auto_pend), or an auto_action button was ARRIVED at via nav
-            // (moved). btn_cmd now holds this button's command, so the fired
-            // activation is race-free.
-            //   ★ The forced-ACTIVATE arm (h_foac == btn_sel fired btn_cmd_valid
-            //   here) was DELETED 2026-08-27 (menu-link fix): libdvdnav does not
-            //   implement foac at all (only fosl, dvdnav.c:814), only 18 NAV
-            //   packs library-wide author it, and it was the one nav path that
-            //   could start playback with no keypress — indistinguishable from
-            //   the "arrow launched the movie" failure. The forced-SELECT hop
-            //   below stays (spec-correct, harmless).
-            if (auto_pend ||
-                (b_auto == 2'd1 && moved)) begin
-                btn_cmd_valid <= 1'b1;
-                act_tmr       <= 24'hFFFFFF;
-            end
-            auto_pend <= 1'b0;
-            moved     <= 1'b0;
-            fstate    <= F_IDLE;
-        end
-        default: fstate <= F_IDLE;
         endcase
-
-        // foac forced-SELECT: hop the selection there ONCE at commit, then
-        // clear h_foac unconditionally (previously the activate arm cleared it;
-        // without the clear a user navigating away would be dragged back).
-        if (fstate == F_IDLE && !fetch_req && armed && h_foac != 6'd0) begin
-            if (h_foac <= h_btn_ns && h_foac != btn_sel) begin
-                btn_sel   <= h_foac;
-                fetch_req <= 1'b1;
-                fetched   <= 1'b0;
-            end
-            h_foac <= 6'd0;
-        end
-
-        // display mode changed while armed (OSD aspect toggle / menu V_ATR
-        // update landing after the arm): the fetched rect belongs to the old
-        // group — refetch the same button from the newly-wanted group.
-        if (fstate == F_IDLE && !fetch_req && armed && fetched &&
-            want_grp != grp_q) begin
-            fetch_req <= 1'b1;
-            fetched   <= 1'b0;
-        end
-
-        // ------------------------------------------------------------
-        // Renderer registers
-        // ------------------------------------------------------------
-        hl_on   <= btns_armed && fetched;
-        hl_coli <= act_hold ? coli_act : coli_sel;
+        // one-cycle pulses, in the cycle STATE's levels change
+        {dbg_fb_promo, dbg_rj_ok, dbg_rj, user_move, hli_arm, btn_cmd_valid} <=
+            (w_own && ra == 4'd8) ? hw_wdata[21:16] : 6'd0;
     end
 end
 

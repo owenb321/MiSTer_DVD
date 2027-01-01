@@ -27,6 +27,12 @@ What is checked:
           Job 9 (rd_mount.h, the byte-0 probe): each W_*/R_*, and S_INIT opens JOB_MOUNT.
           Job 8 (rd_sel.h, the title sets and the header gate): the same, that jump_go
           opens JOB_JUMP in every domain, and that no two GO codes share a number
+  [vm]    the second window (the DVD VM, 4m): fw_io's vw_stb/vw_ack/vw_rdata and the shared
+          rw_we/rw_addr/rw_wdata are dvd_vm_inst's vw_* nets, and vm.h's EV / PARK / CLAIM /
+          GPRM-copy addresses land where vm_fw_port decodes them
+  [hli]   the third window (the button decisions, 4n): fw_io's hw_* and the shared
+          rw_we/rw_addr/rw_wdata are nav_pci_inst's hw_* nets; nav_pci's hli_ovr is a term
+          of fw_fault; hli.h's registers, STAT bits, STATE bits and pulses are nav_pci's
 Exit 0 = wired; 1 = named failures. --red mutates copies and requires each to fail
 exactly its arm.
 """
@@ -146,6 +152,103 @@ def case_arms(src):
     return arms
 
 
+def check_vm(emu, fio, fb, d, vm, vmh):
+    """[vm]: the VM window (docs/firmware_model.md 4m)."""
+    fails = []
+    vms = instances(emu, 'dvd_vm')
+    if len(vms) != 1:
+        return [f'[vm] expected one dvd_vm in emu.sv ({len(vms)})']
+    vb = vms[0][1]
+    # we / addr / wdata are shared with the reader's window; stb / ack / rdata are its own
+    for a_port, b_port in (('vw_stb', 'vw_stb'), ('rw_we', 'vw_we'), ('rw_addr', 'vw_addr'),
+                           ('rw_wdata', 'vw_wdata'), ('vw_ack', 'vw_ack'), ('vw_rdata', 'vw_rdata')):
+        a, b = conn(fb, a_port), conn(vb, b_port)
+        if not a or a != b or not re.fullmatch(r'\w+', a):
+            fails.append(f'[vm] fw_io_inst.{a_port} ({a}) and dvd_vm_inst.{b_port} ({b}) are not one net')
+    # vm.h's addresses against vm_fw_port's decode (vw_addr = the byte address [13:2])
+    want = {'VI': 0x4000, 'VEV': 0x4100, 'VPM': 0x4200, 'VO': 0x5000, 'VPARK': 0x5080,
+            'VCLAIM': 0x5084, 'VGPRM': 0x50C0, 'VCMD': 0x6000}
+    v = {m.group(1): int(m.group(2), 16) for m in
+         re.finditer(r'(?m)^#define\s+(V\w+)(?:\([^)]*\))?\s+\(\*\(volatile[^)]*\)\s*\(?0x([0-9A-Fa-f]+)u', vmh)}
+    for n, off in want.items():
+        if v.get(n) != 0x20000000 + off:
+            fails.append(f'[vm] vm.h {n} at {hex(v[n]) if n in v else None}, not {hex(0x20000000 + off)}')
+    for text, what in ((r"a_ev\s*=\s*vw_addr\[13:8\]\s*==\s*6'd1\s*;", 'EV at +0x100'),
+                       (r"a_pm\s*=\s*vw_addr\[13:9\]\s*==\s*5'd1\s*;", 'the program map at +0x200'),
+                       (r"w_park\s*=\s*a_wo\s*&&\s*\(vw_addr\[7:2\]\s*==\s*6'h20\)", 'PARK at 0x5080, owned'),
+                       (r"w_claim\s*=\s*a_wr\s*&&\s*\(vw_addr\[7:2\]\s*==\s*6'h21\)", 'CLAIM at 0x5084, unowned'),
+                       (r"out_stb\s*=\s*a_wo\s*&&\s*!vw_addr\[7\]\s*;", 'the output ports at 0x5000, owned')):
+        if not re.search(text, vm):
+            fails.append(f'[vm] vm_fw_port does not decode {what}')
+    return fails
+
+
+def check_hli(emu, fb, terms, nav, hh):
+    """[hli]: the HLI window (docs/firmware_model.md 4n)."""
+    fails = []
+    navs = instances(emu, 'nav_pci')
+    if len(navs) != 1:
+        return [f'[hli] expected one nav_pci in emu.sv ({len(navs)})']
+    nb = navs[0][1]
+    for a_port, b_port in (('hw_stb', 'hw_stb'), ('rw_we', 'hw_we'), ('rw_addr', 'hw_addr'),
+                           ('rw_wdata', 'hw_wdata'), ('hw_ack', 'hw_ack'), ('hw_rdata', 'hw_rdata')):
+        a, b = conn(fb, a_port), conn(nb, b_port)
+        if not a or a != b or not re.fullmatch(r'\w+', a):
+            fails.append(f'[hli] fw_io_inst.{a_port} ({a}) and nav_pci_inst.{b_port} ({b}) are not one net')
+    ovr = conn(nb, 'hli_ovr')
+    if not ovr or ovr not in terms:
+        fails.append(f'[hli] nav_pci\'s hli_ovr ({ovr}) is not a term of fw_fault ({terms})')
+    if not re.search(r'HL_R\(a\)\s+\(\*\(volatile uint32_t \*\)\(0x20008000u', hh) or \
+       not re.search(r'HL_W\(a, v\)\s+\(\*\(volatile uint32_t \*\)\(0x20008000u', hh):
+        fails.append('[hli] hli.h HL_R / HL_W are not at 0x2000_8000')
+    d = {m.group(1): int(m.group(2), 0) for m in
+         re.finditer(r'(?m)^#define\s+(H[RWSP]_\w+)\s+(0x[0-9A-Fa-f]+|\d+)u', hh)}
+    w = re.sub(r'\s+', '', nav)
+
+    def reg(name, i, text):
+        if d.get(name) != 0x2000 + 4 * i or text not in w:
+            fails.append(f'[hli] hli.h {name} ({d.get(name) and hex(d[name])}) is not nav_pci register {i}: {text}')
+    if "[3:0]ra=hw_addr[5:2];" not in w or "w_reg=act&&hw_we&&hw_addr[13];" not in w:
+        fails.append('[hli] nav_pci does not decode hw_addr[13] and [5:2]')
+    reg('HR_STAT', 0, "(ra==4'd0)?stat:")
+    reg('HR_STC', 1, "(ra==4'd1)?stc[31:0]:")
+    reg('HR_CM_STC', 2, "(ra==4'd2)?cm_stc:{14'd0,hl_btnn,num_q,force_q};")
+    reg('HR_VALS', 3, "(ra==4'd2)?cm_stc:{14'd0,hl_btnn,num_q,force_q};")
+    reg('HW_ACK', 0, "(w_own&&ra==4'd0)?hw_wdata[8:0]")
+    reg('HW_TAKE', 1, "take=w_own&&(ra==4'd1);")
+    for name, i, text in (('HW_X', 2, '{hl_x1,hl_x2}<={hw_wdata[29:20],hw_wdata[17:8]};'), ('HW_Y', 3, '{hl_y1,hl_y2}<={hw_wdata[21:12],hw_wdata[9:0]};'),
+                          ('HW_COLI', 4, 'hl_coli<=hw_wdata;'), ('HW_CMD_HI', 5, 'btn_cmd[63:32]<=hw_wdata;'),
+                          ('HW_CMD_LO', 6, 'btn_cmd[31:0]<=hw_wdata;'), ('HW_TRC', 7, 'trc_sptm<=hw_wdata;'),
+                          ('HW_STATE', 8, 'begin'), ('HW_VPTM', 10, 'vobu_sptm<=hw_wdata;')):
+        reg(name, i, f"4'd{i}:{text}")
+    reg('HW_CLAIM', 9, "if(w_reg&&ra==4'd9)own<=1'b1;")
+    # STAT, from bit 0 up
+    for i, n in enumerate(('UP', 'DN', 'LF', 'RT', 'ACT', 'NUM', 'FORCE', 'RA', 'SETTLED', None, 'CM')):
+        if n and d.get('HS_' + n) != 1 << i:
+            fails.append(f'[hli] hli.h HS_{n} is not STAT bit {i}')
+    if ("lat_set={park_set,ra_set,sel_force&&(sel_force_btn!=6'd0),"
+            "num_sel,nav_act,nav_rt,nav_lf,nav_dn,nav_up};") not in w:
+        fails.append('[hli] nav_pci lat_set is not {settled, re-anchor, force, num, act, rt, lf, dn, up}')
+    if ("stat={own,5'd0,fill,cm_bank,disp_mode,disp_wide,1'b0,keep_sel,stc_fresh,video_live,"
+            "1'b0,1'b0,cm_v,1'b0,lat};") not in w or (d.get('HS_LIVE'), d.get('HS_FRESH'), d.get('HS_KEEP'),
+                                                 d.get('HS_OWN')) != (1 << 13, 1 << 14, 1 << 15, 1 << 31) or \
+       not re.search(r'HS_DISP\(s\)\s+\(\(s\) >> 17 & 7u\)', hh) or \
+       not re.search(r'HS_BANK\(s\)\s+\(\(s\) >> 20 & 7u\)', hh) or \
+       not re.search(r'HS_FILL\(s\)\s+\(\(s\) >> 23 & 7u\)', hh):
+        fails.append('[hli] STAT and hli.h HS_* disagree')
+    # STATE: the levels as hl_state writes them, and the pulses
+    if ('HL_W(HW_STATE,h->sel|(uint32_t)h->ns<<6|(uint32_t)h->armed<<12|pend<<13|seen<<14|pulses);'
+            not in re.sub(r'\s+', '', hh) or
+            'btn_sel<=hw_wdata[5:0];dbg_btn_ns<=hw_wdata[11:6];btns_armed<=hw_wdata[12];hl_on<=hw_wdata[12];'
+            'fw_pend<=hw_wdata[13];fw_seen<=hw_wdata[14];' not in w):
+        fails.append('[hli] STATE: hl_state and nav_pci disagree on a level')
+    if ("{dbg_fb_promo,dbg_rj_ok,dbg_rj,user_move,hli_arm,btn_cmd_valid}<=(w_own&&ra==4'd8)?hw_wdata[21:16]"
+            not in w or [d.get('HP_' + n) for n in ('ACT', 'ARM', 'MOVE', 'RJ', 'RJ_OK', 'FB')] !=
+            [1 << i for i in range(16, 22)]):
+        fails.append('[hli] STATE: the pulses are not {fb, rj_ok, rj, move, arm, act} at [21:16]')
+    return fails
+
+
 def check(p):
     fails = []
     emu = strip_comments(open(p['emu']).read())
@@ -164,10 +267,14 @@ def check(p):
         a, b = conn(fb, port), conn(rb, port)
         if not a or not b or a != b or not re.fullmatch(r'\w+', a):
             fails.append(f'[win] .{port}: fw_io_inst ({a}) and dvd_iso_reader_inst ({b}) are not one net')
-    m = re.search(r"io_addr\[31:14\]\s*==\s*18'h([0-9a-fA-F_]+)", fio)
-    base = int(m.group(1).replace('_', ''), 16) << 14 if m else None
+    m = re.search(r"io_addr\[31:16\]\s*==\s*16'h([0-9a-fA-F_]+)\s*&&\s*io_addr\[15:14\]\s*!=\s*2'd3", fio)
+    base = int(m.group(1).replace('_', ''), 16) << 16 if m else None
     if base != 0x20000000:
-        fails.append(f'[win] fw_io decodes the window at {base and hex(base)}, not 0x2000_0000')
+        fails.append(f'[win] fw_io decodes the windows at {base and hex(base)}, not 0x2000_0000')
+    for n, bit in (('a_rw', "2'd0"), ('a_vw', "2'd1"), ('a_hw', "2'd2")):
+        if not re.search(r'\b%s\s*=\s*a_win\s*&&\s*io_addr\[15:14\]\s*==\s*%s\s*;' % (n, bit), fio):
+            fails.append(f'[win] fw_io: {n} is not a_win && io_addr[15:14] == {bit}')
+    fails += check_vm(emu, fio, fb, d, strip_comments(open(p['vm']).read()), open(p['vmh']).read())
     if d.get('RD_PBU') != 0x20000000:
         fails.append(f"[win] rd.h RD_PBU at {d.get('RD_PBU') and hex(d.get('RD_PBU'))}, not the window base")
 
@@ -176,6 +283,7 @@ def check(p):
     terms = [t.strip() for t in fm.group(1).split('|')] if fm else []
     if not bad or not re.fullmatch(r'\w+', bad) or bad not in terms:
         fails.append(f'[fault] the reader\'s fw_bad ({bad}) is not a term of fw_fault ({terms})')
+    fails += check_hli(emu, fb, terms, strip_comments(open(p['nav']).read()), open(p['hlih']).read())
 
     arms = case_arms(rd)
     # CLAIM is decoded by an `if` ahead of the owned writes' case (it must work unowned)
@@ -258,8 +366,21 @@ def check(p):
 RED = [  # (name, file key, regex, replacement, arm that must fail)
     ('rw_en',    'emu',  r'\.NDAT\(3\), \.RW_EN\(1\)\) fw_io_inst', '.NDAT(3), .RW_EN(0)) fw_io_inst', '[win]'),
     ('rw_ack',   'emu',  r'\.rw_ack         \(fw_rw_ack\)', '.rw_ack         (fw_rw_stb)', '[win]'),
-    ('decode',   'fwio', r"io_addr\[31:14\] == 18'h0_8000", "io_addr[31:14] == 18'h0_8001", '[win]'),
-    ('f_term',   'emu',  r' \| rd_fw_bad;', ';', '[fault]'),
+    ('decode',   'fwio', r"io_addr\[31:16\] == 16'h2000", "io_addr[31:16] == 16'h2001", '[win]'),
+    ('vw_swap',  'fwio', r"a_vw   = a_win && io_addr\[15:14\] == 2'd1", "a_vw   = a_win && io_addr[15:14] == 2'd2", '[win]'),
+    ('hl_ack',   'emu',  r'\.hw_ack        \(fw_hw_ack\)', '.hw_ack        ()', '[hli]'),
+    ('hl_data',  'emu',  r'\.hw_wdata      \(fw_rw_wdata\)', '.hw_wdata      (fw_vw_rdata)', '[hli]'),
+    ('hl_ovr',   'emu',  r' \| hli_ovr;', ';', '[hli]'),
+    ('hl_reg',   'hlih', r'#define HW_COLI      0x2010u', '#define HW_COLI      0x2014u', '[hli]'),
+    ('hl_stat',  'nav',  r'nav_rt, nav_lf, nav_dn, nav_up\}', 'nav_lf, nav_rt, nav_dn, nav_up}', '[hli]'),
+    ('hl_pulse', 'nav',  r'dbg_rj, user_move, hli_arm, btn_cmd_valid\} <=', 'dbg_rj, hli_arm, user_move, btn_cmd_valid} <=', '[hli]'),
+    ('hl_level', 'hlih', r'pend << 13 \| seen << 14', 'seen << 13 | pend << 14', '[hli]'),
+    ('hl_bank',  'hlih', r'\(s\) >> 20 & 7u', '(s) >> 23 & 7u', '[hli]'),
+    ('vm_ack',   'emu',  r'\.vw_ack        \(fw_vw_ack\)', '.vw_ack        (fw_rw_ack)', '[vm]'),
+    ('vm_addr',  'emu',  r'\.vw_addr       \(fw_rw_addr\)', ".vw_addr       (12'd0)", '[vm]'),
+    ('vm_park',  'vmh',  r'0x20005080u', '0x20005088u', '[vm]'),
+    ('vm_owned', 'vm',   r'w_park   = a_wo &&', 'w_park   = a_wr &&', '[vm]'),
+    ('f_term',   'emu',  r' \| rd_fw_bad \|', ' |', '[fault]'),
     ('f_drv',    'emu',  r'\.fw_bad         \(rd_fw_bad\)', '.fw_bad         ()', '[fault]'),
     ('w_swap',   'rdh',  r'#define W_BEST       0x11u', '#define W_BEST       0x14u', '[map]'),
     ('go_code',  'rdh',  r'#define GO_FLAT      5u', '#define GO_FLAT      6u', '[map]'),
@@ -314,7 +435,9 @@ def main():
              'wkh': j('dvd', 'fw', 'rd_walk.h'), 'lkh': j('dvd', 'fw', 'rd_look.h'),
              'vth': j('dvd', 'fw', 'rd_vtsi.h'), 'jph': j('dvd', 'fw', 'rd_jump.h'),
              'pch': j('dvd', 'fw', 'rd_pgc.h'), 'tmh': j('dvd', 'fw', 'rd_tmap.h'),
-             'slh': j('dvd', 'fw', 'rd_sel.h'), 'mth': j('dvd', 'fw', 'rd_mount.h')}
+             'slh': j('dvd', 'fw', 'rd_sel.h'), 'mth': j('dvd', 'fw', 'rd_mount.h'),
+             'vm': j('dvd', 'dvd_vm.sv'), 'vmh': j('dvd', 'fw', 'vm.h'),
+             'nav': j('dvd', 'nav_pci.sv'), 'hlih': j('dvd', 'fw', 'hli.h')}
     for k in paths:
         ap.add_argument('--' + k, default=paths[k])
     ap.add_argument('--red', action='store_true')

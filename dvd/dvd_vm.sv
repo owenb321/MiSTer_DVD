@@ -68,19 +68,16 @@
 //
 // See docs/dvd_vm.md for the full design + frozen decode tables.
 //
-// ★ IMPLEMENTATION (2026-10-07, docs/nav_engine.md): MICROCODE. This module is a
-// thin hardwired wrapper around nav_seq (below), a small sequencer whose program
-// dvd/nav/vm.uasm is the VM: command fetch and decode, compare/set/link/jump, the
-// fallback chain, RSM, the counter tick. The wrapper keeps everything real-time --
-// event latches and their priority, the wait timer, the output pulses and fields,
-// the SPRM8/SPRM3 shadows, pre_done, the LFSR -- and every port is unchanged.
-// It replaced the hardwired FSM, which is kept unchanged as the A/B oracle
-// (bench/dvd/ref/dvd_vm_hw.sv; tools/vm_ab.py matches the two transaction for
-// transaction). A navigation change is now a microcode change: edit vm.uasm, run
-// `tools/nav_isa.py --asm`, and the A/B, the Python emulator and the benches tell
-// you what moved. The program ROM loads from dvd/nav/nav_ucode.mem by repo-relative
-// path; the GENERATED blocks below are stamped by the same tool and checked by
-// `--asm --check` (an `include would need -I in every runner).
+// ★ IMPLEMENTATION (2026-12-26, docs/firmware_model.md §4m): FIRMWARE. This module is a
+// thin hardwired wrapper around vm_fw_port (below), the player CPU's window; the VM is
+// dvd/fw/vm.h: command fetch and decode, compare/set/link/jump, the fallback chain, RSM,
+// the counter tick. The wrapper keeps everything real-time -- event latches and their
+// priority, the wait timer, the output pulses and fields, the SPRM8/SPRM3 shadows,
+// pre_done, the LFSR. ("the microcode" in the comments below is that program: from
+// 2026-10-07 it was dvd/nav/vm.uasm on a sequencer here, docs/nav_engine.md, and before
+// that a hardwired FSM. Both are kept as the A/B oracles; tools/vm_ab.py matches all of
+// them transaction for transaction.) The GENERATED block below is stamped by
+// tools/nav_isa.py --asm, which owns the port numbers both sides use.
 
 module dvd_vm (
     input             clk,            // clk_sys
@@ -252,29 +249,6 @@ module dvd_vm (
     input      [10:0] ptt_val,
 
     output     [7:0]  dbg_state,
-    // DVD-FORK DEBUG (Atmosfear wrong-title diagnosis): expose the scenario-
-    // dispatch GPRMs (read by dvd_vm_tb; emu leaves them unconnected since the
-    // debug overlay that latched them at the game jump was retired).
-    output     [15:0] dbg_g3,          // g[3] = the scenario-dispatch selector
-    output     [15:0] dbg_g14_9,       // {g[14][7:0] (root button), g[9][7:0] (yes count)}
-    // DVD-FORK DEBUG (TP Star Wars symptom-1 diagnosis): the RSM target, so the
-    // overlay can tell "resumed the FP intro (rsm=01/01)" from other landings.
-    output     [15:0] dbg_rsm,         // {rsm_vts[7:0], rsm_pgcn[7:0]}
-    // {deadend_vts, deadend_pgcn} of the FIRST 0-cell menu PGC that reached the end
-    // of its PRE with NO link taken (0 = none). Two triggers share this latch:
-    //   (1) nr_pre == 0  (a genuine command-less stub), and
-    //   (2) nr_pre != 0 but every PRE command FELL THROUGH (a selector dispatcher
-    //       with no matching case). (2) is the COMMON, BENIGN one -- e.g. Trivial
-    //       Pursuit Star Wars' VTSM Root PGC1 is a `g15=TTN; if(g15==k) LinkPGCN..`
-    //       dispatcher over its 18 titles with NO case for TTN==1, so reaching Root
-    //       from the intro (TTN==1) context legitimately falls through. The reader
-    //       delivers the real nr_pre (=13) correctly -- this is NOT a reader/parse or
-    //       sector-straddle bug (that theory was investigated + disproven; see
-    //       docs/dvd_nav.md "Sector-straddle audit"). Either way the VM recovers to a
-    //       menu (FB_VTSM) instead of the auto-title (= the copyright), which is why
-    //       TP_SW plays correctly (a question returns to the menu).
-    output     [15:0] dbg_deadend,
-
     // One-cycle pulse: a USER-visible menu link failed to resolve (pgc_error on
     // a menu-domain jump) and the VM re-entered the last good menu instead of
     // running the auto-title fallback. emu surfaces it as the transport-HUD
@@ -314,7 +288,18 @@ module dvd_vm (
     // The jump's jump_ttn is a HINT, not a title-entry scan: the reader keeps jump_pgcn
     // and takes the ttn only for its chapter map (dvd_iso_reader jhint_l). Set only by
     // a restore; every other jump clears it (JSET writes J_TTN 0).
-    output reg        jump_ttn_hint
+    output reg        jump_ttn_hint,
+
+    // THE FIRMWARE'S WINDOW (docs/firmware_model.md §4m): fw_io's 0x2000_4000 range. The
+    // program that decides everything here is dvd/fw/vm.h. A bench runs the CPU beside
+    // this module (bench/dvd/reader_fw.svh).
+    input             vw_stb,         // held until vw_ack
+    input             vw_we,
+    input      [13:2] vw_addr,
+    input      [31:0] vw_wdata,
+    output            vw_ack,
+    output     [31:0] vw_rdata,
+    output            vw_want         // the firmware has work here (the benches' clock gate)
 );
 
 // ==== BEGIN GENERATED by tools/nav_isa.py --asm (never edit) ====
@@ -514,7 +499,7 @@ initial begin
 end
 
 // =========================================================================
-// The sequencer
+// The firmware's window (vm_fw_port, below)
 // =========================================================================
 wire [5:0]  in_port;
 reg  [15:0] in_data;
@@ -524,24 +509,17 @@ wire [15:0] out_data;
 wire        wev_req, wev_mode, wev_take;
 reg         ev_valid;
 reg  [3:0]  ev_idx;
-wire        snoop_we;
-wire [7:0]  snoop_a;
-wire [15:0] snoop_d;
 
-nav_seq u_seq (
+vm_fw_port u_port (
     .clk(clk), .rst_n(rst_n), .restart(start),
+    .vw_stb(vw_stb), .vw_we(vw_we), .vw_addr(vw_addr), .vw_wdata(vw_wdata),
+    .vw_ack(vw_ack), .vw_rdata(vw_rdata), .vw_want(vw_want),
     .c_ra(c_ra), .c_q(c_q), .p_ra(p_ra), .p_q(p_q),
     .in_port(in_port), .in_data(in_data),
     .out_stb(out_stb), .out_port(out_port), .out_data(out_data),
     .wev_req(wev_req), .wev_mode(wev_mode), .ev_valid(ev_valid), .ev_idx(ev_idx),
     .wev_take(wev_take),
-    .snoop_we(snoop_we), .snoop_a(snoop_a), .snoop_d(snoop_d),
-    .tr_valid(), .tr_kind(), .tr_pc(), .tr_addr(), .tr_val());
-
-// GPRMs are data RAM 0x00..0x0F (UM_GPRM)
-assign trc_gprm_we = snoop_we && (snoop_a[7:4] == 4'd0);
-assign trc_gprm_a  = snoop_a[3:0];
-assign trc_gprm_d  = snoop_d;
+    .gp_we(trc_gprm_we), .gp_a(trc_gprm_a), .gp_d(trc_gprm_d));
 
 wire o_we = out_stb;                 // one output write per cycle, decoded below
 wire [15:0] od = out_data;
@@ -849,8 +827,10 @@ always @(posedge clk or negedge rst_n) begin
         end
 
         // the wait timer (~0.62 s): counts while the VM waits for a jump's verdict,
-        // frozen by wait_hold (a natural jump gated on the tail drain)
-        if (parked_wait && !wait_hold) wait_tmr <= wait_tmr + 24'd1;
+        // frozen by wait_hold (a natural jump gated on the tail drain). ★ It stops at its
+        // end: "expired" is a level the firmware polls once a pass, and the one-cycle
+        // match the sequencer sampled every clock would wrap past it unseen (4m).
+        if (parked_wait && !wait_hold && !(&wait_tmr)) wait_tmr <= wait_tmr + 24'd1;
 
         // the LFSR: seeded on the first cycle out of reset, stirred while idle
         if (seed_ld) begin
@@ -934,37 +914,13 @@ always @(posedge clk or negedge rst_n) begin
 end
 
 // =========================================================================
-// Debug ports. Nothing in the core reads them (emu leaves them open, so they
-// are pruned); dvd_vm_tb reads dbg_state. fb / came_via_menukey / RSM / dead
-// end are mirrored from the sequencer's RAM writes, so no microcode is spent.
+// Debug: nothing in the core reads these (emu leaves them open), benches do. The state in
+// the firmware's memory (GPRMs, fallback, RSM ...) is bench/dvd/dvd_vm_peek.svh's.
 // =========================================================================
-reg [2:0]  dbg_fb;
-reg        dbg_cvm;
-reg [7:0]  dbg_rsm_vts, dbg_rsm_pgcn, dbg_de_vts, dbg_de_pgcn;
-always @(posedge clk or negedge rst_n) begin
-    if (!rst_n) begin
-        dbg_fb <= 3'd0; dbg_cvm <= 1'b0;
-        dbg_rsm_vts <= 8'd0; dbg_rsm_pgcn <= 8'd0; dbg_de_vts <= 8'd0; dbg_de_pgcn <= 8'd0;
-    end else if (snoop_we) begin
-        case (snoop_a)
-        UM_FB:       dbg_fb       <= snoop_d[2:0];
-        UM_CVM:      dbg_cvm      <= snoop_d[0];
-        UM_RSM_VTS:  dbg_rsm_vts  <= snoop_d[7:0];
-        UM_RSM_PGCN: dbg_rsm_pgcn <= snoop_d[7:0];
-        UM_DE_VTS:   dbg_de_vts   <= snoop_d[7:0];
-        UM_DE_PGCN:  dbg_de_pgcn  <= snoop_d[7:0];
-        default: ;
-        endcase
-    end
-end
 // state: the old FSM's encoding for the two states anything observes
 // (V_IDLE = 0, V_WAIT = 10); 2 (V_EXEC) while the program runs
 wire [3:0] state = wev_req ? (wev_mode ? 4'd10 : 4'd0) : 4'd2;
-assign dbg_state   = {dbg_cvm, dbg_fb, state};
-assign dbg_g3      = 16'd0;
-assign dbg_g14_9   = 16'd0;
-assign dbg_rsm     = {dbg_rsm_vts, dbg_rsm_pgcn};
-assign dbg_deadend = {dbg_de_vts, dbg_de_pgcn};
+assign dbg_state = {4'd0, state};
 
 // The old FSM's names for what benches poll (read only; nothing in the core reads
 // them, so synthesis prunes them). clr_busy: the mount's RAM clear now runs in the
@@ -982,31 +938,42 @@ always @(posedge clk or negedge rst_n)
 endmodule
 
 
-// nav_seq.sv - the navigation sequencer: a small microcoded machine that runs the
-// DVD virtual machine (dvd/nav/vm.uasm) inside dvd/dvd_vm.sv (docs/nav_engine.md).
+// vm_fw_port - the player firmware's window on the VM (docs/firmware_model.md §4m).
 //
-// The executable definition of this machine is tools/nav_isa.py: its instruction
-// set, its assembler, and an emulator the RTL must match instruction by instruction
-// (bench/dvd/nav_seq_tb.sv scores the tr_* trace against it; tools/vm_ab.py scores
-// the whole VM, wrapper included, against the hardwired FSM it replaced).
+// It replaced nav_seq, the microcoded sequencer that ran dvd/nav/vm.uasm: the program is
+// now dvd/fw/vm.h on the player CPU, and this module turns its bus accesses into what
+// the sequencer's instructions were: an input read, an output write, a command-table or
+// program-map read, and the wait for an event.
 //
-// Instruction word, 40 bits: op[39:34] rd[33:30] rs[29:26] rt[25:22] imm[21:6] aux[5:0].
-// 16 registers of 16 bits (r0 = 0), a 4-deep call stack, a 1,280-word program ROM (5 M10K,
-// an 11-bit pc) and a 256 x 16 data RAM, all M10K. ld/ldc/ldp take 2 cycles, everything else 1; wev
-// parks until the wrapper offers an event.
+//   vw_addr (byte offset 4 x)      R                                 W
+//   000..03F  (0x2000_4000)        input port k                      -
+//   040       (0x2000_4100)        EV: {own, .., mode, valid, idx}   -
+//                                  a valid read TAKES the event
+//   080..0FF  (0x2000_4200)        program-map byte k                -
+//   400..41F  (0x2000_5000)        -                                 output port k
+//   420       (0x2000_5080)        -                                 PARK (bit 0 = mode)
+//   421       (0x2000_5084)        -                                 CLAIM: own <= 1
+//   430..43F  (0x2000_50C0)        -                                 the copy of GPRM k
+//   800..FFF  (0x2000_6000)        command-table word k              -
 //
-// The command table (ldc) and the program map (ldp) live in the wrapper, which the
-// reader writes; this module only addresses them. So does every input (in) and
-// output (out/outi): the wrapper is the machine's whole world.
+// Every access takes three cycles: the address reaches the memories in the first, the
+// answer is registered (and a write or a take acts) in the second, the ack is the third.
 //
-// ⚠ Quartus 17: no `function`s, no N'(expr) size casts (both have miscompiled in
-// silicon here; CLAUDE.md "Cross-cutting lessons"). Every memory is touched in
-// exactly one clocked block; after an edit near one, grep DVD.map.rpt for its
-// "Inferred altsyncram" line.
-module nav_seq (
+// ★ `own`: reset and every mount clear it and the park. Until the firmware claims again
+// every write but CLAIM is dropped, so a handler the mount interrupted cannot leak a jump
+// into the new disc; events keep latching in the wrapper meanwhile.
+module vm_fw_port (
     input  wire        clk,
     input  wire        rst_n,
-    input  wire        restart,      // a mount: pc <- 0, stack empty; registers and RAM kept
+    input  wire        restart,      // a mount
+
+    input  wire        vw_stb,       // held until vw_ack
+    input  wire        vw_we,
+    input  wire [13:2] vw_addr,
+    input  wire [31:0] vw_wdata,
+    output wire        vw_ack,
+    output wire [31:0] vw_rdata,
+    output wire        vw_want,      // the firmware has work here (bench clock gate)
 
     // command table / program map (in the wrapper; registered reads, data next cycle)
     output wire [10:0] c_ra,
@@ -1021,399 +988,63 @@ module nav_seq (
     output wire [5:0]  out_port,
     output wire [15:0] out_data,
 
-    // events: wev offers its mode; the wrapper answers combinationally
-    output wire        wev_req,      // executing a wev this cycle (= parked if no event)
+    // events: the wrapper answers combinationally
+    output wire        wev_req,      // parked
     output wire        wev_mode,
     input  wire        ev_valid,
     input  wire [3:0]  ev_idx,
-    output wire        wev_take,     // the event is dispatched this cycle
+    output wire        wev_take,     // the event is taken this cycle
 
-    // data RAM write snoop (debug mirrors in the wrapper; pruned in the core)
-    output wire        snoop_we,
-    output wire [7:0]  snoop_a,
-    output wire [15:0] snoop_d,
-
-    // bench-only trace (unconnected in the core)
-    output reg         tr_valid,
-    output reg  [1:0]  tr_kind,      // 0 reg write, 1 store, 2 output, 3 dispatch
-    output reg  [10:0] tr_pc,
-    output reg  [7:0]  tr_addr,
-    output reg  [15:0] tr_val
+    output wire        gp_we,        // a GPRM's new value, for nav_trace
+    output wire [3:0]  gp_a,
+    output wire [15:0] gp_d
 );
-// ==== BEGIN GENERATED by tools/nav_isa.py --asm (never edit) ====
-localparam integer UC_WORDS = 1058;
-localparam integer UC_DEPTH = 1280;
-localparam [5:0] UOP_NOP = 6'd0;
-localparam [5:0] UOP_ALU = 6'd1;
-localparam [5:0] UOP_ALUI = 6'd2;
-localparam [5:0] UOP_DCMP = 6'd3;
-localparam [5:0] UOP_LD = 6'd4;
-localparam [5:0] UOP_ST = 6'd5;
-localparam [5:0] UOP_LDC = 6'd6;
-localparam [5:0] UOP_LDP = 6'd7;
-localparam [5:0] UOP_IN = 6'd8;
-localparam [5:0] UOP_OUT = 6'd9;
-localparam [5:0] UOP_OUTI = 6'd10;
-localparam [5:0] UOP_BR = 6'd11;
-localparam [5:0] UOP_BRI = 6'd12;
-localparam [5:0] UOP_BB = 6'd13;
-localparam [5:0] UOP_JMP = 6'd14;
-localparam [5:0] UOP_CALL = 6'd15;
-localparam [5:0] UOP_RET = 6'd16;
-localparam [5:0] UOP_JR = 6'd17;
-localparam [5:0] UOP_WEV = 6'd18;
-localparam [3:0] UFN_ADD = 4'd0;
-localparam [3:0] UFN_SUB = 4'd1;
-localparam [3:0] UFN_AND = 4'd2;
-localparam [3:0] UFN_OR = 4'd3;
-localparam [3:0] UFN_XOR = 4'd4;
-localparam [3:0] UFN_SHL = 4'd5;
-localparam [3:0] UFN_SHR = 4'd6;
-localparam [3:0] UFN_SADD = 4'd7;
-localparam [3:0] UFN_SSUB = 4'd8;
-localparam [3:0] UFN_SEQ = 4'd9;
-localparam [3:0] UFN_SNE = 4'd10;
-localparam [3:0] UFN_SLTU = 4'd11;
-localparam [3:0] UFN_SGEU = 4'd12;
-localparam [5:0] UIN_CUR_VTS = 6'd0;
-localparam [5:0] UIN_CUR_PGCN = 6'd1;
-localparam [5:0] UIN_CUR_CELL = 6'd2;
-localparam [5:0] UIN_CELL_COUNT = 6'd3;
-localparam [5:0] UIN_NEXT_PGCN = 6'd4;
-localparam [5:0] UIN_PREV_PGCN = 6'd5;
-localparam [5:0] UIN_GOUP_PGCN = 6'd6;
-localparam [5:0] UIN_NR_PRE = 6'd7;
-localparam [5:0] UIN_NR_POST = 6'd8;
-localparam [5:0] UIN_NR_CELL = 6'd9;
-localparam [5:0] UIN_NR_PGMS = 6'd10;
-localparam [5:0] UIN_AUTO_VTS = 6'd11;
-localparam [5:0] UIN_BEST_MENU_VTS = 6'd12;
-localparam [5:0] UIN_RES_TTN = 6'd13;
-localparam [5:0] UIN_MENU_ACTIVE = 6'd14;
-localparam [5:0] UIN_CC_NR = 6'd15;
-localparam [5:0] UIN_CHEDGE_DIR = 6'd16;
-localparam [5:0] UIN_LFSR = 6'd17;
-localparam [5:0] UIN_VM_DOM = 6'd18;
-localparam [5:0] UIN_VM_VTS = 6'd19;
-localparam [5:0] UIN_MENU_SEEN = 6'd20;
-localparam [5:0] UIN_LM_V = 6'd21;
-localparam [5:0] UIN_LM_DOM = 6'd22;
-localparam [5:0] UIN_LM_VTS = 6'd23;
-localparam [5:0] UIN_LM_PGCN = 6'd24;
-localparam [5:0] UIN_JPGCN = 6'd25;
-localparam [5:0] UIN_EVENTS = 6'd26;
-localparam [5:0] UIN_RSTQ = 6'd27;
-localparam [5:0] UIN_BTN0 = 6'd28;
-localparam [5:0] UIN_BTN1 = 6'd29;
-localparam [5:0] UIN_BTN2 = 6'd30;
-localparam [5:0] UIN_BTN3 = 6'd31;
-localparam [5:0] UIN_SPRMW = 6'd32;
-localparam [5:0] UOUT_J_DE = 6'd0;
-localparam [5:0] UOUT_J_VTS = 6'd1;
-localparam [5:0] UOUT_J_PGCN = 6'd2;
-localparam [5:0] UOUT_RSV3 = 6'd3;
-localparam [5:0] UOUT_J_TTN = 6'd4;
-localparam [5:0] UOUT_J_PGN = 6'd5;
-localparam [5:0] UOUT_J_PTT = 6'd6;
-localparam [5:0] UOUT_J_CELL = 6'd7;
-localparam [5:0] UOUT_SEEK_CELL = 6'd8;
-localparam [5:0] UOUT_PULSE = 6'd9;
-localparam [5:0] UOUT_BTNF_VAL = 6'd10;
-localparam [5:0] UOUT_LF_PGCN = 6'd11;
-localparam [5:0] UOUT_SPRM1 = 6'd12;
-localparam [5:0] UOUT_SPRM2 = 6'd13;
-localparam [5:0] UOUT_SPRM3 = 6'd14;
-localparam [5:0] UOUT_SPRM8 = 6'd15;
-localparam [5:0] UOUT_VM_DOM = 6'd16;
-localparam [5:0] UOUT_VM_VTS = 6'd17;
-localparam [5:0] UOUT_FLAGS = 6'd18;
-localparam [5:0] UOUT_EVCLR = 6'd19;
-localparam [5:0] UOUT_EVSET = 6'd20;
-localparam [5:0] UOUT_SPRM6 = 6'd21;
-localparam [5:0] UOUT_SPRM7 = 6'd22;
-localparam [5:0] UOUT_SNAP = 6'd23;
-localparam [5:0] UOUT_RSTA = 6'd24;
-localparam [5:0] UOUT_RSTW = 6'd25;
-localparam integer UPB_JUMP = 0;
-localparam integer UPB_SEEK = 1;
-localparam integer UPB_REPLAY = 2;
-localparam integer UPB_ADV = 3;
-localparam integer UPB_BTNF = 4;
-localparam integer UPB_LINKFAIL = 5;
-localparam integer UPB_LFSTEP = 6;
-localparam integer UPB_WARM = 7;
-localparam integer UPB_TICKDONE = 8;
-localparam integer UPB_SNAPDONE = 9;
-localparam integer UPB_RSTDONE = 10;
-localparam integer UPB_FRZ8 = 11;
-localparam integer UFL_BLK = 0;
-localparam integer UFL_NAT = 2;
-localparam integer UFL_USR = 3;
-localparam integer UFL_WALK = 4;
-localparam integer UEV_BOOT = 0;
-localparam integer UEV_ERROR = 1;
-localparam integer UEV_LOADED = 2;
-localparam integer UEV_BTN = 3;
-localparam integer UEV_CELLCMD = 4;
-localparam integer UEV_PGCEND = 5;
-localparam integer UEV_CHEDGE = 6;
-localparam integer UEV_MENU = 7;
-localparam integer UEV_TITLE = 8;
-localparam integer UEV_CMENU = 9;
-localparam integer UEV_RETURN = 10;
-localparam integer UEV_N = 11;
-localparam [3:0] UWEV_SNAP = 4'd13;
-localparam [3:0] UWEV_RST = 4'd14;
-localparam integer USNAP_WORDS = 96;
-localparam [15:0] USNAP_FMT = 16'h3f84;
-localparam [7:0] UM_GPRM = 8'h00;
-localparam [7:0] UM_GMODE = 8'h10;
-localparam [7:0] UM_FB = 8'h11;
-localparam [7:0] UM_CVM = 8'h12;
-localparam [7:0] UM_SKIP_PRE = 8'h13;
-localparam [7:0] UM_TT_RESOLVE = 8'h14;
-localparam [7:0] UM_CHAIN = 8'h15;
-localparam [7:0] UM_RSM_VTS = 8'h16;
-localparam [7:0] UM_DE_SEEN = 8'h17;
-localparam [7:0] UM_DE_VTS = 8'h18;
-localparam [7:0] UM_DE_PGCN = 8'h19;
-localparam [7:0] UM_MOUNT_CLR = 8'h1a;
-localparam [7:0] UM_RSM_PGCN = 8'h1a;
-localparam [7:0] UM_RSM_CELL = 8'h1b;
-localparam [7:0] UM_RSM_R4 = 8'h1c;
-localparam [7:0] UM_RSM_R5 = 8'h1d;
-localparam [7:0] UM_RSM_R6 = 8'h1e;
-localparam [7:0] UM_RSM_R7 = 8'h1f;
-localparam [7:0] UM_RSM_R8 = 8'h20;
-localparam [7:0] UM_T0 = 8'h28;
-localparam [7:0] UM_SPRMI = 8'h40;
-localparam [2:0] UFB_NONE = 3'd0;
-localparam [2:0] UFB_FP = 3'd1;
-localparam [2:0] UFB_VTSM = 3'd2;
-localparam [2:0] UFB_VTSM2 = 3'd3;
-localparam [2:0] UFB_VMGM = 3'd4;
-localparam [2:0] UFB_TITLE = 3'd5;
-localparam [2:0] UFB_GAVEUP = 3'd6;
-localparam [2:0] UFB_BOOTM = 3'd7;
-// ==== END GENERATED ====
+reg        own, parked, mode;
+reg  [1:0] t;                        // cycles into the access
+reg [31:0] rd_q;
 
-// ---------------------------------------------------------------- program ROM
-// TWO arrays, 1,024 + 256 words, read on the same clock and picked by the address's top
-// bit (registered with them): Quartus rounds one 1,280-deep array up to 2,048 deep, which
-// cost 8 M10K for 5 blocks' worth of words (docs/nav_engine.md §9). The images are
-// tools/nav_isa.py's, split the same way.
-(* ramstyle = "M10K" *) reg [39:0] rom  [0:1023];
-(* ramstyle = "M10K" *) reg [39:0] romh [0:UC_DEPTH-1025];
-initial $readmemh("dvd/nav/nav_ucode.mem", rom);
-initial $readmemh("dvd/nav/nav_ucode_hi.mem", romh);
+assign vw_ack   = vw_stb && (t == 2'd2);
+assign vw_rdata = rd_q;
+wire   act      = vw_stb && (t == 2'd1) && !restart;   // the access acts here, once
 
-// ---------------------------------------------------------------- data RAM
-(* ramstyle = "M10K, no_rw_check" *) reg [15:0] dram [0:255];
-integer di;
-initial for (di = 0; di < 256; di = di + 1) dram[di] = 16'd0;
+wire a_ev = vw_addr[13:8] == 6'd1;
+wire a_pm = vw_addr[13:9] == 5'd1;
+wire a_wr = act && vw_we && (vw_addr[13:12] == 2'b01);
+wire a_wo = a_wr && own;
 
-// ---------------------------------------------------------------- state
-localparam [1:0] Q_BOOT = 2'd0, Q_RUN = 2'd1, Q_LD = 2'd2;
-reg [1:0]  q;
-reg [10:0] pc;                   // the address of ir
-reg [39:0] ir_lo, ir_hi;
-reg        ir_sel;                // the fetch address's bit 10: which array ir comes from
-wire [39:0] ir = ir_sel ? ir_hi : ir_lo;
-reg [15:0] rf [0:15];
-reg [10:0] stk [0:3];
-reg [2:0]  sp;
+assign c_ra     = vw_addr[12:2];
+assign p_ra     = vw_addr[8:2];
+assign in_port  = vw_addr[7:2];
+assign out_port = {1'b0, vw_addr[6:2]};
+assign out_data = vw_wdata[15:0];
+assign out_stb  = a_wo && !vw_addr[7];
+assign gp_we    = a_wo && (vw_addr[7:6] == 2'b11);
+assign gp_a     = vw_addr[5:2];
+assign gp_d     = vw_wdata[15:0];
+wire   w_park   = a_wo && (vw_addr[7:2] == 6'h20);
+wire   w_claim  = a_wr && (vw_addr[7:2] == 6'h21);
 
-wire [5:0]  op  = ir[39:34];
-wire [3:0]  rd  = ir[33:30];
-wire [3:0]  rs  = ir[29:26];
-wire [3:0]  rt  = ir[25:22];
-wire [15:0] imm = ir[21:6];
-wire [5:0]  aux = ir[5:0];
+assign wev_req  = own && parked && !restart;
+assign wev_mode = mode;
+wire   ev_ok    = wev_req && ev_valid;
+assign wev_take = act && !vw_we && a_ev && ev_ok;
+assign vw_want  = !(own && parked) || ev_valid;
 
-wire [15:0] va = (rs == 4'd0) ? 16'd0 : rf[rs];
-wire [15:0] vb = (rt == 4'd0) ? 16'd0 : rf[rt];
-wire [15:0] vd = (rd == 4'd0) ? 16'd0 : rf[rd];
-wire [15:0] vk = (aux[3:0] == 4'd0) ? 16'd0 : rf[aux[3:0]];
-
-// ---------------------------------------------------------------- ALU
-wire [15:0] alu_b   = (op == UOP_ALUI) ? imm : vb;
-wire [16:0] sum     = {1'b0, va} + {1'b0, alu_b};
-wire [16:0] dif     = {1'b0, va} - {1'b0, alu_b};
-wire        a_eq    = (va == alu_b);
-wire        a_lt    = dif[16];
-reg  [15:0] alu_y;
-always @* begin
-    case (aux[3:0])
-    UFN_ADD:  alu_y = sum[15:0];
-    UFN_SUB:  alu_y = dif[15:0];
-    UFN_AND:  alu_y = va & alu_b;
-    UFN_OR:   alu_y = va | alu_b;
-    UFN_XOR:  alu_y = va ^ alu_b;
-    UFN_SHL:  alu_y = va << alu_b[3:0];
-    UFN_SHR:  alu_y = va >> alu_b[3:0];
-    UFN_SADD: alu_y = sum[16] ? 16'hFFFF : sum[15:0];
-    UFN_SSUB: alu_y = dif[16] ? 16'd0 : dif[15:0];
-    UFN_SEQ:  alu_y = {15'd0, a_eq};
-    UFN_SNE:  alu_y = {15'd0, ~a_eq};
-    UFN_SLTU: alu_y = {15'd0, a_lt};
-    UFN_SGEU: alu_y = {15'd0, ~a_lt};
-    default:  alu_y = 16'd0;
-    endcase
-end
-
-// the DVD compare (libdvdnav eval_compare): rd = cmp(rk & 7, rs, rt)
-wire [16:0] cdif = {1'b0, va} - {1'b0, vb};
-wire        c_eq = (va == vb);
-wire        c_lt = cdif[16];
-reg         dcmp_y;
-always @* begin
-    case (vk[2:0])
-    3'd1:    dcmp_y = |(va & vb);
-    3'd2:    dcmp_y = c_eq;
-    3'd3:    dcmp_y = ~c_eq;
-    3'd4:    dcmp_y = ~c_lt;
-    3'd5:    dcmp_y = ~c_lt & ~c_eq;
-    3'd6:    dcmp_y = c_lt | c_eq;
-    3'd7:    dcmp_y = c_lt;
-    default: dcmp_y = 1'b1;
-    endcase
-end
-
-// ---------------------------------------------------------------- branches
-wire [15:0] br_b  = (op == UOP_BRI) ? {6'd0, rt, aux} : vb;
-wire [16:0] bdif  = {1'b0, va} - {1'b0, br_b};
-wire        b_eq  = (va == br_b);
-wire        b_lt  = bdif[16];
-reg         take;
-always @* begin
-    case (rd[1:0])
-    2'd0:    take = b_eq;
-    2'd1:    take = ~b_eq;
-    2'd2:    take = b_lt;
-    default: take = ~b_lt;
-    endcase
-    if (op == UOP_BB) take = (va[rt] == rd[0]);
-end
-
-wire [10:0] pc1 = pc + 11'd1;
-wire [15:0] jrt = imm + va;
-wire       is_ld = (op == UOP_LD) || (op == UOP_LDC) || (op == UOP_LDP);
-wire       run  = (q == Q_RUN) && !restart;   // a mount aborts the program: no side effects
-assign wev_req  = run && (op == UOP_WEV);
-assign wev_mode = aux[0];
-assign wev_take = wev_req && ev_valid;
-wire       stall = (run && is_ld) || (wev_req && !ev_valid) || (q == Q_BOOT);
-
-reg [10:0] npc;
-always @* begin
-    npc = pc1;
-    case (op)
-    UOP_BR, UOP_BRI, UOP_BB: if (take) npc = imm[10:0];
-    UOP_JMP, UOP_CALL:       npc = imm[10:0];
-    UOP_RET:                 npc = stk[sp - 3'd1];
-    UOP_JR:                  npc = jrt[10:0];
-    UOP_WEV:                 npc = imm[10:0] + {7'd0, ev_idx};
-    default: ;
-    endcase
-end
-
-// next fetch: the same word while stalled (and while finishing a load), else npc
-wire [10:0] fetch_a = (q == Q_BOOT) ? 11'd0 : (q == Q_LD) ? pc1 : stall ? pc : npc;
-always @(posedge clk) begin
-    ir_lo  <= rom[fetch_a[9:0]];
-    ir_hi  <= romh[fetch_a[7:0]];
-    ir_sel <= fetch_a[10];
-end
-
-// ---------------------------------------------------------------- memories
-wire [15:0] ea   = va + imm;
-wire        d_we = run && (op == UOP_ST);
-wire [7:0]  d_a  = ea[7:0];
-reg  [15:0] d_q;
-always @(posedge clk) begin
-    if (d_we) dram[d_a] <= vd;
-    d_q <= dram[d_a];
-end
-assign c_ra = ea[10:0];
-assign p_ra = ea[6:0];
-assign snoop_we = d_we;
-assign snoop_a  = d_a;
-assign snoop_d  = vd;
-
-wire [5:0] in_sum = aux + va[5:0];
-assign in_port  = in_sum;
-assign out_stb  = run && ((op == UOP_OUT) || (op == UOP_OUTI));
-assign out_port = aux;
-assign out_data = (op == UOP_OUTI) ? imm : va;
-
-// ---------------------------------------------------------------- the register write
-reg        wr_en;
-reg [15:0] wr_v;
-always @* begin
-    wr_en = 1'b0;
-    wr_v  = alu_y;
-    if (q == Q_LD) begin
-        wr_en = 1'b1;
-        wr_v  = (op == UOP_LD) ? d_q : (op == UOP_LDC) ? c_q : {8'd0, p_q};
-    end else if (run) begin
-        case (op)
-        UOP_ALU, UOP_ALUI: wr_en = 1'b1;
-        UOP_DCMP: begin wr_en = 1'b1; wr_v = {15'd0, dcmp_y}; end
-        UOP_IN:   begin wr_en = 1'b1; wr_v = in_data; end
-        default: ;
-        endcase
-    end
-    if (rd == 4'd0) wr_en = 1'b0;
-end
-
-integer ri;
 always @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
-        q  <= Q_BOOT;
-        pc <= 11'd0;
-        sp <= 3'd0;
-        for (ri = 0; ri < 16; ri = ri + 1) rf[ri] <= 16'd0;
-        for (ri = 0; ri < 4; ri = ri + 1) stk[ri] <= 11'd0;
-        tr_valid <= 1'b0; tr_kind <= 2'd0; tr_pc <= 11'd0; tr_addr <= 8'd0; tr_val <= 16'd0;
+        own <= 1'b0; parked <= 1'b0; mode <= 1'b0;
+        t <= 2'd0; rd_q <= 32'd0;
     end else begin
-        tr_valid <= 1'b0;
-        if (restart) begin
-            q  <= Q_BOOT;
-            pc <= 11'd0;
-            sp <= 3'd0;
-        end else begin
-            if (wr_en) begin
-                rf[rd] <= wr_v;
-                tr_valid <= 1'b1; tr_kind <= 2'd0; tr_pc <= pc; tr_addr <= {4'd0, rd}; tr_val <= wr_v;
-            end
-            case (q)
-            Q_BOOT: q <= Q_RUN;                      // ir <= rom[0] this edge
-            Q_LD: begin q <= Q_RUN; pc <= pc1; end
-            default: begin
-                if (is_ld) q <= Q_LD;
-                else if (!stall) begin
-                    pc <= npc;
-                    if (op == UOP_CALL) begin stk[sp[1:0]] <= pc1; sp <= sp + 3'd1; end
-                    if (op == UOP_RET)  sp <= sp - 3'd1;
-                end
-                if (d_we) begin
-                    tr_valid <= 1'b1; tr_kind <= 2'd1; tr_pc <= pc; tr_addr <= d_a; tr_val <= vd;
-                end
-                if (out_stb) begin
-                    tr_valid <= 1'b1; tr_kind <= 2'd2; tr_pc <= pc; tr_addr <= {2'd0, aux}; tr_val <= out_data;
-                end
-                if (wev_take) begin
-                    tr_valid <= 1'b1; tr_kind <= 2'd3; tr_pc <= pc; tr_addr <= {7'd0, aux[0]}; tr_val <= {12'd0, ev_idx};
-                end
-            end
-            endcase
-        end
+        t <= (vw_stb && !vw_ack) ? t + 2'd1 : 2'd0;
+        if (vw_stb && t == 2'd1)
+            rd_q <= vw_addr[13] ? {16'd0, c_q}
+                  : a_pm        ? {24'd0, p_q}
+                  : a_ev        ? {own && !restart, 25'd0, mode, ev_ok, ev_idx}
+                  :               {16'd0, in_data};
+        if (w_claim)  own <= 1'b1;
+        if (w_park)   begin parked <= 1'b1; mode <= vw_wdata[0]; end
+        if (wev_take) parked <= 1'b0;
+        if (restart)  begin own <= 1'b0; parked <= 1'b0; end
     end
 end
-
-// for benches: parked at a wev with nothing to take
-wire parked       = wev_req;
-wire parked_wait  = wev_req && wev_mode;
-wire can_dispatch = ev_valid;
-
 endmodule

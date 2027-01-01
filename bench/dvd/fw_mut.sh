@@ -2,6 +2,7 @@
 # fw_mut.sh -- build a mutant of the player firmware for a reader bench's --red arm.
 #
 #   out=$(bench/dvd/fw_mut.sh <dir> <file in dvd/fw> <sed-expr>) || <the arm fails>
+#   out=$(bench/dvd/fw_mut.sh <dir> vm.h @<arm>)      a tools/vm_host.py MUT arm (the VM)
 #   mapfile -t defs <<< "$out"; iverilog "${defs[@]}" ...
 #
 # Copies dvd/fw to <dir>/fw, applies <sed-expr> to <file>, builds player.hex (which also
@@ -20,7 +21,11 @@ dir=$1 file=$2 expr=$3
 rm -rf "$dir"; mkdir -p "$dir"
 cp -r "$ROOT/dvd/fw" "$dir/fw"
 rm -f "$dir/fw"/player.{elf,bin,hex,xbin,xhex}
-sed -i -e "$expr" "$dir/fw/$file"
+if [[ $expr == @* ]]; then
+    python3 "$ROOT/tools/vm_host.py" --mutate "${expr#@}" "$dir/fw/$file" || exit 2
+else
+    sed -i -e "$expr" "$dir/fw/$file"
+fi
 if cmp -s "$ROOT/dvd/fw/$file" "$dir/fw/$file"; then
     echo "fw_mut: the sed matched nothing in $file (mutation is stale)" >&2; exit 2
 fi

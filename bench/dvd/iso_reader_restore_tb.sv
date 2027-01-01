@@ -73,7 +73,7 @@ module iso_reader_restore_tb;
         .ptt_upd(ptt_upd_w), .ptt_cur(ptt_cur_w),
         // new reader inputs tied off: a floating input is X, and X on
         // agl_vm_en would poison the angle resolve (see the port comments).
-        .agl_vm(4'd0), .agl_vm_en(1'b0), .vm_pre_done(1'b0),
+        .agl_vm(4'd0), .agl_vm_en(1'b0), .vm_pre_done(1'b1),
         .clk(clk), .rst_n(rst_n), .start(start), .file_size(file_size), .title_sel(4'd0), .aud_drained(1'b1), .vbuf_empty(1'b1),    // always-drained: tail-drain wait bypassed (bit-exact pre-drain timing)
         .jump_ttn(j_ttn), .jump_pgn(j_pgn), .jump_ptt(j_ptt),
         .still_off(1'b0), .vm_mode(1'b1), .vm_adv(1'b0), .vm_replay(1'b0),

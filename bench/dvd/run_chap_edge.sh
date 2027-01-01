@@ -140,9 +140,9 @@ if [ $RED -eq 1 ]; then
                 echo "  FAIL $name: the sed matched nothing (mutation is stale)"; fail=1; return
             fi
         else
-            cp "$VM" "$src"            # a microcode arm: the mutation is in $VM's ROM
+            cp "$VM" "$src"            # a firmware arm: the mutation is in $VMDEFS' image
         fi
-        if ! iverilog -g2012 -o "$OUT/$name" "$src" bench/dvd/dvd_vm_tb.sv 2>"$OUT/$name.build"; then
+        if ! iverilog -g2012 -o "$OUT/$name" ${VMDEFS[@]+"${VMDEFS[@]}"} "$src" bench/dvd/dvd_vm_tb.sv 2>"$OUT/$name.build"; then
             echo "  FAIL $name (build)"; sed 's/^/      /' "$OUT/$name.build" | head; fail=1; return
         fi
         timeout 900 vvp "$OUT/$name" > "$OUT/$name.log" 2>&1
@@ -156,16 +156,15 @@ if [ $RED -eq 1 ]; then
             echo "  FAIL $name: failed [$got], expected [$want]"; fail=1
         fi
     }
-    # The VM is microcode now (docs/nav_engine.md): the chain itself is `;MUT` arms in
-    # dvd/nav/vm.uasm (tools/nav_isa.py --mutant); the vm_adv mask stays wrapper RTL.
-    mutate_uc() {   # $1 name, $2 expected arms, $3 the ;MUT arm
-        local sv
-        if ! sv=$(python3 tools/nav_isa.py --mutant "$3" "$OUT" 2>"$OUT/$1.asm"); then
-            echo "  FAIL $1: no ;MUT $3 in dvd/nav/vm.uasm (mutation is stale)"; fail=1; return
+    # The VM is firmware (dvd/fw/vm.h, docs/firmware_model.md 4m): the chain itself is
+    # tools/vm_host.py MUT arms, built by fw_mut.sh; the vm_adv mask stays wrapper RTL.
+    mutate_uc() {   # $1 name, $2 expected arms, $3 the arm
+        local out VMDEFS=()
+        if ! out=$(bench/dvd/fw_mut.sh ".sim/chap_edge_fw/$1" vm.h "@$3" 2>"$OUT/$1.asm"); then
+            echo "  FAIL $1: arm $3 not built (stale, or a build error)"; fail=1; return
         fi
-        VM_SAVED=$VM; VM=$sv
+        mapfile -t VMDEFS <<< "$out"
         mutate_vm "$1" "$2" ""
-        VM=$VM_SAVED
     }
     par mutate_uc N1_natural    "V1 V2 V7" chnat
     par mutate_vm N2_no_mask    "V3 V4"    "s/vm_adv_q <= !flags\[UFL_USR\];/vm_adv_q <= 1'b1;/"

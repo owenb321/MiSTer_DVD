@@ -59,7 +59,10 @@ run titlestill "ALL TESTS PASSED"                           bench/dvd/iso_reader
 run celldur    "ALL TESTS PASSED"                           bench/dvd/iso_reader_celldur_tb.sv $RD
 run menu       "ALL TESTS PASSED"                           bench/dvd/iso_reader_menu_tb.sv $RD
 # nav_pci's btns_pend (T1a/T1/T7a/T7): "no buttons" must include "none on the way"
-run navpci     "NAV_PCI_TB: ALL TESTS PASSED"               bench/dvd/nav_pci_tb.sv dvd/nav_pci.sv
+source bench/dvd/hli_sim.sh
+hli_tb "$OUT/navpci" nav_pci_tb; cp "$OUT/navpci/sim.log" "$OUT/navpci.log" 2>/dev/null
+if grep -q "NAV_PCI_TB: ALL TESTS PASSED" "$OUT/navpci.log"; then echo "  PASS navpci"
+else echo "  FAIL navpci"; grep -E "ERR|FAIL" "$OUT/navpci.log" | head; fail=1; fi
 grep -q "SKIPPED" "$OUT/navpci.log" && echo "    (nav_pci_tb fixture absent: its HLI scenarios were SKIPPED)"
 # emu.sv has no bench: the key decode and the reader seam are read out of the file
 if python3 tools/check_still_off_wiring.py --red > "$OUT/wiring.log" 2>&1; then
@@ -115,13 +118,13 @@ if [ $RED -eq 1 ]; then
     mutate R10_drops_cmd   "I"     "s/still_next  <= (cm_rd\[7:0\] <= cmd_nr_cell) ? STILL_CMD :/still_next  <= (1'b0) ? STILL_CMD :/"
 
     # N1: nav_pci never reports a pending HLI -> nav_pci_tb's btns_pend checks.
-    sed "s/^assign btns_pend  = .*/assign btns_pend  = 1'b0;/" dvd/nav_pci.sv > "$OUT/N1.sv"
+    sed "s/^assign btns_pend = .*/assign btns_pend = 1'b0;/" dvd/nav_pci.sv > "$OUT/N1.sv"
     if cmp -s dvd/nav_pci.sv "$OUT/N1.sv"; then
         echo "  FAIL N1_no_pend: the sed matched nothing (mutation is stale)"; fail=1
-    elif ! iverilog -g2012 -o "$OUT/N1" "$OUT/N1.sv" bench/dvd/nav_pci_tb.sv 2>"$OUT/N1.build"; then
+    elif ! hli_tb "$OUT/N1" nav_pci_tb "$OUT/N1.sv"; then
         echo "  FAIL N1_no_pend (build)"; fail=1
     else
-        vvp "$OUT/N1" > "$OUT/N1.log" 2>&1
+        cp "$OUT/N1/sim.log" "$OUT/N1.log"
         got=$(grep -oE "ERR T[0-9]+a? btns_pend" "$OUT/N1.log" | awk '{print $2}' | sort -u | tr '\n' ' ' | sed 's/ $//')
         if grep -q "SKIPPED" "$OUT/N1.log"; then
             echo "  skip N1_no_pend (nav_pci_tb fixture absent -- proves nothing here)"

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """nav_shell.py -- the hardwired half of the DVD VM (dvd/dvd_vm.sv's wrapper)
-around the microcode emulator (tools/nav_isa.py), driven by a stimulus script.
+around the VM itself (the firmware's, tools/vm_host.py, or the microcode it replaced,
+tools/nav_isa.py), driven by a stimulus script.
 
 The wrapper owns everything real-time, and this models it at the level the
 microcode sees it: the event latches and their priority (`wev`), the wait
@@ -37,6 +38,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import nav_isa as N  # noqa: E402
+import vm_host  # noqa: E402
 
 INPUTS = {   # name: (width, reset value). The cfg defaults are libdvdnav's constants.
     'enable': (1, 1), 'cfg_lang': (16, 0x656E), 'cfg_sprm14': (16, 0x0100),
@@ -67,17 +69,20 @@ def lfsr_next(v):
 
 
 class Shell:
-    def __init__(self, words=None, mutate=None, trace=False):
+    def __init__(self, words=None, mutate=None, trace=False, engine='fw'):
+        """engine: 'fw' = the firmware's VM, dvd/fw/vm.h compiled natively (vm_host.py);
+        'ucode' = the microcode it was ported from, the oracle for what the old FSM lacks
+        (snapshot, restore). `words`: this microcode image."""
         self.trace = trace
         self.c0 = 0
-        if words is None:
+        if engine == 'ucode' and words is None:
             words, _, _ = N.load_program(mutate)
         self.inp_lv = {k: v for k, (w, v) in INPUTS.items()}
         self.cmem = [0] * 4096
         self.pmem = [0] * 128
         self.log = []
         self.step_no = 0
-        self.m = N.Machine(words, self)
+        self.m = N.Machine(words, self) if words else vm_host.FwMachine(self, mutate)
         self.power_on()
 
     # ------------------------------------------------------------ resets
@@ -352,7 +357,7 @@ class Shell:
             if 'loaded' in ps:
                 self.pre_armed = True
             self._mount_hw(log=True)
-            self.m.pc, self.m.stack, self.m.waiting = 0, [], None
+            self.m.restart()
             self.run()
             return
         self._shadow()
@@ -425,7 +430,7 @@ class Shell:
                  menu_seen=int(self.menu_seen), vm_dom=self.vm_dom, vm_vts=self.vm_vts,
                  de_seen=r[M['DE_SEEN']], de_vts=r[M['DE_VTS']], de_pgcn=r[M['DE_PGCN']],
                  lfsr=self.lfsr, frozen=int(self.frozen), chain=r[M['CHAIN']],
-                 fuse=self.m.reg[11], blk=self.flags & 3, nat=(self.flags >> 2) & 1,
+                 fuse=self.m.fuse, blk=self.flags & 3, nat=(self.flags >> 2) & 1,
                  usr=(self.flags >> 3) & 1, lm_v=int(self.lm_v), lm_dom=self.lm[0],
                  lm_vts=self.lm[1], lm_pgcn=self.lm[2], events=self.events,
                  tick=int(self.tick_pending), mode=self.m.waiting)
@@ -486,8 +491,8 @@ class Shell:
         return True
 
 
-def run_script(lines, mutate=None, trace=False):
-    sh = Shell(mutate=mutate, trace=trace)
+def run_script(lines, mutate=None, trace=False, engine='fw'):
+    sh = Shell(mutate=mutate, trace=trace, engine=engine)
     for ln in lines:
         sh.apply(ln)
     return sh

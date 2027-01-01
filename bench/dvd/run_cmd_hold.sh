@@ -32,7 +32,7 @@
 #   the FIXED-command classifier (fx_mem / cmd_fixed_w):
 #     R7 all-held     : nothing is fixed                      -> P1 P2
 #     R8 tail-fixed   : LinkTailPGC classed as fixed          -> P3
-#     R9 no-nr-guard  : an invalid cmd_nr reads fx_mem        -> G H P3 P4
+#     R9 no-nr-guard  : an invalid cmd_nr reads fx_mem        -> P3 P4
 #                       (P4's cell holds, so P3's sequence runs a cell late)
 #     R10 set-fixed   : a Set (types 2-6) classed as fixed    -> C G H I
 #                       (titles 4 and 5 carry Set cell commands)
@@ -47,7 +47,7 @@
 #     R16 sibling     : a continue verdict in an angle block   -> I
 #                       plays the next ANGLE, not the cell after
 #                       the block
-#   the re-judge at a re-anchor (nav_pci, nav_pci_rejudge_tb):
+#   the re-judge at a re-anchor (dvd/fw/hli.h, nav_pci_rejudge_tb):
 #     N1 no-coherent  : a re-judged pending stays untrusted    -> b c e
 #     N2 no-pre       : a re-judged pending keeps nxt_pre = 0  -> b e
 #     N3 no-tol-guard : any pending is taken, however far      -> d
@@ -92,7 +92,13 @@ par run celldur  "ALL TESTS PASSED"     bench/dvd/iso_reader_celldur_tb.sv $RD
 par run vm       "ALL TESTS PASSED"     bench/dvd/iso_reader_vm_tb.sv $RD
 par run auddrain "RESULT: PASS"         bench/dvd/iso_reader_auddrain_tb.sv $RD
 par run stilloff "ISO_READER_STILLOFF_TB: ALL TESTS PASSED" bench/dvd/iso_reader_stilloff_tb.sv $RD
-par run navrejudge "NAV_PCI_REJUDGE_TB: ALL TESTS PASSED" bench/dvd/nav_pci_rejudge_tb.sv dvd/nav_pci.sv
+source bench/dvd/hli_sim.sh
+navrj() {       # nav_pci with its firmware half, dvd/fw/hli.h (docs/firmware_model.md 4n)
+    hli_tb "$OUT/navrj" nav_pci_rejudge_tb; cp "$OUT/navrj/sim.log" "$OUT/navrejudge.log"
+    if grep -q "NAV_PCI_REJUDGE_TB: ALL TESTS PASSED" "$OUT/navrejudge.log"; then echo "  PASS navrejudge"
+    else echo "  FAIL navrejudge"; grep FAIL "$OUT/navrejudge.log" | head; fail=1; fi
+}
+par navrj
 join
 grep -E '^(A1|A2|B|C|D|E|F|G|H|I|P[1-4]) PASS' "$OUT/cmdhold.log" | sed 's/^/    /'
 grep -E '^[a-e] PASS' "$OUT/navrejudge.log" | sed 's/^/    /'
@@ -144,25 +150,25 @@ if [ $RED -eq 1 ]; then
     par mutate R7_all_held    "P1 P2"       's/!fx_rd && \(cm_rd/(cm_rd/'
     # the FIXED-command classifier is firmware (phase 3 job 2: cmd_fixed, rd_walk.h)
     fw=rd_walk.h par mutate R8_tail_fixed "P3" 's/ && s != 13 / /'
-    par mutate R9_no_nr_guard "G H P3 P4"      's/!fx_rd && \(cm_rd\[7:0\] <= cmd_nr_cell\)/!fx_rd/'
+    # (G and H failed too under the microcode VM: state P3/P4 left behind, not the guard, which
+    # their valid commands never meet)
+    par mutate R9_no_nr_guard "P3 P4"          's/!fx_rd && \(cm_rd\[7:0\] <= cmd_nr_cell\)/!fx_rd/'
     fw=rd_walk.h par mutate R10_set_fixed "C G H I" 's/if ((b0 >> 5) == 0) return 1;/if ((b0 >> 5) != 1) return 1;/'
     fw=rd_walk.h par mutate R11_cond_fixed "A1 A2 B D E" 's/if (((b1 >> 4) \& 7u) != 0) return 0;//'
     par mutate R13_dur_first  "G H"         's/if \(dur_hold_w && !cmd_hold_w\) begin/if (dur_hold_w) begin/'
     par mutate R14_no_residual "H"          's/end else if \(vmw_cmd_pend && dur_hold_w\) begin/end else if (1'"'"'b0) begin/'
     par mutate R15_angle_out  "I"           's/cmd_hold_w = vm_mode && !menu_dom && cc_btns && !seamless_active &&/cmd_hold_w = vm_mode \&\& !menu_dom \&\& cc_btns \&\& !angle_active \&\& !seamless_active \&\&/'
     par mutate R16_sibling    "I"           's/wire \[7:0\] cell_after = angle_active \? \(block_last \+ 8.d1\) : \(cell_i \+ 8.d1\);/wire [7:0] cell_after = cell_i + 8'"'"'d1;/'
-    # nav_pci mutations, scored on nav_pci_rejudge_tb's arms a-e
+    # hli.h mutations, scored on nav_pci_rejudge_tb's arms a-e
     nmutate() {
         local name=$1 want=$2 expr=$3
-        local src="$OUT/$name.sv"
-        perl -0pe "$expr" dvd/nav_pci.sv > "$src"
-        if cmp -s dvd/nav_pci.sv "$src"; then
+        if ! hli_mut "$OUT/$name.h" "$expr"; then
             echo "  FAIL $name: the expression matched nothing (mutation is stale)"; fail=1; return
         fi
-        if ! iverilog -g2012 -o "$OUT/$name" "$src" bench/dvd/nav_pci_rejudge_tb.sv 2>"$OUT/$name.build"; then
-            echo "  FAIL $name (build)"; sed 's/^/      /' "$OUT/$name.build" | head; fail=1; return
+        if ! hli_tb "$OUT/$name.d" nav_pci_rejudge_tb dvd/nav_pci.sv "$OUT/$name.h/hli.h"; then
+            echo "  FAIL $name (build)"; tail "$OUT/$name.d/build.log" | sed 's/^/      /'; fail=1; return
         fi
-        timeout 300 vvp "$OUT/$name" > "$OUT/$name.log" 2>&1
+        cp "$OUT/$name.d/sim.log" "$OUT/$name.log"
         local got
         got=$(grep -oE '^[a-e] FAIL' "$OUT/$name.log" | awk '{print $1}' | sort | tr '\n' ' ' | sed 's/ $//')
         if grep -q "ALL TESTS PASSED" "$OUT/$name.log"; then got="(none)"; fi
@@ -172,13 +178,14 @@ if [ $RED -eq 1 ]; then
             echo "  FAIL $name: failed [$got], expected [$want]"; fail=1
         fi
     }
-    par nmutate N1_no_coherent "b c e" "s/    else if \(rj_go && rj_ok\) hli_coherent <= 1'b1;[^\n]*\n//"
-    par nmutate N2_no_pre      "b e"   "s/        if \(rj_go && rj_ok\)  nxt_pre <= 1'b1;\n//"
-    par nmutate N3_no_tol_guard "d"    "s/\(rj_d  >= -\\\$signed\(RJ_TOL\)\)/1'b1/"
-    par nmutate N4_tol_zero    "e"     "s/parameter \[31:0\] RJ_TOL          = 32'd9_000/parameter [31:0] RJ_TOL          = 32'd0/"
-    par nmutate N5_lead_back   "a c d" "s/wire nxt_sched = nxt_v && nxt_pre && !nxt_dist\[31\] && stc_trusted;/wire nxt_sched = nxt_v \&\& nxt_pre \&\& (nxt_dist >= -32'sd90000) \&\& stc_trusted;/"
-    par nmutate N6_arm_at_once "b"     "s/wire nxt_sched = nxt_v && nxt_pre && !nxt_dist\[31\] && stc_trusted;/wire nxt_sched = nxt_v \&\& stc_trusted \&\& ((nxt_pre \&\& !nxt_dist[31]) || !nxt_pre);/"
-    par nmutate N7_too_soon    "b d e" "s/else if \(stc_reanchor\)    rj_cnt <= 12'd4095;/else if (stc_reanchor)    rj_cnt <= 12'd255;/"
+    SCH='h->nxt\.v && h->nxt\.pre && \(int32_t\)\(stc - h->nxt\.sptm\) >= 0 && hl_trusted\(h, st\)'
+    par nmutate N1_no_coherent "b c e" 's/if \(ok\) \{ h->nxt\.pre = 1; h->coherent = 1; \}/if (ok) h->nxt.pre = 1;/'
+    par nmutate N2_no_pre      "b e"   's/if \(ok\) \{ h->nxt\.pre = 1; h->coherent = 1; \}/if (ok) h->coherent = 1;/'
+    par nmutate N3_no_tol_guard "d"    's/h->nxt\.ns && \(int32_t\)\(h->nxt\.sptm - stc\) >= -HLI_RJ_TOL/h->nxt.ns > 0/'
+    par nmutate N4_tol_zero    "e"     's/#define HLI_RJ_TOL   9000/#define HLI_RJ_TOL   0/'
+    par nmutate N5_lead_back   "a c d" "s/$SCH/h->nxt.v \&\& h->nxt.pre \&\& (int32_t)(stc - h->nxt.sptm) >= -90000 \&\& hl_trusted(h, st)/"
+    par nmutate N6_arm_at_once "b"     "s/$SCH/h->nxt.v \&\& hl_trusted(h, st) \&\& (!h->nxt.pre || (int32_t)(stc - h->nxt.sptm) >= 0)/"
+    par nmutate N7_too_soon    "b d e" 's/#define HLI_RJ_WAIT  4095u/#define HLI_RJ_WAIT  255u/'
     join
 fi
 

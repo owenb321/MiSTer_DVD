@@ -12,11 +12,14 @@ SECTIONS {
     .text : { KEEP(*(.text.start)) *(.text.unlikely .text.unlikely.*)
               *(.text.startup .text.startup.*) *(.text .text.*)
               *(.rodata*) *(.srodata*) *(.rovol*) } > TCM
-    .xtext : { *(.xtext.hot) *(.xtext.mnt) *(.xtext.fet) *(.xtext.lk)
+    .xtext : { *(.xtext.hot) *(.xtext.mnt) *(.xtext.fet) *(.xtext.lk) *(.xtext.vm) *(.xtext.hli)
                *(.xtext .xtext.*) } > XMEM   /* FW_XHOT first (xmem.h) */
     .data : { *(.data*) *(.sdata*) } > TCM
     .bss  : { __bss_start = .; *(.bss*) *(.sbss*) *(COMMON) . = ALIGN(4); __bss_end = .; } > TCM
-    __stack_top = ORIGIN(TCM) + LENGTH(TCM);
+    /* the DVD VM's state (vm.h): the top 96 bytes, a fixed address for the benches, and not
+     * in .bss, so vm_init zeroes it, not the C runtime. The stack starts below it. */
+    .vmstate 0x3FA0 (NOLOAD) : { *(.vmstate) } > TCM
+    __stack_top = 0x3FA0;
 }
 /* No initialized mutable data. The image is the TCM's power-up contents and start.S does
  * no copy, so after emu's reset (the CPU restarts, the TCM keeps what it holds) a .data
@@ -25,4 +28,5 @@ SECTIONS {
 /* The stack is what .bss leaves of the TCM. The deepest call chain is a few hundred bytes
  * (docs/firmware_model.md 4k); a table that eats into it must fail here, not on the board. */
 ASSERT(__stack_top - __bss_end >= 640, "link.ld: less than 640 bytes of TCM left for the stack")
+ASSERT(SIZEOF(.vmstate) <= 96, "link.ld: the VM's state outgrew its 96 bytes")
 ASSERT(SIZEOF(.data) == 0, "link.ld: .data/.sdata must be empty (no copy at reset; see the comment)")

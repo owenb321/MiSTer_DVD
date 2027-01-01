@@ -10,7 +10,10 @@
 // withdrawn request is lost.
 //
 //   [A] control: the raw image mounted from idle is detected (raw_mode)
+//   [P] a plain image mounted next is not judged raw (what the old disc's bytes would say)
 //   [B] the raw image mounted over a firmware READ in flight is detected too
+// Since the byte-0 probe became firmware (docs/firmware_model.md 4l) it reads parse_buf, not
+// rbuf, so pb_skip alone can no longer do this; the arms hold the property itself.
 // The run is void ([B] cannot fail) unless pb_skip was really set when `start` landed.
 `timescale 1ns/1ps
 module iso_reader_remount_tb;
@@ -57,8 +60,10 @@ module iso_reader_remount_tb;
         case (m)
         0: begin
             sd_ack <= 1'b0;
-            poll   <= (poll == 399) ? 0 : poll + 1;
-            if (poll == 0 && sd_rd) begin rlba <= sd_lba; bc <= 0; m <= 1; end
+            // the drive answers 400 cycles after the request, whatever the firmware's timing:
+            // off a free-running count, a read could miss the window the test waits for
+            poll   <= (sd_rd && poll != 399) ? poll + 1 : 0;
+            if (poll == 399 && sd_rd) begin rlba <= sd_lba; bc <= 0; m <= 1; end
         end
         1: begin
             sd_ack <= 1'b1; sd_buff_wr <= 1'b1;
@@ -94,6 +99,7 @@ module iso_reader_remount_tb;
         mount(1'b0);
         for (w = 0; w < 400000 && !(dut.pb_skip === 1'b1 && sd_rd === 1'b1 && m == 0 && poll > 0 && poll < 300); w = w + 1)
             @(negedge clk);
+        if (dut.raw_mode === 1'b1) $fatal(1, "FAIL [P]: the plain image was judged on the raw one before it");
         if (!(dut.pb_skip === 1'b1 && sd_rd === 1'b1)) $fatal(1, "no firmware READ in flight: the run is void");
         mount(1'b1); expect_raw("[B]");
         if (errs != 0) $fatal(1, "ISO_READER_REMOUNT_TB: %0d FAILURE(S)", errs);

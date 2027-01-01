@@ -81,8 +81,10 @@ red_emu() {  # $1 = label, $2 = mutated file, $3 = assertion substring
 }
 
 # A mutated dvd_vm.sv must make dvd_vm_tb fail, by its own named arm.
-red_vm() {  # $1 = label, $2 = mutated dvd_vm.sv, $3 = expected FAIL substring
-    if ! iv "$TMP/red_vm" "$2" bench/dvd/dvd_vm_tb.sv > "$TMP/c.log" 2>&1; then
+# VMDEFS: a firmware mutant's defines (bench/dvd/fw_mut.sh), or empty.
+VMDEFS=()
+red_vm() {  # $1 = label, $2 = dvd_vm.sv (mutated or not), $3 = expected FAIL substring
+    if ! iv "$TMP/red_vm" ${VMDEFS[@]+"${VMDEFS[@]}"} "$2" bench/dvd/dvd_vm_tb.sv > "$TMP/c.log" 2>&1; then
         failed "$1: mutated dvd_vm.sv did not compile"; head -3 "$TMP/c.log"; return
     fi
     vvp "$TMP/red_vm" > "$TMP/red_vm.out" 2>&1 || true
@@ -212,20 +214,23 @@ mut R8 "$E" "$TMP/R8.sv" \
     && red_emu "R8 Still off allowed with a button armed" "$TMP/R8.sv" "lacks \`!hl_btns_armed\`"
 
 echo "== RED (the VM: both V_WAIT doors) =="
-# Each wait exit must drop a button press latched during the wait. The VM is microcode
-# now (docs/nav_engine.md): each arm is a `;MUT` line in dvd/nav/vm.uasm, built into a
-# runnable dvd_vm.sv by tools/nav_isa.py --mutant.
+# Each wait exit must drop a button press latched during the wait. The VM is firmware
+# (dvd/fw/vm.h, docs/firmware_model.md 4m): each arm is a tools/vm_host.py MUT entry,
+# built by bench/dvd/fw_mut.sh.
 #
 # R5 -- un-clear the ev_error exit (W_ERROR). Reachable whenever the fallback chain
 # lands on its one NO-JUMP arm (FB_GAVEUP); every other arm jumps, and that jump's
 # ev_loaded would clear ev_btn anyway. S25b exists to reach exactly that.
-if V5=$(python3 tools/nav_isa.py --mutant werrbtn "$TMP" 2>"$TMP/R5.asm"); then
-    red_vm "R5 ev_error exit leaks a stale press" "$V5" "S25b"
-else failed "R5: no ;MUT werrbtn in dvd/nav/vm.uasm -- this arm would prove NOTHING"; fi
+if out=$(bench/dvd/fw_mut.sh .sim/select_noop_fw/R5 vm.h @werrbtn 2>"$TMP/R5.asm"); then
+    mapfile -t VMDEFS <<< "$out"
+    red_vm "R5 ev_error exit leaks a stale press" dvd/dvd_vm.sv "S25b"
+else failed "R5: the werrbtn arm did not build -- it would prove NOTHING"; fi
 # R6 -- un-clear the give-up exit (W_TIMEOUT).
-if V6=$(python3 tools/nav_isa.py --mutant wtobtn "$TMP" 2>"$TMP/R6.asm"); then
-    red_vm "R6 give-up exit leaks a stale press" "$V6" "S25a"
-else failed "R6: no ;MUT wtobtn in dvd/nav/vm.uasm -- this arm would prove NOTHING"; fi
+if out=$(bench/dvd/fw_mut.sh .sim/select_noop_fw/R6 vm.h @wtobtn 2>"$TMP/R6.asm"); then
+    mapfile -t VMDEFS <<< "$out"
+    red_vm "R6 give-up exit leaks a stale press" dvd/dvd_vm.sv "S25a"
+else failed "R6: the wtobtn arm did not build -- it would prove NOTHING"; fi
+VMDEFS=()
 
 [ $rc -eq 0 ] && echo "run_select_noop: ALL GREEN" || echo "run_select_noop: FAIL"
     exit $rc

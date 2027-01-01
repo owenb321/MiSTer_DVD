@@ -261,7 +261,7 @@ MiSTer_DVD/
 ├── sys/                       ← UPSTREAM: MiSTer framework (edit only when unavoidable)
 ├── dvd/                       ← this fork's RTL: emu.sv (top), reader, demux, audio,
 │                                 nav/VM, HUD, overlays, ac3/, mp2/, nav/ (the VM's
-│                                 microcode: vm.uasm + its ROM; docs/nav_engine.md)
+│                                 microcode, now an oracle: the VM runs from dvd/fw/)
 ├── hps/                       ← RETIRED. The HPS audio daemon's C sources were deleted in
 │                                 the pre-release cleanup; only two stale compiled ARM
 │                                 binaries remain tracked (~1.7 MB). Nothing builds or

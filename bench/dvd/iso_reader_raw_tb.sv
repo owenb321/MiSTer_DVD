@@ -162,13 +162,10 @@ module iso_reader_raw_tb;
     integer errors = 0;
     // cycles since the reader last read or delivered: a case that will never complete (a
     // mutant's) ends here instead of at the cycle limit
-    // (counted from the first read: the firmware first checks its DDR3 image, ~10 ms)
+    // (the mount clears it: the reader's outputs are X before the first reset, and an X
+    // count never compares < 60000, so every case ended before it began)
     integer idle = 0;
-    reg     awake = 0;
-    always @(posedge clk) begin
-        if (sd_rd) awake = 1;
-        idle = (!awake || start || sd_rd || sd_ack || stream_valid) ? 0 : idle + 1;
-    end
+    always @(posedge clk) idle = (start || sd_rd || sd_ack || stream_valid) ? 0 : idle + 1;
     integer i, t;
 
     // pulse a linear RBN seek, wait for the ack, then restart the capture
@@ -198,7 +195,7 @@ module iso_reader_raw_tb;
             m = 0; cap_n = 0;
             file_size = img_n;
             @(posedge clk);
-            awake = 0; idle = 0;
+            idle = 0;
             start = 1; @(posedge clk); start = 0;
 
             t = 0;

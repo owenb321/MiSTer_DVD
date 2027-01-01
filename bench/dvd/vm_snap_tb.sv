@@ -1,4 +1,5 @@
-// vm_snap_tb.sv -- the VM state snapshot end to end: dvd_vm (the real microcode) and
+`include "bench/dvd/reader_fw_mods.svh"   // the CPU box behind reader_fw.svh
+// vm_snap_tb.sv -- the VM state snapshot end to end: dvd_vm (its program on the player CPU) and
 // dvd/vm_snap.sv, driven over the EXT_BUS protocol as the HPS drives it
 // (docs/nav_engine.md "State snapshot"; run by bench/dvd/run_vm_snap.sh).
 //
@@ -55,6 +56,8 @@
 
 module vm_snap_tb;
     `include "nav/nav_ucode.svh"
+    `include "bench/dvd/dvd_vm_peek.svh"
+    `define VMW 40000     // cycles a snapshot, a restore or a dispatch may take: firmware (4m)
     localparam [15:0] CMD = 16'h007D, MAGIC = 16'h5E03;
     localparam integer HDR = 19;
 
@@ -111,7 +114,10 @@ module vm_snap_tb;
     wire        jump_pulse; wire [1:0] jump_domain; wire [15:0] jump_pgcn; wire [7:0] jump_cell;
     wire [7:0]  jump_vts; wire [6:0] jump_ttn;
 
+    `include "bench/dvd/reader_fw.svh"   // the player CPU: the VM (4m)
+
     dvd_vm vm (
+        `VM_FW_PORTS
         .clk(clk), .rst_n(rst_n), .enable(enable), .start(start), .cfg_lang(cfg_lang),
         .cfg_sprm14(cfg_sprm14), .cfg_sprm15(cfg_sprm15), .cfg_sprm20(cfg_sprm20),
         .nav_ready(nav_ready), .auto_vts(auto_vts), .best_menu_vts(best_menu_vts),
@@ -135,7 +141,7 @@ module vm_snap_tb;
         .wait_hold(wait_hold), .sprm_astn(), .sprm_spstn(), .sprm_agln(), .pre_done(),
         .agl_set(agl_set), .agl_set_val(agl_set_val), .ast_set(ast_set), .ast_set_val(ast_set_val),
         .spst_set(spst_set), .spst_set_val(spst_set_val), .ptt_upd(ptt_upd), .ptt_val(ptt_val),
-        .dbg_state(), .dbg_g3(), .dbg_g14_9(), .dbg_rsm(), .dbg_deadend(),
+        .dbg_state(),
         .link_fail(), .link_fail_pgcn(), .trc_gprm_we(), .trc_gprm_a(), .trc_gprm_d(),
         .snap_req(snap_req), .snap_we(snap_we), .snap_d(snap_d), .snap_done(snap_done),
         .snap_fmt(snap_fmt), .restore_req(restore_req), .rst_ra(rst_ra), .rst_q(rst_q),
@@ -181,6 +187,7 @@ module vm_snap_tb;
     reg [15:0] w [0:255];
     reg [15:0] tx [0:255];                 // the host's words from strobe 2 on (a load)
     integer    ntx = 0;
+    integer    t_hold = 0;                 // cycles the transaction stays open after its last word
     task txn(input [15:0] cmd, input [15:0] ctl, input integer n); integer k; begin
         @(negedge clk); io_enable = 1; drive_seen = 0; nclk(2);
         io_din = cmd; io_strobe = 1; @(negedge clk); io_strobe = 0; io_din = 0;
@@ -191,7 +198,7 @@ module vm_snap_tb;
             io_strobe = 1; @(negedge clk); io_strobe = 0; io_din = 0;
             w[k] = dout;
         end
-        nclk(2); io_enable = 0; nclk(3);
+        nclk(2 + t_hold); io_enable = 0; nclk(3);
     end endtask
     task read_all; txn(CMD, 16'd0, HDR + USNAP_WORDS + 4); endtask
     // request, then wait for the stream; -> the cycles it took
@@ -203,6 +210,13 @@ module vm_snap_tb;
     task wait_done(input integer limit); integer g; begin
         g = 0;
         while (dut.busy === 1'b1 && g < limit) begin @(negedge clk); g = g + 1; end
+    end endtask
+
+    // the VM at rest: claimed, parked, no event it will take, for 64 cycles
+    task vm_rest; integer q, g; begin
+        q = 0; g = 0;
+        while (q < 64 && g < `VMW) begin @(negedge clk); q = (vm.vw_want === 1'b0) ? q + 1 : 0; g = g + 1; end
+        if (q < 64) begin $display("FAIL: the VM never came to rest"); $fatal(1); end
     end endtask
 
     // ---- the expected words, from the VM by name ----
@@ -217,9 +231,10 @@ module vm_snap_tb;
         default: sprm_win = 16'd0;
         endcase
     endfunction
+    function is_sp(input integer n); is_sp = n == 4 || n == 5 || n == 9 || n == 10 || n == 13; endfunction
     task expect_words; integer i; begin
-        for (i = 0; i < 40; i = i + 1) exp[i] = vm.u_seq.dram[i];
-        for (i = 0; i < 24; i = i + 1) exp[40 + i] = vm.u_seq.dram[UM_SPRMI + i] | sprm_win(i);
+        for (i = 0; i < 40; i = i + 1) exp[i] = (i < 33) ? `VM_RAM(vm, i) : 16'd0;   // the map ends at 32
+        for (i = 0; i < 24; i = i + 1) exp[40 + i] = is_sp(i) ? `VM_SPRM(vm, i) : sprm_win(i);
         exp[64] = cur_vts;   exp[65] = cur_pgcn;  exp[66] = cur_cell;  exp[67] = cell_count;
         exp[68] = next_pgcn; exp[69] = prev_pgcn; exp[70] = goup_pgcn; exp[71] = nr_pre;
         exp[72] = nr_post;   exp[73] = nr_cell;   exp[74] = nr_pgms;   exp[75] = auto_vts;
@@ -233,13 +248,13 @@ module vm_snap_tb;
     end endtask
 
     // the VM's state, for [nochange]
-    reg [15:0] ram_before [0:255];
+    reg [15:0] ram_before [0:43];        // all of vm_t (dvd/fw/vm.h)
     reg [255:0] regs_before;
     wire [255:0] regs_now = {vm.sprm1, vm.sprm2, vm.sprm3, vm.sprm6, vm.sprm7, vm.sprm8,
                              vm.lfsr, vm.last_menu_pgcn, vm.jump_pgcn, 5'd0, vm.ev, vm.flags,
                              vm.vm_dom, vm.vm_vts, vm.menu_seen, vm.last_menu_v, vm.tick_pending,
-                             vm.u_seq.rf[7], vm.u_seq.rf[8], vm.u_seq.rf[9], vm.u_seq.rf[10],
-                             vm.u_seq.rf[11]};
+                             `VM_PC(vm), `VM_BASE(vm), `VM_END(vm), `VM_FUSE(vm),
+                             `VM_BLKF(vm)};
 
     integer i, k, n_before, seq0;
     reg ok;
@@ -275,12 +290,12 @@ module vm_snap_tb;
     task wait_rst(input integer limit); integer g; begin
         g = 0;
         while (dut.rbusy === 1'b1 && g < limit) begin @(negedge clk); g = g + 1; end
-        nclk(20);
+        vm_rest;                                     // the jump follows RSTDONE
     end endtask
     initial begin
         repeat (4) @(posedge clk);
         @(negedge clk) rst_n = 1;
-        nclk(40);                                    // the microcode's RESET walk
+        vm_rest;                                     // the CPU boots and claims the VM
 
         // ------------------------------------------------------------ [absent]
         begin_arm("absent");
@@ -343,9 +358,10 @@ module vm_snap_tb;
         for (i = 0; i < 4; i = i + 1) begin @(negedge clk) ui_load = 1; @(negedge clk) ui_load = 0; end
 
         // give the VM a state worth reading: distinct RAM words, SPRMs, wrapper state
-        for (i = 0; i < 40; i = i + 1) vm.u_seq.dram[i] = 16'h1000 + i * 16'h0101;
+        vm_rest;
+        for (i = 0; i < 33; i = i + 1) `VM_RAM(vm, i) = 16'h1000 + i * 16'h0101;
         for (i = 0; i < 24; i = i + 1)
-            if (i == 4 || i == 5 || i == 9 || i == 10 || i == 13) vm.u_seq.dram[UM_SPRMI + i] = 16'h4400 + i;
+            if (is_sp(i)) `VM_SPRM(vm, i) = 16'h4400 + i;
         vm.sprm1 = 16'h0002; vm.sprm2 = 16'h0041; vm.sprm3 = 16'h0003; vm.sprm6 = 16'h0012;
         vm.sprm7 = 16'h0004; vm.sprm8 = 16'h0C00; vm.vm_dom = 2'd2; vm.vm_vts = 8'd2;
         vm.last_menu_pgcn = 16'h0033; vm.ev_btn_cmd = 64'h0123_4567_89AB_CDEF;
@@ -357,16 +373,18 @@ module vm_snap_tb;
 
         // ------------------------------------------------------------ [req]
         begin_arm("req");
-        for (i = 0; i < 256; i = i + 1) ram_before[i] = vm.u_seq.dram[i];
+        for (i = 0; i < 44; i = i + 1) ram_before[i] = `VM_RAM(vm, i);
         regs_before = regs_now;
         we_in_txn = 0;
-        // ask, and hold the transaction open for 40 strobes (~120 cycles): the stream
-        // starts ~6 cycles after a request, so a short transaction would close first
-        // and could not see a request that fires early
+        // ask, and hold the transaction open for longer than a whole snapshot takes (the VM
+        // is firmware: a pass before the first word, ~10 k cycles for all of them), so a
+        // request that fires early is seen
+        t_hold = 40000;
         txn(CMD, 16'd1, 40);
+        t_hold = 0;
         check(we_in_txn == 0, "a snapshot word was written while the requesting transaction was open");
         expect_words;                                 // the state it must capture
-        wait_done(2000);
+        wait_done(`VMW);
         nclk(4);
         check(dut.busy === 1'b0, "the snapshot never completed");
         read_all;
@@ -388,7 +406,7 @@ module vm_snap_tb;
 
         // ------------------------------------------------------------ [nochange]
         begin_arm("nochange");
-        ok = 1; for (i = 0; i < 256; i = i + 1) if (i < UM_T0 || i >= UM_T0 + 8) if (vm.u_seq.dram[i] !== ram_before[i]) ok = 0;
+        ok = 1; for (i = 0; i < 44; i = i + 1) if (`VM_RAM(vm, i) !== ram_before[i]) ok = 0;
         check(ok, "the snapshot changed the VM's data RAM");
         check(regs_now === regs_before, "the snapshot changed the VM's registers");
         end_arm;
@@ -406,10 +424,10 @@ module vm_snap_tb;
         // a flush makes the position stale; a VOBU with a picture sets has_video
         @(negedge clk) pos_clr = 1; @(negedge clk) pos_clr = 0;
         first_ref_ea = 32'd45;
-        request; wait_done(2000); nclk(4); read_all;
+        request; wait_done(`VMW); nclk(4); read_all;
         check(w[4] === 16'b01, "flags not {fresh=0, has_video=1} after a flush");
         @(negedge clk) pos_commit = 1; @(negedge clk) pos_commit = 0;
-        request; wait_done(2000); nclk(4); read_all;
+        request; wait_done(`VMW); nclk(4); read_all;
         check(w[4] === 16'b11, "flags not {fresh=1, has_video=1} after a NAV pack");
         end_arm;
 
@@ -421,18 +439,18 @@ module vm_snap_tb;
         read_all;
         ok = 1; for (i = 0; i < USNAP_WORDS; i = i + 1) if (w[HDR + i] !== exp[i]) ok = 0;
         check(ok, "a second read of the same snapshot differs");
-        check(w[HDR] === vm.u_seq.dram[0], "the second read does not start at word 0");
+        check(w[HDR] === `VM_RAM(vm, 0), "the second read does not start at word 0");
         end_arm;
 
         // ------------------------------------------------------------ [busy]
         begin_arm("busy");
         // boot: the VM jumps to First Play and waits for the verdict
         @(negedge clk) nav_ready = 1;
-        nclk(200);
-        check(vm.u_seq.parked_wait === 1'b1, "precondition: the VM is not waiting on a verdict");
+        vm_rest;
+        check(vm.parked_wait === 1'b1, "precondition: the VM is not waiting on a verdict");
         read_all; seq0 = w[1];
         request;
-        nclk(400);
+        vm_rest;
         read_all;
         check(w[1] === seq0[15:0], "a snapshot completed while the VM was waiting");
         check(w[2][15] === 1'b1, "busy is not set while the request waits");
@@ -440,7 +458,7 @@ module vm_snap_tb;
         check(ok, "a buffer was streamed while busy");
         // the verdict: a PGC with no PRE loads, the VM comes to rest, the snapshot runs
         @(negedge clk) pgc_loaded = 1; @(negedge clk) pgc_loaded = 0;
-        wait_done(4000); nclk(4);
+        wait_done(`VMW); nclk(4);
         read_all;
         check(w[1] === seq0[15:0] + 16'd1, "the waiting snapshot did not complete at rest");
         check(w[2] === {9'h080, 7'd96}, "busy/len after the waiting snapshot");
@@ -448,13 +466,13 @@ module vm_snap_tb;
 
         // ------------------------------------------------------------ restores
         // reach rest in a known place: the [busy] arm left the VM at rest after a load
-        nclk(200);
+        vm_rest;
         nav_ready = 0;
-        request; wait_done(4000); nclk(4);
+        request; wait_done(`VMW); nclk(4);
         read_all;                                   // the reference snapshot
         for (i = 0; i < USNAP_WORDS; i = i + 1) blob[i] = w[HDR + i];
         // then the VM goes elsewhere: different RAM, a different reader position
-        for (i = 0; i < 40; i = i + 1) vm.u_seq.dram[i] = 16'h7700 + i;
+        for (i = 0; i < 33; i = i + 1) `VM_RAM(vm, i) = 16'h7700 + i;
         cur_pgcn = 16'd29; cur_cell = 8'd3; cur_vts = 8'd6;
 
         // ------------------------------------------------------------ [refuse]
@@ -468,8 +486,8 @@ module vm_snap_tb;
         check(w[4][15:13] === 3'd4, "a short blob is not refused as a length");
         load(USNAP_FMT, 16'd96, sum ^ 16'h0001, USNAP_WORDS); read_all;
         check(w[4][15:13] === 3'd5, "a wrong checksum is not refused as one");
-        nclk(400);
-        ok = 1; for (i = 0; i < 40; i = i + 1) if (vm.u_seq.dram[i] !== 16'h7700 + i) ok = 0;
+        vm_rest;
+        ok = 1; for (i = 0; i < 33; i = i + 1) if (`VM_RAM(vm, i) !== 16'h7700 + i) ok = 0;
         check(ok, "a refused blob changed the VM's RAM");
         check(n_rreq == 0, "a refused blob raised restore_req");
         end_arm;
@@ -481,18 +499,18 @@ module vm_snap_tb;
         read_all;
         check(w[4][15:13] === 3'd1 || w[4][15:13] === 3'd2, "a good blob is not pending or applied");
         check(w[2][6:0] === 7'd0, "the header still claims a snapshot after a load");
-        wait_rst(4000);
+        wait_rst(`VMW);
         check(n_jump == 1, "the restore did not issue exactly one jump");
         check(j_pgcn === blob[65] && j_cell === blob[66][7:0] && j_dom === blob[82][1:0],
               "the jump is not the saved PGCN / cell / domain");
         // the reader lands: the saved place loads
         cur_pgcn = blob[65]; cur_cell = blob[66][7:0]; cur_vts = blob[64][7:0];
         @(negedge clk) pgc_loaded = 1; @(negedge clk) pgc_loaded = 0;
-        nclk(400);
-        ok = 1; for (i = 0; i < 16; i = i + 1) if (vm.u_seq.dram[i] !== blob[i]) ok = 0;
+        vm_rest;
+        ok = 1; for (i = 0; i < 16; i = i + 1) if (`VM_RAM(vm, i) !== blob[i]) ok = 0;
         check(ok, "the GPRMs are not the blob's after the landing");
         ok = 1; for (i = UM_RSM_VTS; i <= UM_RSM_R8; i = i + 1)
-            if (i != UM_DE_SEEN && i != UM_DE_VTS && i != UM_DE_PGCN && vm.u_seq.dram[i] !== blob[i]) ok = 0;
+            if (i != UM_DE_SEEN && i != UM_DE_VTS && i != UM_DE_PGCN && `VM_RAM(vm, i) !== blob[i]) ok = 0;
         check(ok, "RSM is not the blob's after the landing");
         read_all;
         check(w[4][15:13] === 3'd2 && w[4][12:8] === 5'd1, "verdict / restore count not {applied, 1}");
@@ -502,8 +520,8 @@ module vm_snap_tb;
         begin_arm("pending");
         // a jump the VM waits on: boot again, no verdict -- the restore cannot run
         @(negedge clk) nav_ready = 1;
-        nclk(200);
-        check(vm.u_seq.parked_wait === 1'b1, "precondition: the VM is not waiting on a verdict");
+        vm_rest;
+        check(vm.parked_wait === 1'b1, "precondition: the VM is not waiting on a verdict");
         load(USNAP_FMT, 16'd96, sum, USNAP_WORDS); read_all;
         check(w[4][15:13] === 3'd1, "the first load is not pending");
         for (i = 0; i < USNAP_WORDS; i = i + 1) tx2[i] = blob[i];
@@ -519,14 +537,14 @@ module vm_snap_tb;
         begin_arm("land");
         // finish [pending]: its verdict lets the pending restore (no target) run and land
         @(negedge clk) pgc_loaded = 1; @(negedge clk) pgc_loaded = 0;
-        wait_rst(4000);
+        wait_rst(`VMW);
         @(negedge clk) pgc_loaded = 1; @(negedge clk) pgc_loaded = 0;
         nclk(40); video_live = 1; nclk(40); video_live = 0;
         check(n_seek == 0, "a restore without a time target sought");
         for (i = 0; i < USNAP_WORDS; i = i + 1) blob[i] = tx2[i];
         // (a) a target: one seek, at the landing's first NAV pack after its load
         ld_tm = 16'd123; ld_rbn = 32'h0001_2345; menu_active = 0;
-        load(USNAP_FMT, 16'd96, sum, USNAP_WORDS); wait_rst(4000);
+        load(USNAP_FMT, 16'd96, sum, USNAP_WORDS); wait_rst(`VMW);
         nclk(40); video_live = 1; nclk(10); video_live = 0;
         @(negedge clk) pos_commit = 1; @(negedge clk) pos_commit = 0;
         check(n_seek == 0, "the seek fired before the landing's PGC loaded");
@@ -541,26 +559,26 @@ module vm_snap_tb;
         video_live = 1; nclk(10); video_live = 0;
         check(n_seek == 1, "a second NAV pack or the picture fired the seek again");
         // (a2) no NAV pack before the picture: the picture fires it
-        load(USNAP_FMT, 16'd96, sum, USNAP_WORDS); wait_rst(4000);
+        load(USNAP_FMT, 16'd96, sum, USNAP_WORDS); wait_rst(`VMW);
         @(negedge clk) pgc_loaded = 1; @(negedge clk) pgc_loaded = 0;
         nclk(20); video_live = 1; nclk(10); video_live = 0;
         check(n_seek == 2, "the first picture did not fire the seek as the fallback");
         // (b) a menu landed: no seek
         ld_tm = 16'd200; menu_active = 1;
-        load(USNAP_FMT, 16'd96, sum, USNAP_WORDS); wait_rst(4000);
+        load(USNAP_FMT, 16'd96, sum, USNAP_WORDS); wait_rst(`VMW);
         @(negedge clk) pgc_loaded = 1; @(negedge clk) pgc_loaded = 0;
         nclk(20); video_live = 1; nclk(10); video_live = 0;
         check(n_seek == 2, "a menu landing sought");
         menu_active = 0;
         // (c) another PGC loads before the landing's picture: abandoned
-        load(USNAP_FMT, 16'd96, sum, USNAP_WORDS); wait_rst(4000);
+        load(USNAP_FMT, 16'd96, sum, USNAP_WORDS); wait_rst(`VMW);
         @(negedge clk) pgc_loaded = 1; @(negedge clk) pgc_loaded = 0;
         nclk(20);
         @(negedge clk) pgc_loaded = 1; @(negedge clk) pgc_loaded = 0;
         nclk(20); video_live = 1; nclk(10); video_live = 0;
         check(n_seek == 2, "a seek fired after another PGC loaded first");
         // (d) a mount in between: abandoned
-        load(USNAP_FMT, 16'd96, sum, USNAP_WORDS); wait_rst(4000);
+        load(USNAP_FMT, 16'd96, sum, USNAP_WORDS); wait_rst(`VMW);
         @(negedge clk) mount = 1; @(negedge clk) mount = 0;
         @(negedge clk) pgc_loaded = 1; @(negedge clk) pgc_loaded = 0;
         nclk(20); video_live = 1; nclk(10); video_live = 0;
@@ -570,14 +588,14 @@ module vm_snap_tb;
         // ------------------------------------------------------------ [menusoff]
         begin_arm("menusoff");
         ld_tm = 16'hFFFF; ld_rbn = 32'd0;
-        nclk(400);
+        vm_rest;
         n_rreq = 0;
         enable = 0;
         txn(CMD, 16'd0, 4);
         check(w[2][14] === 1'b0, "vm_en still set with Disc Menus off");
         load(USNAP_FMT, 16'd96, sum, USNAP_WORDS); read_all;
         check(w[4][15:13] === 3'd7, "a load with Disc Menus off is not refused as verdict 7");
-        nclk(200);
+        vm_rest;
         check(n_rreq == 0, "a load with Disc Menus off raised restore_req");
         enable = 1;
         load(USNAP_FMT, 16'd96, sum, USNAP_WORDS); read_all;
@@ -588,17 +606,17 @@ module vm_snap_tb;
         // ------------------------------------------------------------ [wb]
         begin_arm("wb");
         // [menusoff] left a restore pending on its jump: land it, so a snapshot can run
-        nclk(200);
+        vm_rest;
         @(negedge clk) pgc_loaded = 1; @(negedge clk) pgc_loaded = 0;
-        wait_rst(4000);
+        wait_rst(`VMW);
         @(negedge clk) pgc_loaded = 1; @(negedge clk) pgc_loaded = 0;
-        nclk(400);
+        vm_rest;
         ast_set_val = 8'd5; spst_set_val = 8'h43;     // neither is the restored blob's
         @(negedge clk) begin ast_set = 1; spst_set = 1; end
         @(negedge clk) begin ast_set = 0; spst_set = 0; end
         nclk(4);
         check(vm.sprm1 === 16'd5 && vm.sprm2 === 16'h0043, "the write-back did not land in SPRM1 / SPRM2");
-        request; wait_done(4000); nclk(4); read_all;
+        request; wait_done(`VMW); nclk(4); read_all;
         check(w[HDR + 41] === 16'd5 && w[HDR + 42] === 16'h0043, "the snapshot does not carry the user's streams");
         end_arm;
 
@@ -614,7 +632,7 @@ module vm_snap_tb;
         check(keep_sel === 1'b0, "keep_sel up after a mount, with no restore");
         // (a) a menu landing (no time target): the landing's HLI takes it
         ld_tm = 16'hFFFF; ld_rbn = 32'd0; menu_active = 1;
-        load(USNAP_FMT, 16'd96, sum, USNAP_WORDS); wait_rst(4000); nclk(2);
+        load(USNAP_FMT, 16'd96, sum, USNAP_WORDS); wait_rst(`VMW); nclk(2);
         check(keep_sel === 1'b1, "keep_sel not up after the restore's jump");
         @(negedge clk) hli_arm = 1; @(negedge clk) hli_arm = 0;
         check(keep_sel === 1'b1, "an HLI before the restore's PGC loaded took keep_sel");
@@ -624,7 +642,7 @@ module vm_snap_tb;
         check(keep_sel === 1'b0, "the landing's HLI did not drop keep_sel");
         // (b) a film landing with a target: an HLI before the seek is not the landing's
         ld_tm = 16'd41; menu_active = 0;
-        load(USNAP_FMT, 16'd96, sum, USNAP_WORDS); wait_rst(4000);
+        load(USNAP_FMT, 16'd96, sum, USNAP_WORDS); wait_rst(`VMW);
         @(negedge clk) pgc_loaded = 1; @(negedge clk) pgc_loaded = 0; nclk(4);
         @(negedge clk) hli_arm = 1; @(negedge clk) hli_arm = 0; nclk(2);
         check(keep_sel === 1'b1, "an HLI armed before the landing's seek took keep_sel");
@@ -634,12 +652,12 @@ module vm_snap_tb;
         check(keep_sel === 1'b0, "the HLI after the landing's seek did not drop keep_sel");
         // (c) no HLI ever: the next PGC load (another entry) drops it
         ld_tm = 16'hFFFF; menu_active = 1;
-        load(USNAP_FMT, 16'd96, sum, USNAP_WORDS); wait_rst(4000);
+        load(USNAP_FMT, 16'd96, sum, USNAP_WORDS); wait_rst(`VMW);
         @(negedge clk) pgc_loaded = 1; @(negedge clk) pgc_loaded = 0; nclk(4);
         @(negedge clk) pgc_loaded = 1; @(negedge clk) pgc_loaded = 0; nclk(2);
         check(keep_sel === 1'b0, "a later PGC load did not drop keep_sel");
         // (d) a mount drops it
-        load(USNAP_FMT, 16'd96, sum, USNAP_WORDS); wait_rst(4000); nclk(2);
+        load(USNAP_FMT, 16'd96, sum, USNAP_WORDS); wait_rst(`VMW); nclk(2);
         @(negedge clk) mount = 1; @(negedge clk) mount = 0; nclk(2);
         check(keep_sel === 1'b0, "a mount did not drop keep_sel");
         @(negedge clk) pgc_loaded = 1; @(negedge clk) pgc_loaded = 0;
@@ -652,14 +670,14 @@ module vm_snap_tb;
         // first frames and a time seek lands after it, Mad Dog 2026-10-31). Latched at
         // snap_done: moving afterwards must not change it.
         begin_arm("armed");
-        nclk(200);
+        vm_rest;
         hl_armed = 1;
-        request; wait_done(4000); nclk(4);
+        request; wait_done(`VMW); nclk(4);
         hl_armed = 0;                                   // buttons gone after the snapshot
         read_all;
         check(w[4][2] === 1'b1, "word 4 bit 2 is not hl_armed as of the snapshot");
         hl_armed = 0;
-        request; wait_done(4000); nclk(4);
+        request; wait_done(`VMW); nclk(4);
         hl_armed = 1;                                   // armed after the snapshot
         read_all;
         check(w[4][2] === 1'b0, "word 4 bit 2 follows hl_armed live, not at the snapshot");

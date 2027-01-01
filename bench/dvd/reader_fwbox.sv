@@ -6,8 +6,11 @@
 // it (RW_EN=1, the same slot counts). Every other input is idle: no events, no edges, and
 // IN_SYS reads "XMEM verified". Included by bench/dvd/reader_fw.svh.
 //
-// ★ The one liberty: the CPU's clock runs only while a job is open, plus a tail after it
-// closes (so the pass that sent GO finishes) and the first cycles after power-up (so the
+// The DVD VM is firmware too (4m), so a bench of dvd_vm.sv uses the same box, with or
+// without a reader beside it.
+//
+// ★ The one liberty: the CPU's clock runs only while a job is open or the VM has work
+// (an event waiting, a program running), plus a tail after it closes (so the pass that sent GO finishes) and the first cycles after power-up (so the
 // image boots). Icarus simulates VexRiscv at ~18k cycles/s and a reader bench runs up to
 // ~8 M cycles; with the CPU always clocked the reader gates would take hours. A job does
 // not care when it is noticed, and the gate never stops a clock edge in the middle of a
@@ -21,7 +24,7 @@
 module reader_fwbox #(
     parameter FW_HEX = "dvd/fw/player.hex",
     parameter BOOT   = 20000,       // cycles clocked after power-up: crt0 and the first passes
-    parameter TAIL   = 4096         // cycles clocked after a job closes
+    parameter TAIL   = 4096         // cycles clocked after the work ends
 ) (
     input             bclk,
     input             rst_n,
@@ -32,14 +35,19 @@ module reader_fwbox #(
     input             rw_ack,
     input      [31:0] rw_rdata,
     input             fw_open,
-    input             fw_bad
+    input             fw_bad,
+    output            vw_stb,        // the VM window (dvd_vm.sv, 4m); we/addr/wdata: rw_*
+    input             vw_ack,
+    input      [31:0] vw_rdata,
+    input             vw_want        // an event is waiting, or the VM is running
 );
     integer tail = BOOT;
     reg     run  = 1'b1;
+    wire    work = (fw_open === 1'b1) || (vw_want === 1'b1);
     always @(negedge bclk) begin
-        if (fw_open === 1'b1)  tail <= TAIL;
+        if (work)              tail <= TAIL;
         else if (tail != 0)    tail <= tail - 1;
-        run <= (fw_open === 1'b1) || tail != 0;
+        run <= work || tail != 0;
     end
     wire clk = bclk & run;           // fw_xmem_bm.svh clocks on `clk`
 
@@ -55,6 +63,7 @@ module reader_fwbox #(
         .io_wdata(io_wdata), .io_sel(io_sel), .io_we(io_we), .io_stb(io_stb),
         .io_ack(io_ack), .io_rdata(io_rdata), .irq(32'd0),
         .x_stb(x_stb), .x_addr(x_addr), .x_ack(x_ack), .x_data(x_data));
+    wire hw_stb;
     fw_io #(.NIN(29), .NOUT(22), .NEV(15), .NPULSE(14), .NCAP(2), .NEVS(4), .NDAT(3),
             .RW_EN(1)) io (
         .clk(clk), .rst(rst),
@@ -64,10 +73,16 @@ module reader_fwbox #(
         .out_flat(), .ev_pulse(15'd0), .pulse_out(), .cap_in(2'd0), .ev_dat(96'd0),
         .io_err(io_err),
         .rw_stb(rw_stb), .rw_we(rw_we), .rw_addr(rw_addr), .rw_wdata(rw_wdata),
-        .rw_ack(rw_ack), .rw_rdata(rw_rdata));
+        .rw_ack(rw_ack), .rw_rdata(rw_rdata),
+        .vw_stb(vw_stb), .vw_ack(vw_ack), .vw_rdata(vw_rdata),
+        // the HLI window (nav_pci.sv, 4n): no nav_pci beside a reader bench -- claimed, idle
+        .hw_stb(hw_stb), .hw_ack(hw_stb), .hw_rdata(32'h8000_0000));
 
 `ifdef RFW_DEBUG
     // +define+RFW_DEBUG: every window access (non-parse_buf), and IO accesses that err
+    always @(posedge bclk) if (vw_stb && vw_ack === 1'b1 && (rw_we || vw_rdata != 32'h80000000))
+        $display("%t vm  %s %h %h", $time, rw_we ? "W" : "R", {rw_addr, 2'b00},
+                 rw_we ? rw_wdata : vw_rdata);
     always @(posedge bclk) if (rw_stb && rw_ack && rw_addr[13])
         $display("%t rfw %s %h %h", $time, rw_we ? "W" : "R", {rw_addr, 2'b00},
                  rw_we ? rw_wdata : rw_rdata);

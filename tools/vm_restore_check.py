@@ -2,8 +2,8 @@
 """vm_restore_check.py -- a restore puts back what the snapshot took (docs/nav_engine.md
 §9; save states step 3).
 
-tools/vm_ab.py --restore proves the RTL restores exactly as the Python model does. This
-proves the model restores the RIGHT thing. Over random histories (the A/B's generator):
+tools/vm_ab.py --restore proves the firmware VM restores exactly as the microcode did. This
+proves it restores the RIGHT thing. Over random histories (the A/B's generator):
 
     1. a random prefix, then a snapshot (waiting out any jump until it completes);
        the VM's state at that moment is the reference;
@@ -20,12 +20,11 @@ load); those are expected from the saved place, as the hardware computes them.
 
 Usage:
     tools/vm_restore_check.py [--seeds N] [--steps K]      # GREEN
-    tools/vm_restore_check.py --red                          # every ;MUT rst* arm fails it
+    tools/vm_restore_check.py --red                          # every vm_host.py rst* arm fails it
 """
 import argparse
 import os
 import random
-import re
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -33,6 +32,7 @@ sys.path.insert(0, HERE)
 import nav_isa as N        # noqa: E402
 import nav_shell as S      # noqa: E402
 import vm_ab               # noqa: E402
+import vm_host             # noqa: E402
 
 DOM_TT = 3
 # not owned by a restore: transient or rebuilt by the landing itself
@@ -161,8 +161,7 @@ def main():
     if ok < a.seeds // 2:
         print('  FAIL fewer than half the seeds round-tripped: the check is not exercising much')
     if a.red:
-        arms = [m for m in re.findall(r';\s*MUT\s+(\w+)\s*:', open(N.UASM).read())
-                if m.startswith('rst')]
+        arms = [m for m in vm_host.MUT if m.startswith('rst')]
         for arm in arms:
             f, _ = run(min(a.seeds, 120), a.steps, arm, verbose=False)
             print('  RED %s: %s' % (arm, ('caught (seed %d: %s)' % f[0]) if f else 'BLIND'))

@@ -88,7 +88,7 @@ if [ "${1:-}" = "--red" ]; then
         "s/                             (jdom_l == DOM_FP \&\& fp_none));/                             1'b0);/"
     # no owner reload: a PGCN-only title jump keeps title 1's table
     par mut R4-no-ttn-pick iso_reader_fpnone_tb "C:" \
-        "s/                    ttn_pick    <= (jttn_l == 7'd0);    \/\/ no title named: find its owner/                    ttn_pick    <= 1'b0;/"
+        "s/ttn_pick  <= (jttn_l == 7'd0);/ttn_pick  <= 1'b0;/"
     # the owner reload ignores title 1's table naming the PGC
     par mutfw R5-pick-ignores-hit iso_reader_fpnone_tb "D:" rd_look.h \
         "s/(l->ttn_pick \&\& !r->v.hit \&\& t != 0/(l->ttn_pick \&\& t != 0/"

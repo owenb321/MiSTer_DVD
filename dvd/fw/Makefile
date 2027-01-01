@@ -9,8 +9,10 @@ OBJDUMP  = $(CROSS)objdump
 ROOT    ?= ../..
 FW_MIF   = python3 $(ROOT)/tools/fw_mif.py
 ARCH     = -march=rv32im -mabi=ilp32
+# no jump or lookup tables from a switch: gcc puts them in .rodata, which is TCM, while the
+# code that uses them is mostly in XMEM, where the room is (docs/firmware_model.md 4m)
 CFLAGS   = $(ARCH) -Os -ffreestanding -fno-builtin -nostdlib -Wall -Wextra -Werror \
-           -ffunction-sections -fdata-sections -std=c11
+           -ffunction-sections -fdata-sections -fno-jump-tables -fno-tree-switch-conversion -std=c11
 LDFLAGS  = $(ARCH) -nostdlib -nostartfiles -Wl,--gc-sections,-T,link.ld,--build-id=none,--no-warn-rwx-segments -lgcc
 
 .PRECIOUS: %.elf %.bin
@@ -29,7 +31,7 @@ tcm.mif: $(TCM_IMAGE).hex $(ROOT)/tools/fw_mif.py
 xmem.mif: $(TCM_IMAGE).xhex $(ROOT)/tools/fw_mif.py
 	$(FW_MIF) $< $@ --xmem
 
-%.elf: start.S %.c mmio.h io.h xform.h scrub.h linrate.h dpad.h seek.h trick.h toc.h ab.h rd.h rd_mount.h rd_walk.h rd_look.h rd_pgc.h rd_vtsi.h rd_jump.h rd_sel.h rd_tmap.h xmem.h link.ld
+%.elf: start.S %.c mmio.h io.h xform.h scrub.h linrate.h dpad.h seek.h trick.h toc.h ab.h rd.h rd_mount.h rd_walk.h rd_look.h rd_pgc.h rd_vtsi.h rd_jump.h rd_sel.h rd_tmap.h vm.h vm_map.h hli.h xmem.h link.ld
 	$(CC) $(CFLAGS) -o $@ start.S $*.c $(LDFLAGS) -Wl,-Map,$*.map
 	$(OBJDUMP) -d $@ > $*.lst
 
@@ -37,8 +39,8 @@ xmem.mif: $(TCM_IMAGE).xhex $(ROOT)/tools/fw_mif.py
 # 1000, so a differential bench can run whole holds against dvd/scrub_ctrl.sv
 # (bench/dvd/fw_scrub_tb.sv), and trick play's by 100 (bench/dvd/fw_trick_tb.sv: at 1/1000
 # its 250 ms go would be 6,750 cycles, about one firmware pass, so go pulses would merge)
-player_b1000.elf: start.S player.c mmio.h io.h xform.h scrub.h linrate.h dpad.h seek.h trick.h toc.h ab.h rd.h rd_mount.h rd_walk.h rd_look.h rd_pgc.h rd_vtsi.h rd_jump.h rd_sel.h rd_tmap.h xmem.h link.ld
-	$(CC) $(CFLAGS) -DSCRUB_SCALE=1000u -DTRICK_SCALE=100u -o $@ start.S player.c $(LDFLAGS) -Wl,-Map,player_b1000.map
+player_b1000.elf: start.S player.c mmio.h io.h xform.h scrub.h linrate.h dpad.h seek.h trick.h toc.h ab.h rd.h rd_mount.h rd_walk.h rd_look.h rd_pgc.h rd_vtsi.h rd_jump.h rd_sel.h rd_tmap.h vm.h vm_map.h hli.h xmem.h link.ld
+	$(CC) $(CFLAGS) -DSCRUB_SCALE=1000u -DTRICK_SCALE=100u -DHLI_FALLBACK=270000u -DHLI_FLASH=160000u -o $@ start.S player.c $(LDFLAGS) -Wl,-Map,player_b1000.map
 	$(OBJDUMP) -d $@ > player_b1000.lst
 
 # the bench image: bench_pgc with its parser in XMEM (run_fw_cpu.sh [xmem])

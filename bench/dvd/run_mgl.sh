@@ -17,7 +17,7 @@
 #
 # Default: the GREEN suite; everything must pass.
 #
-# --red: runs the remount mutation (3. below). There is no plusarg model for the first two -- the pre-fix behaviour is three
+# --red: runs the remount mutation (3. below, a firmware mutant). There is no plusarg model for the first two -- the pre-fix behaviour is three
 # reverted RTL lines, and modelling it in the bench would just restate the RTL. The
 # measured RED numbers are recorded in each bench's header, and reproducing them
 # means reverting those lines by hand. Both benches measure a property of what the
@@ -48,16 +48,20 @@ iverilog -g2012 -y dvd -Y .sv -o bench/dvd/iso_reader_remount_sim \
 vvp bench/dvd/iso_reader_remount_sim | tee /dev/stderr | grep -q "ISO_READER_REMOUNT_TB: ALL TESTS PASSED"
 
 if [ "${1:-}" = "--red" ]; then
-  # `start` leaves the aborted read's pb_skip set: arm [B] must fail, [A] must not
+  # The probe judges what is already in the reader's buffer instead of reading byte 0 of the
+  # disc just mounted: [P] must fail (a plain image after a raw one). (Until job 9 the arm was the reader's stale
+  # pb_skip, which made the RTL's probe do exactly that, on [B] only. The probe is firmware
+  # now and reads through parse_buf, so the reader's rbuf options no longer reach it; the
+  # mount still clears them.)
   mkdir -p .sim/mgl
-  sed '/a new mount aborts an open firmware job/,/fetch_cross/s/pb_skip      <= 1.b0;//' \
-    dvd/dvd_iso_reader.sv > .sim/mgl/remount.sv
-  if cmp -s dvd/dvd_iso_reader.sv .sim/mgl/remount.sv; then echo "RED: stale anchor"; exit 1; fi
-  iverilog -g2012 -y dvd -Y .sv -o .sim/mgl/remount .sim/mgl/remount.sv bench/dvd/iso_reader_remount_tb.sv
-  vvp .sim/mgl/remount > .sim/mgl/remount.log || true
-  got=$(grep -oE "FAIL \[[AB]\]" .sim/mgl/remount.log | sort -u | tr '\n' ' ')
-  [ "$got" = "FAIL [B] " ] || { echo "RED remount: got '$got', expected FAIL [B]"; exit 1; }
-  echo "### red: a stale pb_skip fails [B] as expected"
+  defs=$(bench/dvd/fw_mut.sh .sim/mgl/fw rd_mount.h '/case M_START:/,/return;/s/RD_READ = 0u;//') \
+    || { echo "RED: stale anchor"; exit 1; }
+  mapfile -t defs <<< "$defs"
+  iverilog -g2012 -y dvd -Y .sv "${defs[@]}" -o .sim/mgl/remount dvd/dvd_iso_reader.sv bench/dvd/iso_reader_remount_tb.sv
+  timeout 300 vvp .sim/mgl/remount > .sim/mgl/remount.log || true
+  got=$(grep -oE "FAIL \[[APB]\]" .sim/mgl/remount.log | sort -u | tr '\n' ' ')
+  [ "$got" = "FAIL [P] " ] || { echo "RED remount: got '$got', expected FAIL [P]"; exit 1; }
+  echo "### red: a probe that does not read byte 0 fails [P] as expected"
 fi
 
 echo

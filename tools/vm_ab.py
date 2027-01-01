@@ -1,55 +1,65 @@
 #!/usr/bin/env python3
-"""vm_ab.py -- the transaction-level A/B for the microcoded DVD VM (docs/nav_engine.md).
+"""vm_ab.py -- the transaction-level A/B for the DVD VM (docs/nav_engine.md,
+docs/firmware_model.md 4m).
 
-The microcoded VM must do exactly what the hardwired FSM it replaces did. Not cycle
-for cycle (a sequencer takes longer), but transaction for transaction: the same
-pulses with the same fields, in the same order, the same SPRM changes, and the same
-VM state whenever it comes to rest. The old FSM is kept as the oracle
-(bench/dvd/ref/dvd_vm_hw.sv, module dvd_vm_hw: dvd/dvd_vm.sv as it was before the
-microcode, unchanged), so this is a bit-identical reference after all -- at the
-transaction level, which is the level the reader and nav_pci see.
+The firmware's VM (dvd/fw/vm.h) must do exactly what the hardwired FSM did, and the
+microcode between them. Not cycle for cycle, but transaction for transaction: the same
+pulses with the same fields, in the same order, the same SPRM changes, and the same VM
+state whenever it comes to rest -- the level the reader and nav_pci see.
 
-Three VMs run the same stimulus script (tools/nav_shell.py documents the format):
-    old   the hardwired FSM in iverilog (bench/dvd/vm_ab_tb.sv)
-    py    the microcode emulator inside the Python wrapper model (tools/nav_shell.py)
-    new   the microcoded RTL in iverilog (bench/dvd/vm_ab_tb.sv +define+VM_NEW)
-and their logs must be identical, step by step: each step's pulses in order, each
-SPRM's changes in order, and the state dump.
+VMs, all running the same stimulus script (tools/nav_shell.py documents the format):
+    old   the hardwired FSM in iverilog (bench/dvd/ref/dvd_vm_hw.sv, bench/dvd/vm_ab_tb.sv)
+    uc    the microcode (dvd/nav/vm.uasm) emulated inside the wrapper model
+    fw    vm.h compiled natively inside the wrapper model (tools/vm_host.py)
+    new   the core's RTL: dvd/dvd_vm.sv, its bus port and the CPU running the player image
+          (vm_ab_tb.sv +define+VM_NEW)
+and their logs must be identical, step by step.
 
 Usage:
-    tools/vm_ab.py                       # GREEN: py vs old over the generated corpus
-    tools/vm_ab.py --new                 # ... and new vs old
+    tools/vm_ab.py                       # GREEN: old = uc = fw over the generated corpus
+    tools/vm_ab.py --new                 # ... and new = old (the CPU in the loop: slow)
+    tools/vm_ab.py --restore [--new]     # scripts with restores: uc = fw (= new)
     tools/vm_ab.py --seeds 200 --steps 120
     tools/vm_ab.py --script s.txt        # one script, full logs kept in .sim/vm_ab/
-    tools/vm_ab.py --red                 # every ;MUT arm in dvd/nav/vm.uasm must diverge
+    tools/vm_ab.py --red                 # every vm_host.py MUT arm must diverge
+    YIELD=1 tools/vm_ab.py               # a command block yields after every command
 
 STATE SNAPSHOTS (docs/nav_engine.md "State snapshot"). The generator also drops `pulse
 snap` steps into every script, drawn from a SECOND random stream so each seed's other
 steps are exactly what they were before snapshots existed. The old FSM has no snapshot,
-so a snap step is a no-op there: old = new over the same script is the proof that taking
+so a snap step is a no-op there: old = fw over the same script is the proof that taking
 a snapshot changes nothing the VM does. The snapshot's words (the N stream) are compared
-py vs new, and a ;MUT arm that corrupts them must make that comparison fail.
+uc = fw = new, and a MUT arm that corrupts them must make that comparison fail.
 
 RESTORES (--restore, docs/nav_engine.md §9). The scripts also carry `pulse restore` steps
-(the last completed snapshot goes back). The old FSM cannot restore, so these run py vs
-new only, on every stream -- pulses, SPRM changes, state, trace, cycles, snapshots. That
-the restore puts back what the snapshot took is tools/vm_restore_check.py's to prove.
+(the last completed snapshot goes back). The old FSM cannot restore. That the restore puts
+back what the snapshot took is tools/vm_restore_check.py's to prove.
 """
 import argparse
 import concurrent.futures
 import os
 import random
-import re
 import subprocess
 import sys
+import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 import nav_isa as N        # noqa: E402
 import nav_shell as S      # noqa: E402
+import vm_host             # noqa: E402
 
-SIM = os.path.join(REPO, '.sim', 'vm_ab')
+OUT = os.path.join(REPO, '.sim', 'vm_ab')
+# This run's own work directory: run_vm_ab.sh runs several arms at once, and two of them
+# sharing `old_sim` and `seed30.old.log` read each other's half-written files (a false
+# "[fw vs old]", 2026-12-26). In the environment, so the pool's workers share it.
+SIM = os.environ.get('VM_AB_WORK', '')
+if not SIM:
+    os.makedirs(OUT, exist_ok=True)
+    _work = tempfile.TemporaryDirectory(dir=OUT, prefix='run_')
+    SIM = os.environ['VM_AB_WORK'] = _work.name
+FW_ARM = None        # --mutate: the native arm runs this vm_host.py MUT entry
 OLD_SRC = ['bench/dvd/ref/dvd_vm_hw.sv', 'bench/dvd/vm_ab_tb.sv']
 NEW_SRC = ['dvd/dvd_vm.sv', 'bench/dvd/vm_ab_tb.sv']
 ARG_ID = {'cellcmd': 0, 'btn': 1, 'chedge': 2, 'stir': 3, 'agl': 4, 'ptt': 5}
@@ -221,22 +231,22 @@ def build(new, vm_src=None):
     return exe
 
 
-def run_rtl(exe, lines, tag, trace=False):
+def run_rtl(exe, lines, tag):
     ops = os.path.join(SIM, tag + '.ops')
     log = os.path.join(SIM, tag + '.log')
     open(ops, 'w').write(script_to_ops(lines))
-    p = subprocess.run(['vvp', '-n', exe, f'+in={ops}', f'+out={log}'] + (['+trace'] if trace else []), cwd=REPO,
+    p = subprocess.run(['vvp', '-n', exe, f'+in={ops}', f'+out={log}'], cwd=REPO,
                        capture_output=True, text=True, timeout=1800)
     if 'PASS: vm_ab_tb' not in p.stdout:
         return None, p.stdout[-2000:]
     return open(log).read().splitlines(), None
 
 
-def run_py(lines, mutate=None, trace=False):
+def run_py(lines, mutate=None, engine='fw'):
     try:
-        return S.run_script(lines, mutate, trace).log, None
+        return S.run_script(lines, mutate, engine=engine).log, None
     except N.SeqError as e:
-        return None, f'emulator: {e}'
+        return None, f'{engine}: {e}'
 
 
 def streams(log):
@@ -266,8 +276,7 @@ def streams(log):
 
 def compare(a, b, kinds='PLS'):
     """-> None if equal, else a description of the first difference. `kinds`: the
-    streams compared (T, the sequencer trace, and C, its cycles, exist only in the
-    Python model's log and the microcoded RTL's)."""
+    streams compared (N, the snapshots, does not exist on the old FSM)."""
     sa = {k: v for k, v in streams(a).items() if k[1] in kinds}
     sb = {k: v for k, v in streams(b).items() if k[1] in kinds}
     for k in sorted(set(sa) | set(sb)):
@@ -283,52 +292,41 @@ def compare(a, b, kinds='PLS'):
 
 
 def one(job):
-    """One script on every VM. -> (name, the old FSM's log, [failure messages])."""
+    """One script on every VM. -> (name, the reference log, [failure messages])."""
     name, lines, old, new, keep, red = job
-    msgs = []
-    if old is None:                       # --restore: py vs new on every stream
-        lp, err = run_py(lines, trace=True)
-        if lp is None:
-            return name, None, [f'FAIL {name} [py]: {err}']
-        ln, err = run_rtl(new, lines, name + '.new', trace=True)
-        if ln is None:
-            return name, None, [f'FAIL {name} [new]: did not run:\n{err}']
-        if keep:
-            open(os.path.join(SIM, name + '.py.txt'), 'w').write('\n'.join(lp) + '\n')
-            open(os.path.join(SIM, name + '.new.txt'), 'w').write('\n'.join(ln) + '\n')
-        d = compare(lp, ln, 'PLSTCN')
-        return name, lp, ([f'FAIL {name} [new vs py]: {d}'] if d else [])
-    lo, err = run_rtl(old, lines, name + '.old')
-    if lo is None:
-        return name, None, [f'FAIL {name}: the old FSM did not run:\n{err}']
-    if keep:
-        open(os.path.join(SIM, name + '.old.txt'), 'w').write('\n'.join(lo) + '\n')
-    if red:
-        return name, lo, msgs
-    lp, err = run_py(lines, trace=bool(new))
-    if lp is None:
-        msgs.append(f'FAIL {name} [py]: {err}')
-    else:
-        if keep:
-            open(os.path.join(SIM, name + '.py.txt'), 'w').write('\n'.join(lp) + '\n')
-        d = compare(lo, lp)
-        if d:
-            msgs.append(f'FAIL {name} [py vs old]: {d}')
+    msgs, logs = [], {}
+    if old:
+        logs['old'], err = run_rtl(old, lines, name + '.old')
+        if logs['old'] is None:
+            return name, None, [f'FAIL {name}: the old FSM did not run:\n{err}']
+        if red:
+            return name, logs['old'], msgs
+    logs['uc'], err = run_py(lines, engine='ucode')
+    if logs['uc'] is None:
+        return name, None, [f'FAIL {name} [uc]: {err}']
+    ref = logs['old'] if old else logs['uc']
+    logs['fw'], err = run_py(lines, FW_ARM)
+    if logs['fw'] is None:
+        msgs.append(f'FAIL {name} [fw]: {err}')
     if new:
-        ln, err = run_rtl(new, lines, name + '.new', trace=True)
-        if ln is None:
+        logs['new'], err = run_rtl(new, lines, name + '.new')
+        if logs['new'] is None:
             msgs.append(f'FAIL {name} [new]: did not run:\n{err}')
-        else:
-            if lp is not None:
-                d = compare(lp, ln, 'TCN')
-                if d:
-                    msgs.append(f'FAIL {name} [new vs py: trace/cycles]: {d}')
-            if keep:
-                open(os.path.join(SIM, name + '.new.txt'), 'w').write('\n'.join(ln) + '\n')
-            d = compare(lo, ln)
+    if keep:
+        for k, lo in logs.items():
+            if lo is not None:
+                open(os.path.join(OUT, f'{name}.{k}.txt'), 'w').write('\n'.join(lo) + '\n')
+    for k in ('uc', 'fw', 'new'):
+        if logs.get(k) is None:
+            continue
+        d = compare(ref, logs[k])
+        if d:
+            msgs.append(f'FAIL {name} [{k} vs {"old" if old else "uc"}]: {d}')
+        elif k != 'uc':                          # the snapshots' words
+            d = compare(logs['uc'], logs[k], 'N')
             if d:
-                msgs.append(f'FAIL {name} [new vs old]: {d}')
-    return name, lo, msgs
+                msgs.append(f'FAIL {name} [{k} vs uc: snapshot]: {d}')
+    return name, ref, msgs
 
 
 def main():
@@ -338,13 +336,18 @@ def main():
     ap.add_argument('--steps', type=int, default=80)
     ap.add_argument('--first', type=int, default=1, help='first seed')
     ap.add_argument('--script', help='run one script file instead of the generator')
-    ap.add_argument('--new', action='store_true', help='also run the microcoded RTL')
-    ap.add_argument('--red', action='store_true', help='every ;MUT arm must diverge')
+    ap.add_argument('--new', action='store_true', help='also run the core RTL with the CPU')
+    ap.add_argument('--red', action='store_true', help='every vm_host.py MUT arm must diverge')
     ap.add_argument('--restore', action='store_true',
-                    help='scripts with restore steps, py vs new only (implies --new)')
+                    help='scripts with restore steps, without the old FSM')
+    ap.add_argument('--mutate', help='run the native arm with this MUT entry')
+    ap.add_argument('--first-fail', action='store_true',
+                    help='stop at the first script that differs (a mutant needs one)')
     ap.add_argument('--vm-src', help='with --new: this dvd_vm.sv instead of dvd/dvd_vm.sv '
                     '(a mutant; run_vm_ab.sh never edits the tree)')
     a = ap.parse_args()
+    global FW_ARM
+    FW_ARM = a.mutate
 
     if a.script:
         corpus = [(os.path.basename(a.script), open(a.script).read().splitlines())]
@@ -352,11 +355,20 @@ def main():
         corpus = [(f'seed{s}', gen_script(s, a.steps, a.restore))
                   for s in range(a.first, a.first + a.seeds)]
     old = None if a.restore else build(False)
-    new = build(True, a.vm_src) if (a.new or a.restore) else None
+    new = build(True, a.vm_src) if a.new else None
 
     jobs = [(name, lines, old, new, bool(a.script), a.red) for name, lines in corpus]
-    with concurrent.futures.ProcessPoolExecutor(max_workers=os.cpu_count()) as ex:
-        results = list(ex.map(one, jobs))
+    # VM_AB_JOBS workers (default 12): with --new each one is a simulated CPU
+    with concurrent.futures.ProcessPoolExecutor(int(os.environ.get('VM_AB_JOBS', '12'))) as ex:
+        if a.first_fail:
+            results = []
+            for f in concurrent.futures.as_completed([ex.submit(one, j) for j in jobs]):
+                results.append(f.result())
+                if results[-1][2]:
+                    ex.shutdown(wait=False, cancel_futures=True)
+                    break
+        else:
+            results = list(ex.map(one, jobs))
     olds = {name: lo for name, lo, _ in results if lo is not None}
     fails = 0
     for _, _, msgs in results:
@@ -366,12 +378,12 @@ def main():
     npulse = sum(1 for lo in olds.values() for ln in lo if ln.startswith('P '))
     if a.restore:
         nr = sum(1 for lo in olds.values() for ln in lo if ln.endswith(' RSTDONE'))
-        print(f'vm_ab: {len(corpus)} scripts, {npulse} pulses, {nr} restores (py = new)')
+        print(f'vm_ab: {len(corpus)} scripts, {npulse} pulses, {nr} restores (uc = fw' + (' = new)' if new else ')'))
     else:
         print(f'vm_ab: {len(corpus)} scripts, {npulse} pulses from the old FSM')
 
     if a.red:
-        arms = re.findall(r';\s*MUT\s+(\w+)\s*:', open(N.UASM).read())
+        arms = [m for m in vm_host.MUT if m != 'yieldlost']   # needs YIELD: run_vm_ab.sh
         goods = {}
         for arm in arms:
             if arm.startswith('rst'):

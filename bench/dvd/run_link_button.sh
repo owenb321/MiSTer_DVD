@@ -47,10 +47,11 @@ rc=0
 pass() { echo "  ok   $1"; }
 failed() { echo "  FAIL $1"; rc=1; }
 
-run_nav() {   # $1 = nav_pci.sv to use, $2 = label; echoes the T19 verdict lines
-    iverilog -g2012 -o "$TMP/nav_$2" "$1" bench/dvd/nav_pci_tb.sv > "$TMP/nav_$2.log" 2>&1 \
-        || { echo "  compile failed ($2)"; cat "$TMP/nav_$2.log" | head; return 2; }
-    vvp "$TMP/nav_$2" > "$TMP/nav_$2.out" 2>&1
+source bench/dvd/hli_sim.sh
+run_nav() {   # $1 = hli.h to use (dvd/fw/hli.h, 4n), $2 = label; echoes the T19 verdict lines
+    hli_tb "$TMP/nav_$2" nav_pci_tb dvd/nav_pci.sv "$1" \
+        || { echo "  compile failed ($2)"; tail "$TMP/nav_$2/build.log"; return 2; }
+    cp "$TMP/nav_$2/sim.log" "$TMP/nav_$2.out"
     grep -q "NAV_PCI_TB: ALL TESTS PASSED$" "$TMP/nav_$2.out"
 }
 run_vm() {    # $1 = dvd_vm.sv to use, $2 = label
@@ -61,7 +62,7 @@ run_vm() {    # $1 = dvd_vm.sv to use, $2 = label
 }
 
 echo "== GREEN"
-if run_nav dvd/nav_pci.sv green; then pass "nav_pci_tb (T19 = the Scooby grid across the flush)"; else failed "nav_pci_tb"; grep -i "ERR\|FAIL" "$TMP/nav_green.out"; fi
+if run_nav dvd/fw/hli.h green; then pass "nav_pci_tb (T19 = the Scooby grid across the flush)"; else failed "nav_pci_tb"; grep -i "ERR\|FAIL" "$TMP/nav_green.out"; fi
 grep -q "T19a: armed=1 btn_ns=21 sel=16" "$TMP/nav_green.out" && pass "T19a measured: 21-button grid armed on button 16" || failed "T19a did not arm the real grid fixture (fixture missing?)"
 if run_vm dvd/dvd_vm.sv green; then pass "dvd_vm_tb (T6 = HL_BTNN export)"; else failed "dvd_vm_tb"; grep -i "FAIL" "$TMP/vm_green.out"; fi
 if python3 tools/check_hl_btnn_wiring.py > "$TMP/wire.out" 2>&1; then pass "check_hl_btnn_wiring.py: $(cat "$TMP/wire.out")"; else failed "check_hl_btnn_wiring.py"; cat "$TMP/wire.out"; fi
@@ -71,8 +72,8 @@ if [ "${1:-}" = "--red" ]; then
     # A mutation that does not change the file is a bench that cannot fail.
     mut() { sed "$2" "$1" > "$3"; if cmp -s "$1" "$3"; then echo "  mutation did not apply: $2"; rc=1; return 1; fi; }
 
-    mut dvd/nav_pci.sv 's/if (hl_btnn != 6.d0) btn_sel <= hl_btnn;/\/\/ M1: no seed/' "$TMP/M1.sv" && {
-        run_nav "$TMP/M1.sv" M1; r=$?
+    mut dvd/fw/hli.h 's/h->sel = (uint8_t)(b ? b : 1u);/h->sel = 1u; (void)b;/' "$TMP/M1.h" && {
+        run_nav "$TMP/M1.h" M1; r=$?
         if [ $r -eq 1 ] && grep -q "ERR T19a the link" "$TMP/nav_M1.out"; then pass "M1 nav_pci seed deleted -> T19a red"; else failed "M1 not caught"; fi; }
 
     mut dvd/dvd_vm.sv 's/if (btns_armed && !sprm8_frozen) sprm8 <= {btn_sel, 10.d0};/\/\/ M2: no write-back/' "$TMP/M2.sv" && {
@@ -95,8 +96,8 @@ if [ "${1:-}" = "--red" ]; then
     mut dvd/dvd_vm.sv 's/if (sel_moved \&\& sprm8_frz_btn) begin/if (sel_moved) begin \/\/ M6/' "$TMP/M6.sv" && {
         run_vm "$TMP/M6.sv" M6; r=$?
         if [ $r -eq 1 ] && grep -q "S12d" "$TMP/vm_M6.out" && ! grep -q "FAIL: S12c\|FAIL: T6" "$TMP/vm_M6.out"; then pass "M6 a move ends a restore's freeze -> S12d red"; else failed "M6 not caught by exactly S12d"; grep FAIL "$TMP/vm_M6.out"; fi; }
-    mut dvd/nav_pci.sv 's/        user_move     <= 1.b0;                 \/\/ default: one-cycle pulse/        user_move     <= 1'"'"'b0; \/\/ M7/; s/ moved <= 1.b1; user_move <= 1.b1;/ moved <= 1'"'"'b1;/' "$TMP/M7.sv" && {
-        run_nav "$TMP/M7.sv" M7; r=$?
+    mut dvd/fw/hli.h 's/hl_state(h, HP_MOVE);/hl_state(h, 0);/' "$TMP/M7.h" && {
+        run_nav "$TMP/M7.h" M7; r=$?
         if [ $r -eq 1 ] && grep -q "ERR T21a" "$TMP/nav_M7.out"; then pass "M7 user_move never pulses -> T21a red"; else failed "M7 not caught"; grep ERR "$TMP/nav_M7.out"; fi; }
     mut dvd/emu.sv "s/\.sel_moved     (nav_user_move),/.sel_moved     (1'b0),/" "$TMP/W3.sv" && {
         if ! python3 tools/check_hl_btnn_wiring.py "$TMP/W3.sv" > /dev/null 2>&1; then pass "W3 dvd_vm .sel_moved tied to 1'b0 -> wiring check red"; else failed "W3 not caught"; fi; }

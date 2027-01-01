@@ -618,7 +618,7 @@ Two differences from audio and subpicture, both forced by what the angle *is*:
 - **It selects a CELL, not a live mux.** Audio is a substream filter that can change at any
   byte; the angle picks which cell of the block to stream. So the value must be settled
   *before* the block is resolved, and the reader waits for `dvd_vm.pre_done` in
-  `S_ANGLE_PRE`. A late audio selection self-corrects on the next PES; a late angle plays
+  `S_PRE_WAIT`, before a PGC's first cell. A late audio selection self-corrects on the next PES; a late angle plays
   the wrong cell for the whole block. See `docs/dvd_nav.md` "The disc picks the angle".
 - **It needs a WRITE-BACK.** Nothing reads SPRM1/SPRM2 back on the discs measured so far,
   but Castle's VTSM PGCs 19/20/21/24 all execute `g[14] = AGLN` and the feature PGC

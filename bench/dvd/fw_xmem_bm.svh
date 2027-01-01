@@ -10,7 +10,7 @@
     reg  [31:0] xm_img [0:16383];
     reg  [10:0] xm_tag = 0;  reg xm_tv = 0, xm_fill = 0;  reg [7:0] xm_have = 0;
     integer     xm_lat = 10, xm_t = 0, xm_beat = 0, xm_miss = 0, xm_k;
-    reg [1023:0] xm_hex;
+    reg [4095:0] xm_hex;
     initial begin
         for (xm_k = 0; xm_k < 16384; xm_k = xm_k + 1) xm_img[xm_k] = 32'd0;
         if ($value$plusargs("XHEX=%s", xm_hex)) $readmemh(xm_hex, xm_img);

@@ -46,6 +46,7 @@ FILES = {
     'ctl': 'main/support/dvd/dvd_vmsnap.h', 'vcpp': 'main/support/dvd/dvd_vmsnap.cpp',
     'svh': 'dvd/nav/nav_ucode.svh',
     'pci': 'dvd/nav_pci.sv',
+    'hli': 'dvd/fw/hli.h',
 }
 
 # vm_snap port -> the emu.sv expression it must be connected to (whitespace-free)
@@ -199,8 +200,9 @@ def run(txt, verbose=True):
     ok(rtl_magic is not None and rtl_magic != 0 and not (rtl_magic & 0x8000),
        'vm_snap MAGIC non-zero with bit 15 clear')
     ok(rtl_hdr == 19, 'vm_snap HDR = 19')
-    ok(re.search(r'\bassign\s+vobu_sptm\s*=\s*f_vptm\s*;', strip_comments(txt['pci'])) is not None,
-       'nav_pci vobu_sptm = f_vptm (pci_gi.vobu_s_ptm)')
+    ok("4'd10: vobu_sptm     <= hw_wdata;" in strip_comments(txt['pci']) and
+       'HL_W(HW_VPTM, HL_P(hl_bank(bank), 0x4C));' in txt['hli'],
+       'nav_pci vobu_sptm = the commit\'s vobu_s_ptm (hli.h: PCI 0x0C, kept at 0x4C)')
     mwd = re.search(r"parameter\s*\[7:0\]\s*WORDS\s*=\s*8'd(\d+)", t)
     tr = re.search(r"parameter\s*\[15:0\]\s*CMD\s*=\s*16'h([0-9A-Fa-f]+)", s['trace'])
     others = [int(x, 16) for x in re.findall(r"parameter\s*\[15:0\]\s*CMD(?:_AF)?\s*=\s*16'h([0-9A-Fa-f]+)",
@@ -310,7 +312,7 @@ MUTATIONS = [
     ('emu', 'if (aud_step_q) begin ast_wb <= 1\'b1; ast_wb_val <= {5\'d0, aud_log}; end',
      'if (aud_step_q) begin ast_wb <= 1\'b1; ast_wb_val <= {5\'d0, aud_cur}; end', 'the write-back from the user register, not the effective track'),
     ('emu', '    end else if (vm_rst_done) begin', '    end else if (1\'b0) begin', 'a restore leaves the user side as it was'),
-    ('pci', 'assign vobu_sptm     = f_vptm;', 'assign vobu_sptm     = f_sptm;', 'the HLI start PTS, not the VOBU\'s'),
+    ('hli', 'HL_W(HW_VPTM, HL_P(hl_bank(bank), 0x4C));', 'HL_W(HW_VPTM, HL_P(hl_bank(bank), 0x60));', 'the HLI start PTS, not the VOBU\'s'),
 ]
 
 

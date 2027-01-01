@@ -1,3 +1,8 @@
+// HISTORICAL (2026-12-26): the comparison this top was written for is over. The microcoded
+// sequencer is gone (the VM is firmware, docs/firmware_model.md §4m) and dvd_vm lost four of the
+// ports below, so this no longer elaborates. Kept as the record behind the figures in
+// docs/nav_engine.md "Checkpoint B"; the last commit it builds at is 6cec7163.
+//
 // vm_fit_top.sv -- the two VMs as emu.sv instantiates them, for tools/fit_unit.sh
 // (docs/nav_engine.md "Checkpoint B"): every functional port is a top-level port
 // (fit_unit.sh makes them virtual pins) and the dbg_* ports are left OPEN, as emu
