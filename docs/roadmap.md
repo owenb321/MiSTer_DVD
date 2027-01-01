@@ -905,7 +905,7 @@ them invisibly; with both copies faulted, the old behaviour plus `ifo_nogood`. M
 
 Stepping `Analog Dither`'s pattern at 54 MHz inside each pixel works, but on a CRT behind the 18-bit I/O
 board (480i) the maintainer could not tell it from `On`. Not merged. What was built, why it made no
-difference, and the one case left untested (480p over RGB on a 31 kHz monitor):
+difference, and the cases left untested (sharp RGB CRTs: 31 kHz at 480p, professional at 480i):
 `docs/experiments.md` "PWM on the 6-bit analog DAC".
 
 ### ✅ Analog Dither: an ordered dither ahead of the I/O board's 6-bit DAC (2026-10-06; ✅ HW-measured via RGB capture: staircase halved at 480i and 480p, Off = `main`; ✅ HW-CONFIRMED on a CRT (S-Video 480i), ✅ MERGED PR #161 — see `docs/single_raster_analog.md` §8)

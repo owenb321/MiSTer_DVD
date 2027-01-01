@@ -338,8 +338,12 @@ module, no M10K) and timing were clean.
 - **Not measured:** the DAC pins themselves. PWM falls back to 27 MHz steps on a board with a
   clocked DAC (`mcp_en`); this board is not one, inferred from its HDMI bitstream working before PR #203
   removed the `mcp_en` guard.
-- **Untested, the one case where it could show:** 480p over RGB on a 31 kHz monitor, which may resolve
-  `On`'s pixel-sized pattern.
+- **Untested, where it could show** (reasoned, both need a CRT fed RGB or component):
+  - 480p on a 31 kHz monitor: `On` lights single pixels by a whole DAC step; PWM halves that or removes it.
+  - 480i on a high-resolution broadcast / professional monitor: 6.75 MHz is about 530 TV lines, which an
+    800-line tube can resolve and a consumer set cannot.
+  A scaler (RetroTINK) or an LCD cannot stand in for either: it samples about once a pixel, so it
+  cannot average steps inside one, and can only tie with `On` or look worse.
 - **Why not ship it anyway:** a choice most users cannot see, a moved status bit that resets every
   saved `On`, and more logic in the analog path.
 
