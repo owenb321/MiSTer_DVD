@@ -48,6 +48,7 @@ set_global_assignment -name SYSTEMVERILOG_FILE dvd/crt_ov_map.sv
 set_global_assignment -name SYSTEMVERILOG_FILE dvd/cc_line21.sv
 set_global_assignment -name SYSTEMVERILOG_FILE dvd/cc_vbi.sv
 set_global_assignment -name SYSTEMVERILOG_FILE dvd/csync_smpte.sv
+set_global_assignment -name SYSTEMVERILOG_FILE dvd/dv_clkfwd.sv
 set_global_assignment -name SYSTEMVERILOG_FILE dvd/dac_dither.sv
 set_global_assignment -name SYSTEMVERILOG_FILE dvd/ps_stream_fifo.sv
 # AC-3 reframer: re-frame demuxed AC-3 on 0x0B77 boundaries so audio_ring drops
@@ -1728,4 +1729,6 @@ set_global_assignment -name PHYSICAL_SYNTHESIS_COMBO_LOGIC OFF
 # With the CPU watchdog and the 16-byte stack guard (c067734b): SEED 7 passes, clk_dec 91.39/87.23 (floor
 # 86: the thinnest of this branch), clk_mem 104.33/104.7, 34,608 ALMs, 528 M10K, 80 DSP; clock_check PASS.
 # DVD_vcdplayer_20261230_0548. Sweep if the next change drops clk_dec further.
+# feature/dv-480p (Direct Video 480p at 54 MHz, dv_clkfwd): SEED 7 holds, clk_dec 95.65/91.99,
+# clk_mem 102.84/103.22 (@100C / @-40C), 34,260 / 41,910 ALMs (82 %), 527 / 553 M10K, clock_check PASS
 set_global_assignment -name SEED 7

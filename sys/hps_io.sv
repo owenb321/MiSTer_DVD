@@ -36,6 +36,7 @@ module hps_io #(parameter CONF_STR, CONF_STR_BRAM=0, PS2DIV=0, WIDE=0, VDNUM=1, 
 (
 	input             clk_sys,
 	inout      [48:0] HPS_BUS,
+	input             dv_2x,      // DVD-FORK: Direct Video 480p, doubles the DV1 clock counts
 
 	// buttons up to 32
 	output reg [31:0] joystick_0,
@@ -273,6 +274,7 @@ video_calc video_calc
 	.f1(HPS_BUS[45]),
 	.new_vmode(new_vmode),
 	.video_rotated(video_rotated),
+	.dv_2x(dv_2x),   // DVD-FORK
 
 	.par_num(byte_cnt[4:0]),
 	.dout(vc_dout)
@@ -921,6 +923,7 @@ module video_calc
 	input f1,
 	input new_vmode,
 	input video_rotated,
+	input dv_2x,     // DVD-FORK: the HDMI pins run at 2x clk_vid (Direct Video 480p)
 
 	input       [4:0] par_num,
 	output reg [15:0] dout
@@ -943,8 +946,8 @@ always @(posedge clk_sys) begin
 	  13: dout <= vid_vtime_hdmi[31:16];
 	  14: dout <= vid_ccnt[15:0];
 	  15: dout <= vid_ccnt[31:16];
-	  16: dout <= vid_pixrep;
-	  17: dout <= vid_de_h;
+	  16: dout <= dv_2x ? {7'd0, vid_pixrep, 1'b0} : {8'd0, vid_pixrep};   // DVD-FORK
+	  17: dout <= dv_2x ? {vid_de_h[14:0], 1'b0} : vid_de_h;             // DVD-FORK
 	  18: dout <= vid_de_v;
 	  default dout <= 0;
 	endcase

@@ -1258,12 +1258,26 @@ wire hdmi_tx_clk;
 	cyclonev_clkselect hdmi_clk_sw
 	( 
 		.clkselect({1'b1, ~vga_fb & direct_video}),
-		.inclk({clk_vid, hdmi_clk_out, 2'b00}),
+		.inclk({clk_vid2x, hdmi_clk_out, 2'b00}),   // DVD-FORK: 2x, see dv_clkfwd
 		.outclk(hdmi_tx_clk)
 	);
 `else
-	assign hdmi_tx_clk = clk_vid;
+	assign hdmi_tx_clk = clk_vid2x;
 `endif
+
+// DVD-FORK (Direct Video 480p, docs/direct_video.md): Direct Video's output registers run
+// at 2x clk_vid; dv_clkfwd forwards either that clock (31 kHz rasters, each pixel sent
+// twice) or a 27 MHz one (15 kHz rasters, as before).
+wire txclk_h, txclk_l;
+dv_clkfwd dv_clkfwd
+(
+	.clk_vid(clk_vid),
+	.clk_tx(hdmi_tx_clk),
+	.dv(~vga_fb & direct_video),
+	.two_x(dv_2x),
+	.ddio_h(txclk_h),
+	.ddio_l(txclk_l)
+);
 
 altddio_out
 #(
@@ -1278,8 +1292,8 @@ altddio_out
 )
 hdmiclk_ddr
 (
-	.datain_h(1'b0),
-	.datain_l(1'b1),
+	.datain_h(txclk_h),
+	.datain_l(txclk_l),
 	.outclock(hdmi_tx_clk),
 	.dataout(HDMI_TX_CLK),
 	.aclr(1'b0),
@@ -1776,6 +1790,7 @@ wire        vs_fix, hs_fix, de_emu, vs_emu, hs_emu, f1;
 wire        cs_emu, cs_emu_en;   // DVD-FORK: analog composite sync from dvd/csync_smpte.sv
 wire        hvs_fix, hhs_fix, hde_emu;
 wire        clk_vid, ce_pix, clk_ihdmi, ce_hpix;
+wire        clk_vid2x, dv_2x;    // DVD-FORK: Direct Video 480p (dv_clkfwd)
 wire        vga_force_scaler;
 
 wire        ram_clk;
@@ -1872,6 +1887,8 @@ emu emu
 
 `ifndef MISTER_DUAL_SDRAM
 	.VGA_DISABLE(VGA_DISABLE),
+	.CLK_VIDEO2X(clk_vid2x),      // DVD-FORK: Direct Video 480p (dv_clkfwd)
+	.DV_2X(dv_2x),
 	.VGA_DITHER(vga_dither_en),   // DVD-FORK (2026-10-06): the analog DAC's dither (dvd/dac_dither.sv)
 `endif
 

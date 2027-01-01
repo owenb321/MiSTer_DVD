@@ -9,6 +9,8 @@ module emu (
 	output        HDMI_BLACKOUT,
 	output        HDMI_BOB_DEINT,
 	output        VGA_DISABLE,
+	output        CLK_VIDEO2X,    // DVD-FORK: 54 MHz, 2x CLK_VIDEO (sys/ dv_clkfwd)
+	output        DV_2X,          // DVD-FORK: Direct Video sends each pixel twice
 	output        VGA_DITHER,     // DVD-FORK: sys_top's dac_dither enable (OSD Analog Dither)
 
 	output        CLK_SYS,
@@ -644,7 +646,7 @@ sys_pll sys_pll (
     .rst      (1'b0),
     .outclk_0 (clk_sys),  // 27 MHz
     .outclk_1 (clk_mem),  // 90 MHz (clk_mem — DDRAM burst bridge + decoder mem_clk)
-    .outclk_2 (clk_vid),  // 25.175 MHz
+    .outclk_2 (clk_vid),  // 54 MHz -> CLK_VIDEO2X (Direct Video 480p)
     .outclk_3 (clk_dec),  // 81 MHz (VCO 810/10) — decoder COMPUTE clock. The decode domain's
                           // raw Fmax is ~80 MHz, so 81 over-clocked it -> intermittent green
                           // chroma fringe. FIXED via Quartus physical synthesis (DVD.qsf),
@@ -717,6 +719,11 @@ wire ce_pixel = (ce_cnt == 2'b00);
 // The MiSTer HDMI/VGA PHY natively clocks at CLK_VIDEO frequency.
 // For NTSC 480i/p video, this must be exactly 27.0 MHz.
 assign CLK_VIDEO = clk_sys;  // 27 MHz
+// DVD-FORK (Direct Video 480p, docs/direct_video.md): on the 31 kHz rasters Direct Video sends
+// each pixel twice at 54 MHz. hps_io doubles the DV1 metadata's clock-counted fields with it.
+assign CLK_VIDEO2X = clk_vid;
+wire   dv_2x       = direct_video & ~interlaced_eff;
+assign DV_2X       = dv_2x;
 
 // DVD-FORK (single-raster analog, 2026-09-03): the dot-clock pipeline always runs at
 // the full 27 MHz (dot_ce=1; the pixel_queue CE-stretch shim stays in-tree, inert at
@@ -771,7 +778,7 @@ assign CE_PIXEL = interlaced_eff ? ce_pix_q : 1'b1;
 // the branch changes the netlist anyway - and NEVER PER COMMIT. Do not derive
 // either from a git SHA or a timestamp: every compile would become a new
 // netlist. Same-day rebuilds on one branch append a digit ("dev-seekrealign2").
-`define CORE_VERSION "dev-vcdplayer"
+`define CORE_VERSION "dev-dv480p"
 
 parameter CONF_STR = {
     "DVD;;",
@@ -1299,6 +1306,7 @@ hps_io #(.CONF_STR(CONF_STR), .BLKSZ(4)) hps_io_inst (
     // (Save State page greyed: D2); check_vm_snap_wiring.py pins both
     .status_menumask({12'd0, (status[67:64] == 4'd0) & (status[79:76] == 4'd0), status[1], ~rdr_dvd_video_w, interlaced_eff}),   // status[1] = Disc Menus Off
     .HPS_BUS        (HPS_BUS),
+    .dv_2x          (dv_2x),        // DVD-FORK: docs/direct_video.md
     .EXT_BUS        (ext_bus),      // DVD-FORK (telemetry bridge): see dvd_telem below
 
     .ioctl_download (ioctl_download),
@@ -6953,7 +6961,7 @@ end
 // =========================================================================
 // Video Output — direct from MPEG2 core (no fallback mux)
 // =========================================================================
-// The fallback VGA generator ran on clk_vid (25.175 MHz) but CLK_VIDEO =
+// The fallback VGA generator ran on clk_vid (then 25.175 MHz) but CLK_VIDEO =
 // clk_mem (108 MHz). Sampling clk_vid signals on clk_mem caused metastable
 // sync signals that the MiSTer scaler could never lock to → permanent black.
 // The MPEG2 core's outputs are already on clk_mem (dot_clk=clk_mem), so
