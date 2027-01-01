@@ -79,6 +79,121 @@
     "tier": "full",
     "align": false
    }
+  },
+  "bench": {
+   "description": "Firmware-model latency bench (docs/firmware_model.md section 6): the angle film. Menu from the warnings, two highlight moves, Select (Play), D-pad seeks starting inside the cell 1-2 angle block, chapter skips, Menu.",
+   "opts": {
+    "D-Pad Seek": "On",
+    "Disc Menus": "On"
+   },
+   "capture_s": 0,
+   "steps": [
+    {
+     "wait": "live and not menu",
+     "timeout": 90
+    },
+    {
+     "sleep": 2
+    },
+    {
+     "key": "menu",
+     "probe": "menu_entry"
+    },
+    {
+     "sleep": 1
+    },
+    {
+     "wait": "nav.get('armed') and menu",
+     "timeout": 60
+    },
+    {
+     "sleep": 3
+    },
+    {
+     "key": "down",
+     "probe": "key_highlight"
+    },
+    {
+     "sleep": 2
+    },
+    {
+     "key": "up",
+     "probe": "key_highlight"
+    },
+    {
+     "sleep": 2
+    },
+    {
+     "key": "select",
+     "probe": "button_jump"
+    },
+    {
+     "sleep": 0
+    },
+    {
+     "wait": "nav.get('vts')==2 and live and not menu",
+     "timeout": 90
+    },
+    {
+     "sleep": 3
+    },
+    {
+     "key": "right",
+     "probe": "time_seek"
+    },
+    {
+     "sleep": 6
+    },
+    {
+     "key": "right",
+     "probe": "time_seek"
+    },
+    {
+     "sleep": 6
+    },
+    {
+     "key": "left",
+     "probe": "time_seek"
+    },
+    {
+     "sleep": 6
+    },
+    {
+     "key": "next-chapter",
+     "probe": "chapter_skip"
+    },
+    {
+     "sleep": 7
+    },
+    {
+     "key": "next-chapter",
+     "probe": "chapter_skip"
+    },
+    {
+     "sleep": 7
+    },
+    {
+     "key": "prev-chapter",
+     "probe": "chapter_skip"
+    },
+    {
+     "sleep": 7
+    },
+    {
+     "key": "menu",
+     "probe": "menu_entry"
+    },
+    {
+     "sleep": 1
+    },
+    {
+     "wait": "nav.get('armed') and menu",
+     "timeout": 30
+    },
+    {
+     "sleep": 2
+    }
+   ]
   }
  }
 }

@@ -564,7 +564,9 @@ instruction set that `dvd_vm` decodes with hardwired muxes.
   trace-equal emulator and RED microcode arms (`tools/test_dts_isa.py` pattern).
 - **What stays hardwired:** the sector pump, the read-ahead ring, straddle refills and
   seamless junctions. These are a real-time data path, not parsing.
-- **★ First step (measurement only):** classify every reader `S_*` state as either
+- **★ First step (measurement only):** ✅ done 2026-12-24 (`tools/reader_parse_measure.py`,
+  `firmware_model.md` §7 phase 0): parse is −4,285 of 8,655 ALUTs with the junction kept, about
+  −2,650 ALMs. The original wording: classify every reader `S_*` state as either
   "drives `sd_*` or the stream FIFO" or "only parses the sector buffer", and attribute
   ALUTs to each side (`DVD.map.rpt` per entity, after splitting the module if needed).
   The saving is unknown until that split exists. The audio engine's sequencer, without
@@ -685,6 +687,9 @@ the census since F1 + F2, `decode_pacing.md`) is the hardest-won property in the
    question matters more than the workflow one. Either decides whether the rest of 10b
    and 10c are worth a branch. **Built (2026-10-07, `docs/nav_engine.md`): the pilot
    says yes on area (−498 ALM in the core for +4 M10K).** Next is the reader state split.
+   **2026-12-23: the rest of 10b and 10c is now planned as one refactor, a soft CPU running
+   the control plane as firmware: [`firmware_model.md`](firmware_model.md)** (plan only; the
+   reader split is its phase 0).
 
 ## 11. Reclaim F, stacked on save states (2026-10-27, `feature/logic-reclaim-f`)
 

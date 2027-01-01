@@ -777,6 +777,8 @@ def cmd_run(a, sc=None, out_dir=None):
         json.dump(sc, f, indent=1)
     cap = None
     cap_path = os.path.join(out_dir, 'cap.mkv')
+    if getattr(a, 'capture_s', None):
+        sc['capture_s'] = a.capture_s
     if sc.get('capture_s') and not a.no_capture:
         cap = start_capture(cap_path, sc['capture_s'])
         time.sleep(1.5)                 # the card's first ~1 s is not live
@@ -854,6 +856,9 @@ def main():
                        'gitignored and on disk; a game-length capture is ~3 MB/s, too big '
                        'for a RAM-backed /tmp)')
         p.add_argument('--no-capture', action='store_true')
+        p.add_argument('--capture-s', type=float,
+                       help="record the capture card for up to this long, overriding the "
+                       "scenario's capture_s (also when that is 0)")
         p.add_argument('--local-iso', help='host copy of the image, for the alignment')
         if n == 'run':
             p.add_argument('--rbf', help='deploy this core first')

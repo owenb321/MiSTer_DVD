@@ -1,0 +1,94 @@
+{
+ "name": "avp_branch",
+ "title": "Alien vs. Predator SE disc 1 (seamless-branch feature)",
+ "image": {
+  "fingerprint": "bcf5e694f99d6840640b1be13a6556e27d3a7b8f",
+  "name_hints": [
+   "ALIEN_VS_PREDATOR_SE_DISC1_20260807_012105.iso"
+  ]
+ },
+ "pal": false,
+ "policy": {},
+ "macros": {},
+ "notes": [
+  {
+   "text": "VTS 3's feature authors its two cuts as interleaved seamless-branch cells (up to 73 % sibling share, cell 23; docs/dvd_nav.md section 2e). Auto mode (Disc Menus Off) plays the longest PGC.",
+   "why": "Seeks and skips here run through the reader's interleaved-cell paths (S_RBN_SCAN, the VOB_ID snap), which the firmware model moves."
+  }
+ ],
+ "scenarios": {
+  "bench": {
+   "description": "Firmware-model latency bench (docs/firmware_model.md section 6): the seamless-branch feature in auto mode: mount, Next x3 / Prev, D-pad seeks x4.",
+   "opts": {
+    "D-Pad Seek": "On",
+    "Disc Menus": "Off"
+   },
+   "capture_s": 0,
+   "steps": [
+    {
+     "wait": "live and not menu",
+     "timeout": 120
+    },
+    {
+     "sleep": 5
+    },
+    {
+     "key": "next-chapter",
+     "probe": "chapter_skip"
+    },
+    {
+     "sleep": 7
+    },
+    {
+     "key": "next-chapter",
+     "probe": "chapter_skip"
+    },
+    {
+     "sleep": 7
+    },
+    {
+     "key": "next-chapter",
+     "probe": "chapter_skip"
+    },
+    {
+     "sleep": 7
+    },
+    {
+     "key": "prev-chapter",
+     "probe": "chapter_skip"
+    },
+    {
+     "sleep": 7
+    },
+    {
+     "key": "right",
+     "probe": "time_seek"
+    },
+    {
+     "sleep": 6
+    },
+    {
+     "key": "right",
+     "probe": "time_seek"
+    },
+    {
+     "sleep": 6
+    },
+    {
+     "key": "right",
+     "probe": "time_seek"
+    },
+    {
+     "sleep": 6
+    },
+    {
+     "key": "left",
+     "probe": "time_seek"
+    },
+    {
+     "sleep": 6
+    }
+   ]
+  }
+ }
+}

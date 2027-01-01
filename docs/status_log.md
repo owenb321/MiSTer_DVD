@@ -20,6 +20,46 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
 
 ---
 
+## Firmware model: plan + phase 0 (2026-12-23/24; no firmware built)
+
+- **What:** a plan to move the control plane (the reader's parse states, the VM, `nav_pci`'s
+  decisions, the transport math, telemetry) onto an RV32IM soft CPU running C, with the decoders
+  kept as logic. It is in [`firmware_model.md`](firmware_model.md).
+- **Why:** v0.12.0 fits at 41,337 / 41,910 ALMs (99 %) and 528 / 553 M10K, the fourth time at
+  98–99 %. Estimated net −4k to −6k ALMs, not measured.
+- **Decided (maintainer, 2026-12-23):** any regression against v0.12.0 blocks a merge, defined
+  against a measured noise floor; port our own RTL behaviour (not libdvdnav); a spike decides the
+  CPU clock (start on 27 MHz `clk_sys`).
+- **Answered the same day** (`firmware_model.md` §10): the headroom floor goes into CLAUDE.md;
+  phase 1 may use a reduced build; the toolchain is accepted; firmware updates without a refit
+  (update-MIF, to be verified on 17.0.2); VexRiscv proposed as the core; the §7a Main → firmware
+  moves are in this refactor, as phase 6 (DVD-VR images on stock Main first).
+- **Phase 0 (2026-12-24, `feature/fw-baseline`, local):**
+  - **Instrument:** the X2 bench event (`dvd/fw_bench_ev.sv`: highlight change, first picture
+    after a flush) and `tools/fw_bench.py`. Fit SEED 9, +54 ALM. `hil_suite` against v0.12.0:
+    0 regressions.
+  - **Baseline:** the I, Robot table, 2 × 10 reps on rig .149 (`firmware_model.md` §6).
+    Decisions are within ~1 ms; first-picture times spread 50–300 ms from share I/O and
+    decoding, with session drift too. So the gate interleaves the builds.
+  - **Reader split, measured:** parse is −4,285 of the reader's 8,655 ALUTs with the cell junction
+    kept in logic (about −2,650 ALMs; `tools/reader_parse_measure.py`).
+  - **Five more bench discs** (angle, interactive stills, seamless branch, DVD-VR, SVCD `.cue`),
+    5 reps each: decisions within ~2 ms everywhere. One Castle rep stalled after the
+    VTS 3 → 2 join (1 in 11; ⏳ unexplained, not reproduced); `fw_bench` now gates unfinished runs.
+- **Phase 1 spike (2026-12-24, `feature/fw-spike`, local):** VexRiscv_Lite + a 16 KiB shared
+  TCM fits standalone in 1,022 ALMs and 21 M10K, closing at 80 MHz. A pinned Docker toolchain;
+  `run_fw_cpu.sh` (RTL = ISS = host, 10 red arms). A spec-maximum PGC parses in 8.5 ms at 27 MHz,
+  so 27 MHz is enough for parsing (`firmware_model.md` §4a).
+  Update-MIF without a refit is proven on 17.0.2: an updated `.rbf` is bit-identical to a full
+  compile of the new image (the `ram_init_file` attribute on the TCM).
+  Decided (maintainer, 2026-12-24): **on-chip first**. All firmware stays in an on-chip TCM
+  paid for by retired blocks' M10K; the DDR3 boot copy and `ram2` arbiter are built only if the
+  code outgrows it.
+- **Next concrete step:** phase 2, the transport math into C, which puts `fw_cpu_sys` in the core
+  (a reduced build is allowed) and retires its first modules.
+
+---
+
 ## VR timeline: per-recording clock, bar and skip stops (MERGED PR #215, 2026-12-22, ✅ HIL 2026-12-23)
 
 - **Field report:** on a mixed-mode DVD-VR disc (D2: XP…SEP, ~10 → 1.5 Mbps, PTS

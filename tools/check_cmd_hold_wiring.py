@@ -83,12 +83,13 @@ def check(emu_raw):
             bad.append("nav_pci .%s is '%s' -- must be a plain net" % (port, e))
         nets[port] = e
     m = re.search(r'\bwire\s*\[2:0\]\s*trc_x_ev\s*=\s*([^;]+);', src)
-    want = "{1'b0,%s,%s}" % (nets['dbg_fb_promo'], nets['dbg_rj'])
+    # X2 (the leading slot) belongs to the firmware-model bench (check_fw_bench_wiring.py)
+    want = "{fwb_ev,%s,%s}" % (nets['dbg_fb_promo'], nets['dbg_rj'])
     if not m or re.sub(r'\s+', '', m.group(1)) != want:
         bad.append('trc_x_ev is not %s (%s)' % (want, m.group(1).strip() if m else 'no assign'))
     m = re.search(r'\bwire\s*\[77:0\]\s*trc_x_pl\s*=\s*([^;]+);', src)
     pl = re.sub(r'\s+', '', m.group(1)) if m else ''
-    want_pl = "{26'd0,{hl_nxt_sptm_w[24:0],1'b1},{hl_nxt_sptm_w[24:0],%s}}" % nets['dbg_rj_ok']
+    want_pl = "{fwb_pl,{hl_nxt_sptm_w[24:0],1'b1},{hl_nxt_sptm_w[24:0],%s}}" % nets['dbg_rj_ok']
     if pl != want_pl:
         bad.append('trc_x_pl is %s, want %s' % (pl or 'no assign', want_pl))
     return bad
@@ -104,7 +105,7 @@ MUTATIONS = [
     ('pend open', r'\.btns_pend\s*\(hl_btns_pend\)', '.btns_pend  ()'),
     ('vbuf tied', r'\.vbuf_empty\s*\(vbuf_empty\)', ".vbuf_empty     (1'b1)"),
     ('trace x tied', r'\.x_ev\s*\(trc_x_ev\)', ".x_ev        (3'd0)"),
-    ('trace x swap', r"\{1'b0, hl_fb_promo_w, hl_rj_w\}", "{1'b0, hl_rj_w, hl_fb_promo_w}"),
+    ('trace x swap', r"\{fwb_ev, hl_fb_promo_w, hl_rj_w\}", "{fwb_ev, hl_rj_w, hl_fb_promo_w}"),
     ('trace rj open', r'\.dbg_rj\s*\(hl_rj_w\)', '.dbg_rj        ()'),
     ('trace pl no verdict', r'\{hl_nxt_sptm_w\[24:0\], hl_rj_ok_w\}', '{hl_nxt_sptm_w[25:0]}'),
     ('vbuf threshold', r"vbuf_empty <= \(vbuf_fill_s1 <= 8'h01\);", "vbuf_empty <= (vbuf_fill_s1 <= 8'h40);"),

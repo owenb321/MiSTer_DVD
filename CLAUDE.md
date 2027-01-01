@@ -172,7 +172,9 @@ feature should be designed:
 Also: fabric headroom — ⚠ **the device is effectively full: 41,329 / 41,910 ALMs "needed"
 (99 %), 524 / 553 M10K, 86 / 112 DSP** (`dev-dvdvr2`, SEED 9, 2026-12-21; `main` was
 already 98 %). "Needed" includes packing slack, so compare per-entity ALMs across fits,
-and plan a logic reclaim before any feature that adds fabric. What a DDR3 line pump
+and plan a logic reclaim before any feature that adds fabric. ★ **Headroom floor** (maintainer,
+2026-12-23): ≤ 90 % ALMs needed and ≥ 20 M10K free. It binds once the firmware-model refactor
+(`docs/firmware_model.md`) brings the fit under it; after that, a feature that crosses it needs a reclaim first. What a DDR3 line pump
 costs (~190 ALM + 6 M10K), and the retime trick that took a build from two failed seed
 sweeps to a first-fit pass.
 

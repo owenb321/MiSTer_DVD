@@ -257,6 +257,11 @@ match it. The shape, in order:
    `MiSTer_DVD_v<semver>.zip` and extract it … delete them if you don't want them around."
    paragraph, then `Manual: <https://owenb321.github.io/MiSTer_DVD/>`.
 
+**One line per paragraph and per list item: never hard-wrap the notes.** A GitHub release
+body renders every single newline as a line break, so text wrapped at a fixed width shows as
+ragged short lines (v0.12.0 shipped like that and was unwrapped after publishing). Blank
+lines separate paragraphs; headings, images and `---` stay on their own lines.
+
 No "Generated with Claude Code" footer and no `@` mentions. Manual pages are linked by their
 absolute `https://owenb321.github.io/MiSTer_DVD/…` URL. The **title** is the bare `v<semver>`, always
 (by user decision, 2026-11-22). v0.9.0 and earlier carried a `— <headline>`; that is

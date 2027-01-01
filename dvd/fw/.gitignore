@@ -1,0 +1,7 @@
+# build outputs (tools/fw_build.sh). The .hex images and the host traces are committed:
+# the RTL and the gates read them, so a Quartus build never needs the toolchain.
+*.elf
+*.bin
+*.map
+*.lst
+*.host

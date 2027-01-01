@@ -35,6 +35,11 @@ It is **NOT a clean pure-HDL decoder you can lift one file at a time.** It's a
   - window ROM `synth_window.svh` = **512 × 18-bit signed = 1.1 KB** (case statement).
   - buffers: 8 KB input FIFO, 28 KB firmware RAM, L/R output FIFOs.
 
+> **2026-12-23:** the "don't import a soft CPU" call below was about decoding one codec, where
+> the CPU *adds* area. A soft CPU for the control plane, replacing ~8–9k ALMs of navigation
+> logic, is a different question: see [`firmware_model.md`](firmware_model.md) §2. The
+> recommendation for codecs stands.
+
 **So the actual Layer-II decode is firmware on a soft CPU, with hardware only for the
 filterbank math.** To reuse `fma/` *directly* you'd import the RISC-V core + a C→`.mem`
 firmware toolchain — ~2K ALMs + ~30 M10K + a firmware build dependency. **That's against this

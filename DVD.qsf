@@ -91,6 +91,7 @@ set_global_assignment -name SYSTEMVERILOG_FILE dvd/lin_junction.sv
 set_global_assignment -name SYSTEMVERILOG_FILE dvd/css_detect.sv
 set_global_assignment -name SYSTEMVERILOG_FILE dvd/dvd_telem.sv
 set_global_assignment -name SYSTEMVERILOG_FILE dvd/nav_trace.sv
+set_global_assignment -name SYSTEMVERILOG_FILE dvd/fw_bench_ev.sv
 set_global_assignment -name SYSTEMVERILOG_FILE dvd/vm_snap.sv
 set_global_assignment -name SYSTEMVERILOG_FILE dvd/host_flags.sv
 # PAL/NTSC verdict from the parsed frame height, hardened so a garbage sequence header
