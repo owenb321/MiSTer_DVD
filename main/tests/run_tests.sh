@@ -1668,7 +1668,7 @@ if [ "$RED" -eq 1 ]; then
     red_case dvd_cdinfo.cpp dvd_cdinfo_test.cpp "FAIL the poll thread sends the drive nothing" \
         's/dvd_ra_job(cdtext_job, CDTEXT_AHEAD);/cdtext_job();/' cdinfo-on-the-poll-thread
     red_case dvd_cdinfo.cpp dvd_cdinfo_test.cpp "FAIL no lookup before the disc has answered" \
-        's/else if (fd >= 0) { g_fd = fd; return; }/else if (fd >= 0) g_fd = fd;/' cdinfo-lookup-too-soon
+        's/else if (fd >= 0) { g_cdt_fd = fd; return; }/else if (fd >= 0) g_cdt_fd = fd;/' cdinfo-lookup-too-soon
     red_case dvd_cdinfo.cpp dvd_cdinfo_test.cpp "FAIL the next disc is asked afresh" \
         's/^\tg_cdt_done = g_cdt_asked = 0;.*/\t;/' cdinfo-stale-answer
     red_case dvd_readahead.cpp dvd_readahead_test.cpp "FAIL it waits for the sectors asked for" \

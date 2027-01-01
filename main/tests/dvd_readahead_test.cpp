@@ -380,7 +380,7 @@ int main(void)
 		dvd_ra_stop();
 		job_runs = 0; job_fill = 0;
 		dvd_ra_start(fake_src, 100000); dvd_ra_job(fake_job, 100000); dvd_ra_stop();
-		dvd_ra_start(fake_src, 64); usleep(50000);
+		dvd_ra_start(fake_src, 64); usleep(job_ms * 1000 + 100000);
 		check("a stop drops it: not run on the next disc", job_runs, 0);
 		dvd_ra_job(fake_job, 512); usleep(400000);
 		check("a source shorter than that: once it is all read", job_runs, 1);
