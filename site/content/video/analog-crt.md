@@ -45,6 +45,10 @@ without it the pins carry raw RGB and the picture arrives **black & white**:
 vga_mode=svideo     ; or vga_mode=cvbs for composite
 ```
 
+A **SuperStation One** has its own encoder chip and uses `vga_mode=subcarrier` (its factory
+setting) for composite and S-video instead. On units with DIP switches, switch 3 must match:
+**down** for `subcarrier`, **up** for `svideo`. A mismatch gives a black & white picture.
+
 The chroma standard (PAL/NTSC subcarrier) follows the disc automatically — the framework
 picks it from the video rate.
 

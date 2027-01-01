@@ -1507,12 +1507,18 @@ reg  [39:0] PhaseInc;
 	// Subcarrier generation for external encoders (independent of YC module)
 	reg         subcarrier;
 
-	reg  [39:0] sub_accum;
-	always @(posedge clk_vid) sub_accum <= sub_accum + PhaseInc;
-
-	// 1-bit output for positive/negative of wave, no LUT required. Output 1 if disabled for further logic
-	reg subcarrier_out;
-	always @(posedge clk_vid) subcarrier_out <= ~(subcarrier & csync_en & ~ypbpr_en & ~forced_scandoubler & ~vgas_en) | sub_accum[39];
+	// DVD-FORK: from clocks at exactly 8x Fsc (dvd/yc_exact.sv). One bit of an accumulator on
+	// our 27 MHz clk_vid aliases into the picture as fine lines. 1 when disabled, as before.
+	wire subcarrier_out;
+	yc_exact yc_exact
+	(
+		.refclk(FPGA_CLK2_50),        // emu's CLK_50M, the reference of the raster's PLL
+		.refclk_p(FPGA_CLK3_50),
+		.clk2x(clk_vid2x),
+		.phase_inc(PhaseInc),
+		.en(subcarrier & csync_en & ~ypbpr_en & ~forced_scandoubler & ~vgas_en),
+		.subc(subcarrier_out)
+	);
 
 
 	wire VGA_DISABLE;
