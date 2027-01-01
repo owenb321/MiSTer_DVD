@@ -1092,6 +1092,13 @@ if [ "$RED" -eq 1 ]; then
     red_case dvd_sstate.cpp dvd_sstate_test.cpp \
         "FAIL counters already set do nothing" \
         "s/have_ref = 1; ref_save = sv; ref_load = ld;/have_ref = 1;/" ss-no-baseline
+    # a .chd's identity never read: no save states (the rig, 2027-01-01)
+    red_case dvd_sstate.cpp dvd_sstate_test.cpp \
+        "FAIL a .chd has its disc's identity" \
+        "s/if (!phys_pending) return;/return;/" ss-chd-no-id
+    red_case dvd_css.cpp dvd_css_test.cpp \
+        "FAIL.*told once\|\[37\] told once.*want" \
+        "s/if (dvd_css_opened \&\& !src_cdda)/if (0)/" css-opened-untold
     # another disc's file accepted: its GPRMs jump into PGCs that mean something else
     red_case dvd_sstate.cpp dvd_sstate_test.cpp \
         "FAIL refused, nothing sent" \

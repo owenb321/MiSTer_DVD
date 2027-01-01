@@ -1092,6 +1092,21 @@ int main(void)
         check("[34] it holds the file's sector", (long)get_lba(rw), 777);
         dvd_css_close();
 
+        printf("[37] a listener gets the source itself, before the read-ahead starts\n");
+        static int n_open, ring_up, got; n_open = ring_up = got = 0;
+        struct lis { static void opened(int (*rd)(void *, uint32_t, uint32_t))
+                     { uint8_t b[2048]; n_open++; ring_up = dvd_ra_active(); got = rd(b, 777, 1) == 1 ? (int)get_lba(b) : -1; } };
+        setup();
+        dvd_css_close();
+        css_lib = (void *)1; p_open = local::open_null; p_scram = 0;
+        dvd_css_opened = lis::opened;
+        check("[37] claimed", dvd_css_open_image(img), 1);
+        check("[37] told once", n_open, 1);
+        check("[37] before the ring", ring_up, 0);
+        check("[37] any sector can be read", got, 777);
+        dvd_css_opened = 0;
+        dvd_css_close();
+
         printf("[35] a file that is not there: the direct path, as before\n");
         check("[35] not claimed", dvd_css_open_image("/tmp/dvd_css_test_no_such.iso"), 0);
         check("[35] nothing active", dvd_css_active(), 0);

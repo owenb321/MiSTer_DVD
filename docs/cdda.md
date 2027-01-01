@@ -150,8 +150,9 @@ refusal never falls through to the plain-file branch.
   `dvdcss_open_stream()` in libdvdcss takes read callbacks.
 * No DVD-VR (`dvd_vr.cpp` reads the image file itself).
 * No support bundle (`dvd_report.py` reads the image file itself); the chord says so.
-* The save-state disc ID is taken after the mount (`phys_pending`), because it has to be
-  read through the decompressor. It equals the `.iso`'s, so their save states are shared.
+* The save-state disc ID is read through the decompressor as the source opens
+  (`dvd_css_opened`), before the read-ahead runs: the ring refuses a sector it doesn't hold, so
+  a later read fails (the first rig round). It equals the `.iso`'s: save states are shared.
 
 **Gate:** `main/tests/dvd_chd_test.cpp` against the real `libchdr`. It writes its own
 uncompressed v5 CHDs; with `CHDMAN=<path>` it also compares `chdman`'s DVD

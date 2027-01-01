@@ -1746,9 +1746,12 @@ int dvd_css_read(void *buf, uint32_t lba, uint32_t count)
 	return css_src_read(buf, lba, count);
 }
 
+void (*dvd_css_opened)(int (*rd)(void *buf, uint32_t lba, uint32_t count)) = 0;
+
 static void css_ra_start(void)
 {
 	uint64_t sz = dvd_css_size();
+	if (dvd_css_opened && !src_cdda) dvd_css_opened(css_src_read);
 	if (sz) dvd_ra_start(css_src_read, (uint32_t)((sz + 2047) / 2048));
 }
 

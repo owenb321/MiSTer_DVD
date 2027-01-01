@@ -49,6 +49,11 @@ uint64_t dvd_css_size(void);
 // Returns the number of sectors read (>0), or -1 on error.
 int dvd_css_read(void *buf, uint32_t lba, uint32_t count);
 
+// Called once per DVD source as it opens, with a reader of the source itself. It runs just
+// before the read-ahead starts, which is the only time a sector can be read from elsewhere:
+// afterwards dvd_css_read() refuses what the ring doesn't hold, and every read moves it.
+extern void (*dvd_css_opened)(int (*rd)(void *buf, uint32_t lba, uint32_t count));
+
 void dvd_css_close(void);
 
 // Call every user_io_poll: surfaces a deferred "encrypted disc, install
