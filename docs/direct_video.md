@@ -1,6 +1,6 @@
-# Direct Video at 480p (`feature/dv-480p`)
+# Direct Video at 480p (PR #224)
 
-**Status: ✅ HW-confirmed on a capture card (2026-12-30); ⏳ a RetroTINK-4K owner.** Not merged. Rebase onto `main` once `feature/fw-spike` lands.
+**Status: ✅ HW-confirmed on a capture card (2026-12-30); ⏳ a RetroTINK-4K owner.** ✅ MERGED PR #224.
 
 ## The report and what was measured (2026-12-29, v0.12.0)
 
@@ -63,6 +63,6 @@ two; 480i working at 27 MHz points at the gap.
 on a scaler that reads it (the capture card ignores it); analog output on this build.
 
 **Next step (decided 2026-12-30):** ships in the next release, without waiting for an RT4K
-report. After `feature/fw-spike` lands: rebase onto `main`, re-fit, repeat the 480p / 480i rows
-plus 576p, film 24p and the analog output, then PR. The release notes should ask RT4K owners to
+report. Merged and re-fitted with the firmware model (SEED 7, clock_check PASS). Before the release, repeat the
+480p / 480i rows on a build of `main`, plus 576p, film 24p and the analog output. The release notes should ask RT4K owners to
 report back.

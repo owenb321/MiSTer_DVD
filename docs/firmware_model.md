@@ -2,7 +2,7 @@
 
 ## 0. Status
 
-**All six phases are coded (2026-12-27, `feature/fw-spike`, local); what is left is the merge gate (§7b).** Phases 0 to 2 are done: the bench
+**✅ MERGED (PR #216 to #222, 2026-12-31): all six phases, the overlays and the watchdog; the merge gate is closed (§7b).** `feature/fw-spike` below is the development branch they were cut from. Phases 0 to 2 are done: the bench
 instrument and baselines (§6), the spike (§4a), and eight transport blocks as firmware (§4b). Phase 3
 moves the reader's IFO side to C, one job at a time (§4d is the contract, §4e to §4l the jobs).
 Phase 4 did the same to the DVD VM (§4m) and the menu buttons (§4n), and phase 5 moved copies into RAM (§4o):
@@ -2631,7 +2631,7 @@ deleted. `tools/check_vr_oracles.py` and `tools/lin_toc_ref.py` become the firmw
 | A stopped CPU recovers by itself: playing, in a menu, while a disc loads (§4r) | ✅ 2026-12-30, 13 stops, from the drive and from an image; 8 more on the final build |
 | Physical discs in the drive against v0.12.0 (`tools/hil_drive.py`) | ✅ an encrypted DVD, a VCD and an audio CD (2026-12-30, below) |
 | Hours of unattended play, menus and seeking, both builds (`tools/hil_soak.py`) | ✅ 2026-12-30, 6.7 h (below) |
-| Everyday use by the maintainer | ⏳ |
+| Everyday use by the maintainer | ✅ 2026-12-31: the maintainer tried the combined build (this plus PR #223 to #225) and accepted it |
 | Stock Main: a flat file's total | ✅ two SVCD `.mpg` files: 3:32 and 4:07 from the first frame, as on the custom Main; v0.12.0 there starts at 3:41 and 4:16 and drifts down |
 | Release smoke's format matrix (`.claude/skills/release-smoke`) | ✅ 2026-12-27: `tools/smoke_matrix.py`, 20 entries against v0.12.0, all pass. One Progressive film run had 2 lates and 1 drop; v0.12.0 does the same (see "Lates at the midpoint" below) |
 

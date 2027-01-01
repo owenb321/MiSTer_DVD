@@ -20,7 +20,7 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
 
 ---
 
-## Composite colour on an external encoder: exact subcarrier (`feature/yc-subcarrier`, stacked on `feature/dv-480p`; ✅ HW NTSC by eye 2026-12-31, ⏳ PAL, not merged)
+## Composite colour on an external encoder: exact subcarrier (✅ MERGED PR #225; ✅ HW NTSC by eye 2026-12-31, ⏳ PAL)
 
 **Report:** faint diagonal lines on a CRT, SuperStation One, composite, v0.12.0 and the firmware build alike. Never seen on a
 DE10-Nano over S-video, where `yc_out` makes the colour in the FPGA as a multi-bit sine.
@@ -48,20 +48,20 @@ VGA_VS, which would move the vertical sync of every other mode.
 
 **Open:** PAL on a PAL set. The `svideo`/`cvbs` modes still use the estimated PHASE_INC; reporting `frame_clocks` from
 `video_calc` (in plain `clk_vid` counts, not `dv_2x` ones) would fix that. Analog RGB/component on this build is not checked.
-**Next:** rebase with `feature/dv-480p` (it needs that branch's 54 MHz clock) after the firmware model merges.
+**Next:** PAL on a real set.
 Gate: `run_yc_subc.sh --red` (runs `check_yc_subc_wiring.py`).
 
-## Direct Video at 480p: pixels sent twice at 54 MHz (`feature/dv-480p`, not merged; ✅ HW on a capture card 2026-12-30, ⏳ RetroTINK-4K)
+## Direct Video at 480p: pixels sent twice at 54 MHz (✅ MERGED PR #224; ✅ HW on a capture card 2026-12-30, ⏳ RetroTINK-4K)
 
 RT4K owners report no picture in Direct Video at 480p while 480i works. A USB capture card
 fails the same way, so the fault is in our signal. The line gap was 66 clocks (480i: 134); the
 last HDMI output registers now run at 54 MHz in Direct Video (`dvd/dv_clkfwd.sv`) and the
 31 kHz rasters send each pixel twice. The control build fails, this one gives picture and
 sound. "The data islands do not fit" is refuted as the whole cause: `dvi_mode=1` fails too.
-Ships in the next release, after the firmware model merges. Tables, untested modes and the
+Ships in the next release. Tables, untested modes and the
 next step: `docs/direct_video.md`. Gate: `run_dv_clkfwd.sh --red`.
 
-## VCD and SVCD as a player: ✅ HW from images, a physical VCD and an audio CD, not merged (2026-12-28; `feature/vcd-player`, on the firmware model)
+## VCD and SVCD as a player: ✅ HW from images, a physical VCD and an audio CD, ✅ MERGED PR #223 (2026-12-28)
 
 - **What:** the disc's own menus, stills, entry points, both audio streams with a channel choice, and SVCD/CVD subtitles, all read
   and run by the player firmware. A whole-disc `.bin` has everything on a stock Main. Design: [`vcd_svcd.md`](vcd_svcd.md) §3d and §3e,
@@ -131,13 +131,13 @@ next step: `docs/direct_video.md`. Gate: `run_dv_clkfwd.sh --red`.
 - **Left:** a real disc with subtitles, by eye on a CRT and by ear.
 - **Gates:** `run_vcd_fw.sh --red`, `run_vcd_player.sh --red`, `run_vcd_trick.sh --red`, `run_vcd_sub.sh --red`, `run_item.sh --red`, `run_geom_stale.sh --red`, `check_vcd_wiring.py --red`.
 
-## Firmware model: ✅ HW, merge gate reopened by review, not merged (2026-12-23/29; local branch)
+## Firmware model: ✅ HW, ✅ MERGED PR #216 to #222 (2026-12-23/31)
 
 - **A stopped CPU now recovers (2026-12-29; `firmware_model.md` §4r).** Nothing restarted it, and an exception silently restarted the
   firmware instead: `mtvec` powers up as 0, its own entry point. `dvd/fw_guard.sv` resets the core and mounts the image again; the
   code half of the TCM refuses stores; the build measures the stack. Gate: `run_fw_guard.sh --red`. ✅ Rig: 13 deliberate stops, all recovered
   (`tools/hil_recover.py`), 8 more on the final build. ✅ An encrypted DVD in the drive = v0.12.0. ✅ 6.7 h of seeded play on both builds:
-  0 findings each. ✅ A VCD and an audio CD in the drive = v0.12.0. ⏳ Everyday use, before the merge (§7b).
+  0 findings each. ✅ A VCD and an audio CD in the drive = v0.12.0. ✅ The maintainer accepted the combined build (§7b).
 - **The slow timers count one 10 ms tick, and `vm_snap` lost its staged load header (2026-12-28; `firmware_model.md` §7d).**
   `nav_trace` and `dvd_telem` stay in logic: §7d says why the shared-memory idea did not hold up. Gates: `check_tick10_wiring.py --red`,
   `run_vm_snap.sh --red`. The track table stays too (§7d).

@@ -6,7 +6,7 @@ Status: ✅ HW-confirmed and MERGED (PR #206, 2026-11-28): the ES filter
 (`dvd/trick_ctrl.sv`), wired into `dvd/emu.sv`; image and physical drive, angle blocks, the
 release at the HUD clock and the maintainer's hands-on all passed on the rig. The sections
 below are in the order the work happened.
-**2026-12-25 (merged into `feature/fw-spike`; fit timing-clean, HIL matches the RTL build):** the controller is now player
+**2026-12-25 (MERGED PR #217; fit timing-clean, HIL matches the RTL build):** the controller is now player
 firmware, `dvd/fw/trick.h`; `dvd/trick_ctrl.sv` stays in the tree as its bench oracle and no
 longer compiles. "The controller is firmware" below has what moved and what stayed in logic.
 The background is `docs/dvd_nav.md` §2d, which records why this is not a seek mode.
