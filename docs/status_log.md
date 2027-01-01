@@ -63,9 +63,10 @@ Rig, read-only: the drive reports CD-Text support; HTTPS to MusicBrainz works fr
 - An eject during the CD-Text query holds the Main 2.6 s (the worker is joined; up to the query's
   6.4 s), then the tray opens and it goes on. A skip during it does not hold the Main.
 - `.cue`: accent, guest artist, untitled track, no titles at all, scroll; 480i and 480p.
+- `hil_suite` quick tier against `main`: 14 of 14 checks PASS, 0 regressions, same move counts.
 - New Main with `main`'s core plays. A DVD: telemetry = `main`, 0 lates.
 
-**Next:** CD-Text from a real disc; `hil_suite` quick tier; 240p. The rig was rebooted once
+**Next:** CD-Text from a real disc (reader checked against made-up packs only). The rig was rebooted once
 during the maintainer's disc swaps, reason not known; nothing above reproduced a hang.
 
 ## Composite colour on an external encoder: exact subcarrier (✅ MERGED PR #225; ✅ HW NTSC by eye 2026-12-31, ⏳ PAL)
