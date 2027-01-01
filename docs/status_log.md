@@ -20,6 +20,20 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
 
 ---
 
+## Lean decoder FIFOs (🔧 `feature/lean-fifos`, sim-proven, fit PASS, ⏳ HW)
+
+34,776 → 32,951 ALMs (−1,825), M10K unchanged, `clk_dec` 95.3 / 91.6 MHz. `xfifo_sc`'s `dout`
+holds between reads and has no reset, so Quartus keeps it in the RAM; the fwft readers use it
+as a pipeline stage. Design, table and proof: `docs/logic_reclaim.md` §12. Gate:
+`bench/dvd/run_lean_fifo.sh --red`.
+
+Found on the way:
+- The 2026-12-29 prototype also made `empty` fall a clock later. A bench mutation that restored
+  upstream's timing failed nothing, and a standalone fit showed the delay saves nothing, so the
+  FIFO's control outputs stay cycle-identical.
+- `tools/check_port_init.py` used f-strings, a syntax error on the build container's Python
+  3.5, so the check reported nothing on every Docker build. Fixed.
+
 ## Audio CD names on screen (✅ MERGED PR #227, ✅ HW-CONFIRMED 2027-01-01)
 
 An audio CD or `.cue` shows the track title, artist and album above the status line. Design:

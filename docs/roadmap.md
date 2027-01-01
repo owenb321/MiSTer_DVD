@@ -735,7 +735,7 @@ with fitter packing. M10K must not go up overall, and timing must pass.
 
 **Progress (2026-10-28, `feature/logic-reclaim-f`, stacked, unpushed):** `mult22x16` as one
 DSP product: `idct` −209 ALM (−565 ALUTs), timing PASS (`logic_reclaim.md` §11a). The
-`xfifo_sc` `no_rw_check` idea is a dead end (§11b). **Next (user decision 2026-10-28): the
+`xfifo_sc` `no_rw_check` idea is a dead end (§11b; solved another way 2027-01-01, §12). **Next (user decision 2026-10-28): the
 AC-3 IMDCT on the audio engine (§10a)** to close the remaining ~160 ALM and leave headroom. Design and phases (I0–I4): `docs/imdct_engine.md`.
 **✅ Fitted (2026-10-28):** bit-identical in sim; device 61,776 → 59,074 ALUTs against the
 save-states build, M10K 533 → 520, DSP 91 → 84, 98 % → 91 % ALM, timing PASS

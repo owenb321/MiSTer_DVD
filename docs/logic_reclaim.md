@@ -728,6 +728,8 @@ gate still wants I4 (by ear on the rig) before anything is pushed.
 
 ### 11b. ⛔ `no_rw_check` on `xfifo_sc` does nothing (tried, reverted)
 
+⚠ The FIFO itself was fixed later another way: §12.
+
 The map report warns (276020) "pass-through logic has been added" for 34 inferred RAMs,
 20 of them `xfifo_sc` (~1,480 ALM in all). The RTL never reads and writes one slot in
 the same cycle (it reads only while `~empty`, writes only while `~full`), so
@@ -744,3 +746,42 @@ A full fit was netlist-identical.
   the load-when-not-empty of `dout` were. With those gone the warning goes, `empty` untouched.
 - The same holds for `dpram_sc` (same reset-on-`dout` shape). Do not retry either without
   changing that shape, and then it is not bit-identical.
+
+## 12. Lean decoder FIFOs (2027-01-01, `feature/lean-fifos`)
+
+**Result: 34,776 → 32,951 ALMs (−1,825), registers 50,427 → 46,934, M10K and DSP unchanged**
+(`DVD_leanfifo_20270101_2207`, SEED 7, against `main`'s RTL at the same seed). `clk_dec`
+closes at 95.3 / 91.6 MHz and `clk_mem` at 102.5 / 105.9. By entity, −1,643 is in the decoder:
+
+| Entity | Before | After |
+|---|---|---|
+| `motcomp` (mvec, reference and residual readers) | 2,757 | 1,858 |
+| the three `framestore_reader` FIFO pairs (fwd, bwd, disp) | 413 | 198 |
+| `resample_dta` | 281 | 168 |
+| `disp_hstretch` + `disp_vscale` + `field_blend` | 991 | 764 |
+
+**What changed** (`rtl/mpeg2/xfifo_sc.v`, `rtl/mpeg2/fwft.v`)
+- `xfifo_sc`'s `dout` loads only on an accepted read and has no reset. Upstream's was
+  cleared by reset and followed the head of the fifo, which an M10K output register cannot do,
+  so Quartus kept the whole word in logic with a write-to-read bypass (§11b). Standalone
+  (64 × 64 plus 8 × 188): 361 → 32 registers, warning 276020 gone.
+- ★ **Every other output is cycle-identical to upstream's, `empty` included.** The prototype
+  also let `empty` fall a clock later; that buys nothing (403 against 397 ALMs) and was dropped.
+- The readers use the held word as a pipeline stage: two copies of a word instead of three
+  (`fwft_reader`), three instead of five (`fwft2_reader`). `fifo_rd_en` is now combinational
+  from the consumer's `rd_en`.
+- A side effect: the single reader sustains one word per clock, where upstream's managed 3 in 5.
+
+**⚠ The new contract:** look at `dout` only from `valid` on, and give these readers only a FIFO
+whose `dout` holds (`xfifo_sc`, not `xilinx_fifo_dc`).
+
+**Proof**
+- `bench/dvd/run_lean_fifo.sh --red`: FIFO against a queue model on every clock, readers for
+  order, loss, stalls, `clk_en`, rate and resets; eight mutations.
+- The whole decoder in Verilator (the HDHR repo's `bench/tput` with this decoder's sources),
+  five film clips and two synthetics, 480i and 480p: **every frame store bit-identical**, mean
+  picture time within 0.01 ms, worst within 0.02 ms. The dumps differ only in one or two words
+  at the write head of the bitstream ring, where the run happened to stop.
+
+**Not done:** `dpram_sc` has the same reset-on-`dout` shape, but there it is not a FIFO and its
+readers would each need checking.
