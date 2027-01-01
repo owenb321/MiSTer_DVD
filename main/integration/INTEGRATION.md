@@ -855,3 +855,20 @@ own tables. Only slot 0, only `.mpg`/`.mpeg`/`.vob`. The file is opened a second
 path (`getFullPath`), so a file inside a zip is simply not timed.
 
 **Gate:** `main/tests/run_tests.sh --red` (`dvd_flat_test` [1]-[9]; arms `flat-*`).
+
+## Step 73 — `.chd` images (`support/dvd/dvd_chd.{h,cpp}`)
+
+| Step | File | What |
+|---|---|---|
+| 73a | `user_io.cpp` | include `support/dvd/dvd_chd.h` |
+| 73b | `user_io.cpp` | a `.chd` arm (`// dvd:chd`) in the mount dispatch, before step 51b's `.cue` arm |
+
+**Why.** Stock Main has `libchdr` but opens a CHD only in each core's own support code, so
+for this core it would mount the compressed file. `dvd_chd_mount()` returns
+`DVD_CHD_DISC` (a DVD or an audio CD: `SD_TYPE_DVDCSS`), `DVD_CHD_VCD` (`SD_TYPE_VCD`) or
+`DVD_CHD_NONE`, which fails the mount. ⚠ A refusal must not reach the plain-file branch.
+Both slot types already have their read, poll and close steps, so nothing else is patched.
+
+`libchdr` is already linked by stock. Design: `docs/cdda.md` "`.chd` images".
+
+**Gate:** `main/tests/run_tests.sh --red` (`dvd_chd_test` [1]-[9]; arms `chd-*`).

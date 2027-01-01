@@ -15,7 +15,8 @@ present the core with the same bytes.
 player reads the sheet and plays the disc's data tracks as one, so it does not matter which
 `.bin` holds the movie, and any audio tracks on a mixed disc are left out cleanly. Rips
 with the sync bytes stripped (**`MODE2/2336`** in the sheet) play this way too. See
-[Playing a `.cue`](../getting-started/loading.md#playing-a-cue).
+[Playing a `.cue`](../getting-started/loading.md#playing-a-cue). A rip packed into a
+[`.chd`](../getting-started/loading.md#playing-a-chd) plays the same way.
 
 **On the bare core,** a rip that is one whole-disc `.bin` has everything on this page: just select
 it. A rip split into several files gives you the movie only: select the **data-track `.bin`**,

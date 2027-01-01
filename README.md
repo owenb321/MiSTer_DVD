@@ -85,6 +85,8 @@ know. It is not an endorsement of the approach — draw your own conclusions.
   [`.cue` sheet](https://owenb321.github.io/MiSTer_DVD/getting-started/loading/#playing-a-cue), and a
   [`.wav` file](https://owenb321.github.io/MiSTer_DVD/getting-started/loading/#playing-a-wav) plays
   from the bare core.
+- **[CHD images](https://owenb321.github.io/MiSTer_DVD/getting-started/loading/#playing-a-chd)** — a decrypted DVD, an audio CD or a
+  Video CD / SVCD in one compressed file (needs `MiSTer_DVDcss`).
 - **[DVD recorder discs](https://owenb321.github.io/MiSTer_DVD/formats/dvd-vr/)** — DVD-RW and DVD-RAM
   recorded in VR mode, as an image or in the drive, with `MiSTer_DVDcss`. The recordings play
   back to back, with anything erased on the recorder left out; Next/Previous step by recording

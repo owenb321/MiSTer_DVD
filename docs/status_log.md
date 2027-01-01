@@ -20,6 +20,17 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
 
 ---
 
+## CHD images (branch, 2027-01-01; host-proven, ⏳ HW)
+
+`Load Video` takes a `.chd` of a DVD, audio CD, Video CD, SVCD or CD-i Digital Video disc.
+Custom Main only; the core's part is `CHD` in the `S0` list. Design, limits and gate:
+`docs/cdda.md` "`.chd` images".
+
+Host evidence: `chdman` 0.289 images in every DVD and CD codec read back byte for byte as
+the `.iso`/`.cue` they came from, with the same disc ID.
+
+⏳ On the rig: LZMA and zstd speed against a full-rate DVD, jumps, an audio CD, an SVCD.
+
 ## Audio CD names on screen (✅ MERGED PR #227, ✅ HW-CONFIRMED 2027-01-01)
 
 An audio CD or `.cue` shows the track title, artist and album above the status line. Design:

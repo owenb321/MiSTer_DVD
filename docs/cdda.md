@@ -112,6 +112,52 @@ files mounted and read back through the REAL `dvd_cdda.cpp`, byte for byte; two 
 layouts of one disc must produce one stream) and 12 mutations in
 `main/tests/run_tests.sh --red`, each matched on its own `FAIL` line.
 
+## `.chd` images (Main-only, `main/support/dvd/dvd_chd.{h,cpp}`, 2027-01-01)
+
+**Why our Main.** Stock Main links `libchdr`, but each core opens CHDs in its own
+`support/<core>/` code. Ours has none, so stock hands the core the compressed file.
+
+**What the CHD is comes from its metadata, not its name:**
+
+| CHD | Detected by | Served through |
+|---|---|---|
+| DVD | no CD track metadata, 2048-byte units | `dvd_css_open_sectors()`: the read-ahead ring, like a plain `.iso` |
+| DVD packed with `createcd` | exactly one `MODE1/2048` track | the same, reading 2048 bytes of each 2448-byte frame |
+| Audio CD, VCD, SVCD, CD-i | `CHT2`/`CHTR` tracks | a `dvd_cue_sheet` with one FILE per track, then `dvd_cue_mount_sheet()` |
+
+Building a cue sheet keeps one implementation of the audio/VCD choice, pregaps, the
+served span and the 99-track bound. The `.cue` payload read became a callback for this.
+
+**Layout facts, each with a `--red` arm:**
+* A CD frame is 2352 bytes + 96 of subcode, and every track is padded to a multiple of 4 frames.
+* Audio is stored big-endian and swapped on the way out.
+* A pregap is in the file only when `PGTYPE` starts with `V`. Otherwise it is silence that
+  was never stored, and goes in the sheet's `pregap`, which only the disc ID uses.
+* `MODE2` is 2336 bytes: the cue code puts the sync and header back.
+
+**Reading.** One decompressed hunk is cached. The file is read through our own `core_file`
+with a 128 KB window and `POSIX_FADV_RANDOM`, for the reason the plain `.iso` has it:
+a jump must not wait for the kernel's read-ahead (`docs/physical_disc.md` "A plain .iso
+behind the ring"). For a DVD the decompression happens on the ring's worker, not in
+`user_io_poll()`. For a CD it happens in the poll, like a `.cue` read.
+
+**Refused, with a reason on screen and in `/tmp/dvd_chd.log`:** a CHD that needs a parent,
+GD-ROM, hard disk, LaserDisc, unknown track types, tracks that do not fit the image. A
+refusal never falls through to the plain-file branch.
+
+**Limits**
+* **CSS is not decrypted**: the core shows `CSS ENCRYPTED`. Next step if wanted:
+  `dvdcss_open_stream()` in libdvdcss takes read callbacks.
+* No DVD-VR (`dvd_vr.cpp` reads the image file itself).
+* No support bundle (`dvd_report.py` reads the image file itself); the chord says so.
+* The save-state disc ID is taken after the mount (`phys_pending`), because it has to be
+  read through the decompressor. It equals the `.iso`'s, so their save states are shared.
+
+**Gate:** `main/tests/dvd_chd_test.cpp` against the real `libchdr`. It writes its own
+uncompressed v5 CHDs; with `CHDMAN=<path>` it also compares `chdman`'s DVD
+(none/zlib/lzma/zstd/huff/flac) and CD (none/cdzl/cdlz/cdzs/cdfl) files byte for byte with
+the `.iso` and `.cue`. Without a stock Main checkout for `libchdr` it skips, loudly.
+
 ## Names on screen (MERGED PR #227, 2026-12-31) — title, artist, album
 
 Status, gates and measurements: `docs/status_log.md`. Scope by user decision: audio CDs only,

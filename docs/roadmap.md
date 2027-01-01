@@ -605,8 +605,8 @@ earlier rejection; host-proven (`main/tests/dvd_cue_test.cpp`, 12 mutations) and
 MODE2/2336, refused sheet; physical audio CD and physical VCD both unregressed, eject
 included), and ✅ HW-CONFIRMED by the maintainer from the OSD file picker.** Audio CD and VCD/SVCD bin/cue (and per-track `.wav`) rips, parsed by the
 Main and served as the same streams a physical disc produces — zero RTL beyond `CUE`
-in `CONF_STR`. Design: `docs/cdda.md` "`.cue` sheets". ⛔ CHD still not supported
-(would need libchdr in the overlay).
+in `CONF_STR`. Design: `docs/cdda.md` "`.cue` sheets". CHD followed on
+2027-01-01 (`docs/cdda.md` "`.chd` images").
 
 ## Phase 6 — Polish and Known Issues (Weeks 15+)
 
