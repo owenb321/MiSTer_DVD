@@ -67,6 +67,8 @@ static int g_closed_n = 0, g_closed_fd = -1;
 static int test_close(int fd) { g_closed_n++; g_closed_fd = fd; return 0; }
 #define close(fd) test_close(fd)
 
+const char *getRootDir(void) { return "/nonexistent"; }
+#include "dvd_cdinfo.cpp"
 #include "dvd_cdda.cpp"
 
 // A disc shaped like a real one: tracks are NOT adjacent on disc (a 150-sector

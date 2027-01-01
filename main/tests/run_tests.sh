@@ -60,6 +60,10 @@ if command -v genisoimage >/dev/null 2>&1; then
     genisoimage -udf -quiet -o "$G/disc.img" "$G/files"
 fi
 
+# The audio CD text blob as its format states it, for dvd_cdinfo_test.
+export CDTEXT_REF="$OUT/cdtext"
+python3 ../../tools/cdtext_ref.py "$CDTEXT_REF" >/dev/null
+
 fail=0
 for t in *_test.cpp; do
     n="${t%.cpp}"
@@ -1636,6 +1640,27 @@ if [ "$RED" -eq 1 ]; then
     red_case dvd_phys.cpp dvd_phys_test.cpp \
         "FAIL \[11b\] CD-i: named by its own probe" \
         's/"%s", cdi_label\[0\] ? cdi_label : "Video CD in drive");/"%s", "Video CD in drive");/' phys-cdi-label-dropped
+    # ---- the audio CD text (dvd_cdinfo.cpp) --------------------------------------
+    red_case dvd_cdinfo.cpp dvd_cdinfo_test.cpp "FAIL tab repeats the album artist" \
+        's/if (!strcmp(cur, "\\t") \&\& track > 0)/if (0)/' cdinfo-tab
+    red_case dvd_cdinfo.cpp dvd_cdinfo_test.cpp "FAIL ...the broken title is left out" \
+        's/if (p\[k\] \&\& lost) continue;/if (p[k] \&\& lost) lost = 0;/' cdinfo-lost-pack
+    red_case dvd_cdinfo.cpp dvd_cdinfo_test.cpp "FAIL a Japanese block is passed over" \
+        's/if (charset\[b\] > 1) {/if (0) {/' cdinfo-charset
+    red_case dvd_cdinfo.cpp dvd_cdinfo_test.cpp "FAIL English is preferred" \
+        's/lang\[b\] == 0x09 \&\& lang\[blk\] != 0x09/0/' cdinfo-lang
+    red_case dvd_cdinfo.cpp dvd_cdinfo_test.cpp "FAIL CRCs zeroed by the drive" \
+        's/return !got || got ==/return got ==/' cdinfo-crc0
+    red_case dvd_cdinfo.cpp dvd_cdinfo_test.cpp "FAIL an enhanced CD" \
+        's/11400/0/' cdinfo-session-gap
+    red_case dvd_cdinfo.cpp dvd_cdinfo_test.cpp "FAIL equals tools/cdtext_ref.py" \
+        's/out\[6\] = .*/out[6] = 0;/' cdinfo-length
+    red_case dvd_cue.cpp dvd_cue_test.cpp "FAIL \[6t9\]" \
+        's/gaps += t->pregap;/;/' cue-pregap
+    red_case dvd_cue.cpp dvd_cue_test.cpp "FAIL \[6t10\]" \
+        's/gaps += 11400;/;/' cue-session-gap
+    red_case dvd_cue.cpp dvd_cue_test.cpp "FAIL \[6t15\]" \
+        's/if (!dvd_cdinfo_any(&sheet.text))/if (0)/' cue-no-name
     # the OSD name refuses a CD-i disc label
     red_case dvd_mountname.cpp dvd_mountname_test.cpp \
         "FAIL \[1\] a CD-i disc label is usable" \

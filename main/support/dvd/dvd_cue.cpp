@@ -224,8 +224,31 @@ int dvd_cue_parse(const char *text, size_t len, dvd_cue_sheet *s, char *err, int
 			*pf = s->nfiles - 1;
 			*ps = sec;
 		}
-		// REM, TITLE, PERFORMER, SONGWRITER, CATALOG, ISRC, FLAGS, CDTEXTFILE:
-		// metadata. PREGAP/POSTGAP: silence that is not in the file. Nothing to do.
+		else if (!strcasecmp(kw, "PREGAP"))
+		{
+			// Not served (the silence is not in the file), but it was on the disc, so
+			// every later track's disc ID offset counts it.
+			char wt[32];
+			int sec;
+			next_word(rest, wt, sizeof(wt));
+			if (s->ntracks && !parse_msf(wt, &sec)) s->t[s->ntracks - 1].pregap = sec;
+		}
+		else if (!strcasecmp(kw, "TITLE") || !strcasecmp(kw, "PERFORMER"))
+		{
+			// Before the first TRACK it is the disc's, after it the last TRACK's.
+			int num = s->ntracks ? s->t[s->ntracks - 1].num : 0;
+			char tmp[512];
+			while (*rest == ' ' || *rest == '\t') rest++;
+			snprintf(tmp, sizeof(tmp), "%s", rest);
+			int tl = (int)strlen(tmp);
+			while (tl && isspace((unsigned char)tmp[tl - 1])) tmp[--tl] = 0;
+			char *v = tmp;
+			if (tl >= 2 && v[0] == '"' && v[tl - 1] == '"') { v[tl - 1] = 0; v++; }
+			dvd_cdinfo_ascii(v, 0, toupper((unsigned char)kw[0]) == 'T' ? s->text.title[num] : s->text.artist[num],
+			                 DVD_CDINFO_STR);
+		}
+		// REM, SONGWRITER, CATALOG, ISRC, FLAGS, CDTEXTFILE: metadata the core does not
+		// show. POSTGAP: silence that is not in the file. Nothing to do.
 	}
 
 	if (!s->ntracks) { set_err(err, errsz, "no TRACKs"); return -1; }
@@ -235,6 +258,30 @@ int dvd_cue_parse(const char *text, size_t len, dvd_cue_sheet *s, char *err, int
 			set_err(err, errsz, "TRACK %02d has no INDEX 01", s->t[t].num);
 			return -1;
 		}
+	return 0;
+}
+
+int dvd_cue_disc_toc(const dvd_cue_sheet *s, const uint64_t *file_bytes, dvd_cdinfo_toc *out)
+{
+	memset(out, 0, sizeof(*out));
+	if (!s->ntracks) return -1;
+	int at[DVD_CUE_MAX_FILES + 1], gaps = 0;
+	at[0] = 0;
+	for (int i = 0; i < s->nfiles; i++) at[i + 1] = at[i] + (int)(file_bytes[i] / 2352);
+	out->first = s->t[0].num;
+	for (int i = 0; i < s->ntracks; i++)
+	{
+		const dvd_cue_track *t = &s->t[i];
+		if (t->ssize != 2352 || t->num != out->first + i) return -1;
+		gaps += t->pregap;
+		// Data after audio is an enhanced CD's second session. Rips leave out the 11,400
+		// sectors between the sessions, which the disc ID's own rule expects to be there.
+		if (i && t->type != DVD_CUE_TT_AUDIO && t[-1].type == DVD_CUE_TT_AUDIO) gaps += 11400;
+		out->lba[t->num]  = at[t->idx1_file] + t->idx1 + gaps;
+		out->data[t->num] = t->type != DVD_CUE_TT_AUDIO;
+	}
+	out->last    = s->t[s->ntracks - 1].num;
+	out->leadout = at[s->nfiles] + gaps;
 	return 0;
 }
 
@@ -643,7 +690,7 @@ static int cue_fail(const char *path, const char *why)
 
 int dvd_cue_mount(const char *path)
 {
-	static dvd_cue_sheet sheet;   // ~27 KB: keep it off the stack
+	static dvd_cue_sheet sheet;   // ~60 KB: keep it off the stack
 	char err[200] = { 0 };
 	char full[1024];
 
@@ -723,6 +770,19 @@ int dvd_cue_mount(const char *path)
 		toc.nsectors = cue_lay.nsectors;
 		if (!dvd_css_open_cdda_source(&toc, dvd_cue_read_frames, dvd_cue_close))
 			return cue_fail(path, "could not start the audio source");
+		// What the sheet calls it. One with no names at all still has its own file name.
+		if (!dvd_cdinfo_any(&sheet.text))
+		{
+			char nm[256];
+			const char *b = strrchr(path, '/');
+			snprintf(nm, sizeof(nm), "%s", b ? b + 1 : path);
+			char *dot = strrchr(nm, '.');
+			if (dot) *dot = 0;
+			dvd_cdinfo_ascii(nm, 0, sheet.text.title[0], DVD_CDINFO_STR);
+		}
+		dvd_cdinfo_toc disc;
+		int known = !dvd_cue_disc_toc(&sheet, fbytes, &disc);
+		dvd_cdinfo_open(-1, known ? &disc : 0, &sheet.text, cue_lay.track_num, cue_lay.ntracks);
 		cue_log("%s: audio CD, %d track(s), %d sectors from %d file(s)",
 		        path, toc.ntracks, cue_lay.nsectors, sheet.nfiles);
 		return DVD_CUE_AUDIO;
