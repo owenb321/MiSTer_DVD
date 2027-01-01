@@ -10,6 +10,10 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <time.h>
+#include <sched.h>
+#include <signal.h>
+#include <sys/resource.h>
+#include <sys/wait.h>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <scsi/sg.h>
@@ -20,6 +24,9 @@
 
 #define CDINFO_LOG_PATH "/tmp/dvd_cdinfo.log"
 #define CDINFO_DIR      "games/DVD/cdinfo"
+#define LOOKUP_SCRIPT   "Scripts/cd_lookup.py"
+#define LOOKUP_LOG_PATH "/tmp/dvd_cdlookup.log"
+#define LOOKUP_OPT      "[86]"              // the OSD's CD Lookup (dvd/emu.sv)
 #define CDTEXT_TIMEOUT_MS 5000
 #define CDTEXT_MAX      (4 + 2048 * 18)     // 8 blocks of 256 packs: the format's most
 
@@ -495,6 +502,15 @@ static uint8_t g_blob[DVD_CDINFO_MAX_BLOB];
 static int     g_len = 0, g_pending = 0;
 static int     g_num[DVD_CDINFO_TRACKS], g_n = 0;
 static char    g_id[29];
+static dvd_cdinfo_toc g_disc;
+static int     g_want = 0;                  // no track is named and the disc has an ID: ask, once
+static pid_t   g_child = -1;
+
+static int has_titles(const dvd_cdinfo_text *t)
+{
+	for (int i = 1; i <= DVD_CDINFO_TRACKS; i++) if (t->title[i][0]) return 1;
+	return 0;
+}
 
 static void queue_text(const dvd_cdinfo_text *t, const char *from)
 {
@@ -509,17 +525,72 @@ void dvd_cdinfo_open(int fd, const dvd_cdinfo_toc *toc, const dvd_cdinfo_text *s
                      const int *num, int n)
 {
 	static dvd_cdinfo_text t;            // 32 KB: off the stack
+	int named = 0;
 	dvd_cdinfo_close();
 	if (n < 1 || n > DVD_CDINFO_TRACKS) return;
 	memcpy(g_num, num, sizeof(g_num[0]) * (size_t)n);
 	g_n = n;
 
-	if (toc && !dvd_cdinfo_disc_id(toc, g_id)) info_log("disc ID %s", g_id);
+	if (toc && !dvd_cdinfo_disc_id(toc, g_id)) { g_disc = *toc; info_log("disc ID %s", g_id); }
 	else { g_id[0] = 0; info_log("no disc ID for this layout"); }
 
-	if (g_id[0] && read_file(g_id, &t))  queue_text(&t, "file");
-	else if (sheet && dvd_cdinfo_any(sheet)) queue_text(sheet, "cue sheet");
-	else if (fd >= 0 && read_cdtext(fd, &t)) queue_text(&t, "CD-Text");
+	if (g_id[0] && read_file(g_id, &t))  { named = 1; queue_text(&t, "file"); }   // the user's: no lookup
+	else if (sheet && dvd_cdinfo_any(sheet)) { named = has_titles(sheet); queue_text(sheet, "cue sheet"); }
+	else if (fd >= 0 && read_cdtext(fd, &t)) { named = has_titles(&t); queue_text(&t, "CD-Text"); }
+	g_want = !named && g_id[0];
+}
+
+// ============================================================== the lookup
+//
+// tools/cd_lookup.py does it, in a child: user_io_poll() is the core's data pump and may
+// not wait for a network. Opt-in (the OSD's CD Lookup), one question per disc inserted,
+// and its answer arrives as the file read_file() reads.
+
+static void lookup_start(void)
+{
+	char script[1024], out[1024], toc[32 + DVD_CDINFO_TRACKS * 8];
+	int last, leadout;
+	g_want = 0;
+	snprintf(script, sizeof(script), "%s/%s", getRootDir(), LOOKUP_SCRIPT);
+	if (access(script, R_OK)) { info_log("no lookup: %s is not there", script); return; }
+	if (id_span(&g_disc, &last, &leadout)) return;
+	file_path(g_id, out, sizeof(out));
+	int n = snprintf(toc, sizeof(toc), "%d %d %d", g_disc.first, last, leadout + 150);
+	for (int i = g_disc.first; i <= last; i++)
+		n += snprintf(toc + n, sizeof(toc) - (size_t)n, " %d", g_disc.lba[i] + 150);
+
+	pid_t p = fork();
+	if (p < 0) { info_log("no lookup: fork failed (%d)", errno); return; }
+	if (!p)
+	{
+		// Out of the player's way: off its core (Main is pinned to CPU 1) and niced; and
+		// without its files, or the drive could not be ejected while this runs.
+		cpu_set_t set;
+		CPU_ZERO(&set);
+		CPU_SET(0, &set);
+		sched_setaffinity(0, sizeof(set), &set);
+		setpriority(PRIO_PROCESS, 0, 19);
+		int fd = open(LOOKUP_LOG_PATH, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+		if (fd >= 0) { dup2(fd, 1); dup2(fd, 2); }
+		for (int i = 3; i < 1024; i++) close(i);
+		execlp("python3", "python3", script, "--id", g_id, "--toc", toc, "--out", out, (char *)0);
+		_exit(127);
+	}
+	g_child = p;
+	info_log("looking up %s", g_id);
+}
+
+static void lookup_reap(void)
+{
+	int st = 0;
+	pid_t r = waitpid(g_child, &st, WNOHANG);
+	if (!r) return;
+	g_child = -1;
+	static dvd_cdinfo_text t;
+	if (r < 0 || !WIFEXITED(st) || WEXITSTATUS(st) > 1)
+		info_log("lookup failed (%s): see %s", r < 0 ? "lost" : WIFEXITED(st) ? "exit" : "signal", LOOKUP_LOG_PATH);
+	else if (WEXITSTATUS(st) == 1) info_log("MusicBrainz does not know this disc");
+	else if (read_file(g_id, &t)) queue_text(&t, "lookup");
 }
 
 void dvd_cdinfo_close(void)
@@ -528,10 +599,20 @@ void dvd_cdinfo_close(void)
 	g_len = 0;
 	g_n = 0;
 	g_id[0] = 0;
+	g_want = 0;
+	if (g_child > 0)
+	{
+		// The disc is gone, and so is the question. Killed, it is reaped at once.
+		kill(g_child, SIGKILL);
+		waitpid(g_child, 0, 0);
+		g_child = -1;
+	}
 }
 
 void dvd_cdinfo_service(void)
 {
+	if (g_child > 0) lookup_reap();
+	else if (g_want && user_io_status_get(LOOKUP_OPT)) lookup_start();   // turned on mid-disc counts
 	if (!g_pending) return;
 	g_pending = 0;
 	user_io_set_index(DVD_CDINFO_INDEX);

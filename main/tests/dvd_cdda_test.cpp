@@ -68,6 +68,8 @@ static int test_close(int fd) { g_closed_n++; g_closed_fd = fd; return 0; }
 #define close(fd) test_close(fd)
 
 const char *getRootDir(void) { return "/nonexistent"; }
+static int g_lookup_on = 0;
+int user_io_status_get(const char *o, int = 0) { return g_lookup_on && !strcmp(o, "[86]"); }
 #include "dvd_cdinfo.cpp"
 #include "dvd_cdda.cpp"
 

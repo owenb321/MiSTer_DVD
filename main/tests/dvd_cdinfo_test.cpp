@@ -33,6 +33,8 @@ void user_io_file_tx_data(const uint8_t *a, uint32_t n)
 static std::string g_root;
 const char *getRootDir(void) { return g_root.c_str(); }
 
+static int g_lookup_on = 0;
+int user_io_status_get(const char *o, int = 0) { return g_lookup_on && !strcmp(o, "[86]"); }
 #include "dvd_cdinfo.cpp"
 
 // ---- a CD-Text writer, from the format: strings in track order per type -----------
@@ -216,6 +218,46 @@ int main()
 	check("closed before the tick: nothing sent", up_count, 2);
 	dvd_cdinfo_open(-1, &d, 0, num, 0); dvd_cdinfo_service();
 	check("no tracks: nothing sent", up_count, 2);
+
+	printf("=== [7] the lookup ===\n");
+	std::string file = g_root + "/games/DVD/cdinfo/49HHV7Eb8UKF3aQiNmu1GR8vKTY-.txt", args = g_root + "/args";
+	unlink(file.c_str());
+	mkdir((g_root + "/Scripts").c_str(), 0755);
+	#define TICKS(c) for (int i = 0; i < 300 && !(c); i++) { dvd_cdinfo_service(); usleep(10000); }
+	#define SCRIPT(body) { FILE *q = fopen((g_root + "/Scripts/cd_lookup.py").c_str(), "w"); \
+		fprintf(q, "import sys, os, time\nopen('%s','a').write('|'.join(sys.argv[1:]) + '\\n')\n%s", args.c_str(), body); fclose(q); }
+	SCRIPT("os.makedirs(os.path.dirname(sys.argv[6]), exist_ok=True)\nopen(sys.argv[6],'w').write('1.title=Looked up\\n')\n");
+	up_count = 0;
+	dvd_cdinfo_open(-1, &d, 0, num, 6); dvd_cdinfo_service();
+	check("Off: nobody is asked", g_child, -1);
+	g_lookup_on = 1;
+	dvd_cdinfo_service(); check("turned On mid-disc: asked", g_child > 0, 1);
+	check("...without waiting for it", up_count, 0);
+	TICKS(up_count);
+	check("the answer is sent", memmem(up.data(), up.size(), "Looked up", 9) != 0, 1);
+	check_eq("the question", slurp(args).c_str(), ("--id|49HHV7Eb8UKF3aQiNmu1GR8vKTY-|--toc|1 6 95462 150 15363 32314 46592 63414 80489|--out|" + file + "\n").c_str());
+	dvd_cdinfo_open(-1, &d, 0, num, 6); dvd_cdinfo_service();
+	check("the next time it is a file: not asked again", g_child, -1);
+	unlink(file.c_str()); unlink(args.c_str());
+	dvd_cdinfo_open(-1, &d, &S, num, 6); dvd_cdinfo_service();
+	check("a sheet with only an album name is asked about", g_child > 0, 1);
+	TICKS(g_child < 0); dvd_cdinfo_close(); unlink(file.c_str());
+	strcpy(S.title[1], "Named");
+	dvd_cdinfo_open(-1, &d, &S, num, 6); dvd_cdinfo_service();
+	check("one that names its tracks is not", g_child, -1);
+	unlink(args.c_str()); SCRIPT("sys.exit(1)\n");
+	dvd_cdinfo_open(-1, &d, 0, num, 6); dvd_cdinfo_service(); TICKS(g_child < 0);
+	for (int i = 0; i < 20; i++) { dvd_cdinfo_service(); usleep(2000); }
+	std::string asked = slurp(args);
+	check("not known: asked once, not again", (long long)(asked.size() && asked.find('\n') == asked.size() - 1), 1);
+	SCRIPT("time.sleep(30)\n");
+	dvd_cdinfo_open(-1, &d, 0, num, 6); dvd_cdinfo_service();
+	pid_t was = g_child;
+	dvd_cdinfo_close();
+	check("an eject ends it", was > 0 && kill(was, 0) == -1, 1);
+	unlink((g_root + "/Scripts/cd_lookup.py").c_str());
+	dvd_cdinfo_open(-1, &d, 0, num, 6); dvd_cdinfo_service();
+	check("no script: no lookup", g_child, -1);
 	if (system(("rm -rf " + g_root).c_str())) {}
 
 	printf(fail ? "dvd_cdinfo_test: FAIL\n" : "dvd_cdinfo_test: PASS\n");

@@ -103,6 +103,9 @@ chmod +x "$STAGE/Scripts/set_dvd_region.sh"
 # Scripts/ first). It is also the tool a reporter runs on a PC.
 cp "$REPO/tools/dvd_report.py" "$STAGE/Scripts/dvd_report.py"
 chmod +x "$STAGE/Scripts/dvd_report.py"
+# The OSD's CD Lookup: MiSTer_DVDcss runs it (main/support/dvd/dvd_cdinfo.cpp).
+cp "$REPO/tools/cd_lookup.py" "$STAGE/Scripts/cd_lookup.py"
+chmod +x "$STAGE/Scripts/cd_lookup.py"
 
 RBF_SHOWN="${RBF_DIR:+$RBF_DIR/}$(basename "$RBF")"
 cat > "$STAGE/DVD_INSTALL.txt" <<EOF
@@ -115,6 +118,7 @@ MiSTer DVD Player ${VER}
      Scripts/install_dvdcss.sh
      Scripts/set_dvd_region.sh
      Scripts/dvd_report.py
+     Scripts/cd_lookup.py
 
 2. To play PHYSICAL discs or ENCRYPTED ISOs, add to the END of /media/fat/MiSTer.ini
    (add the section; do NOT replace the file):

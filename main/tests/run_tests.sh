@@ -65,6 +65,8 @@ export CDTEXT_REF="$OUT/cdtext"
 python3 ../../tools/cdtext_ref.py "$CDTEXT_REF" >/dev/null
 
 fail=0
+python3 ../../tools/test_cd_lookup.py | grep -v "  ok " || true
+[ "${PIPESTATUS[0]}" = 0 ] || fail=1
 for t in *_test.cpp; do
     n="${t%.cpp}"
     echo "### $n"
@@ -1655,6 +1657,14 @@ if [ "$RED" -eq 1 ]; then
         's/11400/0/' cdinfo-session-gap
     red_case dvd_cdinfo.cpp dvd_cdinfo_test.cpp "FAIL equals tools/cdtext_ref.py" \
         's/out\[6\] = .*/out[6] = 0;/' cdinfo-length
+    red_case dvd_cdinfo.cpp dvd_cdinfo_test.cpp "FAIL Off: nobody is asked" \
+        's/else if (g_want \&\& user_io_status_get(LOOKUP_OPT))/else if (g_want)/' cdinfo-not-opt-in
+    red_case dvd_cdinfo.cpp dvd_cdinfo_test.cpp "FAIL not known: asked once" \
+        's/^\tg_want = 0;$/\t;/' cdinfo-asks-again
+    red_case dvd_cdinfo.cpp dvd_cdinfo_test.cpp "FAIL an eject ends it" \
+        's/^\tif (g_child > 0)$/\tif (0)/' cdinfo-child-left
+    red_case dvd_cdinfo.cpp dvd_cdinfo_test.cpp "FAIL one that names its tracks is not" \
+        's/g_want = !named \&\& g_id\[0\];/g_want = g_id[0] != 0;/' cdinfo-asks-for-named
     red_case dvd_cue.cpp dvd_cue_test.cpp "FAIL \[6t9\]" \
         's/gaps += t->pregap;/;/' cue-pregap
     red_case dvd_cue.cpp dvd_cue_test.cpp "FAIL \[6t10\]" \

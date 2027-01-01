@@ -1,5 +1,5 @@
 // dvd_cdinfo.h — an audio CD's text: album, artist and track titles, for the core to
-// draw beside the clock (docs/cdda.md "Disc text").
+// draw beside the clock (docs/cdda.md "Names on screen").
 //
 // Sources, the first that names anything wins as a whole (they are never mixed, so a
 // wrong name always has one place to correct it):
@@ -7,6 +7,8 @@
 //                                       online lookup keeps its answer
 //   2. the .cue sheet's TITLE / PERFORMER (dvd_cue.cpp hands them over)
 //   3. CD-Text, read from the disc's lead-in
+// When none of them names a track and the OSD's CD Lookup is On, tools/cd_lookup.py asks
+// MusicBrainz in a child process and its answer arrives as file 1.
 //
 // The WHOLE disc's text goes to the core once, and the core picks the line for the track
 // it is playing: this Main never has to know which one that is.

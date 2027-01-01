@@ -1135,6 +1135,10 @@ parameter CONF_STR = {
     // bump (that is exactly why v3 exists -- see the A/V Offset note below).
     // Bits 47/48 were never allocated, so adding this row needs no bump.
     "P5O[48:47],Screensaver,5min,Off,2min,10min;",
+    // CD Lookup: the Main's alone (main/support/dvd/dvd_cdinfo.cpp reads it; nothing in the
+    // core does). Off by default, and it must stay so: On sends an unnamed audio CD's table of
+    // contents to musicbrainz.org. Bit 86 was never allocated, so no saved config carries it.
+    "P5O[86],CD Lookup,Off,On;",
 
 
     // ---- Save State (page 6; save states step 4, docs/nav_engine.md §11) ----------
