@@ -80,7 +80,7 @@ Check, and record each as a row:
 | Manifest names this `.rbf` | `.rbf.json`: `rbf.sha256` = the file's, `rbf.marginal` false, `timing.pass` true, `git.sha` = the release commit, `git.dirty` false |
 | Version | `.rbf.json` `core_version` = `$TAG` |
 | `.rbf` compressed | ~4.2 MB. ~7 MB = uncompressed = no video on any output |
-| Zip layout | `_Other/DVD_YYYYMMDD.rbf`, `MiSTer_DVDcss` and `DVD_INSTALL.txt` at the root, `Scripts/` with `install_dvdcss.sh`, `set_dvd_region.sh`, `dvd_report.py` (`tools/package_release.sh`) |
+| Zip layout | `_Other/DVD_YYYYMMDD.rbf`, `MiSTer_DVDcss` and `DVD_INSTALL.txt` at the root, `Scripts/` with `install_dvdcss.sh`, `set_dvd_region.sh`, `dvd_report.py`, `cd_lookup.py` (`tools/package_release.sh`) |
 
 Any FAIL here stops the run: the draft is wrong, fix CI or the release commit first.
 

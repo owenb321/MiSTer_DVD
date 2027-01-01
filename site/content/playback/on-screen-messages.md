@@ -74,6 +74,10 @@ The status line along the bottom — `► 0:12:34/1:37:05 CH 12/23` — is toggl
 and also auto-shows for a couple of seconds on any of the above. `❚❚` replaces `►` when
 paused.
 
+On an audio CD whose names are known, the track title, artist and album sit above the
+progress bar for as long as the line is up. See
+[Album, artist and track titles](../formats/physical-discs.md#album-artist-and-track-titles).
+
 In a pause, **B9 decides on its own**: a pause you start with **B1** brings the line and the
 seek bar up, a pause you start with **Frame Step** leaves the picture clean, and B9 toggles
 either of them as often as you like. See [Frame step](controls.md#frame-step).

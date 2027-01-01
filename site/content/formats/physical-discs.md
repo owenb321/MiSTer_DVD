@@ -137,6 +137,51 @@ There is no picture on the disc, so the screen shows the bouncing logo:
 `Audio Out` can be left on either setting: CD audio is PCM, so it plays as PCM
 on both outputs even in `Passthru`.
 
+### Album, artist and track titles
+
+When the disc's names are known, three lines above the progress bar show the **track title**,
+the **artist** and the **album**. They come and go with the status line (**B9**). A line too
+long for the screen waits two seconds, then scrolls.
+
+The names come from the first of these that has any:
+
+1. **A file of your own** on the SD card, `games/DVD/cdinfo/<disc id>.txt`.
+2. **The `.cue` sheet**, for a ripped disc.
+3. **CD-Text**, which some CDs carry and most drives can read. Many albums have none, and
+   then nothing extra is shown.
+4. **An online lookup**, if you turn it on (below).
+
+Accents are dropped (`Beyoncé` shows as `Beyonce`), and names in scripts the on-screen font
+has no letters for, such as Japanese, are left out.
+
+#### Looking a disc up online
+
+**CD Lookup** on the [Playback page](../playback/settings.md#playback-page) is **Off** unless
+you turn it on. When it is On and nothing on the disc or the card names the tracks, the player
+asks [MusicBrainz](https://musicbrainz.org), a free public music database, once per disc
+inserted. The names appear a few seconds later. The answer is saved as the file above, so the
+same disc needs no network the next time.
+
+What is sent is the disc's table of contents (the number of tracks and where each one starts,
+which is how MusicBrainz recognises a disc) and the name of this player. As with any web
+request, the site also sees your internet address.
+
+#### Correcting the names
+
+Edit the file the lookup saved, or write one. `/tmp/dvd_cdinfo.log` on the MiSTer gives the
+disc ID of the CD you last played. It is plain text:
+
+```
+album=The Album
+artist=The Band
+1.title=First Song
+2.title=Second Song
+2.artist=A Guest
+```
+
+It always wins over the other sources and is never overwritten. Put the disc in again to see
+the change; delete the file to go back.
+
 **Enhanced and mixed-mode CDs** — discs with a data track alongside the music —
 play their audio tracks. The data track is skipped.
 

@@ -67,6 +67,11 @@ rather than by reading specs alone.
 - **The MiSTer CD cores** (PCE-CD, MegaCD, Saturn) — prior art for partitioning work
   between the ARM and the fabric, studied while designing the audio path.
 
+## Data
+
+- **[MusicBrainz](https://musicbrainz.org)** (MetaBrainz Foundation) — the album, artist and
+  track names the optional CD Lookup shows, and the disc ID that identifies a CD.
+
 ## Test material
 
 The DVD-Video discs used for hardware verification are commercial releases, ripped from

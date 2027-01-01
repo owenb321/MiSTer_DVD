@@ -20,6 +20,37 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
 
 ---
 
+## Audio CD names on screen (🔧 branch `dev-cdtext`, sim-verified 2026-12-31, ⏳ HW)
+
+An audio CD or `.cue` shows the track title, artist and album above the status line. Design:
+`docs/cdda.md` "Names on screen".
+
+| Part | Where |
+|---|---|
+| CD-Text, `.cue` names, the user's file, disc ID, upload | `main/support/dvd/dvd_cdinfo.cpp` |
+| Opt-in MusicBrainz lookup, OSD `CD Lookup` `O[86]`, Off | `tools/cd_lookup.py` |
+| Store (ioctl 249, entries 128+) | `dvd/toc_store.sv` |
+| Copy, track, scroll | `dvd/fw/cdtext.h` |
+| Three rows, glyph bank 1 | `dvd/ov_draw.sv`, `tools/hud_font.py` |
+
+Found on the way:
+- `fw_io`'s overlay window decoded 128 words; it is 256 now. `logo_draw` still takes `[8:2]`:
+  the name rows alias onto words it ignores.
+- `ioctl_download` hid the idle logo for any index, so the names arriving would have blinked it.
+  It hides for index 0 (boot.rom) only.
+- The copy shares `OUT_TOC_ADDR` with the echoed generation. Writing the address alone blanks the
+  track numbers (`run_cdtext.sh --red`, `echo`).
+- A mount and the track table inside one firmware pass overrun the budget (5,473 of 5,400 on
+  `main`, 5,555 here). The Main sends the table a poll later, so it cannot happen; the bench
+  spaces them. Otherwise the worst pass is `main`'s, 5,120.
+
+Size: XMEM 72,864 of 81,916 bytes. Gates: `run_cdtext.sh --red`, `main/tests/run_tests.sh --red`,
+`tools/test_cd_lookup.py`, `check_fw_io_wiring.py --red`.
+Rig, read-only: the drive reports CD-Text support; HTTPS to MusicBrainz works from `python3`.
+
+**Next:** HIL against `main`: a CD with CD-Text, one without (lookup Off, then On), a `.cue`;
+skip, eject and swap; 480i / 480p / 240p; no dropouts during a lookup.
+
 ## Composite colour on an external encoder: exact subcarrier (✅ MERGED PR #225; ✅ HW NTSC by eye 2026-12-31, ⏳ PAL)
 
 **Report:** faint diagonal lines on a CRT, SuperStation One, composite, v0.12.0 and the firmware build alike. Never seen on a

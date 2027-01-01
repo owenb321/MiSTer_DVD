@@ -518,6 +518,9 @@ av_sync). Fixed by slaving the burst release to the video STC (`head_delta ≥ 0
 
 ## Music CD playback (WAV now, physical CD-DA next)
 
+- 🔧 **Names on screen** (`docs/cdda.md` "Names on screen"): sim-verified, HW pending. Follow-ups
+  over the same path, not started: DVD disc titles, `.wav` tags, DVD-VR recording names.
+
 Standalone DVD players played audio CDs; ours ignores them (`dvd_phys.cpp` skips
 any non-DVD-Video disc). The work splits into a core half and a Main half, and
 the split is deliberate:
