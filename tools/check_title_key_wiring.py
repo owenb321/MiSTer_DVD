@@ -12,7 +12,7 @@ reads the seam out of the files. It fails if:
   * any `key_title_p <= 1'b1` sits under an `if` that does not test the
     reader's title_ok net (the press would reach the VM and replay the logos);
   * dvd_vm .key_title is not key_title_p (the gate would gate nothing);
-  * word 14 bits [15:13] are not {1'b0, title_ok, probed};
+  * word 14 bits [15:13] are not {fwg_bitten, title_ok, probed};
   * dvd_ctl.cpp does not read title_probed / title_menu from w[14] bits 13 / 14.
 
     python3 tools/check_title_key_wiring.py [emu.sv [dvd_ctl.cpp]]   # exit 0 = wired right
@@ -95,7 +95,7 @@ def check(emu_raw, ctl_raw):
         bad.append("dvd_telem .sched_flags is '%s' -- expected a concatenation" % sf)
     elif len(nets) == 2:
         top = [p.strip() for p in m.group(1).split(',')][:3]
-        want = ["1'b0", nets['vmgm_title_ok'], nets['vmgm_probed']]
+        want = ['fwg_bitten', nets['vmgm_title_ok'], nets['vmgm_probed']]
         if top != want:
             bad.append("word 14 bits [15:13] are %s, want {%s}" % (top, ', '.join(want)))
 

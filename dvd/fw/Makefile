@@ -13,7 +13,14 @@ ARCH     = -march=rv32im -mabi=ilp32
 # code that uses them is mostly in XMEM, where the room is (docs/firmware_model.md 4m)
 CFLAGS   = $(ARCH) -Os -ffreestanding -fno-builtin -nostdlib -Wall -Wextra -Werror \
            -ffunction-sections -fdata-sections -fno-jump-tables -fno-tree-switch-conversion -std=c11
-LDFLAGS  = $(ARCH) -nostdlib -nostartfiles -Wl,--gc-sections,-T,link.ld,--build-id=none,--no-warn-rwx-segments -lgcc
+# HANG=<n>: a test image that stops on the A-B Repeat key (player.c). Never committed
+HANG    ?=
+COMMA   := ,
+CFLAGS  += $(if $(HANG),-DHANG_TEST=$(HANG))
+STACKCHK = $(if $(HANG),true,python3) $(ROOT)/tools/check_fw_stack.py
+LDFLAGS  = $(ARCH) -nostdlib -nostartfiles $(if $(HANG),-Wl$(COMMA)--defsym$(COMMA)STACK_MIN=560) -Wl,--gc-sections,-T,link.ld,--build-id=none,--no-warn-rwx-segments -lgcc
+# a bench image's .bss may start right after its code (link.ld); fw_sys_tb.sv sets TCM_RO 0
+LOWBSS   = -Wl,--defsym,BSS_MIN=0
 
 .PRECIOUS: %.elf %.bin
 
@@ -32,8 +39,9 @@ xmem.mif: $(TCM_IMAGE).xhex $(ROOT)/tools/fw_mif.py
 	$(FW_MIF) $< $@ --xmem
 
 %.elf: start.S %.c mmio.h io.h xform.h scrub.h linrate.h dpad.h seek.h trick.h toc.h ab.h rd.h rd_mount.h rd_walk.h rd_look.h rd_pgc.h rd_vtsi.h rd_jump.h rd_sel.h rd_tmap.h coro.h rd_udf.h rd_uvts.h rd_vr.h rd_flat.h vm.h vm_map.h hli.h ov.h hud.h logo.h pal.h xmem.h xdata.h link.ld Makefile
-	$(CC) $(CFLAGS) -o $@ start.S $*.c $(LDFLAGS) -Wl,-Map,$*.map
+	$(CC) $(CFLAGS) -o $@ start.S $*.c $(if $(filter player,$*),,$(LOWBSS)) $(LDFLAGS) -Wl,-Map,$*.map
 	$(OBJDUMP) -d $@ > $*.lst
+	case $* in player) $(STACKCHK) $*.lst $*.map;; esac
 
 # the bench image: the player with every scrub and D-pad time constant divided by
 # 1000, so a differential bench can run whole holds against dvd/scrub_ctrl.sv
@@ -42,6 +50,7 @@ xmem.mif: $(TCM_IMAGE).xhex $(ROOT)/tools/fw_mif.py
 player_b1000.elf: start.S player.c mmio.h io.h xform.h scrub.h linrate.h dpad.h seek.h trick.h toc.h ab.h rd.h rd_mount.h rd_walk.h rd_look.h rd_pgc.h rd_vtsi.h rd_jump.h rd_sel.h rd_tmap.h coro.h rd_udf.h rd_uvts.h rd_vr.h rd_flat.h vm.h vm_map.h hli.h ov.h hud.h logo.h pal.h xmem.h xdata.h link.ld Makefile
 	$(CC) $(CFLAGS) -DSCRUB_SCALE=1000u -DTRICK_SCALE=100u -DHLI_FALLBACK=270000u -DHLI_FLASH=160000u -o $@ start.S player.c $(LDFLAGS) -Wl,-Map,player_b1000.map
 	$(OBJDUMP) -d $@ > player_b1000.lst
+	$(STACKCHK) player_b1000.lst player_b1000.map
 
 # the overlays' bench image (bench/dvd/fw_ov_tb.sv): the popup's 2.5 s by ~200, the scrub's
 # constants by only 100. At 1000 a scrub tick lands in every pass, which no real pass sees,
@@ -49,10 +58,11 @@ player_b1000.elf: start.S player.c mmio.h io.h xform.h scrub.h linrate.h dpad.h 
 player_ov.elf: start.S player.c mmio.h io.h xform.h scrub.h linrate.h dpad.h seek.h trick.h toc.h ab.h rd.h rd_mount.h rd_walk.h rd_look.h rd_pgc.h rd_vtsi.h rd_jump.h rd_sel.h rd_tmap.h coro.h rd_udf.h rd_uvts.h rd_vr.h rd_flat.h vm.h vm_map.h hli.h ov.h hud.h logo.h pal.h xmem.h xdata.h link.ld Makefile
 	$(CC) $(CFLAGS) -DSCRUB_SCALE=100u -DTRICK_SCALE=100u -DOV_POP=350000u -DLG_DLY=400000u -o $@ start.S player.c $(LDFLAGS) -Wl,-Map,player_ov.map
 	$(OBJDUMP) -d $@ > player_ov.lst
+	$(STACKCHK) player_ov.lst player_ov.map
 
 # the bench image: bench_pgc with its parser in XMEM (run_fw_cpu.sh [xmem])
 bench_pgc_x.elf: start.S bench_pgc.c mmio.h xmem.h xdata.h link.ld Makefile
-	$(CC) $(CFLAGS) -DPGC_XMEM -o $@ start.S bench_pgc.c $(LDFLAGS) -Wl,-Map,bench_pgc_x.map
+	$(CC) $(CFLAGS) -DPGC_XMEM -o $@ start.S bench_pgc.c $(LOWBSS) $(LDFLAGS) -Wl,-Map,bench_pgc_x.map
 	$(OBJDUMP) -d $@ > bench_pgc_x.lst
 
 # one 32-bit word per line, little-endian, for $readmemh. The TCM image leaves .xtext out

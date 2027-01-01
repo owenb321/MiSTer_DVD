@@ -19,7 +19,7 @@ The run directory's scenario.json carries "expect": a list of assertions, each o
     no_reader_still {vts, cells}      no STATE still=1 while the reader was in those cells
     no_silence      {cells, max_s}    no capture silence (-60 dB) >= max_s while those
                                       cells (of the measured VTS) were on screen
-    no_freeze       {cells, max_s}    no frozen picture >= max_s over the same span
+    no_freeze       {cells, max_s, twins}    no frozen picture >= max_s over the same span
     junction_clean  {vts, cells, window, max_s}  no freeze/silence >= max_s around each FIFO
                                       entry into those cells (angle-block ends, joins)
     no_purple       {}                no frame washed purple (the one-picture SPU blip)
@@ -214,7 +214,15 @@ def _span(r, cells):
 def _detect(r, x, kind):
     if not r.cap or not r.tl:
         return NODATA, 'no capture'
-    sp = _span(r, x['cells'])
+    # `twins`: cells whose pictures match the ones asked for, so the aligner may file the same frames
+    # under either (Mad Dog VTS 15: 1 and 22). Counted only when the core's own log, which
+    # must be there, shows the reader never entered them: then those frames are the asked cells'.
+    twins = x.get('twins', [])
+    if twins:
+        seen = {e['_cell'] for e in r.nav if e['ev'] == 'CELL' and e['_vts'] == r.sc['align']['vts']}
+        if not seen & set(x['cells']) or seen & set(twins):
+            twins = []
+    sp = _span(r, x['cells'] + twins)
     if not sp:
         return NODATA, 'cells %s never on screen' % x['cells']
     lo, hi = sp

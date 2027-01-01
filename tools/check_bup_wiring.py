@@ -132,12 +132,12 @@ def check(emu_raw, ctl_raw):
         if got != want:
             bad.append("word 14 bits [12:10] are %s, want {%s} (nogood, bup_vts, bup_vmg)"
                        % (got, ', '.join(want)))
-        # Bits [15:13] above: {1'b0, title_ok, probed} since audit 10b, which
+        # Bits [15:13] above: {fwg_bitten, title_ok, probed} since audit 10b, which
         # tools/check_title_key_wiring.py checks net by net; here only that the
         # word still totals 16 bits.
         pad = parts[:-6]
-        if pad != ["1'b0", 'vmgm_title_ok_w', 'vmgm_probed_w']:
-            bad.append("word 14 above bit 12 is %s, want {1'b0, vmgm_title_ok_w, "
+        if pad != ['fwg_bitten', 'vmgm_title_ok_w', 'vmgm_probed_w']:
+            bad.append("word 14 above bit 12 is %s, want {fwg_bitten, vmgm_title_ok_w, "
                        "vmgm_probed_w} (16 bits total)" % pad)
 
     csrc = strip_comments(ctl_raw)
