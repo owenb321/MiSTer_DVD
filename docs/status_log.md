@@ -57,14 +57,16 @@ Rig, read-only: the drive reports CD-Text support; HTTPS to MusicBrainz works fr
 `clock_check` PASS.
 
 **HW (2027-01-01, rig drive HL-DT-ST GUD1N, control = `main`'s `DVD_combined`):**
-- Three pressed CDs (18, 20 and 7 tracks), **none with CD-Text**: the looked-up names came up and
+- Four pressed CDs (18, 20, 7 and 20 tracks), **none with CD-Text**: the looked-up names came up and
   followed a skip and a disc swap. Lookup Off = `main`'s screen.
 - No audio gap over the CD-Text query and a failed lookup (33 s capture). Skips during the query land.
+- An eject during the CD-Text query holds the Main 2.6 s (the worker is joined; up to the query's
+  6.4 s), then the tray opens and it goes on. A skip during it does not hold the Main.
 - `.cue`: accent, guest artist, untitled track, no titles at all, scroll; 480i and 480p.
 - New Main with `main`'s core plays. A DVD: telemetry = `main`, 0 lates.
 
-**Next:** CD-Text from a real disc; an eject during the query; `hil_suite` quick tier; 240p; the
-rig needed a reboot during the maintainer's disc swaps, cause not known.
+**Next:** CD-Text from a real disc; `hil_suite` quick tier; 240p. The rig was rebooted once
+during the maintainer's disc swaps, reason not known; nothing above reproduced a hang.
 
 ## Composite colour on an external encoder: exact subcarrier (✅ MERGED PR #225; ✅ HW NTSC by eye 2026-12-31, ⏳ PAL)
 
