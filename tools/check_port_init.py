@@ -41,7 +41,7 @@ def stuck(report):
     for line in report.splitlines():
         m = re.match(r";\s*emu:emu\|\S*?(\w+)\s*;\s*(Stuck at \w+|Lost fanout)", line)
         if m and m.group(1) in FAULTS:
-            out.append(f'{m.group(1)}: {m.group(2)}')
+            out.append(m.group(1) + ': ' + m.group(2))
     return sorted(set(out))
 
 
@@ -69,12 +69,12 @@ def red():
     for name, text, want in arms:
         assert name != 'the shipped defect' or text != good, 'the mutation did not apply'
         got = bool(port_inits(text))
-        print(f"  {'ok  ' if got == want else 'BLIND'} {name}: {'flagged' if got else 'clean'}")
+        print('  %s %s: %s' % ('ok  ' if got == want else 'BLIND', name, 'flagged' if got else 'clean'))
         bad += got != want
     rep = '; emu:emu|nav_pci:nav_pci_inst|hli_ovr   ; Stuck at VCC due to stuck port data_in ;\n'
     for name, text, want in (('map: stuck at VCC', rep, True), ('map: clean', rep.replace('hli_ovr', 'x'), False)):
         got = bool(stuck(text))
-        print(f"  {'ok  ' if got == want else 'BLIND'} {name}")
+        print('  %s %s' % ('ok  ' if got == want else 'BLIND', name))
         bad += got != want
     return bad
 
@@ -86,12 +86,12 @@ def main():
     a = ap.parse_args()
     if a.red:
         n = red()
-        print('check_port_init --red:', 'PASS' if not n else f'FAIL ({n} blind)')
+        print('check_port_init --red:', 'PASS' if not n else 'FAIL (%d blind)' % n)
         return 1 if n else 0
-    errs = [f'{os.path.relpath(f, ROOT)}: output {n} has an initialiser in the port list'
+    errs = ['%s: output %s has an initialiser in the port list' % (os.path.relpath(f, ROOT), n)
             for f in sources() for n in port_inits(open(f, errors='replace').read())]
     if a.map:
-        errs += [f'{a.map}: fault flag {s}' for s in stuck(open(a.map, errors='replace').read())]
+        errs += ['%s: fault flag %s' % (a.map, s) for s in stuck(open(a.map, errors='replace').read())]
     for e in errs:
         print('FAIL', e)
     print('check_port_init:', 'FAIL' if errs else 'PASS')
