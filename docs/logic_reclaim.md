@@ -756,7 +756,7 @@ closes at 95.3 / 91.6 MHz and `clk_mem` at 102.5 / 105.9. By entity, −1,643 is
 | Entity | Before | After |
 |---|---|---|
 | `motcomp` (mvec, reference and residual readers) | 2,757 | 1,858 |
-| the three `framestore_reader` FIFO pairs (fwd, bwd, disp) | 413 | 198 |
+| the three `framestore_reader` FIFO pairs (fwd, bwd, disp) | 413 | ~200 |
 | `resample_dta` | 281 | 168 |
 | `disp_hstretch` + `disp_vscale` + `field_blend` | 991 | 764 |
 
