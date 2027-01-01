@@ -20,7 +20,7 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
 
 ---
 
-## Audio CD names on screen (🔧 branch `dev-cdtext`, sim-verified 2026-12-31, ⏳ HW)
+## Audio CD names on screen (🔧 branch `dev-cdtext`, HW-tested 2027-01-01 except CD-Text from a real disc)
 
 An audio CD or `.cue` shows the track title, artist and album above the status line. Design:
 `docs/cdda.md` "Names on screen".
@@ -51,8 +51,20 @@ Size: XMEM 72,864 of 81,916 bytes. Gates: `run_cdtext.sh --red`, `main/tests/run
 `tools/test_cd_lookup.py`, `check_fw_io_wiring.py --red`.
 Rig, read-only: the drive reports CD-Text support; HTTPS to MusicBrainz works from `python3`.
 
-**Next:** HIL against `main`: a CD with CD-Text, one without (lookup Off, then On), a `.cue`;
-skip, eject and swap; 480i / 480p / 240p; no dropouts during a lookup.
+- MusicBrainz answered 503 on the second lookup; `cd_lookup.py` now asks again twice.
+
+**Fit** (`DVD_cdtext_20270101_0438`, SEED 7): 34,776 ALMs (+25), 529 M10K (+2), timing and
+`clock_check` PASS.
+
+**HW (2027-01-01, rig drive HL-DT-ST GUD1N, control = `main`'s `DVD_combined`):**
+- Three pressed CDs (18, 20 and 7 tracks), **none with CD-Text**: the looked-up names came up and
+  followed a skip and a disc swap. Lookup Off = `main`'s screen.
+- No audio gap over the CD-Text query and a failed lookup (33 s capture). Skips during the query land.
+- `.cue`: accent, guest artist, untitled track, no titles at all, scroll; 480i and 480p.
+- New Main with `main`'s core plays. A DVD: telemetry = `main`, 0 lates.
+
+**Next:** CD-Text from a real disc; an eject during the query; `hil_suite` quick tier; 240p; the
+rig needed a reboot during the maintainer's disc swaps, cause not known.
 
 ## Composite colour on an external encoder: exact subcarrier (✅ MERGED PR #225; ✅ HW NTSC by eye 2026-12-31, ⏳ PAL)
 
