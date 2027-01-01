@@ -55,7 +55,8 @@ module toc_store #(
     // [25:10], index [9:0]}, which writes the entry; 2 the total; 3 {kind [13:12], n [10:0]},
     // which commits. The firmware built it, so there is nothing to check but the order. Ignored
     // while a download is ours, and once a downloaded table is good (dl_own): the Main's wins,
-    // whichever arrives first.
+    // whichever arrives first. Except where word 0 has bit 31 up: a VCD's own tables know its
+    // chapters, and the Main's (from the CD's track list) does not (rd_vcd.h).
     input  wire        fw_w,
     input  wire [1:0]  fw_wk,
     input  wire [31:0] fw_wdata,
@@ -64,6 +65,7 @@ module toc_store #(
     input  wire        mount,
 
     output reg         toc_valid,
+    output wire        from_main,      // the table came by download: only the Main can send it again (fw_guard)
     output reg  [1:0]  kind,           // 0 CD-DA, 1 DVD-VR, 2 VCD, 3 flat
     output wire        nav_on,         // valid && kind != flat: skips, span, label
     output reg  [10:0] n_ent,          // 1..1024 while valid
@@ -114,6 +116,7 @@ module toc_store #(
     reg [48:0] ram_wd;
 
     wire dl_here = ioctl_download & idx_q;
+    wire fw_take = (fw_wk == 2'd0) && fw_wdata[31];
     // v1: 12-byte header, 4-byte entries; v2: 16 and 8. The version byte (4)
     // always arrives before the first entry byte, so ver2 is settled by then.
     wire [26:0] hdr_len  = ver2 ? 27'd16 : 27'd12;
@@ -210,9 +213,12 @@ module toc_store #(
             end
 
             // ---- the firmware's writes ---------------------------------------
-            if (fw_w && !dl_own && !dl_here && !(dl_prev && idx_q)) begin
+            if (fw_w && (!dl_own || fw_take) && !dl_here && !(dl_prev && idx_q)) begin
                 case (fw_wk)
-                    2'd0: word    <= fw_wdata;
+                    2'd0: begin
+                              word   <= {1'b0, fw_wdata[30:0]};
+                              dl_own <= 1'b0;      // already, or taken
+                          end
                     2'd1: begin
                               ram_we <= 1'b1; ram_wa <= fw_wdata[9:0];
                               ram_wd <= {fw_wdata[26:10], word};
@@ -245,6 +251,7 @@ module toc_store #(
         end
     end
 
+    assign from_main = dl_own;
     assign nav_on = toc_valid && (kind != 2'd3);
 
     // ---- the output stage ------------------------------------------------------

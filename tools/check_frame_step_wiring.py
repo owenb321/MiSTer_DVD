@@ -303,7 +303,7 @@ def main():
         order('priority vs D-pad seek resume', 'dpad_seek_en &&',
               'A D-pad seek is an explicit resume; a coincident step press must not '
               'override it.')
-        order('priority vs jump_ack', "if (jump_ack) pause_q <= 1'b0;",
+        order('priority vs jump_ack', "if (jump_ack || it_start_w) pause_q <= 1'b0;",
               'A VM jump must still clear pause -- a paused governor would freeze the menu '
               'the VM is jumping to.', must_precede=False)
 

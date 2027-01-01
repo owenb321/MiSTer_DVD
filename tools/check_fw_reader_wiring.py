@@ -48,6 +48,8 @@ RW = ['rw_stb', 'rw_we', 'rw_addr', 'rw_wdata', 'rw_ack', 'rw_rdata']
 W_TARGET = {
     # phase 6: the mapped stream (rd_udf.h; its table words are a strobe, checked below)
     'W_MAP_END': 'map_end<=rw_wdata;', 'W_MAP_ASP': 'map_asp<=rw_wdata[1:0];',
+    # a play item, between jobs (rd_vcd.h, 4s)
+    'W_IT_POS': 'it_pos<=rw_wdata[11:0];', 'W_IT_GO': 'seek_rbn_l<=rw_wdata;', 'W_IT_END': 'map_end<=rw_wdata;',
     'W_MAP_OK': "if(map_go)map_ok<=1'b1;", 'W_MAP_ON': "map_on<=1'b1;",
     'W_ISO': 'iso_mode<=', 'W_VMGI': "vmgi_found<=1'b1",
     'W_EXT_HI': 'ext_w_data[63:32]<=', 'W_EXT_LO': 'ext_w_data[31:0]<=', 'W_EXT_ADDR': 'ext_w_addr<=rw_wdata[3:0]', 'W_FAULT': "fw_bad<=1'b1;",
@@ -265,7 +267,7 @@ def check(p):
     emu = strip_comments(open(p['emu']).read())
     rd = strip_comments(open(p['rd']).read())
     fio = strip_comments(open(p['fwio']).read())
-    rdh = open(p['rdh']).read() + open(p['wkh']).read() + open(p['lkh']).read() + open(p['vth']).read() + open(p['jph']).read() + open(p['pch']).read() + open(p['tmh']).read() + open(p['slh']).read() + open(p['mth']).read() + open(p['udh']).read() + open(p['vrh']).read()
+    rdh = open(p['rdh']).read() + open(p['wkh']).read() + open(p['lkh']).read() + open(p['vth']).read() + open(p['jph']).read() + open(p['pch']).read() + open(p['tmh']).read() + open(p['slh']).read() + open(p['mth']).read() + open(p['udh']).read() + open(p['vrh']).read() + open(p['vch']).read()
     d = cdefs(rdh)
 
     fios, rds = instances(emu, 'fw_io'), instances(emu, 'dvd_iso_reader')
@@ -317,10 +319,10 @@ def check(p):
             fails.append(f'[map] rd.h has no {name}')
         elif want not in arms.get(0x400 + k, ''):
             fails.append(f"[map] rd.h {name} = {k:#x}: the reader's label {0x400 + k:#05x} does not write {want}")
-    if "{fw_on,fw_on&&(state!=S_FW),map_need,13'd0,fw_seq,fw_job}" not in arms.get(0x000, ''):
-        fails.append('[map] JOB is not {on, busy, map_need, 13\'d0, seq, job}')
-    if d.get('JOB_MAP') != 1 << 29:
-        fails.append('[map] rd.h JOB_MAP is not bit 29')
+    if "{fw_on,fw_on&&(state!=S_FW),map_need,it_park,seg_done,11'd0,fw_seq,fw_job}" not in arms.get(0x000, ''):
+        fails.append('[map] JOB is not {on, busy, map_need, it_end, seg_done, 11\'d0, seq, job}')
+    if d.get('JOB_MAP') != 1 << 29 or d.get('JOB_ITEM') != 1 << 28:
+        fails.append('[map] rd.h JOB_MAP / JOB_ITEM are not bits 29 / 28')
     # the table's words: one strobe for labels 11'h418..41C, its low bits the kind
     if [d.get(n) for n in ('W_TOC_START', 'W_TOC_ENT', 'W_TOC_TOT', 'W_TOC_GO', 'W_CPRM')] != [0x18, 0x19, 0x1A, 0x1B, 0x1C] \
        or "rw_addr[12:5]==8'h83&&rw_addr[4:2]<=3'd4;" not in re.sub(r'\s+', '', rd):
@@ -407,7 +409,9 @@ RED = [  # (name, file key, regex, replacement, arm that must fail)
                          'RD_READ      (*(volatile uint32_t *)0x2000200Cu)', '[map]'),
     ('job_bits', 'rd',   r'\{fw_on, fw_on && \(state != S_FW\), map_need,',
                          "{fw_on && (state != S_FW), fw_on, map_need,", '[map]'),
-    ('map_bit',  'rd',   r'\(state != S_FW\), map_need, 13\'d0,', "(state != S_FW), 1'b0, map_need, 12'd0,", '[map]'),
+    ('map_bit',  'rd',   r'\(state != S_FW\), map_need, it_park,', "(state != S_FW), it_park, map_need,", '[map]'),
+    ('it_go',    'vch',  r'#define W_IT_GO    0x04u', '#define W_IT_GO    0x05u', '[map]'),
+    ('it_pos',   'vch',  r'#define W_IT_POS   0x0Fu', '#define W_IT_POS   0x10u', '[map]'),
     ('map_label', 'udh', r'#define W_MAP_END   0x0Cu', '#define W_MAP_END   0x0Eu', '[map]'),
     ('map_blk',  'rd',   r"11'h00E: rw_rdata <= strm_blk;", "11'h00E: rw_rdata <= seek_rbn_l;", '[map]'),
     ('toc_word', 'udh',  r'#define W_TOC_TOT   0x1Au', '#define W_TOC_TOT   0x1Bu', '[map]'),
@@ -458,7 +462,7 @@ def main():
              'wkh': j('dvd', 'fw', 'rd_walk.h'), 'lkh': j('dvd', 'fw', 'rd_look.h'),
              'vth': j('dvd', 'fw', 'rd_vtsi.h'), 'jph': j('dvd', 'fw', 'rd_jump.h'),
              'pch': j('dvd', 'fw', 'rd_pgc.h'), 'tmh': j('dvd', 'fw', 'rd_tmap.h'),
-             'slh': j('dvd', 'fw', 'rd_sel.h'), 'mth': j('dvd', 'fw', 'rd_mount.h'), 'udh': j('dvd', 'fw', 'rd_udf.h'), 'vrh': j('dvd', 'fw', 'rd_vr.h'),
+             'slh': j('dvd', 'fw', 'rd_sel.h'), 'mth': j('dvd', 'fw', 'rd_mount.h'), 'udh': j('dvd', 'fw', 'rd_udf.h'), 'vrh': j('dvd', 'fw', 'rd_vr.h'), 'vch': j('dvd', 'fw', 'rd_vcd.h'),
              'vm': j('dvd', 'dvd_vm.sv'), 'vmh': j('dvd', 'fw', 'vm.h'),
              'nav': j('dvd', 'nav_pci.sv'), 'hlih': j('dvd', 'fw', 'hli.h')}
     for k in paths:

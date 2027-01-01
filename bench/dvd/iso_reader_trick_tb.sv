@@ -61,7 +61,7 @@ module iso_reader_trick_tb;
     `include "bench/dvd/reader_fw.svh"   // the player CPU: the reader's parse jobs (phase 3)
     dvd_iso_reader dut (
         `READER_FW_PORTS
-        .trick_en(trick_en), .trick_tier(trick_tier), .trick_rev(trick_rev), .trick_go(trick_go),
+        .trick_en(trick_en), .trick_tier(trick_tier), .trick_rev(trick_rev), .trick_go(trick_go), .seg_cut(1'b0),
         .trick_vobu(trick_vobu), .trick_nav(trick_nav), .trick_eltm(trick_eltm),
         .trick_edge(trick_edge), .trick_xcell_n(trick_xcell_n),
         .cc_btns(1'b0),

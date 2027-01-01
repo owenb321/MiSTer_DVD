@@ -104,6 +104,7 @@ ps_stream_fifo r_fifo (
     .out_byte(r_inb), .out_valid(r_inv), .out_ready(r_inr));
 
 ps_demux r_dut (
+    .it_end(1'b0), .vid_sid(2'd0), .sp_cd(1'b0), .sp_ready(1'b1),
     .clk(clk), .rst_n(rst_n),
     .in_byte(r_inb), .in_valid(r_inv), .in_ready(r_inr), .aud_drop(1'b0), .aud_track(3'd0), .aud_realign(1'b0),
     .vid_byte(r_vb), .vid_valid(r_vv), .vid_ready(1'b1),       // never stalled
@@ -159,6 +160,7 @@ ps_stream_fifo d_fifo (
     .out_byte(d_inb), .out_valid(d_inv), .out_ready(d_inr));
 
 ps_demux d_dut (
+    .it_end(1'b0), .vid_sid(2'd0), .sp_cd(1'b0), .sp_ready(1'b1),
     .clk(clk), .rst_n(rst_n),
     .in_byte(d_inb), .in_valid(d_inv), .in_ready(d_inr), .aud_drop(1'b0), .aud_track(3'd0), .aud_realign(1'b0),
     .vid_byte(d_vb), .vid_valid(d_vv), .vid_ready(~core_busy),

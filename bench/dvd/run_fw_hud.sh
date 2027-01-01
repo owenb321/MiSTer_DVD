@@ -97,7 +97,7 @@ fw_par mut_fw lead     hud.h 's/hud_two(b + 12, n, G_SPACE);/hud_two(b + 12, n, 
 # a language code outside A-Z drawn
 fw_par mut_fw lang     hud.h 's/if (ch < 26u) {/if (1) {/' "pop draw"
 # the overlays never give way
-fw_par mut_fw greedy   ov.h 's/#define OV_BUSY      3700u/#define OV_BUSY      99999u/' "pass"
+fw_par mut_fw greedy   ov.h 's/#define OV_BUSY      3500u/#define OV_BUSY      99999u/' "pass"
 # the RTL: the text one pixel early
 fw_par mut_rtl lead1   's/h_pos + HUD_QX_ADJ\[11:0\]/h_pos + HUD_QX_ADJ[11:0] + 12'"'"'d1/' "draw"
 fw_par_wait

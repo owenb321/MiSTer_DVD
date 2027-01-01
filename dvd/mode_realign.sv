@@ -121,6 +121,15 @@
  * mid-title Video Output change can never lose its re-align to this. The switch blank
  * is untouched (it ends at the first pickup anyway).
  *
+ * ★ A PLAY ITEM'S WINDOW (2026-12-28, VCD menus) opens the same way, but its first `video_live` is not
+ * its first picture: the decoder is still blocked on the last item's decoded pictures, those go on
+ * screen first, and only then is the new sequence header parsed. So it stays open ITEM_TAIL ticks more. An
+ * edge inside it blanks for ITEM_BLANK, because video_live has risen already and will not fall again.
+ * (Cost: a Video Output change in the 0.3 s after a menu choice gets no re-align.)
+ * ★ `parked` (the reader stands at an item's end, a menu still) means there is NOTHING TO RE-SUPPLY: a
+ * flush would drop the still's only picture and the screen would stay black (rig, 2026-12-28). The
+ * display re-scans the held picture in the new raster's own form instead (dvd/resample_addrgen.v).
+ *
  * NOTE ON THE DEFERRAL WINDOW. il_eff is combinational off the OSD bits, so the raster
  * (and VGA_F1, CE_PIXEL, the pixrep overlay inverses) still changes the instant the user
  * commits, exactly as before — only the FLUSH moves, to the moment it can land on a GOP
@@ -136,6 +145,8 @@
 module mode_realign #(
     parameter integer WDOG     = 50,             // ~0.5 s, in ticks
     parameter integer BLANK_MAX = 150,           // ~1.5 s: the blank's hard ceiling
+    parameter integer ITEM_TAIL = 30,            // ~0.3 s, in ticks (A PLAY ITEM'S WINDOW)
+    parameter integer ITEM_BLANK = 15,           // ~0.15 s
     parameter [15:0] MOUNT_SETTLE = 16'hFFFF     // ~2.4 ms: video_live's stale HIGH
                                                  // after a mount (THE MOUNT WINDOW)
 ) (
@@ -152,6 +163,7 @@ module mode_realign #(
     input  wire        dvd_mode,         // cell mode: the DSI playhead is the base
     input  wire        lin_mode,         // linear file: the linear block is the base
     input  wire        still_active,     // reader parked on a still — nothing to re-align
+    input  wire        parked,           // reader parked at a play item's end: never flush
     input  wire        hold_freeze,      // a Fast Fwd / Rewind gesture owns the playhead
 
     // ---- the base, and whether it can be trusted -------------------------------------
@@ -166,6 +178,8 @@ module mode_realign #(
     input  wire        jump_ack,         // reader executed a VM jump
     input  wire        keep_vbuf,        // valid on the ack: 1 = menu hop, load_flush only
     input  wire        start_streaming,  // a new file was mounted => cancel
+    input  wire        item_start,       // a play item started (a VCD menu still, then its movie): its
+                                         // first picture may change the raster, as a mount's may
 
     // ---- switch blank ----------------------------------------------------------------
     input  wire        video_live,       // "the display is showing a decoded frame"
@@ -180,6 +194,8 @@ module mode_realign #(
     output wire        seek_rbn_pulse,   // -> dvd_iso_reader (the arbitrated port)
     output wire [31:0] seek_rbn,
     output reg         mode_switch,      // -> flush_ctl: THE IN-PLACE FALLBACK ONLY
+    output wire        item_win,         // level: a play item's first picture is not on screen yet, so a
+                                         // raster change costs nothing now -> pal_detect .fresh
     output wire        realign_pend,     // level: an arm is open (debug readout / gating)
     output wire        sw_blank          // level: hold the picture black (RGB only!)
 );
@@ -209,19 +225,30 @@ wire        can_issue = possible && base_ok && ~hold_freeze;
 // An ack only completes the arm if it carried the full trio. A keep_vbuf menu hop did not.
 wire        ack_done = (seek_ack || jump_ack) && ~keep_vbuf;
 
-// THE MOUNT WINDOW (header): open from a mount until its first picture is on screen.
+// THE MOUNT WINDOW (header): open from a mount (or a play item's start) until its first picture is on screen.
 reg         mount_win;
 reg  [15:0] mw_settle;            // counts down; video_live is not believed until 0
+localparam integer IW = $clog2(ITEM_TAIL + 1);
+reg  [IW-1:0] mw_tail;            // ticks left of an item's window once video_live is believed
+reg         mw_item;              // it was a play item that opened it, not a mount
+assign      item_win = mount_win && mw_item;
 always @(posedge clk) begin
     if (~rst_n) begin
         mount_win <= 1'b0;
+        mw_item   <= 1'b0;
+        mw_tail   <= {IW{1'b0}};
         mw_settle <= 16'd0;
-    end else if (start_streaming) begin
+    end else if (start_streaming || item_start) begin
         mount_win <= 1'b1;
+        mw_item   <= ~start_streaming;
+        mw_tail   <= start_streaming ? {IW{1'b0}} : ITEM_TAIL[IW-1:0];
         mw_settle <= MOUNT_SETTLE;
     end else if (mount_win) begin
         if (mw_settle != 16'd0) mw_settle <= mw_settle - 16'd1;
-        else if (video_live)    mount_win <= 1'b0;   // the first picture is on screen
+        else if (video_live) begin                   // the first picture is on screen
+            if (~|mw_tail)  mount_win <= 1'b0;
+            else if (tick)  mw_tail   <= mw_tail - 1'd1;
+        end
     end
 end
 
@@ -252,7 +279,7 @@ always @(posedge clk) begin
             S_IDLE:
                 // Note only S_IDLE looks at mode_edge: further edges during an arm are
                 // ABSORBED. See the coalescing note in the header.
-                if (mode_edge && ~mount_win) begin   // inside the mount window: the
+                if (mode_edge && ~mount_win && ~parked) begin   // inside the mount window: the
                     if (possible) begin               // mount's own trio covers it
                         state <= S_ARM;
                         tmr   <= WDOG[TW-1:0];
@@ -318,7 +345,7 @@ always @(posedge clk) begin
         // window restarts. (The SEEK arm coalesces; the blank must not, or a second toggle
         // would uncover the transient it caused.)
         blank_r    <= 1'b1;
-        blank_tmr  <= BLANK_MAX[BW-1:0];
+        blank_tmr  <= (item_win || parked) ? ITEM_BLANK[BW-1:0] : BLANK_MAX[BW-1:0];
         vl_dropped <= 1'b0;
     end else if (blank_r) begin
         if (~video_live)              vl_dropped <= 1'b1;

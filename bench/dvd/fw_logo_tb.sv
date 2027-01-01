@@ -32,7 +32,7 @@ module fw_logo_tb;
 
     // ---- the firmware ----
     wire [31:0] io_addr, io_wdata, io_rdata;  wire [3:0] io_sel;  wire io_we, io_stb, io_ack, io_err;
-    wire [36*32-1:0] in_flat = {hdr_col, hdr,                    // 35 IN_LOGO_COL, 34 IN_LOGO
+    wire [37*32-1:0] in_flat = {32'd0,hdr_col, hdr,                    // 35 IN_LOGO_COL, 34 IN_LOGO
         {15{32'd0}}, 32'h0010_0100, {5{32'd0}},                  // 33..13, as fw_hud_tb's idle disc
         10'd0, 1'b0, 2'd0, 1'b0, 1'b0, 1'b0, 16'd750,            // 12 IN_LIN_CTL
         32'd5400, 32'd0, 32'd3000000, 32'd0, 32'd3000000, 32'd0, // 11..6
@@ -45,7 +45,7 @@ module fw_logo_tb;
         .x_stb(x_stb), .x_addr(x_addr), .x_ack(x_ack), .x_data(x_data),
         .x_we(x_we), .x_wdata(x_wdata), .x_sel(x_sel));
     wire io_rw_stb, io_vw_stb, io_hw_stb, ov_we;  wire [13:2] rw_addr;  wire [31:0] rw_wdata;
-    fw_io #(.NIN(36), .NOUT(22), .NEV(32), .NPULSE(16), .NCAP(2), .NEVS(4), .NDAT(3), .RW_EN(1)) io (
+    fw_io #(.NIN(37), .NOUT(23), .NEV(32), .NPULSE(16), .NCAP(2), .NEVS(4), .NDAT(3), .RW_EN(1)) io (
         .rw_stb(io_rw_stb), .rw_we(), .rw_addr(rw_addr), .rw_wdata(rw_wdata), .rw_ack(io_rw_stb), .rw_rdata(32'd0),
         .vw_stb(io_vw_stb), .vw_ack(io_vw_stb), .vw_rdata(32'h8000_0000),
         .hw_stb(io_hw_stb), .hw_ack(io_hw_stb), .hw_rdata(32'h8000_0000),
@@ -71,8 +71,8 @@ module fw_logo_tb;
         .ioctl_download(dl), .ioctl_wr(dwr), .ioctl_addr(daddr), .ioctl_dout(ddout), .ioctl_index(didx),
         .logo_on(o_on), .logo_r(o_r), .logo_g(o_g), .logo_b(o_b));
 
-    // xd_lg: 0x4001_0400 (link.ld), word 3 = {sy, sx, vy, vx}
-    wire [31:0] lgw = xm_img[16384 + 256 + 3];
+    // xd_lg: 0x4001_4400 (link.ld), word 3 = {sy, sx, vy, vx}
+    wire [31:0] lgw = xm_img[20480 + 256 + 3];
     wire  [3:0] f_sx = lgw[19:16], f_sy = lgw[27:24];
 
     reg basq = 1, bas1 = 1, bas2 = 1;
@@ -192,7 +192,7 @@ module fw_logo_tb;
             else if (k < 15) begin @(negedge clk); base = 0; wait_c(LAG / 2); scan(); @(negedge clk); base = 1; end
             else if (k < 19 && !oracle.spd_manual) begin          // a corner just missed: x's wall next, y 1 px off its own
                 @(negedge clk); oracle.pxq = 20; oracle.pyq = 40; oracle.vxn = 1; oracle.vyn = 1; c_near++;
-                xm_img[16640] = 20; xm_img[16641] = 40; xm_img[16643][15:0] = 16'h0101;
+                xm_img[20736] = 20; xm_img[20737] = 40; xm_img[20739][15:0] = 16'h0101;
                 refresh();
             end
             refresh();

@@ -39,7 +39,7 @@ module mode_realign_tb;
   reg nav_flush = 0, dsi_commit = 0, dsi_stream = 0;
   reg [31:0] dsi_nv_pck_lbn = 32'd0;
   reg [31:0] lin_blk = 32'd0;
-  reg seek_ack = 0, jump_ack = 0, keep_vbuf = 0, start_streaming = 0;
+  reg seek_ack = 0, jump_ack = 0, keep_vbuf = 0, start_streaming = 0, item_start = 0;
   reg scrub_pulse = 0;
   reg [31:0] scrub_rbn = 32'd0;
   reg video_live = 1, blank_en = 1;
@@ -53,7 +53,9 @@ module mode_realign_tb;
   // the DUT counts ticks: one every 4 clocks here, so the clock figures above hold to +-4
   reg tick = 0; integer td = 0;
   always @(posedge clk) begin td <= (td == 3) ? 0 : td + 1; tick <= (td == 0); end
-  mode_realign #(.WDOG(WDOG/4), .BLANK_MAX(BLANK_MAX/4), .MOUNT_SETTLE(SETTLE)) dut (
+  wire item_win;  reg parked = 0;
+  mode_realign #(.WDOG(WDOG/4), .BLANK_MAX(BLANK_MAX/4), .MOUNT_SETTLE(SETTLE), .ITEM_TAIL(8), .ITEM_BLANK(5)) dut (
+    .item_start(item_start), .item_win(item_win), .parked(parked),
     .clk(clk), .rst_n(rst_n), .tick(tick),
     .mode_edge(mode_edge),
     .in_title(in_title), .dvd_mode(dvd_mode), .lin_mode(lin_mode),
@@ -161,7 +163,7 @@ module mode_realign_tb;
     begin
       rst_n = 0; mode_edge = 0; in_title = 1; dvd_mode = 1; lin_mode = 0;
       still_active = 0; hold_freeze = 0; nav_flush = 0; dsi_commit = 0; dsi_stream = 0;
-      start_streaming = 0; scrub_pulse = 0; ack_en = 1; ack_lat = 6; ack_keep = 0;
+      start_streaming = 0; item_start = 0; scrub_pulse = 0; ack_en = 1; ack_lat = 6; ack_keep = 0;
       video_live = 1; blank_en = 1;
       repeat (4) @(negedge clk);
       rst_n = 1;
@@ -425,7 +427,48 @@ module mode_realign_tb;
     chk_counts(1, 0, "[20] a stuck-high video_live must not hold the window open");
     wait_n(20);
 
-    if (errors == 0) $display("mode_realign_tb: ALL TESTS PASSED (20 scenarios)");
+    // ============================================================= [21]
+    // A VCD play item (a 704x480 menu still, then a 352x240 film): its start reopens the
+    // window, so the edge its first picture causes is that picture's own.
+    clr;
+    item_start = 1; wait_n(1); item_start = 0;
+    wait_n(5); video_live = 0;
+    wait_n(SETTLE + 20);
+    if (item_win !== 1'b1) fail("[22] item_win must be high until the item's first picture");
+    edge_pulse;
+    wait_n(WDOG + 40);
+    chk_counts(0, 0, "[21] an edge before a play item's first picture must not re-align");
+    video_live = 1; wait_n(8);
+
+    // ============================================================= [23]
+    // The first pictures on screen are the LAST item's; this one's header is parsed after them.
+    clr;
+    if (item_win !== 1'b1) fail("[23] item_win must outlast the first video_live");
+    edge_pulse;
+    if (sw_blank !== 1'b1) fail("[23] the switch must blank");
+    wait_n(28);
+    if (sw_blank !== 1'b0) fail("[23] ... briefly: video_live is up and will not fall again");
+    chk_counts(0, 0, "[23] an edge just after the first video_live must not re-align");
+
+    // ============================================================= [22]
+    // item_win lets pal_detect skip its debounce: a play item's window only, never a mount's.
+    if (item_win !== 1'b0) fail("[22] item_win must fall with the first picture");
+    start_streaming = 1; wait_n(1); start_streaming = 0;
+    video_live = 0; wait_n(SETTLE + 20);
+    if (item_win !== 1'b0) fail("[22] a mount must not raise item_win");
+    video_live = 1; wait_n(4);
+
+    // ============================================================= [24]
+    // The reader stands at a play item's end (a menu still is up): neither a seek nor a flush.
+    wait_n(40); clr;
+    parked = 1; edge_pulse;
+    wait_n(28);
+    if (sw_blank !== 1'b0) fail("[24] a held still must come back from the blank at once");
+    wait_n(WDOG + 40);
+    chk_counts(0, 0, "[24] a flush at an item's end would lose the still's only picture");
+    parked = 0; wait_n(4);
+
+    if (errors == 0) $display("mode_realign_tb: ALL TESTS PASSED (24 scenarios)");
     else begin
       $display("mode_realign_tb: %0d FAILURE(S)", errors);
       $fatal(1, "mode_realign_tb FAILED");

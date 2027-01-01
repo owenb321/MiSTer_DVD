@@ -3,8 +3,8 @@
 **Status: ✅ HW-CONFIRMED 2026-08-24 (user report, branch
 `feature/vcd-svcd-playback`): VCD and SVCD look good on both analog and HDMI, and
 seeking works as expected.** Select the rip's **data-track `.bin`** in the OSD and the
-movie plays with A/V sync, correct 44.1 kHz audio pitch, seek + pause. No menus/PBC
-(v1). The confirming build was the `DVD_vcdsvcd_MARGINAL` rbf (clk_dec 85.46 MHz at
+movie plays with A/V sync, correct 44.1 kHz audio pitch, seek + pause. Menus, chapters,
+second audio streams and subtitles came on 2026-12-28 (§3d, §3e). The confirming build was the `DVD_vcdsvcd_MARGINAL` rbf (clk_dec 85.46 MHz at
 the −40 °C corner, 0.54 under the 86 gate — the release rbf comes from the seed
 sweep); sub-items not specifically re-verified stay open in §6 below.
 
@@ -461,9 +461,16 @@ v0.11.0, while the White Book VCD of the same film played. `dvd_cdi_probe()`
       then served as read with a log line in `/tmp/dvd_report.log` (`DVD_VCD: sector N
       ...`; the Main's stdout is `/dev/console`, seen by no one). A respin that did not
       help switches respins off for 256 calls, so a disc that really is blank somewhere
-      costs one respin, not ~3 s per window. ≤ 12 re-reads per call. Cost on a good
-      disc: none: the HFRO image has **0** blank-payload frames of 288,450, and a VCD's
-      empty sectors are Form 2 with a non-zero subheader. Drive source only.
+      costs one respin, not ~3 s per window. ≤ 12 re-reads per call. Drive source only.
+      ⚠ **Blank on the disc itself (HW, 2026-12-30).** This said it cost a good disc nothing, since a VCD's empty
+      sectors were thought to be Form 2 with a non-zero subheader. The HFRO image has none in 288,450, but two of three
+      White Book images here have sectors 0-15 blank in exactly this way, and one its last 150. On the first physical VCD
+      every read of block 0 then cost a respin and ten 0.5 s waits: first picture 18 s after the core load, 29 s with
+      the player firmware, which reads block 0 three times. A blank sector's content cannot tell the two apart, so
+      `healthy()` reads one the disc never leaves empty, the span's 16th (`VCD_WITNESS`, the volume descriptor): the stuck mode
+      blanks the whole start of the disc, so data there means the blank is the disc's own. It is then served at once, and so
+      is the rest of its run (`VCD_RUN_MS`). First picture 9 to 11 s. A disc with a blank 16th goes the old way.
+      Gates: `dvd_vcd_test` [19a]-[19e]; red `vcd-own-blank-*`, `vcd-witness-blank-ok`.
       Gates: `dvd_vcd_test` [14a]-[14j]; red `vcd-blank-*`, `vcd-respin-repeated`.
     - ⚠ **A first version broke a mid-core insert (HW, 2026-12-13).** It re-read with
       250 ms pauses (no respin) and took a frame the drive *refused* (zero-filled by
@@ -612,6 +619,153 @@ second is worked out by the core itself since the firmware model (`docs/firmware
   not timed wrongly: it keeps the measured model, logged. Real SVCD files match ffprobe to
   within 0.1 s. Tests: `dvd_flat_test`, arms `flat-*`.
 
+## 3d. Menus, chapters, audio streams (firmware, 2026-12-28)
+
+The disc's own tables, read by the player firmware at the mount. The Main needs to know nothing, so a whole-disc `.bin`
+has all of this on a stock Main; a lone "Track 2" `.bin` has no tables and stays linear. Contract with the reader and the
+demux: `docs/firmware_model.md` §4s.
+
+**Tables** (`dvd/fw/rd_vcd.h`): INFO at address 150, ENTRIES at 151, the menus' lists (PSD) from 184, and a VCD's extended lists
+from `EXT/PSD_X.VCD` (an SVCD's PSD holds its button areas itself). Sized to the White Book's most: 98 films, 500 entry points, 1,980 segments, 512 KB of lists.
+- **A sector's place in the file is not its address.** Rips in several files keep or drop pregaps, so each address is looked up by
+  the sector's own header. One that cannot be found refuses the tables, and the disc plays end to end as before.
+- **The entry points replace the Main's track table** (`TOC_FORCE`, `dvd/toc_store.sv`). The Main's has the films' starts only,
+  and it may arrive after ours, so the firmware checks and writes its own again.
+- **`TRACKS.SVD` is not used.** It exists in two layouts that nothing in the file tells apart (a real disc here has the older one).
+  Which streams a film has comes from the demux instead: `ps_demux.strm_seen`, streams met since the last jump.
+
+**Menus** (`dvd/fw/pbc.h`, the rules at its top). Up/Down steps a number, Select takes it, digits work directly (a second digit
+within 1.5 s when the list has that many), Return and, in a selection list, Next/Prev follow the disc's links, Menu goes to the last selection list and Title to the
+first. A key starts the list's wait again, so stepping through a menu never runs into its timeout.
+**Next/Prev in a play list** go to the list's next (previous) item, and only from the last (first) one to the list's link; an SVCD first steps
+over the entry points inside the item, and not back past the entry an item starts at (White Book A.III.3; SVCD A.3). The first version followed
+the link at once and `tools/vcd_model.py` had the same misreading, so every random disc agreed; no real disc here has a list of two items to show it.
+Where a list has no such link, the entry points are stepped instead of nothing (ours). A list's play time holds for each of its items.
+A list with button areas (an extended list) gets its choice lit through the DVD highlight registers, and the arrows go by position:
+the nearest box within two across for one along, else the numbers are stepped. The boxes of one row are seldom level to the line (QG0012's
+differ by a line or two), so without that cone Up walked along the row. Two things the box needs that a DVD's does not:
+- it draws with **no subpicture under it** (`sp_on_q` takes `hl_use_e & vcd_menu`). `subpic_blend` paints only where `ov_on` is high, which was
+  the subpicture's area alone, so on a VCD the box was armed and never seen (first HW round);
+- its corners are on **the overlay plane**: 704 across whatever the picture's width (§3e), and the decoded picture's own lines.
+`Disc Menus` Off plays straight through; switched while a film plays, the film goes on. Three choices that are ours:
+- a silent still is shown once however many loops the list asks for;
+- a play list's own play time ends an item only when more than three seconds are left, because discs write the item's length there, rounded down;
+- after a scrub into another film, the list's item follows the viewer.
+
+**Audio.** The Audio button steps the stream as recorded, its left channel, its right, then the same of 0xC1 if the film has been
+seen to carry one. Left and right are always offered: a disc with a language a side is as a rule marked plain stereo.
+The channel is picked on the decoder's output in `emu.sv` (`vcd_ch`), ahead of every PCM consumer. A film without the chosen second
+stream falls back to the first after 2 s.
+
+**An SVCD's clock** (`SEARCH.DAT`; `rd_vcd.h` `sr_*`, contract `firmware_model.md` §4s). The clock was 75 sectors a second on every raw disc,
+exact on a VCD and wrong on an SVCD, whose stream is variable-rate: on a real one (140 sectors a second) a film of 58 s read 1:47, and a 10 s
+jump went 5. The disc's own table has the sector for every half second (two seconds on that disc, so the interval is read, not assumed).
+Elapsed, total, preview, D-pad jumps and the held scrub all go by it.
+- ✅ On the rig (2026-12-29): the intro reads 0:57 and Right moves it 10 s; a jump past its end goes on to the next film.
+- Checked against that disc's timestamps, all eight films: within 1 s of the film's start everywhere. The table's *running* total loses
+  about a second a film (9 s after eight), so times count from the film's start.
+- **Not covered:** an SVCD without the file (the specification lets some leave it out) and a lone "Track 2" `.bin`, which has no tables: the constant rate,
+  up to twice too long.
+- The end-to-end bench found that a Main table with as many entries as ours went unnoticed; ours is now known by the store's table count.
+
+**Auto Pause.** An author can mark a sector, and the player stops on its picture: a play list's film for a time the list gives, a selection list's
+until Play. Slide shows and lessons use it. The mark is a bit of the sector's submode, which only the reader sees, so it travels: reader
+(`trig_o`) → the next video time out of the demux (`dvd/cd_trig.sv`) → the firmware (`pb_trig`), which pauses when the clock gets there.
+The status line stays down, for the pause is the film's.
+
+**Fast forward and rewind** at the DVD's speeds and with its code (`trick.h`), on a VCD, an SVCD and a lone track. There is nothing to walk, so the
+firmware jumps by time (`own_trick`: `SEARCH.DAT` or the constant rate) and the reader plays from there until the ES filter has let one whole I
+picture through. Before this FF/REW held was a scrub there; it still is with `Trick Play` Off, in a menu's film and in a flat `.mpg`.
+- **Gate:** `run_vcd_trick.sh --red`: both features over discs of real MPEG packs, with the reader, demux, filter and CPU. Every segment's
+  bytes must be exactly the first I picture at or after its place. It found two faults nothing else could: Next pressed during a hold ended
+  the hold and was then lost to the track table's code, and behind a slow disc the clock ran one step late.
+- ✅ On the rig (2026-12-29): QG0012 held through all five speeds both ways, pictures clean; release goes on from there; REW runs into 0:00 and
+  FF into the film's end (then the menu); Next during a hold follows the list. The SVCD through its intro. `Trick Play` Off: a held key is one 10 s jump.
+- ✅ Auto Pause on the rig, a `vcdimager` disc of numbered frames: a mark at 5.0 s stops on frame 149 (4.97 s) for the list's 3 s; the
+  selection list's mark at 4.0 s on frame 119 until Play, and Next leaves it too.
+
+**Verified in simulation:** the C against `tools/vcd_model.py`, an independent reading of the format, over random discs of twelve kinds with
+random keys, and over four real ones (`run_vcd_fw.sh --red`); reader, table store and CPU together (`run_vcd_player.sh --red`);
+the `emu.sv` seams (`tools/check_vcd_wiring.py --red`, `check_fw_io_wiring.py`).
+
+**A menu's still after a film** (`dvd/mode_realign.sv`, `dvd/pal_detect.sv`, `dvd/resample_addrgen.v`). QG0012's menu is 704x480 and its films
+352x240, so each step between them changes the analog raster, and the change came late enough to flush the only picture a still has.
+- After a jump the decoder is still blocked on the old item's pictures. They show first, so "the first picture" is the film's, and only then is the
+  still's header read. The window that suppresses the re-align therefore runs 0.3 s (`ITEM_TAIL`) past it, under a 0.15 s blank.
+- With the reader parked at an item's end a raster change never flushes: there is nothing to refill from.
+- A held picture is repeated in the form the raster scans now, not the one it was first shown in (`held_raster_tb`).
+- ⚠ A Video Output change within 0.3 s of a menu choice gets no re-align.
+
+**The old picture at the new width** (found on the rig 2026-12-29, CSVCD: its intro is 480 wide, its menu 704). `mb_width` is the line stride
+of every memory address and comes from the latest sequence header, which the decoder reads while the old picture is still on screen, for as long
+as the new one takes to decode and come due. Until then the old one was shown sheared, and green from 480/704 of the height down. The
+picture's own width now travels with it (`motcomp_picbuf.output_mbw`, the PTS tag's route); `resample_addrgen.geom_stale` compares it with the
+stream's, and `emu.sv` shows black until a vsync after they agree. Any stream whose width changes had this, a DVD's too; one with a single width
+never sees the signal. Showing the old picture at its own stride was the alternative: every size after the walker (raster width, crop,
+overlay maps) follows the header too, so it would have meant a second copy of all of them. Gate: `run_geom_stale.sh --red`.
+
+**✅ On hardware (2026-12-28, images, scored from screenshots and HDMI capture):** QG0012's menu by number, digits, arrows and Select, its
+box lit and exactly inside the frames drawn on the picture, on 480i and Progressive; timeout, Return, Next, Menu; seeking inside a film; Disc Menus Off.
+CSVCD (PAL SVCD): the 7-item menu and both streams. A PAL VCD 1.1: its 7 chapters. An authored SVCD with four tones: all six
+Audio choices play the right channel of the right stream, and the popup names it. An authored disc of stills
+(`vcdxbuild`): a menu that times out into a slideshow of both sizes, 4 s each; the slide with sound plays all 6.0 s of it, then waits its 4.
+On a stock Main too: QG0012's menu, box and chapters, and CSVCD's menu and films.
+⏳ A physical disc, and by eye on a CRT.
+
+## 3e. Subtitles: SVCD (OGT) and CVD (firmware, 2026-12-28)
+
+An SVCD can carry four subtitle streams, a CVD four of another kind. Both are 2-bit bitmaps in 0xBD packets, close to a DVD's but
+coded differently. The firmware writes each one again as a DVD subtitle unit, so `spu_decode` and everything after it (palette, scaling,
+overlay geometry) is the DVD's, unchanged.
+
+```
+ps_demux (0x70 + stream, or 0x00-0x03) -> cd_sub.sv, one byte -> pbsub.h: ring, convert, send -> cd_sub.sv -> spu_decode
+```
+
+- **The path is a one-byte mailbox** (`dvd/cd_sub.sv`), and the demux waits for it. No block RAM. The firmware takes about 70 cycles a
+  byte, 250 KB/s when nothing else is converting, against the whole disc's 325 KB/s.
+- **The Subtitle button** steps over the streams met so far (`strm_seen`), then off; off at every mount.
+- **A unit is sent up to 91 ms ahead of its PTS and never before the one before it is due:** `spu_decode` holds one waiting unit, and a
+  second one overwrote it (found by the end-to-end bench, two pictures 100 ms apart).
+- **⚠ The overlay plane is 704 wide, not the picture's width.** An SVCD's subtitles are placed on 704x480 (704x576), which lies exactly over the
+  480-wide picture; the first version took them for picture pixels, so a line of text came out half as wide again and ran off the right edge
+  (VLC does the same). A CVD's text goes up to 704 over 352. `emu.sv` now gives `crt_ov_map` a source of 704 columns on every raw disc
+  (`ov_src_mb`); the target stays the picture's window or the filled 720. On 480i the text keeps all its columns; on Progressive the window is
+  480 wide, so a third of them goes. A menu's number box is placed on the same plane.
+- **A page may have no picture (OGT).** One with the last picture's page number changes its colours, place, time or lit areas; any other takes the
+  old picture away. A recoloured page is the same DVD bitmap sent again with new commands (`sb.end`), over itself, so nothing blinks. A page
+  that changes only the areas sends nothing.
+- **Lit areas (karaoke).** Up to two boxes inside the picture have four colours of their own. A DVD unit has no such thing that `spu_decode` reads, so
+  the first is the DVD menu highlight (`nav_pci`'s rectangle, colours 12-15) and the second a rectangle of its own (`dvd/cd_hl2.sv`, colours 0-3,
+  OUT words 25-27). They change at their page's time, to 23 ms. So on a raw disc an armed highlight is never a DVD button (`!raw_mode_w`).
+- **Not done:** scrolling a page in (it is shown at once), which the specification leaves to the player, and CVD's highlight commands.
+- **⚠ Visits are long on purpose.** The firmware's main loop evicts the converter from the 4 KB instruction cache, and loading it back
+  costs ~1,000 cycles a visit. Visits of 5,000 cycles waste a fifth, visits of 1,000 half. So **while a unit is on its way a pass is
+  up to ~10,000 cycles (0.4 ms), not 5,400** (`firmware_model.md` §4b). The limit comes from the overlays, which reload in 1.2 ms; an overlay
+  drawn meanwhile makes one pass 15,500. With no unit on its way a visit costs ~500 cycles, once a millisecond.
+  Three earlier shapes were too slow: state in DDR3 (36,000 to 64,000 cycles a visit), state copied to the stack each visit (one byte a visit),
+  and a slice of 1,500 cycles (four pixels' codes a visit).
+- **Cost:** 84 of the TCM's last 112 bytes, 150 KB of XDATA (a DVD-VR table's room is shared), and nearly all the code space:
+  the 64 KB image was full with it (120 bytes left), so it is 80 KB since (`firmware_model.md` §4c).
+- **Bounds.** Pictures up to 65,535 bytes and 720x576. ⚠ One that is longer than 52 KB as a DVD unit (`spu_decode`'s memory) is left out
+  and raises the firmware fault. Only a screenful of noise is: 480x400 random pixels. Subtitles are a few KB.
+
+⚠ **No real disc has been tried.** SVCD subtitles are described in the Super Video CD specification (1.0, V.5), and the converter and its test
+model follow that. The first version had followed VLC's `svcdsub.c` and shared its mistakes, as did the tests built from it. CVD has no
+description; that part still follows VLC's `cvdsub.c`.
+
+⚠ **The colour order is a decision.** The specification has Y, Cb, Cr, opacity. VLC's notes on the format, taken from discs, agree (Y, U, V); VLC's
+code reads Cr before Cb. We follow the specification. Grey text looks the same either way. If a real disc shows red where blue should be, it is this
+(`sb_cal`, `dvd/fw/pbsub.h`).
+
+**Verified in simulation** (`run_vcd_sub.sh --red`, 27 mutants): random pages of both kinds, whole, damaged, too big, without a picture and with lit areas, against
+`tools/vcd_sub.py`'s own reading of the specification and `tools/spu_ref.py`; and reader, demux, mailbox, CPU and `spu_decode` together, bitmap for bitmap.
+
+**On hardware (2026-12-28):** the first version, with an authored SVCD whose text was placed for a 480-wide plane. The version above:
+✅ 2026-12-29, an authored SVCD (704 plane, two streams, a highlighted run of words, a red border on the edge): the border is at x 41 to 678
+on 480i and 28 to 453 on the 480-wide Progressive raster, y 300 to 429, which is 40 to 663 of 704 exactly; colours, both streams and
+the clearing on time. ⏳ A real disc with subtitles.
+
 ## 4. Tests
 
 One entry point: **`bench/dvd/run_vcd.sh`** (raw reader TB + MPEG-1 demux TB + full
@@ -624,25 +778,24 @@ goldens against `ffmpeg -c copy` at generation time. Plus: `crt_ov_map_tb`,
 
 ## 5. Known limitations (v1)
 
-- **No menus / PBC / segment stills** (VCD 2.0 SEGMENT items are skipped only insofar
-  as they live in the ISO track region of single-bin images; a stray Form-2 segment
-  before the movie would play briefly).
+- ~~**No menus / PBC / segment stills**~~: done 2026-12-28, §3d, wherever the disc's tables are in the image.
 - **Multi-track discs**: a physical disc or a `.cue` serves the first run of
   consecutive data tracks as one stream. With our Main, Next/Prev step between its movies
-  (§3c); on stock Main, pick a later movie's `.bin` directly. CD-DA audio tracks are not playable. ⚠ A **hybrid
-  single-bin picked directly** still streams its CD-DA tail (the deblocker drops
+  (§3c), and so they do on any Main in a whole-disc `.bin` whose tables are read (§3d). Otherwise, pick a later movie's `.bin`
+  directly. CD-DA audio tracks are not playable. ⚠ A **hybrid single-bin picked directly whose tables cannot be read** still
+  streams its CD-DA tail (the deblocker drops
   all-zero sectors, but ~1 random PCM sector in 512 passes the Form-2 test and
   reaches `ps_demux`); its `.cue` excludes the tail.
 - **2336-byte sector images** (Mode-2-without-sync rips) are not detected when picked
   directly. Through a `.cue` (`MODE2/2336`) the Main re-inserts the 16-byte
   sync + MSF + mode prefix, so they play.
-- **23.976-coded NTSC film VCDs play ~25 % fast**: MPEG-1 has no repeat_first_field,
-  so the film detector cannot see them and the governor shows every frame for 2
-  refreshes. Rare; revisit if a real disc surfaces (would key on frame_rate_code).
+- ~~**23.976-coded NTSC film VCDs play ~25 % fast**~~: out of date, measured on the rig 2026-12-28. A 23.976 fps VCD made with
+  `vcdimager` shows 23.975 frames a second with no lates or drops, on the build before the menus too: the display schedule goes by
+  PTS and the sequence's own rate, not by the film detector.
 - ~~**HUD time blank/zero in linear modes**~~ — **FIXED 2026-09-03** by `dvd/lin_rate.sv`
   (§3a). It is an estimate from the file's measured rate, not a decoded timecode: on a
   bursty VBR file it drifts against real time within the file, and it leads the picture
-  by the decoder VBUF (~1–3 s). With our Main, a `.mpg`/`.VOB`'s TOTAL is exact from the
+  by the decoder VBUF (~1–3 s). An SVCD with its tables uses the disc's own times instead (§3d). With our Main, a `.mpg`/`.VOB`'s TOTAL is exact from the
   first frame (§3c); elapsed is still position over that mean rate.
 - ~~**D-Pad Seek is inert on flat `.mpg`/`.VOB`**~~ — **FIXED 2026-09-03 (issue #39)**,
   same module. The residual caveat is accuracy, not availability: a 10 s jump on a
@@ -654,8 +807,8 @@ goldens against `ffmpeg -c copy` at generation time. Plus: `crt_ov_map_tb`,
   presents a 352×240 window and an SVCD a 480×480 one, while the HUD, the seek bar and the
   idle logo were all authored against a fixed 720×480. Interlaced was unaffected (the SIF
   fills restore a 720-wide line there). Consequence to know: below a 544-wide window the
-  status line renders at the **1x glyph pitch**, so its text is half as wide relative to
-  the picture as on a DVD. Detail: `docs/transport_hud.md` "The window is not the raster",
+  status line renders at the **1x glyph pitch**, so an SVCD's text is narrower than a DVD's
+  (a VCD's has a DVD's shape: its rows are half as high too since 2026-12-28). Detail: `docs/transport_hud.md` "The window is not the raster",
   gate `bench/dvd/run_ov_geom.sh`.
 - **Bare `.m2v` is still linear-only** — and structurally so, not by policy: no packs
   means `ps_demux.saw_pack` never asserts, so `lin_seek_ok` is 0 and neither the D-pad

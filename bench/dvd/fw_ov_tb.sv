@@ -48,7 +48,7 @@ module fw_ov_tb;
 
     // ---- the firmware ----
     wire [31:0] io_addr, io_wdata, io_rdata;  wire [3:0] io_sel;  wire io_we, io_stb, io_ack;
-    wire [22*32-1:0] out_flat;  wire [15:0] pulse;  wire io_err;
+    wire [23*32-1:0] out_flat;  wire [15:0] pulse;  wire io_err;
     wire [23:0] smap_q;  wire [7:0] smap_pn, smap_cn;
     wire [31:0] scrub_out = out_flat[7*32 +: 32];
     wire        bar_active = scrub_out[18];
@@ -56,7 +56,7 @@ module fw_ov_tb;
     reg  [31:0] toc_q;  always @(posedge clk) toc_q <= toc_t[ta[3:0]];
     wire [31:0] playhead = toc ? lin : cur;
     // the firmware's IN_T_*: emu opens the span to the disc during a skip; the disc here
-    wire [36*32-1:0] in_flat = {
+    wire [37*32-1:0] in_flat = {32'd0,
         32'd0, 32'd0,                                            // 35, 34: the logo's
         {5{32'd0}},                                              // 33..29: the text's (fw_hud_tb)
         cur, 32'd0, 32'd0,                                       // 28..26
@@ -83,7 +83,7 @@ module fw_ov_tb;
         .x_stb(x_stb), .x_addr(x_addr), .x_ack(x_ack), .x_data(x_data),
         .x_we(x_we), .x_wdata(x_wdata), .x_sel(x_sel));
     wire io_rw_stb, io_vw_stb, io_hw_stb, ov_we;  wire [13:2] rw_addr;  wire [31:0] rw_wdata;
-    fw_io #(.NIN(36), .NOUT(22), .NEV(32), .NPULSE(16), .NCAP(2), .NEVS(4), .NDAT(3), .RW_EN(1)) io (
+    fw_io #(.NIN(37), .NOUT(23), .NEV(32), .NPULSE(16), .NCAP(2), .NEVS(4), .NDAT(3), .RW_EN(1)) io (
         .rw_stb(io_rw_stb), .rw_we(), .rw_addr(rw_addr), .rw_wdata(rw_wdata), .rw_ack(io_rw_stb), .rw_rdata(32'd0),
         .vw_stb(io_vw_stb), .vw_ack(io_vw_stb), .vw_rdata(32'h8000_0000),
         .hw_stb(io_hw_stb), .hw_ack(io_hw_stb), .hw_rdata(32'h8000_0000),
@@ -101,7 +101,7 @@ module fw_ov_tb;
 
     reg  [11:0] h_pos = 0, v_pos = 0;
     wire        f_on, f_hon;  wire [23:0] f_rgb, f_hrgb;  wire [3:0] f_a, f_ha;
-    ov_draw #(.BAR_QX_ADJ(4), .HUD_QX_ADJ(5)) dut (.clk(clk), .rst_n(~rst), .h_pos(h_pos), .v_pos(v_pos),
+    ov_draw #(.BAR_QX_ADJ(4), .HUD_QX_ADJ(5)) dut (.clk(clk), .rst_n(~rst), .h_pos(h_pos), .v_pos(v_pos), .short_h(12'd0),
         .we(ov_we), .waddr(rw_addr[8:2]), .wdata(rw_wdata),
         .bar_on(f_on), .bar_rgb(f_rgb), .bar_alpha(f_a), .hud_on(f_hon), .hud_rgb(f_hrgb), .hud_alpha(f_ha));
 
@@ -204,7 +204,7 @@ module fw_ov_tb;
             for (i = 0; i < nc; i++) begin
                 v = (rnd(0, 19) == 0) ? last + 5 : first + $unsigned($random(seed)) % (last - first + 1);
                 cells[i] = v;
-                xm_img[16384 + i] = v; xm_tv = 0;          // rd_walk.h's xd_cfirst store
+                xm_img[20480 + i] = v; xm_tv = 0;          // rd_walk.h's xd_cfirst store
                 @(negedge clk); cf_we = 1; cf_a = i; @(negedge clk); cf_we = 0;
             end
             for (i = 0; i < np; i++) begin

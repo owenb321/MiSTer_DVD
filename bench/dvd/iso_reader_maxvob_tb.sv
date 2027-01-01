@@ -31,7 +31,7 @@ module iso_reader_maxvob_tb;
     `include "bench/dvd/reader_fw.svh"   // the player CPU: the reader's parse jobs (phase 3)
     dvd_iso_reader dut (
         `READER_FW_PORTS
-        .trick_en(1'b0), .trick_tier(2'd0), .trick_rev(1'b0), .trick_go(1'b0),
+        .trick_en(1'b0), .trick_tier(2'd0), .trick_rev(1'b0), .trick_go(1'b0), .seg_cut(1'b0),
         .cc_btns(1'b0), .agl_vm(4'd0), .agl_vm_en(1'b0), .vm_pre_done(1'b1),
         .clk(clk), .rst_n(rst_n), .start(start), .file_size(64'd4_000_000_000),
         .title_sel(title_sel), .aud_drained(1'b1), .vbuf_empty(1'b0),

@@ -99,8 +99,12 @@ static inline uint32_t lin_rate_q(uint32_t d_blk, uint32_t d_pts)
  * hoisted the CUR and TOT multiplies (~34 cycles each) out of lin_jobs' loop into its
  * preamble, so every call paid for both whether a job ran or not (~200 cycles a pass in
  * fw_linrate_tb's worst pass; fw_pass.svh) */
+#ifndef LIN_SECS_OWN                    /* player.c: a disc whose own table has the times (rd_vcd.h) */
+#define LIN_SECS_OWN(blk, b10)
+#endif
 __attribute__((noinline)) static uint32_t lin_secs(uint32_t blk, uint32_t b10)
 {
+    LIN_SECS_OWN(blk, b10)
     uint32_t q = blk * LIN_K_TEN / b10;
     return q > 0x1ffffu ? 0x1ffffu : q;
 }

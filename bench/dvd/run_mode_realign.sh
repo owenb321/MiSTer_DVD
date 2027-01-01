@@ -24,6 +24,8 @@ iverilog -g2012 -o bench/dvd/mode_realign_sim \
 iverilog -g2012 -o bench/dvd/mode_realign_chain_sim \
   dvd/dvd_iso_reader.sv dvd/bcd_time_add.sv dvd/flush_ctl.sv dvd/mode_realign.sv \
   bench/dvd/mode_realign_chain_tb.sv
+iverilog -g2012 -I rtl/mpeg2 -o bench/dvd/held_raster_sim \
+  dvd/resample_addrgen.v rtl/mpeg2/mem_addr.v bench/dvd/held_raster_tb.sv
 iverilog -g2012 -o bench/dvd/pal_detect_sim \
   dvd/pal_detect.sv bench/dvd/pal_detect_tb.sv
 # The re-align rides the reader's existing raw-RBN seek + VOBU-snap contract, so that
@@ -74,16 +76,40 @@ PYEOF
   mw_fail=0
   # [10] also fails under W2/W4, rightly: it runs straight after [9]'s mount with
   # video_live held HIGH, so it is a second stuck-HIGH case besides [20].
-  mw_red "W1 the window never opens" "[18a]" \
+  mw_red "W1 the window never opens" "[18a] [21] [22] [23]" \
     "mount_win <= 1'b1;" "mount_win <= 1'b0;"
-  mw_red "W2 the first picture does not close it" "[10a] [10b] [19a] [19b] [20]" \
-    "else if (video_live)    mount_win <= 1'b0;" "else if (1'b0)          mount_win <= 1'b0;"
+  mw_red "W2 the first picture does not close it" "[10a] [10b] [19a] [19b] [20] [22]" \
+    "if (~|mw_tail)  mount_win <= 1'b0;" "if (1'b0)       mount_win <= 1'b0;"
   mw_red "W3 no settle time (the old content's stale HIGH closes it)" "[18a]" \
     "mw_settle <= MOUNT_SETTLE;" "mw_settle <= 16'd0;"
   mw_red "W4 closes only after a drop (a stuck HIGH holds it open)" "[10a] [10b] [20]" \
     "reg  [15:0] mw_settle;" "reg  [15:0] mw_settle; reg mw_low = 1'b0;
 always @(posedge clk) if (start_streaming) mw_low <= 1'b0; else if (~video_live) mw_low <= 1'b1;" \
-    "else if (video_live)    mount_win <= 1'b0;" "else if (video_live && mw_low) mount_win <= 1'b0;"
+    "else if (video_live) begin" "else if (video_live && mw_low) begin"
+  mw_red "W5 a play item does not open it" "[21] [22] [23]" \
+    "if (start_streaming || item_start) begin" "if (start_streaming) begin"
+  mw_red "W6 a mount raises item_win too" "[22]" \
+    "mw_item   <= ~start_streaming;" "mw_item   <= 1'b1;"
+  mw_red "W7 the window ends with the last item's pictures" "[23]" \
+    "ITEM_TAIL[IW-1:0];" "{IW{1'b0}};"
+  mw_red "W8 the item's blank waits for a drop that never comes" "[23] [24]" \
+    "? ITEM_BLANK[BW-1:0] :" "? BLANK_MAX[BW-1:0] :"
+  mw_red "W9 a flush at an item's end" "[24]" "&& ~parked) begin" ") begin"
+  for m in "p2i@interlaced ? [TOPBM]* *: \([A-Z_]*\);@\1;" "i2p@wire to_frame = deinterlace \&\& ~interlaced@wire to_frame = 1'b0"; do
+    IFS='@' read -r arm a b <<<"$m"
+    sed "s/$a/$b/" dvd/resample_addrgen.v > "$md/ra.v"
+    cmp -s dvd/resample_addrgen.v "$md/ra.v" && { echo "  FAIL held $arm: mutation did not apply"; mw_fail=1; }
+    iverilog -g2012 -I rtl/mpeg2 -o "$md/ra" "$md/ra.v" rtl/mpeg2/mem_addr.v bench/dvd/held_raster_tb.sv
+    vvp "$md/ra" > "$md/ralog" 2>&1 || true
+    got=$(grep -oE '^FAIL: \[ *[a-z0-9]+\]' "$md/ralog" | tr -dc 'a-z0-9\n' | sort -u | tr '\n' ' ')
+    if [ "$got" = "$arm " ]; then echo "  PASS held picture $arm (failed exactly [$arm])"; else echo "  FAIL held $arm: failed {$got}"; mw_fail=1; fi
+  done
+  # the verdict waits half a second at a play item too: the still's picture is flushed (rig, 2026-12-28)
+  sed 's/else if (fresh) begin/else if (1'"'"'b0) begin/' dvd/pal_detect.sv > "$md/pd.sv"
+  cmp -s dvd/pal_detect.sv "$md/pd.sv" && { echo "  FAIL PD: mutation did not apply"; mw_fail=1; }
+  iverilog -g2012 -o "$md/pd" "$md/pd.sv" bench/dvd/pal_detect_tb.sv; vvp "$md/pd" > "$md/pdlog" 2>&1 || true
+  if [ "$(grep -oE '\[[0-9]+[a-z]\]' "$md/pdlog" | sort -u | tr '\n' ' ')" = "[14c] " ]; then echo "  PASS PD fresh ignored (failed exactly [14c])"
+  else echo "  FAIL PD fresh ignored:"; grep -i fail "$md/pdlog"; mw_fail=1; fi
   rm -rf "$md"
   [ "$mw_fail" = "0" ] || { echo "run_mode_realign.sh: RED mount-window FAILURES"; exit 1; }
 fi
@@ -91,7 +117,7 @@ fi
 echo
 echo "### GREEN"
 fail=0
-for t in mode_realign mode_realign_chain pal_detect iso_reader_seek flush_ctl; do
+for t in mode_realign mode_realign_chain pal_detect held_raster iso_reader_seek flush_ctl; do
   echo "--- $t"
   vvp "bench/dvd/${t}_sim" || fail=1
 done

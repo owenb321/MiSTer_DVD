@@ -21,6 +21,7 @@ module spu_chain_col_tb;
     reg [4:0] sp_track = 5'd0;
 
     ps_demux dmx (
+        .it_end(1'b0), .vid_sid(2'd0), .sp_cd(1'b0), .sp_ready(1'b1),
         .clk(clk), .rst_n(rst_n),
         .in_byte(in_byte), .in_valid(in_valid), .in_ready(in_ready),
         .aud_drop(1'b0), .aud_track(3'd0), .aud_realign(1'b0), .sp_track(sp_track), .sp_enable(1'b1),
@@ -39,7 +40,7 @@ module spu_chain_col_tb;
     logic [32:0] stc=0;
     spu_decode spu (
         .new_cell(1'b0), .title_menu(1'b0),   // 2026-09-18: menu re-send guard opener (no NAV here)
-        .h_own(1'b0), .h_raddr(16'd0), .h_q(), .h_we(1'b0), .h_waddr(16'd0),
+        .h_own(1'b0), .h_raddr(17'd0), .h_q(), .h_q2(), .h_we(1'b0), .h_we2(1'b0), .h_waddr(17'd0),
         .clk(clk), .rst_n(rst_n), .enable(1'b1), .forced_only(1'b0), .interlaced(1'b0),
         .sp_byte(sp_byte), .sp_valid(sp_valid), .sp_frame_start(sp_frame_start),
         .sp_pts(sp_pts), .sp_pts_valid(sp_pts_valid),

@@ -171,14 +171,17 @@ module spu_decode #(
     output wire        sp_active,     // a decoded SPU is currently shown (debug)
 
     // The firmware's cold-code image (dvd/fw_xmem.sv, docs/firmware_model.md 4c) is spubuf's
-    // power-up contents. While h_own the copier owns spubuf's ports: it reads the image out
+    // power-up contents, and, past its size, the first entries of the bitmap's (four 2-bit
+    // entries a byte). While h_own the copier owns both RAMs' ports: it reads the image out
     // (h_raddr -> h_q, the same registered read) and then writes zeros back over it; the
     // decode FSM is held in reset. Benches without the copier tie h_own low.
     input  wire        h_own,
-    input  wire [15:0] h_raddr,
+    input  wire [16:0] h_raddr,
     output wire  [7:0] h_q,
+    output wire  [1:0] h_q2,          // the bitmap's entry at h_raddr: the image's second part
     input  wire        h_we,          // writes 0 at h_waddr (the scrub)
-    input  wire [15:0] h_waddr
+    input  wire        h_we2,         // and to the bitmap
+    input  wire [16:0] h_waddr
 );
     localparam int ABW     = $clog2(BMP_N);
     localparam int STRIDE2  = STRIDE * 2;   // interlaced field-line step (skips 1 abs line)
@@ -196,8 +199,8 @@ module spu_decode #(
     reg  [15:0] spu_waddr;
     reg  [7:0]  spu_wdata;
     always @(posedge clk) begin
-        if (h_own ? h_we : spu_we) spubuf[h_own ? h_waddr : spu_waddr] <= h_own ? 8'd0 : spu_wdata;
-        rd_data <= spubuf[h_own ? h_raddr : rd_ptr];
+        if (h_own ? h_we : spu_we) spubuf[h_own ? h_waddr[15:0] : spu_waddr] <= h_own ? 8'd0 : spu_wdata;
+        rd_data <= spubuf[h_own ? h_raddr[15:0] : rd_ptr];
     end
     assign h_q = rd_data;
     // the decode FSM is held in reset while the copier owns spubuf (h_own is a register,
@@ -207,7 +210,7 @@ module spu_decode #(
     // ------------------------------------------------------------------
     // Full-frame 2-bpp bitmap (simple dual port: RLE write / render read)
     // ------------------------------------------------------------------
-    (* ramstyle = "M10K" *) reg [1:0] bmp [0:BMP_N-1];
+    (* ramstyle = "M10K", ram_init_file = "dvd/fw/xmem2.mif" *) reg [1:0] bmp [0:BMP_N-1];
     reg              bmp_we;
     reg  [ABW-1:0]   bmp_waddr;
     reg  [1:0]       bmp_wdata;
@@ -220,9 +223,11 @@ module spu_decode #(
     wire signed [31:0] q_off_prod = $signed({{20{q_y_off[11]}}, q_y_off}) * STRIDE_S;
     always @(posedge clk) q_off_base <= q_off_prod[ABW-1:0];
     always @(posedge clk) begin
-        if (bmp_we) bmp[bmp_waddr] <= bmp_wdata;
-        bmp_rd <= bmp[q_row_base + q_off_base + {{(ABW-12){1'b0}}, q_x}];   // 1-cycle sync read
+        if (h_own ? h_we2 : bmp_we) bmp[h_own ? {{(ABW-17){1'b0}}, h_waddr} : bmp_waddr] <= h_own ? 2'd0 : bmp_wdata;
+        bmp_rd <= bmp[h_own ? {{(ABW-17){1'b0}}, h_raddr}
+                            : q_row_base + q_off_base + {{(ABW-12){1'b0}}, q_x}];   // 1-cycle sync read
     end
+    assign h_q2 = bmp_rd;
     assign q_idx = bmp_rd;
 
     // ------------------------------------------------------------------

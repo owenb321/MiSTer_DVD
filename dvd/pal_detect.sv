@@ -61,6 +61,16 @@
  * register, they can never want to settle at different times, and one timer is what
  * makes "the pair changed together" true by construction.
  *
+ * ★ `fresh` (2026-12-28, VCD menus): a play item's first picture is not on screen yet
+ * (mode_realign .item_win). A 704x480 menu still after a 352x240 film changes the raster,
+ * and the 0.5 s hold put that change AFTER the still was shown: the re-align's flush then
+ * dropped the still's only picture and the screen went black for good (measured on the
+ * rig; a mount was fine, it latches at once). So while `fresh` is high a plausible height
+ * that disagrees is believed at once, as a mount's first one is. A level and not another
+ * mount_arm pulse: a seek does not zero vsize, so an arm would latch the OLD item's height.
+ * A garbage header there costs a raster restart before any picture, and mode_realign
+ * ignores the edge. A DVD has no play items, so its rule is unchanged.
+ *
  * Cost: HOLD_CYC must exceed one GOP comfortably. ~0.5 s at clk_dec (81 MHz) is ~15 GOPs.
  * A genuine mid-stream standard change is only reachable across a title/VTS jump, which
  * brings its own flush, so half a second of the old raster there is not a regression.
@@ -78,6 +88,7 @@ module pal_detect #(
                                      // (2-FF synced mount_flush; MOUNT only, never
                                      //  load_flush -- that also fires on a mode switch,
                                      //  i.e. exactly when the parse is least trustworthy)
+    input  wire        fresh,        // level: a play item has not shown its first picture (header)
     input  wire [13:0] vsize,        // decoder vertical_size_out (0 = no header in force)
 
     output wire        pal,          // the held verdict: 1 = 50 Hz content
@@ -130,7 +141,10 @@ always @(posedge clk or negedge rst_n) begin
     end else begin
         if (!vs_plaus || (vs_q == vq))
             tmr  <= 27'd0;                                   // no header / already agrees
-        else if ((tmr == 27'd0) || (vsize != cand)) begin
+        else if (fresh) begin
+            vq   <= vs_q;                                    // nothing on screen to protect
+            tmr  <= 27'd0;
+        end else if ((tmr == 27'd0) || (vsize != cand)) begin
             cand <= vsize;                                   // arm (or re-arm on a change)
             tmr  <= 27'd1;
         end else if (tmr >= HOLD_CYC) begin

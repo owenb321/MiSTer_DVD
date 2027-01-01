@@ -47,7 +47,7 @@ module fw_hud_tb;
 
     // ---- the firmware ----
     wire [31:0] io_addr, io_wdata, io_rdata;  wire [3:0] io_sel;  wire io_we, io_stb, io_ack;
-    wire [22*32-1:0] out_flat;  wire [15:0] pulse;  wire io_err;
+    wire [23*32-1:0] out_flat;  wire [15:0] pulse;  wire io_err;
     reg  act_q = 0, trk_ok_q = 0;
     wire trk = (act_q | pulse[8]) & ~pulse[9];
     wire trk_ok = (t_ff ^ t_rew);
@@ -55,7 +55,7 @@ module fw_hud_tb;
         else begin act_q <= trk; trk_ok_q <= trk_ok; end
     wire bar_active = out_flat[7*32 + 18];                       // OUT_SCRUB
     wire uevt = show | pulse[4] | pulse[0] | pulse[8] | pulse[9];
-    wire [36*32-1:0] in_flat = {
+    wire [37*32-1:0] in_flat = {32'd0,
         32'd0, 32'd0,                                            // 35, 34: the logo's
         5'd0, s_cnt, s_sel, s_lang,                              // 33
         1'b0, g_cnt, g_no, a_cnt, a_log, a_lang,                 // 32
@@ -81,7 +81,7 @@ module fw_hud_tb;
         .x_stb(x_stb), .x_addr(x_addr), .x_ack(x_ack), .x_data(x_data),
         .x_we(x_we), .x_wdata(x_wdata), .x_sel(x_sel));
     wire io_rw_stb, io_vw_stb, io_hw_stb, ov_we;  wire [13:2] rw_addr;  wire [31:0] rw_wdata;
-    fw_io #(.NIN(36), .NOUT(22), .NEV(32), .NPULSE(16), .NCAP(2), .NEVS(4), .NDAT(3), .RW_EN(1)) io (
+    fw_io #(.NIN(37), .NOUT(23), .NEV(32), .NPULSE(16), .NCAP(2), .NEVS(4), .NDAT(3), .RW_EN(1)) io (
         .rw_stb(io_rw_stb), .rw_we(), .rw_addr(rw_addr), .rw_wdata(rw_wdata), .rw_ack(io_rw_stb), .rw_rdata(32'd0),
         .vw_stb(io_vw_stb), .vw_ack(io_vw_stb), .vw_rdata(32'h8000_0000),
         .hw_stb(io_hw_stb), .hw_ack(io_hw_stb), .hw_rdata(32'h8000_0000),
@@ -97,7 +97,7 @@ module fw_hud_tb;
 
     reg  [11:0] h_pos = 0, v_pos = 0;
     wire        f_on;  wire [23:0] f_rgb;  wire [3:0] f_a;
-    ov_draw #(.BAR_QX_ADJ(4), .HUD_QX_ADJ(5)) dut (.clk(clk), .rst_n(~rst), .h_pos(h_pos), .v_pos(v_pos),
+    ov_draw #(.BAR_QX_ADJ(4), .HUD_QX_ADJ(5)) dut (.clk(clk), .rst_n(~rst), .h_pos(h_pos), .v_pos(v_pos), .short_h(12'd0),
         .we(ov_we), .waddr(rw_addr[8:2]), .wdata(rw_wdata),
         .bar_on(), .bar_rgb(), .bar_alpha(), .hud_on(f_on), .hud_rgb(f_rgb), .hud_alpha(f_a));
 

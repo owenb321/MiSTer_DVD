@@ -18,7 +18,8 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ROOT"
 
 FIX=bench/dvd/test_mp2/vcdchain
-rc=0
+rc=0; OUT=.sim/vcd; mkdir -p "$OUT"
+source bench/dvd/par_arms.sh
 
 echo "== PCM golden (real VCD audio ES -> mp2_ref.py) =="
 mkdir -p bench/dvd/test_mp2
@@ -33,23 +34,23 @@ python3 tools/mp2_ref.py fixture bench/dvd/test_mp2/vcdchain.mp2 "$FIX" --frames
 echo "== 1. raw MODE2/2352 reader =="
 iverilog -g2012 -o bench/dvd/iso_reader_raw_sim \
     dvd/dvd_iso_reader.sv dvd/bcd_time_add.sv bench/dvd/iso_reader_raw_tb.sv
-out=$(vvp bench/dvd/iso_reader_raw_sim +PROBE) || rc=1; tail -12 <<<"$out"
-grep -q "TEST0b" <<<"$out" || { echo "FAIL the PROBE cases did not run"; rc=1; }
+raw() { local out; out=$(vvp bench/dvd/iso_reader_raw_sim +PROBE +PART=$1) || rc=1; grep -v WARNING <<<"$out" | tail -12
+        grep -q "ALL TESTS PASSED" <<<"$out" || { echo "FAIL raw part $1"; rc=1; }
+        [ $1 != 1 ] || grep -q "TEST0b" <<<"$out" || { echo "FAIL the PROBE cases did not run"; rc=1; }; }
+for p in 1 2 3; do par raw $p; done
 
-echo "== 2. MPEG-1 system-stream demux =="
+echo "== 2. MPEG-1 system-stream demux, 3. full chain: built here, run beside them =="
 iverilog -g2012 -o bench/dvd/ps_demux_m1_sim \
     dvd/ps_demux.sv bench/dvd/ps_demux_m1_tb.sv
-vvp bench/dvd/ps_demux_m1_sim | tail -4 || rc=1
-
-echo "== 3. full chain (free-run) =="
 iverilog -g2012 -I dvd/ac3 -o bench/dvd/vcd_chain_sim \
     dvd/ps_demux.sv dvd/ac3_reframer.sv dvd/dts_reframer.sv dvd/mp2_reframer.sv \
     dvd/audio_ring.sv dvd/dvd_audio_decode.sv dvd/lpcm_unpack.sv dvd/lpcm_hb.sv \
     dvd/dts/cb_host_ram.sv dvd/ac3/*.sv dvd/dts/dts_seq.sv dvd/dts/dts_vec.sv dvd/dts/dts_top.sv dvd/audio_engine.sv bench/dvd/vcd_chain_tb.sv 2>/dev/null
-vvp bench/dvd/vcd_chain_sim | tail -4 || rc=1
-
-echo "== 3b. full chain (+SCHED drain-gate mode) =="
-vvp bench/dvd/vcd_chain_sim +SCHED | tail -4 || rc=1
+one() { local out; echo "-- $*"; out=$(vvp "$@") || rc=1; tail -4 <<<"$out"; }
+par one bench/dvd/ps_demux_m1_sim
+par one bench/dvd/vcd_chain_sim
+par one bench/dvd/vcd_chain_sim +SCHED
+set +e; join
 
 if [ $rc -eq 0 ]; then echo "ALL VCD TESTS PASS"; else echo "VCD SUITE FAILED"; fi
 exit $rc

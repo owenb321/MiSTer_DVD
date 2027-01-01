@@ -33,7 +33,7 @@ module iso_reader_vr_tb;
     dvd_iso_reader dut (
         `READER_FW_PORTS
         .toc_w(toc_w), .toc_wk(toc_wk), .lin_asp(lin_asp),
-        .trick_en(1'b0), .trick_tier(2'd0), .trick_rev(1'b0), .trick_go(1'b0),
+        .trick_en(1'b0), .trick_tier(2'd0), .trick_rev(1'b0), .trick_go(1'b0), .seg_cut(1'b0),
         .cc_btns(1'b0), .agl_vm(4'd0), .agl_vm_en(1'b0), .vm_pre_done(1'b1),
         .clk(clk), .rst_n(rst_n), .start(start), .file_size({32'd0, img_n}),
         .title_sel(7'd0), .aud_drained(1'b1), .vbuf_empty(1'b0),
@@ -54,7 +54,8 @@ module iso_reader_vr_tb;
     always @(posedge clk) vr <= ($random & 3) != 0;
     ps_stream_fifo fifo (.clk(clk), .rst_n(pipe_rst_n), .wr_data(stream_data), .wr_en(stream_valid),
         .almost_full(fifo_af), .out_byte(fb), .out_valid(fv), .out_ready(fr));
-    ps_demux dmx (.clk(clk), .rst_n(pipe_rst_n), .in_byte(fb), .in_valid(fv), .in_ready(fr),
+    ps_demux dmx (.it_end(1'b0), .vid_sid(2'd0), .sp_cd(1'b0), .sp_ready(1'b1),
+    .clk(clk), .rst_n(pipe_rst_n), .in_byte(fb), .in_valid(fv), .in_ready(fr),
         .aud_track(3'd0), .aud_drop(1'b0), .aud_realign(1'b0), .sp_track(5'd0), .sp_enable(1'b0),
         .aud_ready(1'b1), .pci_enable(1'b0), .dsi_enable(1'b0), .jn_en(1'b0), .jn_go(1'b0),
         .vid_byte(vb), .vid_valid(vv), .vid_ready(vr));
@@ -62,7 +63,8 @@ module iso_reader_vr_tb;
         .take(vv & vr), .out_byte(sb));
     // ---- the reference: expected.bin from the same place through a demux of its own
     wire [7:0] rb;  wire rr, rv;  integer rp = 0;
-    ps_demux ref_dmx (.clk(clk), .rst_n(pipe_rst_n), .in_byte(exp[rp]), .in_valid(rp < exp_n), .in_ready(rr),
+    ps_demux ref_dmx (.it_end(1'b0), .vid_sid(2'd0), .sp_cd(1'b0), .sp_ready(1'b1),
+    .clk(clk), .rst_n(pipe_rst_n), .in_byte(exp[rp]), .in_valid(rp < exp_n), .in_ready(rr),
         .aud_track(3'd0), .aud_drop(1'b0), .aud_realign(1'b0), .sp_track(5'd0), .sp_enable(1'b0),
         .aud_ready(1'b1), .pci_enable(1'b0), .dsi_enable(1'b0), .jn_en(1'b0), .jn_go(1'b0),
         .vid_byte(rb), .vid_valid(rv), .vid_ready(1'b1));

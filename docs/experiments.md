@@ -462,6 +462,9 @@ subchannel reads. Not scheduled.
 
 ## VCD 2.0 playback control (PBC), driven from Main
 
+> **★ 2026-12-28: DELIVERED, not this way.** The firmware CPU made room, so PBC, segment stills, entry points and more run
+> in the core itself, on stock Main too: `docs/vcd_svcd.md` §3d. The text below is the November idea.
+
 **Idea:** the menus, selection lists and segment stills of VCD 2.0 / SVCD, which karaoke and
 Asian-market VCDs rely on. `docs/vcd_svcd.md` lists "No menus / PBC / segment stills".
 
@@ -479,7 +482,7 @@ the raw-CD reader would take a range command before committing.
 **Risk / cost:** custom Main only (stock Main keeps today's linear VCD); physical VCDs and
 `.cue` images both need the range path.
 
-**Status:** idea, acceptable only as a Main-side design (2026-11-09). Not scheduled.
+**Status:** superseded (above).
 
 ---
 

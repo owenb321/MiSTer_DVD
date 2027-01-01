@@ -49,10 +49,10 @@ itself to MiSTer as a keyboard counts, which is how a **remote** drives the play
     [D-pad seek](#d-pad-seek) does — six quick taps is one minute, and one seek happens when
     you stop. This works whether or not D-Pad Seek is switched on.
 
-    **Held** in a DVD film — or pressed repeatedly faster than about five times a second,
+    **Held** in a DVD, VCD or SVCD film — or pressed repeatedly faster than about five times a second,
     which is what most remotes send for a held button — they fast-forward or rewind at speed,
-    exactly as a held gamepad button does (see [During playback](#during-playback)). On a VCD, SVCD
-    or `.mpg` a held key still just adds up 10 s jumps. Files with no seek information — a
+    exactly as a held gamepad button does (see [During playback](#during-playback)). On a
+    `.mpg` or `.VOB` a held key still just adds up 10 s jumps. Files with no seek information — a
     bare `.m2v` — have no keyboard seek.
 
 ## Using a remote
@@ -336,7 +336,7 @@ does not flicker. See [Pausing interlaced video](../video/interlaced.md#pausing-
 
 **B2 / B3** step chapters.
 
-**B10 / B11** (`Fast Fwd` / `Rewind`) **held in a DVD film** — or the same keys held on a
+**B10 / B11** (`Fast Fwd` / `Rewind`) **held in a DVD, VCD or SVCD film** — or the same keys held on a
 keyboard or remote — play it forwards or backwards
 at speed: a new picture every quarter of a second, faster the longer you hold — **16×**, then
 **40×** after 2 seconds, **120×** after 4½ and **480×** after 8. The status line stays up
@@ -350,15 +350,15 @@ A physical disc and a disc image run at the same speeds. The core paces both to 
 drive can keep up with, so the only difference a slow drive makes is that a picture now and
 then stays up a little longer.
 
-A quick **tap** of B10 / B11 in a DVD film jumps 10 seconds, like the keyboard and remote;
+A quick **tap** of B10 / B11 in such a film jumps 10 seconds, like the keyboard and remote;
 it takes a hold of about half a second to start playing at speed.
 
 Trick play reads the disc four times a second. To spare a physical drive, set
 [**Trick Play**](settings.md) to **Off**: holding B10 / B11 then scrubs instead, as
 below, with a single seek when you let go, and the keyboard and remote keys jump 10 seconds
-per press, as they do outside a DVD film.
+per press, as they do everywhere else.
 
-**Held anywhere else** — a VCD, SVCD, `.mpg` or `.VOB` file, or a DVD scene with on-screen
+**Held anywhere else** — a `.mpg` or `.VOB` file, a menu, or a scene with on-screen
 buttons or a still picture — they **scrub** instead: a seek bar appears showing where you are
 and where you will land, and the seek happens when you release. The time shown counts from
 the time on screen. The target accelerates the longer you hold, so a brief hold nudges you
@@ -477,10 +477,11 @@ With **Disc Menus** off, Next on the last chapter does nothing, and Prev on the 
 restarts it.
 
 On discs without DVD chapters, B2/B3 step whatever the disc does have, with the same
-counting and the same restart rule: tracks on an [audio CD](../formats/physical-discs.md#audio-cds)
-or a multi-movie [Video CD](../formats/vcd-svcd.md) (`TR n/N`), and recordings plus the
+counting and the same restart rule: tracks on an [audio CD](../formats/physical-discs.md#audio-cds),
+films and entry points on a [Video CD](../formats/vcd-svcd.md) (`TR n/N`), and recordings plus the
 recorder's chapter marks on a [DVD recorder disc](../formats/dvd-vr.md), where the
-status line counts titles (`TT n/N`) rather than stops. These need `MiSTer_DVDcss`.
+status line counts titles (`TT n/N`) rather than stops. An audio CD needs `MiSTer_DVDcss`.
+In a Video CD's [menu](../formats/vcd-svcd.md#menus), B2/B3 turn its pages.
 
 ### Chapter menu
 
@@ -595,7 +596,7 @@ rapid input.
 On a DVD the jump goes to an exact time, looked up in the **disc's own time map**, so it
 lands where the on-screen time said it would. A few discs carry no time map (mostly games
 and some anime); on those the player uses the disc's per-segment seek tables instead, as
-earlier versions always did. On a VCD/SVCD, exact CD geometry is used instead. On a flat `.mpg` or `.VOB` there is neither, so the player measures how fast the
+earlier versions always did. A VCD's constant speed makes its jumps exact, and an SVCD has a time table of its own. On a flat `.mpg` or `.VOB` there is neither, so the player measures how fast the
 file is playing and jumps by that — accurate on a steady-bitrate file, and on a very
 variable one a ten-second jump may land a second or two out. It needs about half a second
 of playback to take that measurement, so a jump attempted the instant a file starts does

@@ -37,6 +37,8 @@
 
 #define JOB_ON       0x80000000u
 #define JOB_BUSY     0x40000000u
+#define JOB_SEG      (1u << 27)        /* trick play on a raw disc: the segment has given its picture */
+#define JOB_ITEM     0x10000000u       /* a raw image's play item has been handed out to its end (4s) */
 #define JOB_MAP      0x20000000u       /* no job: the mapped stream wants its next run (rd_vr.h) */
 
 #define JOB_MOUNT    1u                /* the mount walk (rd_mount.h) */
@@ -195,6 +197,11 @@ static inline __attribute__((always_inline)) uint32_t sh32(const rd_t *r, uint32
 #define C4(a, b, c, d) ((uint32_t)(a) | (uint32_t)(b) << 8 | (uint32_t)(c) << 16 | (uint32_t)(d) << 24)
 
 #include "pal.h"
+static uint32_t vcd_on;                        /* TCM, zero at reset: 1 a raw CD image has just been mounted, 2 with
+                                                * tables and playing by them (pbc.h), 3 without */
+static uint32_t vcd_t0;                        /* pbc.h's last visit */
+static FW_XGP uint32_t vc_ok;                /* the tables are this disc's (rd_vcd.h) */
+static void vc_step(rd_t *r, int first);
 #include "rd_mount.h"
 #include "rd_walk.h"
 #include "rd_look.h"
@@ -208,6 +215,8 @@ static inline __attribute__((always_inline)) uint32_t sh32(const rd_t *r, uint32
 #include "rd_uvts.h"
 #include "rd_vr.h"
 #include "rd_flat.h"
+#include "rd_vcd.h"
+#include "pbc.h"
 
 /* Once a pass: find the open job, claim it, run a slice. */
 /* An open job's pass. Out of line and out of main's run of cache lines: inlined, its ~90

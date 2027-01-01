@@ -66,12 +66,12 @@ module reader_fwbox #(
         .x_stb(x_stb), .x_addr(x_addr), .x_ack(x_ack), .x_data(x_data),
         .x_we(x_we), .x_wdata(x_wdata), .x_sel(x_sel));
     wire hw_stb, ov_we;
-    fw_io #(.NIN(36), .NOUT(22), .NEV(32), .NPULSE(16), .NCAP(2), .NEVS(4), .NDAT(3),
+    fw_io #(.NIN(37), .NOUT(23), .NEV(32), .NPULSE(16), .NCAP(2), .NEVS(4), .NDAT(3),
             .RW_EN(1)) io (
         .clk(clk), .rst(rst),
         .io_addr(io_addr), .io_wdata(io_wdata), .io_sel(io_sel), .io_we(io_we),
         .io_stb(io_stb), .io_ack(io_ack), .io_rdata(io_rdata),
-        .in_flat({{15{32'd0}}, toc_hdr, {19{32'd0}}, 32'd1}),   // IN_SYS [0] SYS_XOK = 1, IN_TOC_HDR, the rest idle
+        .in_flat({{16{32'd0}}, toc_hdr, {19{32'd0}}, 32'd1}),   // IN_SYS [0] SYS_XOK = 1, IN_TOC_HDR, the rest idle
         .out_flat(), .ev_pulse(32'd0), .pulse_out(), .cap_in(2'd0), .ev_dat(96'd0),
         .io_err(io_err),
         .rw_stb(rw_stb), .rw_we(rw_we), .rw_addr(rw_addr), .rw_wdata(rw_wdata),
@@ -119,9 +119,9 @@ module reader_fwbox #(
     reg [31:0] cf_rbn_l;
     always @(posedge bclk) if (rw_stb && rw_ack && rw_we && rw_addr[13]) begin
         if (rw_addr[12:2] == 11'h430) cf_rbn_l <= rw_wdata;
-        if (rw_addr[12:2] == 11'h436 && xm_img[16384 + rw_wdata[7:0]] !== cf_rbn_l)
+        if (rw_addr[12:2] == 11'h436 && xm_img[20480 + rw_wdata[7:0]] !== cf_rbn_l)
             $fatal(1, "reader_fwbox: xd_cfirst[%0d] = %h, the reader's cell starts at %h",
-                   rw_wdata[7:0], xm_img[16384 + rw_wdata[7:0]], cf_rbn_l);
+                   rw_wdata[7:0], xm_img[20480 + rw_wdata[7:0]], cf_rbn_l);
     end
 
     // The palette (dvd/fw/pal.h pal_put): each raw entry given to the reader must be followed

@@ -20,6 +20,76 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
 
 ---
 
+## VCD and SVCD as a player: ✅ HW from images, a physical VCD and an audio CD, not merged (2026-12-28; `feature/vcd-player`, on the firmware model)
+
+- **What:** the disc's own menus, stills, entry points, both audio streams with a channel choice, and SVCD/CVD subtitles, all read
+  and run by the player firmware. A whole-disc `.bin` has everything on a stock Main. Design: [`vcd_svcd.md`](vcd_svcd.md) §3d and §3e,
+  the reader's contract `firmware_model.md` §4s. It supersedes the November idea of a PBC engine in Main (`experiments.md`).
+- **Decided (maintainer):** Up/Down steps a number and Select takes it; the start follows `Disc Menus`; CD audio tracks of a mixed
+  disc stay out.
+- **RTL:** a *play item* in the reader and demux (exact first and last sector), the video stream select, the output channel select, and
+  the one-byte subtitle mailbox `dvd/cd_sub.sv`. No block RAM.
+- **What went wrong on the way, worth keeping:**
+  - The converter passed 300 random host runs and was unusable on the CPU: 36,000 to 64,000 cycles a visit. Host tests prove the
+    arithmetic; only the CPU bench shows the cost. DDR3 state and I-cache reloads were the whole of it (§3e).
+  - `spu_decode` holds one waiting unit, so two sent close together lost the first. Only the end-to-end bench could see it.
+  - A scaled test clock (`PB_TICK`) shorter than a main-loop pass made the menu bench drift against its model.
+  - **The menu's lit box was armed and never seen.** The blend paints only where `ov_on` is high, which was a DVD subpicture's area alone, and a
+    VCD menu has none. I first blamed the claim of the highlight registers; `hli_pass` makes it on every disc. The host test had passed
+    all along: it checks the registers, not the pixels. Its corners were in 720x480 too, where the overlay asks in decoded pixels.
+  - A still after a film showed black, then half pictures: `vcd_svcd.md` §3d "A menu's still after a film".
+  - Freeing code space moved the overlays in the I-cache and put one HUD pass 5 % over budget; two functions now start on a cache line.
+- **Code space:** 80 KB since the second round below (`firmware_model.md` §4c); it had come down to 120 bytes of 64 KB.
+- **On a 240 or 288 line raster the HUD has a DVD's proportions** (`ov_draw.short_h`; `transport_hud.md`). The idle logo is unchanged, still tall there.
+- **Fit:** 34,442 ALMs (82 %), 528 M10K, 80 DSP, SEED 7, clk_dec 95.92/91.85, clk_mem 101.08/102.1: +185 ALM, +0 M10K on the firmware model.
+- **HW:** `vcd_svcd.md` §3d, §3e. 23.976 fps VCDs needed nothing: 23.975 frames a second, 0 lates, on the control too.
+- **DVD against the firmware model's own build:** `smoke_matrix` 76 checks, 0 regressions; `hil_suite` quick 0 FAIL. Mad Dog's two capture rows were
+  NODATA once (0.8 s of the scene aligned) and PASS on a repeat with a control.
+- **Second round, from the published specifications (2026-12-28/29), ✅ HW from images:**
+  - Next and Previous follow the play list's own rule (`vcd_svcd.md` §3d).
+  - **SVCD subtitles were wrong and every test passed.** The converter had been written from VLC's decoder, and the test model from the same
+    source, so both had its mistakes: a 480-wide plane for text placed on 704, no page flags, Cr and Cb swapped. Rewritten from the
+    specification, tests first (§3e). **Lesson:** an oracle taken from the same reading as the code proves only that the code was copied well.
+  - **An SVCD's clock was up to twice too long;** it now goes by the disc's `SEARCH.DAT` (§3d "An SVCD's clock"), as do its jumps and scrubs.
+  - **Auto Pause**, and **fast forward and rewind at the DVD's speeds** (§3d; `run_vcd_trick.sh`).
+  - A mutant in `run_vcd_sub.sh` printed for ever and its checker read it all, to 14 GB; the kernel then killed other programs. A runner that pipes a mutant
+    into a program caps both ends.
+  - **On the rig** the hardware round found one thing no bench could: the old picture shown at the next stream's line stride, sheared and green
+    below (`vcd_svcd.md` §3d "The old picture at the new width"; `run_geom_stale.sh`). 480 wide to 704 put the edge at 480/704 of the height, which
+    named the cause before any code was read. After the fix: 48 shots right after film/menu changes, none green.
+  - **HIL:** `mister.py launch` took the previous launch's "MGL finished" for its own, so back-to-back launches shot the idle logo. Fixed; the key agent
+    can now hold one key and press another (`down` / `up`).
+  - Fit 76b5f400, SEED 7: 34,584 ALMs (83 %), 528 M10K, 80 DSP; clk_dec 94.98/90.57, clk_mem 102.82/103.06; `clock_check` PASS.
+  - **DVD on that build (2026-12-29):** `hil_suite` quick 14 of 14; the format matrix clean, 0 lates once playing. `film_ac3` starves for ~2 s after its
+    first picture on some launches (12 to 20 lates): 9 of 20 here, 8 of 20 on the refactor build, interleaved, and in v0.12.0's saved run. Not this work's.
+- **The watchdog and the stack check merged in from the firmware model (2026-12-30), and what they found here:**
+  - `check_fw_stack.py` refused the build: the play-list code called itself in a ring. One turn at most, now none (`pb_over`).
+  - The one-word stack guard fell on a frame's padding and the overflow in `[k3]` went by unseen; it is 16 bytes now (`firmware_model.md` §4r).
+  - After a CPU stop a VCD with tables of its own is mounted again; one whose track table is the Main's is not (`toc_store.from_main`).
+  - `stack_ok` in XMEM put the seek bar 5 ms late; it runs from the TCM (`firmware_model.md` §4r).
+  - Fit c067734b, SEED 7: 34,608 ALMs (83 %), 528 M10K, 80 DSP; clk_dec 91.39/87.23, clk_mem 104.33/104.7; `clock_check` PASS.
+  - ✅ **HW (2026-12-30, that build):** the CPU stopped on purpose 24 times on VCDs (`tools/fw_hang_rbf.sh` cores; playing, right after the
+    load, at two discs' menus, at the mount). Timed runs: reset 0.51 to 0.55 s after the stop, a picture again by 0.91 s. The menus came back and took
+    keys; a stop at every mount ends at the logo. A lone track without tables is mounted again; a `.cue` of several films with only the Main's
+    table ends at the logo, as designed. `hil_recover.py` judges by DVD rules and calls two of these FAIL: a VCD's picture is up before
+    its "load" press, and a VCD menu does not set `flags.menu`. Read the screen for those.
+  - The VCD features and the format matrix as on the build before it, 0 lates once playing; `hil_suite` quick 14 of 14 on this and on the
+    firmware model's build, 0 regressions.
+- **The first physical VCD (2026-12-30, a burned QG0012, an HL-DT-ST GUD1N drive): ✅ its menu, and a slow start fixed in Main.**
+  - First picture 18 s after the core load on v0.12.0 and the firmware model, 29 s here. The blank-sector heal of PR #212 took the disc's own empty
+    sectors 0-15 for the stuck drive: a respin and 10 waits of 0.5 s, each time the core read block 0, and this firmware reads it three times.
+    Its premise ("a VCD's empty sectors are Form 2 with a non-zero subheader") came from one CD-i disc; two of the three White Book images here have these.
+  - Now a blank sector is judged by one the disc cannot leave empty (`VCD_WITNESS`, `vcd_svcd.md` §3b "Blank on the disc itself"): first picture 8 to 11 s.
+  - On the disc: a choice by number, D-pad and held FF, pause, the audio channels, Return; 0 lates and 0 drops over 45 s, 44.1 kHz.
+    ⏳ The drive that sticks (the DW316) was not on hand; its case is covered by the host tests only.
+- **An audio CD in the drive (2026-12-30, 18 tracks): ✅ the same as the firmware model build, step for step.** Next/Previous, FF/REW taps, pause,
+  a track running into the next, the disc's end, Next on the last track, and the captured sound (both builds' captures correlate; the pause is digital
+  silence). Three deliberate CPU stops each end at the logo after one reset, by design (`no_remount`), and the next core load plays.
+  ⚠ A FF tap *after* the disc's end starts track 1 at 0:10 on both builds. A fixed count of taps near the end can land one there, and reads as "this
+  build loops the disc": read the clock before each burst.
+- **Left:** a real disc with subtitles, by eye on a CRT and by ear.
+- **Gates:** `run_vcd_fw.sh --red`, `run_vcd_player.sh --red`, `run_vcd_trick.sh --red`, `run_vcd_sub.sh --red`, `run_item.sh --red`, `run_geom_stale.sh --red`, `check_vcd_wiring.py --red`.
+
 ## Firmware model: ✅ HW, merge gate reopened by review, not merged (2026-12-23/29; local branch)
 
 - **A stopped CPU now recovers (2026-12-29; `firmware_model.md` §4r).** Nothing restarted it, and an exception silently restarted the

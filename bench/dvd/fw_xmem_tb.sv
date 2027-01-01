@@ -1,7 +1,7 @@
 // fw_xmem_tb.sv -- dvd/fw_xmem.sv behind dvd/ram2_arb.sv, beside DTS-like traffic.
 //
-// The host is a byte RAM with a registered read (spubuf's shape) whose power-up contents
-// are an image: random bytes, the last word chosen so the little-endian word sum is
+// The hosts are a byte RAM and a 2-bit RAM with registered reads (spubuf's and the
+// bitmap's shape) whose power-up contents are together an image: random bytes, the last word chosen so the little-endian word sum is
 // SUM_MAGIC. Master A of the arbiter is a dts_cb_mem-like stream (single-beat reads and
 // writes outside the firmware region). The slave stalls and delays at random.
 // MODE (plusarg +MODE=n): 0 normal; 1 the host powers up all zeros (an init file dropped);
@@ -21,7 +21,13 @@
 //   [dts]   master A's reads and writes stay correct beside the copy and the refills
 `timescale 1ns/1ps
 module fw_xmem_tb;
-    localparam integer XB = 4096;                 // a small host: the logic is size-blind
+`ifdef FULL
+    localparam integer XB = 81920;                // the core's own sizes: every address bit is used
+    localparam integer HB = 53248;
+`else
+    localparam integer XB = 4096;                 // a small image: quick
+    localparam integer HB = 3072;                 // of it in the first host, the rest in the 2-bit one
+`endif
     localparam [31:0] MAGIC = 32'hF1A5_C0DE;
     localparam [28:0] BASE = 29'h0000_0200;       // firmware region at slave word 512
     reg clk = 0, rst_n = 0;
@@ -33,33 +39,38 @@ module fw_xmem_tb;
 
     // ---- the host ----
     reg f_copy = 0, f_sum = 0, f_scrub = 0, f_read = 0, f_dts = 0, f_cmd = 0, f_xd = 0;
-    reg [7:0] host [0:XB-1];  reg [7:0] img [0:XB-1];  reg [7:0] h_q;
-    wire h_own, h_we, cpu_hold, xok;  wire [15:0] h_raddr, h_waddr;  wire [31:0] sum;
+    reg [7:0] host [0:XB-1];  reg [1:0] h_q2;  reg [7:0] img [0:XB-1];  reg [7:0] h_q;
+    wire h_own, h_we, h_we2, cpu_hold, xok;  wire [16:0] h_raddr, h_waddr;  wire [31:0] sum;
 `ifdef SPU_HOST
     // the real host: spu_decode's spubuf behind its h_* ports, its decoder fed garbage
     // throughout, which it must ignore while the copier owns the buffer
-    wire [7:0] h_qs;
+    wire [7:0] h_qs;  wire [1:0] h_qs2;
     reg  [7:0] sp_b = 0;  reg sp_v = 0, sp_fs = 0;
     always @(posedge clk) begin sp_b <= $random(seed); sp_v <= h_own && rnd(0, 1); sp_fs <= rnd(0, 63) == 0; end
-    spu_decode #(.SPU_CAP(XB)) spu (
-        .h_own(h_own), .h_raddr(h_raddr), .h_q(h_qs), .h_we(h_we), .h_waddr(h_waddr),
+    spu_decode #(.SPU_CAP(HB)) spu (
+        .h_own(h_own), .h_raddr(h_raddr), .h_q(h_qs), .h_q2(h_qs2), .h_we(h_we), .h_we2(h_we2), .h_waddr(h_waddr),
         .clk(clk), .rst_n(rst_n), .enable(1'b1), .forced_only(1'b0),
         .interlaced(1'b0), .menu_mode(1'b0), .title_menu(1'b0), .new_cell(1'b0), .newcell_load(),
         .sp_byte(sp_b), .sp_valid(sp_v), .sp_frame_start(sp_fs),
         .sp_pts(33'd0), .sp_pts_valid(sp_fs),
         .stc(33'd0), .q_x(12'd0), .q_y_off(12'sd0), .area_sy(), .area_ey(), .q_y(12'd0), .q_idx(), .q_inside(),
         .alpha0(), .alpha1(), .alpha2(), .alpha3(), .col0(), .col1(), .col2(), .col3(), .sp_active());
-    always @* h_q = h_qs;
-    `define HB(b) spu.spubuf[b]
-    always @(posedge clk) if (rst_n && h_own && (spu.spu_we !== 1'b0 || spu.wr_ptr !== 16'd0)) begin
+    always @* begin h_q = h_qs; h_q2 = h_qs2; end
+    `define HBYTE(b) ((b) < HB ? spu.spubuf[b] : {spu.bmp[((b)-HB)*4+3], spu.bmp[((b)-HB)*4+2], spu.bmp[((b)-HB)*4+1], spu.bmp[((b)-HB)*4]})
+    always @(posedge clk) if (rst_n && h_own && (spu.spu_we !== 1'b0 || spu.bmp_we !== 1'b0 || spu.wr_ptr !== 16'd0)) begin
         if (!f_scrub) $display("[scrub] spu_decode wrote its buffer while the copier owned it"); f_scrub = 1;
     end
 `else
     always @(posedge clk) begin
         if (h_we) host[h_waddr] <= 8'd0;
-        h_q <= host[h_raddr];
+        if (h_we && h_waddr >= HB || h_we2 && h_waddr >= (XB - HB) * 4) begin
+            if (!f_scrub) $display("[scrub] a write past a host's end, %0d", h_waddr); f_scrub = 1;
+        end
+        if (h_we2) host[HB + h_waddr / 4][2 * h_waddr[1:0] +: 2] <= 2'd0;
+        h_q  <= h_raddr < HB ? host[h_raddr] : 8'hx;
+        h_q2 <= host[HB + h_raddr / 4] >> (2 * h_raddr[1:0]);
     end
-    `define HB(b) host[b]
+    `define HBYTE(b) host[b]
 `endif
 
     // ---- arbiter, slave ----
@@ -94,8 +105,8 @@ module fw_xmem_tb;
 
     // ---- the DUT ----
     reg c_stb = 0;  reg [19:2] c_addr = 0;  wire c_ack;  reg c_we = 0;  reg [31:0] c_wdata = 0;  reg [3:0] c_sel = 0;  wire [31:0] c_data;
-    fw_xmem #(.DDR_BASE(BASE), .XBYTES(XB), .SUM_MAGIC(MAGIC)) dut (.clk(clk), .rst_n(rst_n),
-        .h_own(h_own), .h_raddr(h_raddr), .h_q(h_q), .h_we(h_we), .h_waddr(h_waddr),
+    fw_xmem #(.DDR_BASE(BASE), .XBYTES(XB), .HBYTES(HB), .SUM_MAGIC(MAGIC)) dut (.clk(clk), .rst_n(rst_n),
+        .h_own(h_own), .h_raddr(h_raddr), .h_q(h_q), .h_q2(h_q2), .h_we(h_we), .h_we2(h_we2), .h_waddr(h_waddr),
         .cpu_hold(cpu_hold), .xok(xok), .sum(sum),
         .c_stb(c_stb), .c_we(c_we), .c_wdata(c_wdata), .c_sel(c_sel), .c_addr(c_addr), .c_ack(c_ack), .c_data(c_data),
         .ddr_addr(b_addr), .ddr_burstcnt(b_bc), .ddr_read(b_rd), .ddr_write(b_wr), .ddr_wdata(b_wd),
@@ -126,7 +137,7 @@ module fw_xmem_tb;
     task automatic cpu_read(input integer wi);
         integer t;
         begin
-            @(negedge clk); c_stb = 1; c_addr = {4'd0, wi[13:0]};
+            @(negedge clk); c_stb = 1; c_addr = wi[17:0];
             t = 0; @(posedge clk); while (!c_ack && t < 500) begin @(posedge clk); t++; end
             if (t >= 500) begin if (!f_read) $display("[read] word %0d never acked", wi); f_read = 1; end
             else if (c_data !== img_w(wi)) begin
@@ -135,9 +146,9 @@ module fw_xmem_tb;
             @(negedge clk); c_stb = 0;
         end
     endtask
-    // XDATA: 256 words at the window's byte 0x1_0000 and 256 at its very end
+    // XDATA: 256 words at the window's byte 0x1_4000 and 256 at its very end
     reg [31:0] xdm [0:511];
-    function automatic [19:2] xda(input integer k); xda = k < 256 ? 18'h04000 + k : 18'h3BF00 + (k - 256); endfunction
+    function automatic [19:2] xda(input integer k); xda = k < 256 ? 18'h05000 + k : 18'h3BF00 + (k - 256); endfunction
     task automatic xd_op(input integer k, input we);
         integer t; reg [31:0] d; reg [3:0] s;
         begin
@@ -189,7 +200,8 @@ module fw_xmem_tb;
         for (b = 0; b < XB; b++) host[b] = mode == 1 ? 8'd0 : img[b];
         if (mode == 4) host[rnd(0, XB - 1)] ^= 8'h10;
 `ifdef SPU_HOST
-        for (b = 0; b < XB; b++) spu.spubuf[b] = host[b];
+        for (b = 0; b < HB; b++) spu.spubuf[b] = host[b];
+        for (b = 0; b < (XB - HB) * 4; b++) spu.bmp[b] = host[HB + b / 4] >> (2 * (b % 4));
 `endif
         repeat (3) @(posedge clk); rst_n = 1;
         if (mode == 2) begin wait (dut.i > XB / 2); @(negedge clk); rst_n = 0; repeat (3) @(posedge clk); rst_n = 1; end
@@ -198,7 +210,7 @@ module fw_xmem_tb;
         if (mode == 0) begin : early
             integer t;
             @(negedge clk); c_stb = 1; c_addr = 18'd5; t = 0;
-            @(posedge clk); while (!c_ack && t < 400000) begin @(posedge clk); t++; end
+            @(posedge clk); while (!c_ack && t < 100 * XB) begin @(posedge clk); t++; end
             if (dut.copied !== 1'b1 || c_data !== img_w(5)) begin
                 if (!f_read) $display("[read] the early read: copied %b, %h vs %h", dut.copied, c_data, img_w(5)); f_read = 1;
             end
@@ -207,8 +219,8 @@ module fw_xmem_tb;
         wait (dut.scrubbed);
         repeat (5) @(posedge clk);
         // [scrub]
-        for (b = 0; b < XB; b++) if (`HB(b) !== 8'd0) begin
-            if (!f_scrub) $display("[scrub] host byte %0d = %h after the scrub", b, `HB(b)); f_scrub = 1;
+        for (b = 0; b < XB; b++) if (`HBYTE(b) !== 8'd0) begin
+            if (!f_scrub) $display("[scrub] host byte %0d = %h after the scrub", b, `HBYTE(b)); f_scrub = 1;
         end
         // [copy]
         if (mode != 1)

@@ -30,7 +30,7 @@ module iso_reader_remount_tb;
     `include "bench/dvd/reader_fw.svh"
     dvd_iso_reader dut (
         `READER_FW_PORTS
-        .trick_en(1'b0), .trick_tier(2'd0), .trick_rev(1'b0), .trick_go(1'b0),
+        .trick_en(1'b0), .trick_tier(2'd0), .trick_rev(1'b0), .trick_go(1'b0), .seg_cut(1'b0),
         .cc_btns(1'b0), .agl_vm(4'd0), .agl_vm_en(1'b0), .vm_pre_done(1'b0),
         .clk(clk), .rst_n(rst_n), .start(start), .file_size(file_size),
         .title_sel(7'd0), .aud_drained(1'b1), .vbuf_empty(1'b0),

@@ -86,8 +86,11 @@ from check_hl_btnn_wiring import strip_comments  # noqa: E402
 SLOTS_IN = {
     'IN_SYS': ["31'd0", 'xm_xok'],
     'IN_OV_GEO': ['cdda_mode_w', '!step_paused', 'hud_dbg', '|hud_lv', 'cdda_mode_w|toc_nav_on',
-                  'trick_active', 'pause_q', 'menus_on&&menu_active',
+                  'trick_active', 'pause_q', '(menus_on&&menu_active)|vcd_menu',
                   'logo_tt', 'ov_ah[10:0]', 'logo_base', 'ov_aw[10:0]'],
+    'IN_SUB_PTS': ['ps_sp_pts[31:0]'],
+    'IN_SUB': ['cd_sub_in'],
+    'IN_VCD': ['av_stc[23:11]', 'ps_strm_seen', 'menus_on', 'vcd_seq', 'vcd_key'],
     'IN_LOGO': ['logo_hdr'],
     'IN_LOGO_COL': ['logo_hdr_col'],
     # the status line and popups (dvd/fw/hud.h); the levels in hud_lv are HUD_LV below
@@ -157,7 +160,7 @@ TOC_STORE = {'clk': 'clk_sys', 'rst_n': 'reset_n', 'ioctl_download': 'ioctl_down
              'skip_fire': 'cdda_jump_fire', 'skip_tgt': 'cdda_jump_base'}
 # fields of OUT_TOC_ADDR: wire -> (io.h bit name or literal low bit, width)
 TOC_ADDR_FIELDS = {'toc_raddr': (0, 10), 'toc_echo': ('TOC_O_ECHO', 4), 'toc_err': ('TOC_O_ERR', 1)}
-# IN_TRICK: io.h bit -> wire; the word is 4 bits wide
+# IN_TRICK: io.h bit -> wire; the flags are 4 bits, the VCD's auto pause mark above them
 TRK_FLAGS = {'TRK_F_FF': 'trick_held_ff', 'TRK_F_REW': 'trick_held_rew',
              'TRK_F_ALLOW': 'trick_allowed', 'TRK_F_EDGE': 'trick_edge_w'}
 TRK_FLAGS_W = 4
@@ -171,11 +174,12 @@ TRK_WIRES = {'trick_held_ff': 'pad_ff_held|kbd_ff_held', 'trick_held_rew': 'pad_
 # fields of OUT_TRICK: wire -> (io.h bit name, width)
 TRK_FIELDS = {'trick_tier': ('TRK_O_TIER', 2), 'trick_rev': ('TRK_O_REV', 1),
               'trick_need_rel': ('TRK_O_REL', 1), 'trick_entries_w': ('TRK_O_NENT', 16)}
-# IN_SCR_FLAGS: io.h bit -> wire; the word is 5 bits wide, an unnamed bit is 1'b0
+# IN_SCR_FLAGS: io.h bit -> wire; the word is FLAGS_W bits wide, an unnamed bit is 1'b0
 FLAGS = {'SCR_F_IN_TITLE': 'scrub_in_title', 'SCR_F_TM_TITLE': 'scrub_tm_title',
          'SCR_F_JUMP_DIR': 'scrub_jump_dir', 'SCR_F_MENU_NAV': 'menu_nav',
-         'SCR_F_LIN_SEEK': 'lin_seek_ok_w', 'SCR_F_DSI_BUSY': 'dsi_busy'}
-FLAGS_W = 6
+         'SCR_F_LIN_SEEK': 'lin_seek_ok_w', 'SCR_F_DSI_BUSY': 'dsi_busy',
+         'SCR_F_AUD_DRY': 'aud_drained_w', 'SCR_F_VBUF_EMPTY': 'vbuf_empty'}
+FLAGS_W = 8
 # IN_LIN_CTL: io.h bit (or shift) -> (wire, width); [15:0] is the host rate
 LIN_CTL = {'LIN_C_EN': ('lin_mode_w', 1), 'LIN_C_RAW': ('raw_mode_w', 1),
            'LIN_C_CDDA': ('cdda_mode_w', 1), 'LIN_C_FS_SH': ('cdda_fs_w', 2),
@@ -216,6 +220,8 @@ DPAD_EV = {'dpad_rt_ev': '(dpad_seek_en&rt_edge)|kbd_ff_jump|pad_ff_jump',
            'dpad_lf_ev': '(dpad_seek_en&lf_edge)|kbd_rew_jump|pad_rew_jump',
            'dpad_up_ev': 'dpad_seek_en&up_edge', 'dpad_dn_ev': 'dpad_seek_en&dn_edge',
            'dpad_cancel_ev': 'jump_ack|chap_pulse'}
+# fields of OUT_VCD
+VCD_FIELDS = {'vcd_vid_sid': ('VCD_O_SID', 2), 'vcd_aud1': ('VCD_O_AUD', 1), 'vcd_ch': ('VCD_O_CH', 2), 'vcd_sub_on': ('VCD_O_SUB', 1), 'vcd_skind': ('VCD_O_SKIND', 3), 'vcd_menu': ('VCD_O_MENU', 1)}   # vcd_menu: only while the disc is in
 # fields of OUT_DPAD: wire -> (io.h bit name, width)
 DPAD_FIELDS = {'dpad_pend': ('DPAD_O_PEND', 1), 'dpad_pend_dir': ('DPAD_O_DIR', 1),
                'dpad_jump_dir': ('DPAD_O_JDIR', 1)}
@@ -289,6 +295,8 @@ def with_hud(src):
     el = split_concat(conn(ios[0][1], 'in_flat') or '') or []
     ev = split_concat(conn(ios[0][1], 'ev_pulse') or '') or []
     geo = ov_geo(src)
+    if 'logo_hdr_col' in el:
+        el = el[el.index('logo_hdr_col'):]      # the slots above are a VCD's
     if el[:2] != ['logo_hdr_col', 'logo_hdr'] or ev[:1] != [EVENTS['EV_NUDGE']]:
         return src
     el, ev = el[2:], ev[1:]          # the logo's, ahead of the status line's
@@ -405,6 +413,7 @@ def check(emu_p, ioh_p, qsf_p, sys_p, make_p, toc_p, pc_p, th_p):
         io0 = instances(emu, 'fw_io')
         iob = io0[0][1] if io0 else ''
         for p, w in (('clk', 'clk_sys'), ('rst_n', 'reset_n'), ('h_pos', 'ov_hx'), ('v_pos', 'ov_vy'),
+                     ('short_h', "act_h_eff<=12'd288?ov_ah:12'd0"),
                      ('we', conn(iob, 'ov_we')), ('waddr', (conn(iob, 'rw_addr') or '') + '[8:2]'),
                      ('wdata', conn(iob, 'rw_wdata')),
                      ('pal_idx', 'sp_sel_col'), ('pal_rgb', '{pal_r,pal_g,pal_b}'), ('bar_on', 'bar_on_w'),
@@ -494,7 +503,9 @@ def check(emu_p, ioh_p, qsf_p, sys_p, make_p, toc_p, pc_p, th_p):
             at = {d[f].bit_length() - 1: w for f, w in TRK_FLAGS.items() if f in d and d[f]}
             if len(at) != len(TRK_FLAGS) or max(at) >= TRK_FLAGS_W:
                 fails.append('[map] io.h TRK_F_* are not %d distinct bits below %d' % (len(TRK_FLAGS), TRK_FLAGS_W))
-            el = ["%d'd0" % (32 - TRK_FLAGS_W)] + [at.get(b, "1'b0") for b in range(TRK_FLAGS_W - 1, -1, -1)]
+            if d.get('TRK_F_TRG_SH') != TRK_FLAGS_W:       # above them, cd_trig's 17 bits
+                fails.append('[map] io.h TRK_F_TRG_SH is not %d' % TRK_FLAGS_W)
+            el = ["%d'd0" % (32 - TRK_FLAGS_W - 17), 'trig_mark'] + [at.get(b, "1'b0") for b in range(TRK_FLAGS_W - 1, -1, -1)]
         elif n == 'IN_LIN_CTL':
             fld, top = [], 0
             for f, (w, wd) in LIN_CTL.items():
@@ -563,6 +574,13 @@ def check(emu_p, ioh_p, qsf_p, sys_p, make_p, toc_p, pc_p, th_p):
         want = f'{outn}[{b0}]' if w == 1 else f'{outn}[{b0 + w - 1}:{b0}]'
         if assigned(net) != want:
             fails.append(f'[map] {net} = {assigned(net)}, want {want} (OUT_TRICK)')
+    for net, (lo, w) in VCD_FIELDS.items():
+        b0 = 32 * d.get('OUT_VCD', -999) + d.get(lo, -999)
+        want = f'{outn}[{b0}]&raw_mode_w' if w == 1 else f'{outn}[{b0 + w - 1}:{b0}]'
+        if net == 'vcd_ch':                    # like the one-bit fields: nothing outlives the disc
+            want += '&{2{raw_mode_w}}'
+        if (assigned(net) or '').replace(' ', '') != want:
+            fails.append(f'[map] {net} = {assigned(net)}, want {want} (OUT_VCD)')
     b0 = 32 * d.get('OUT_DSI_ADDR', -999)
     if assigned('dsi_tbl_raddr') != f'{outn}[{b0 + 5}:{b0}]':
         fails.append(f'[map] dsi_tbl_raddr = {assigned("dsi_tbl_raddr")}, want {outn}[{b0 + 5}:{b0}] (OUT_DSI_ADDR)')
@@ -609,7 +627,7 @@ def check(emu_p, ioh_p, qsf_p, sys_p, make_p, toc_p, pc_p, th_p):
     # A-B's loop-back owns the shared jump words in a pass both fire in, and the direction
     # bit reads 0 then (the old jmp mux: A-B first, its jump_dir 0); words before the strobe
     if not re.search(r'if\(ab\.fire\)\{FW_OUT\(OUT_DPAD_BASE\)=ab\.jump_base;FW_OUT\(OUT_DPAD_OFF\)=ab\.jump_off;\}'
-                     r'elseif\(dp\.fire\)\{FW_OUT\(OUT_DPAD_BASE\)=dp\.jump_base;FW_OUT\(OUT_DPAD_OFF\)=dp\.jump_off;\}'
+                     r'elseif\(dp\.fire\)\{vc_rbn\(OUT_DPAD_BASE,dp\.jump_base\);FW_OUT\(OUT_DPAD_OFF\)=dp\.jump_off;\}'
                      r'(?:(?!FW_PULSE=).)*FW_PULSE=pul;', pc):
         fails.append('[seam] player.c: A-B\'s jump words do not win the shared OUT_DPAD_BASE/OFF before the strobe')
     if '(ab.fire?0u:dp.jump_dir)<<DPAD_O_JDIR' not in pc or '|(ab.fire?PULSE_AB_FIRE:0u)' not in pc:
@@ -843,14 +861,14 @@ RED = [  # (name, file key, regex, replacement, arm that must fail)
     ('cap',      'emu',  r'\{scrub_want_bwd, scrub_want_fwd\}', '{scrub_want_fwd, scrub_want_bwd}', '[map]'),
     ('latch',    'emu',  r'scrub_jump_base <= jmp_base;', 'scrub_jump_base <= dpad_jump_base;', '[map]'),
     ('cd_window', 'emu', r"else if \(fw_jump_ack\)    cdda_skip_hold <= 1'b0;", "else                     cdda_skip_hold <= 1'b0;", '[map]'),
-    ('nout',     'emu',  r'\.NOUT\(22\)', '.NOUT(21)', '[map]'),
+    ('nout',     'emu',  r'\.NOUT\(28\)', '.NOUT(27)', '[map]'),
     ('dp_ev',    'emu',  r'wire dpad_up_ev  = dpad_seek_en & up_edge;', 'wire dpad_up_ev  = up_edge;', '[map]'),
     ('dp_tap',   'emu',  r'\| kbd_ff_jump  \| pad_ff_jump;', '| kbd_ff_jump;', '[map]'),
     ('dp_cancel', 'emu', r'wire dpad_cancel_ev = jump_ack \| chap_pulse;', 'wire dpad_cancel_ev = chap_pulse;', '[map]'),
     ('dp_evswap', 'emu', r'toc_skip_ev, dpad_dn_ev, dpad_up_ev,', 'toc_skip_ev, dpad_up_ev, dpad_dn_ev,', '[map]'),
     ('dp_busy',  'emu',  r'else if \(ps_dsi_valid && ps_dsi_frame_start\) dsi_busy', 'else if (ps_dsi_valid) dsi_busy', '[map]'),
     ('dp_busy2', 'emu',  r'else if \(load_flush \|\| dsi_commit\) dsi_busy', 'else if (dsi_commit) dsi_busy', '[map]'),
-    ('dp_flag',  'emu',  r'26\'d0, dsi_busy, scrub_jump_dir,', "26'd0, 1'b0, scrub_jump_dir,", '[map]'),
+    ('dp_flag',  'emu',  r'dsi_busy, scrub_jump_dir, lin', "1'b0, scrub_jump_dir, lin", '[map]'),
     ('dp_field', 'emu',  r'assign dpad_pend_dir    = fw_out_flat\[321\]', 'assign dpad_pend_dir = fw_out_flat[320]', '[map]'),
     ('dp_addr',  'emu',  r'assign dsi_tbl_raddr    = fw_out_flat\[421:416\]', 'assign dsi_tbl_raddr = fw_out_flat[389:384]', '[map]'),
     ('dp_pulse', 'emu',  r'assign dpad_jump_fire   = fw_pulse\[3\]', 'assign dpad_jump_fire = fw_pulse[4]', '[map]'),
@@ -896,22 +914,27 @@ RED = [  # (name, file key, regex, replacement, arm that must fail)
     # trick play (dvd/fw/trick.h)
     ('tk_cur',   'emu',  r'dsi_nv_pck_lbn,( +)// 28 IN_TRK_CUR', r'scrub_cur_rbn,\1// 28 IN_TRK_CUR', '[map]'),
     ('tk_nav',   'emu',  r'trick_nav_w,( +)// 27 IN_TRK_NAV', r'dsi_nv_pck_lbn,\1// 27 IN_TRK_NAV', '[map]'),
-    ('tk_flag',  'emu',  r"28'd0, trick_edge_w, trick_allowed,", "28'd0, trick_allowed, trick_edge_w,", '[map]'),
+    ('tk_flag',  'emu',  r"trick_edge_w, trick_allowed,", "trick_allowed, trick_edge_w,", '[map]'),
     ('tk_ioh',   'ioh',  r'#define TRK_F_EDGE   0x8u', '#define TRK_F_EDGE   0x10u', '[map]'),
     ('ov_notick', 'emu', r'cdda_mode_w \| toc_nav_on, trick_active,', 'cdda_mode_w, trick_active,', '[map]'),
-    ('tk_nin',   'emu',  r'\.NIN\(36\)', '.NIN(35)', '[map]'),
+    ('tk_nin',   'emu',  r'\.NIN\(39\)', '.NIN(38)', '[map]'),
     ('tk_field', 'emu',  r'assign trick_rev        = fw_out_flat\[642\]', 'assign trick_rev = fw_out_flat[643]', '[map]'),
     ('tk_rel',   'ioh',  r'#define TRK_O_REL    3', '#define TRK_O_REL    4', '[map]'),
     ('tk_rbn',   'emu',  r'assign trick_seek_rbn   = fw_out_flat\[703:672\]', 'assign trick_seek_rbn = fw_out_flat[671:640]', '[map]'),
     ('tk_pulse', 'emu',  r'wire   trick_exit_p     = fw_pulse\[9\]', 'wire   trick_exit_p = fw_pulse[8]', '[map]'),
     ('tk_go',    'emu',  r'assign trick_go         = fw_pulse\[10\]', 'assign trick_go = fw_pulse[11]', '[map]'),
     ('tk_npul',  'emu',  r'\.NPULSE\(16\)', '.NPULSE(14)', '[map]'),
-    ('outw',     'emu',  r'wire \[703:0\] fw_out_flat;', 'wire [511:0] fw_out_flat;', '[map]'),
+    ('sf_dry',   'emu',  r"24'd0, vbuf_empty, aud_drained_w,", "24'd0, aud_drained_w, vbuf_empty,", '[map]'),
+    ('vcd_mraw', 'emu',  r'fw_out_flat\[706\] & raw_mode_w', 'fw_out_flat[706]', '[map]'),
+    ('vcd_mbox', 'emu',  r'menus_on, vcd_seq, vcd_key', 'menus_on, vcd_key, vcd_seq', '[map]'),
+    ('vcd_sid',  'emu',  r'= fw_out_flat\[705:704\];', '= fw_out_flat[706:705];', '[map]'),
+    ('outw',     'emu',  r'wire \[895:0\] fw_out_flat;', 'wire [511:0] fw_out_flat;', '[map]'),
     ('pulw',     'emu',  r'wire \[15:0\] fw_pulse;', 'wire [13:0] fw_pulse;', '[map]'),
     ('tk_ev',    'emu',  r'hud_user_evt, trick_brk_ev, ab_cxl_ev, ab_edge, toc_skip_ev,', "hud_user_evt, ab_cxl_ev, ab_edge, trick_brk_ev, toc_skip_ev,", '[map]'),
     ('tk_evres', 'emu',  r'hud_user_evt, trick_brk_ev, ab_cxl_ev, ab_edge, toc_skip_ev,', "hud_user_evt, trick_brk_ev, 1'd0, ab_edge, toc_skip_ev,", '[map]'),
     ('ov_evswap', 'emu', r'pgc_loaded, hud_user_evt,', 'hud_user_evt, pgc_loaded,', '[map]'),
     ('ov_box',   'emu',  r'logo_tt, ov_ah\[10:0\],', 'logo_tt, act_h_eff[10:0],', '[map]'),
+    ('ov_short', 'emu',  r'\.short_h    \(act_h_eff <= 12.d288 \? ov_ah : 12.d0\)', ".short_h    (12'd0)", '[ov]'),
     ('ov_we',    'emu',  r'\.we         \(fw_ov_we\)', '.we         (fw_rw_we)', '[ov]'),
     ('ov_addr',  'emu',  r'fw_rw_addr\[8:2\]', 'fw_rw_addr[9:3]', '[ov]'),
     ('tk_nev',   'emu',  r'\.NEV\(32\)', '.NEV(31)', '[map]'),
@@ -925,7 +948,7 @@ RED = [  # (name, file key, regex, replacement, arm that must fail)
     ('lg_ioh',   'ioh',  r'1u << 19 \| 1u << 28', '1u << 19 | 1u << 27', '[logo]'),
     ('lg_qsf',   'qsf',  r'(?m)^.*dvd/logo_draw\.sv$', '', '[ov]'),
     ('lg_nudge', 'emu',  r'\{angle_edge && !media_seen,', '{angle_edge,', '[map]'),
-    ('lg_hdr',   'emu',  r'\(\{logo_hdr_col,( +)// 35 IN_LOGO_COL\n( +)logo_hdr,', r'({logo_hdr,\1// 35 IN_LOGO_COL\n\2logo_hdr_col,', '[map]'),
+    ('lg_hdr',   'emu',  r' logo_hdr_col,( +)// 35 IN_LOGO_COL\n( +)logo_hdr,', r' logo_hdr,\1// 35 IN_LOGO_COL\n\2logo_hdr_col,', '[map]'),
     ('tk_held',  'emu',  r'wire        trick_held_ff  = pad_ff_held  \| kbd_ff_held;', 'wire        trick_held_ff  = pad_ff_held;', '[map]'),
     ('tk_raw',   'emu',  r'wire        trick_held_rew = pad_rew_held \| kbd_rew_held;', 'wire        trick_held_rew = joy_rew | kbd_rew_held;', '[map]'),
     ('tk_brk',   'emu',  r'wire        trick_brk_ev = trick_active & ', 'wire        trick_brk_ev = ', '[map]'),
@@ -963,8 +986,8 @@ RED = [  # (name, file key, regex, replacement, arm that must fail)
     ('ab_pulse', 'emu',  r'assign ab_jump_fire     = fw_pulse\[12\]', 'assign ab_jump_fire     = fw_pulse[13]', '[map]'),
     ('ab_jmp',   'emu',  r'wire        jmp_fire = cdda_jump_fire \| ab_jump_fire \| dpad_jump_fire;', 'wire        jmp_fire = cdda_jump_fire | dpad_jump_fire;', '[map]'),
     ('ab_retired', 'emu', r'// LINEAR-MODE RATE \+ CLOCK', 'ab_repeat v (.clk(clk_sys));\n// LINEAR-MODE RATE + CLOCK', '[retired]'),
-    ('ab_prio',  'pc',   r'if \(ab\.fire\) \{ FW_OUT\(OUT_DPAD_BASE\) = ab\.jump_base; FW_OUT\(OUT_DPAD_OFF\) = ab\.jump_off; \}\n            else if \(dp\.fire\) \{ FW_OUT\(OUT_DPAD_BASE\) = dp\.jump_base; FW_OUT\(OUT_DPAD_OFF\) = dp\.jump_off; \}',
-     'if (dp.fire) { FW_OUT(OUT_DPAD_BASE) = dp.jump_base; FW_OUT(OUT_DPAD_OFF) = dp.jump_off; }\n            else if (ab.fire) { FW_OUT(OUT_DPAD_BASE) = ab.jump_base; FW_OUT(OUT_DPAD_OFF) = ab.jump_off; }', '[seam]'),
+    ('ab_prio',  'pc',   r'if \(ab\.fire\) \{ FW_OUT\(OUT_DPAD_BASE\) = ab\.jump_base; FW_OUT\(OUT_DPAD_OFF\) = ab\.jump_off; \}\n            else if \(dp\.fire\) \{ vc_rbn\(OUT_DPAD_BASE, dp\.jump_base\); FW_OUT\(OUT_DPAD_OFF\) = dp\.jump_off; \}',
+     'if (dp.fire) { vc_rbn(OUT_DPAD_BASE, dp.jump_base); FW_OUT(OUT_DPAD_OFF) = dp.jump_off; }\n            else if (ab.fire) { FW_OUT(OUT_DPAD_BASE) = ab.jump_base; FW_OUT(OUT_DPAD_OFF) = ab.jump_off; }', '[seam]'),
     ('ab_jdir',  'pc',   r'\(ab\.fire \? 0u : dp\.jump_dir\)', 'dp.jump_dir', '[seam]'),
 ]
 

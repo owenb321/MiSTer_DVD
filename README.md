@@ -75,8 +75,8 @@ know. It is not an endorsement of the approach — draw your own conclusions.
   centres a picture the set shows off to one side. Engages from `MiSTer.ini` like any other core.
 - **[Closed captions](https://owenb321.github.io/MiSTer_DVD/video/closed-captions/)** re-modulated onto line 21 of the
   analog output for your television to decode, exactly as a real player does.
-- **[Video CD / SVCD](https://owenb321.github.io/MiSTer_DVD/formats/vcd-svcd/)** — bin/cue rips play directly, and so
-  does the disc itself in a drive (needs `MiSTer_DVDcss`). Philips'
+- **[Video CD / SVCD](https://owenb321.github.io/MiSTer_DVD/formats/vcd-svcd/)** — bin/cue rips play directly, with the disc's
+  menus, chapters and sound tracks, and so does the disc itself in a drive (needs `MiSTer_DVDcss`). Philips'
   [CD-i Digital Video](https://owenb321.github.io/MiSTer_DVD/formats/vcd-svcd/#cd-i-digital-video-discs)
   movie discs play too, from a `.cue` or the drive.
 - **[Audio CDs](https://owenb321.github.io/MiSTer_DVD/formats/physical-discs/#audio-cds)** — put a music CD in

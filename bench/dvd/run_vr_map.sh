@@ -61,7 +61,7 @@ python3 tools/check_vr_map_wiring.py ${1:+$1} || fail=1
 if [ "${1:-}" = "--red" ]; then
     echo "== RED =="; PL="basic:play basic:seek spared:play"
     # the run is never seen to end: the stream runs on into the next fragment's neighbours
-    par redrtl M1_no_end "$PL" $RD 's/if (strm_blk + 32.d1 == map_end) map_ok <= 1.b0;.*$//'
+    par redrtl M1_no_end "$PL" $RD 's/if (blk_last) map_ok <= 1.b0;.*$//'
     # a seek keeps the run it left
     par redrtl M2_seek_keeps "basic:seek" $RD 's/^\( *\)map_ok    <= 1.b0;          \/\/ a mapped stream asks.*$//'
     # a read goes out before the run is there

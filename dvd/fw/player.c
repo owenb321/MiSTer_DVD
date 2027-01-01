@@ -11,6 +11,12 @@
  * updated. Each OUT word is one full-word store, so a reader never sees it torn. */
 #include "io.h"
 #include "xform.h"
+/* an SVCD's own times (rd_vcd.h, docs/firmware_model.md 4s), at the end of this file: a block of this
+ * film in seconds, and a D-pad jump */
+static uint32_t vcd_on;
+static uint32_t own_secs(uint32_t blk, uint32_t b10);
+static void own_dpad(uint32_t b10);
+#define LIN_SECS_OWN(blk, b10) if (vcd_on == 2u) return own_secs(blk, b10);
 #include "scrub.h"
 #include "linrate.h"
 #include "dpad.h"
@@ -65,7 +71,8 @@ static uint32_t sk_map(uint32_t i)
 }
 /* trick play's two seek targets, read at the decision (trick.h) */
 static uint32_t tk_in_nav(void) { return FW_IN(IN_TRK_NAV); }
-static uint32_t tk_in_cur(void) { return FW_IN(IN_TRK_CUR); }
+static uint32_t tk_in_cur(void);               /* own_trick's, below */
+static FW_XGP struct { uint32_t pos, lo, hi, t; } vt;          /* its: blocks; when the last segment began */
 static void dp_dsi(uint32_t *ea, uint32_t *next, uint32_t *prev)
 {
     *ea = FW_IN(IN_DSI_EA); *next = FW_IN(IN_DSI_NEXT); *prev = FW_IN(IN_DSI_PREV);
@@ -101,8 +108,7 @@ __attribute__((noinline)) static void dpad_pass(uint32_t ev, uint32_t now, uint3
     }
     if (dp.state != DP_WAIT) return;
     if (lin) {                                /* units x the rate, saturating at 24 bits */
-        uint64_t o = (uint64_t)dp.units * b10;
-        dp_fire(&dp, o > 0xffffffu ? 0xffffffu : (uint32_t)o);
+        own_dpad(b10);                        /* in DDR3: with a stream in, that code is there */
         return;
     }
     if (now - dp.t0 > DP_FRESH_TO) { dp.fail = 1; dp.net10 = 0; dp.state = DP_IDLE; return; }
@@ -133,6 +139,7 @@ static void read_lin_in(lin_in_t *in)
      * floored at the track start (a previous-track target lies before it) */
     uint32_t hdr = FW_IN(IN_TOC_HDR), lin = FW_IN(IN_TOC_LIN), prev = FW_IN(IN_PREV_RBN);
     uint32_t s, e;
+    if (vcd_on && tk.active) lin = vt.pos;      /* where trick play is going: the reader may not be there yet */
     if (toc_bounds(&tc, hdr, &s, &e)) {
         in->lin_blk   = lin - s;
         in->total_blk = e - s;
@@ -188,6 +195,63 @@ FW_COLD static void seek_pass(uint32_t chap, uint32_t pend)
     uint32_t so = sk.secs | sk.ok << SEEK_O_OK;
     if (so != sk_out) { FW_OUT(OUT_SEEK_PREV) = so; sk_out = so; }
     FW_OUT(OUT_SEC3) = sk.secs;
+}
+
+FW_XMEM static uint32_t own_secs(uint32_t blk, uint32_t b10)
+{
+    uint32_t s, e, v = VC_NONE;
+    (void)toc_bounds(&tc, FW_IN(IN_TOC_HDR), &s, &e);
+    if (vc.srn && e) v = sr_secs(s + blk, s, e);
+    if (v == VC_NONE) v = blk * LIN_K_TEN / b10;               /* as lin_secs */
+    return v > 0x1ffffu ? 0x1ffffu : v;
+}
+FW_XMEM static void own_dpad(uint32_t b10)     /* units x the rate, saturating at 24 bits */
+{
+    dp_fire(&dp, vcd_on == 2u && vc.srn ? sr_off(dp.base, dp.req_dir, dp.units * 160u)
+                                        : dp_c24((uint64_t)dp.units * b10));
+}
+/* pbc.h's visit, once a millisecond: a held scrub's cursor goes by the time counted, not by the rate */
+FW_XMEM static void own_scrub(void)
+{
+    uint32_t k = scr.pend_t << 1 | scr.dir;
+    if (!scr.want) { vc.srs = VC_NONE; return; }
+    if (!vc.srn || !scr.off || k == vc.srs) return;
+    vc.srs = k;
+    scr.off = sr_off(scr.bar_base, scr.dir, scr.pend_t);
+}
+/* FF/REW held on a raw disc (docs/firmware_model.md 4s): trick.h's entry, tiers and exit, and here its
+ * walk, a segment every 250 ms: from a sector until one I picture is through */
+FW_XMEM static uint32_t tk_in_cur(void)        /* trick.h's two seeks: in, and out again */
+{
+    if (!vcd_on) return FW_IN(IN_TRK_CUR);
+    if (tk.active) {
+        vt.pos = FW_IN(IN_CUR_RBN); vt.t = FW_CYCLES;
+        vt.lo = FW_IN(IN_T_FIRST); vt.hi = FW_IN(IN_T_LAST);                /* a lone track */
+        if (vcd_on == 2u) {
+            uint32_t l = pb.mode == PB_LINEAR;                 /* its film; without a list, all of them */
+            vt.lo = SR_BLK(xd_vtrk[l ? vc.first : pb.trk].start);
+            vt.hi = SR_BLK(xd_vtrk[l ? vc.last : pb.trk].end);
+        }
+    }
+    return vt.pos + (vt.pos >> 11) + (vt.pos >> 13);           /* vc_rbn's */
+}
+/* 0: no trick play; 1: it goes on; 2: it has come to the film's edge */
+FW_XMEM static uint32_t own_trick(uint32_t now, uint32_t job)
+{
+    uint32_t k = tk.tier, dt = now - vt.t, o;
+    if (!tk.active) return 0;
+    if (dt < TRK_GO_PERIOD || (!(job & (JOB_SEG | JOB_ITEM)) && dt < 12u * TRK_GO_PERIOD)) return 1;
+    for (;; k--) {                             /* the speed's step (4, 10, 30, 120 s: 16, 40, 120, 480 times), or the longest that stays inside */
+        o = (0x781E0A04u >> 8u * k & 255u) << 4;
+        o = vcd_on == 2u && vc.srn ? sr_off(vt.pos, !tk.rev, o) : o * 689u >> 7;
+        if (tk.rev ? vt.pos > vt.lo + o : vt.pos + o + 86u < vt.hi) break;
+        if (!k) { if (tk.rev) vt.pos = vt.lo; return 2; }
+    }
+    vt.pos = tk.rev ? vt.pos - o : vt.pos + o;
+    vt.t = dt < 2u * TRK_GO_PERIOD ? vt.t + TRK_GO_PERIOD : now;
+    pb_at((vt.pos * 2048u + 2351u) / 2352u);
+    lin.req |= LIN_J_CUR;                      /* the clock goes with it */
+    return 1;
 }
 
 static void read_scrub_in(scrub_in_t *in)
@@ -353,6 +417,7 @@ int main(void)
 
         uint32_t fl = FW_IN(IN_SCR_FLAGS);
         dpad_pass(ev, now, fl, scr.want, b10, b10ok);
+        if (vcd_on && (now - vcd_t0 >= PB_TICK / 10u || (ev & EV_TOC_SKIP))) { vcd_t0 = now; ev = vcd_pass(now, ev); }
         toc_pass(&tc, ev);                /* may leave a skip's PULSE_TOC_* in tc.pulse */
         /* A-B repeat (ab.h): after the D-pad, whose dp.fresh (this pass's commit/flush) it
          * shares; ab_repeat's in_title is cell_ready && !menu_active && !in_title_menu &&
@@ -398,11 +463,11 @@ int main(void)
                      | (ab.fire ? PULSE_AB_FIRE : 0u) | (ab.evt ? PULSE_AB_EVT : 0u)
                      | tk.pulse | tc.pulse;
         if (pul) {                        /* the strobe goes last */
-            if (scr.pulse) FW_OUT(OUT_SEEK_RBN) = scr.seek_rbn;
+            if (scr.pulse) vc_rbn(OUT_SEEK_RBN, scr.seek_rbn);
             /* one set of jump words: A-B's loop-back wins a pass both fire in, as it won
              * emu's old jmp mux (the D-pad's press is one the user can repeat) */
             if (ab.fire) { FW_OUT(OUT_DPAD_BASE) = ab.jump_base; FW_OUT(OUT_DPAD_OFF) = ab.jump_off; }
-            else if (dp.fire) { FW_OUT(OUT_DPAD_BASE) = dp.jump_base; FW_OUT(OUT_DPAD_OFF) = dp.jump_off; }
+            else if (dp.fire) { vc_rbn(OUT_DPAD_BASE, dp.jump_base); FW_OUT(OUT_DPAD_OFF) = dp.jump_off; }
             if (tk.pulse & (PULSE_TRK_ENTER | PULSE_TRK_EXIT)) FW_OUT(OUT_TRK_RBN) = tk.seek_rbn;
             FW_PULSE = pul;
             scr.pulse = 0; dp.fire = 0; dp.evt = 0; dp.fail = 0; tc.pulse = 0;

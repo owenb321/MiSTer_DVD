@@ -47,6 +47,7 @@ module motcomp_addrgen(
   flags_commit,                                            // DVD-FORK (round 11): per-picture display flags valid (direct from vld)
   pic_informative, informative_commit, output_informative, // DVD-FORK (film evidence gate): per-picture evidence verdict
   vld_pic_pts, vld_pic_pts_valid, vld_pic_pts_2nd, pts_commit, output_pts, output_pts_valid, output_pts_2nd,   // DVD-FORK (PTS association)
+  output_mbw,                               // DVD-FORK FIX (2026-12-29): the output picture's coded width
   vbuf_flush,                               // DVD-FORK FIX (2026-09-18): un-tag picbuf on a VBUF flush
   source_select,
   fwd_wr_addr_en, fwd_wr_addr, fwd_wr_addr_almost_full,
@@ -117,6 +118,7 @@ module motcomp_addrgen(
   output       [32:0]output_pts;
   output             output_pts_valid;
   output             output_pts_2nd;
+  output        [7:0]output_mbw;
   input              motion_vector_valid;
   /* trick modes */
   input         [2:0]source_select;                 /* select video out source */
@@ -399,6 +401,8 @@ module motcomp_addrgen(
     .output_pts(output_pts),
     .output_pts_valid(output_pts_valid),
     .output_pts_2nd(output_pts_2nd),
+    .mb_width(mb_width),                                     // DVD-FORK FIX (2026-12-29)
+    .output_mbw(output_mbw),
     .forward_reference_frame(forward_reference_frame), 
     .backward_reference_frame(backward_reference_frame), 
     .current_frame(current_frame), 

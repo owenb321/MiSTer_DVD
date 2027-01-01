@@ -436,9 +436,17 @@ So on `Video Output = Progressive` a **VCD presents a 352×240 window and an SVC
 
 Interlaced was always fine because the fills restore a 720-wide line there.
 
-**Only the horizontal pitch follows the window.** The row stack stays 32 px tall and
-bottom-anchored, exactly as the 240p raster renders it — a VCD's glyph is therefore 8×32
-source pixels, tall and narrow before ascal stretches the window to 4:3. Below the
+**★ A short picture (240 or 288 lines) gets rows at half height (2026-12-28, user request).** Until then
+only the horizontal pitch followed the window: the row stack stayed 32 lines tall, so on a VCD (the 240p raster,
+and the 352-wide progressive window) every glyph was twice as tall for its width as on a DVD. `dvd/ov_draw.sv`
+now counts such a picture's lines by two up from its bottom (`v = 2 * line - short_h`), so each of the font's 16 rows
+is drawn once, none lost, and the text and bar have a DVD's proportions and place. The firmware's layout (`ov_geo`)
+is measured from the bottom too and did not change. The idle logo is not included: on a 352-wide window it has
+the right shape already; on the 240p raster (screensaver, Stop) it is still drawn tall.
+Gate: `bench/dvd/ov_short_tb.sv` in `run_ov_geom.sh` (the short render = the tall one with every other line left out).
+`tools/hud_read.py` reads both sizes.
+
+Below the
 **544 knee** (512 plus a 16 px margin) the text renders at 1x, which is the same glyph ROM
 walked at half the pitch: the 1x render is the 2x render with each column **pair
 collapsed**, and `hud_frame_tb`'s `[double]` arm measures exactly that.
@@ -497,9 +505,8 @@ is the `docs/stc_freerun.md` §3.7 lesson in the harness rather than in the tele
   (CRT-480i and all progressive modes are correct.)
 - ~~**No HUD on a VCD / clipped HUD on an SVCD in `Video Output = Progressive`**~~ —
   **FIXED and ✅ HW-CONFIRMED 2026-09-14** (the window section above). Residual by design: on a sub-544
-  window the status line renders at 1x pitch, so its glyphs are 8×32 source pixels
-  rather than 16×32 — narrower relative to the picture than on a DVD, and taller than
-  it is wide before ascal's scale.
+  window the status line renders at 1x pitch: 8 source pixels a glyph rather than 16. On a VCD (352x240) that is a DVD's shape,
+  since 2026-12-28 in height too; on an SVCD (480x480) it is narrower than on a DVD.
 - **Time readout leads the picture** by the VBUF depth (~1 s): `dsi_c_eltm`
   is parse-front-timed (Phase-7 characteristic, inherited).
 - **Multi-angle titles over-count** the whole-title total per-cell prefix sum

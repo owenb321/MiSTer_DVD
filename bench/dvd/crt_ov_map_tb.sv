@@ -327,7 +327,7 @@ module crt_ov_map_tb;
 
     spu_decode #(.BMP_N(414720), .STRIDE(SP_STRIDE)) spu (
         .new_cell(1'b0),   // 2026-09-18: menu re-send guard opener (no NAV here)
-        .h_own(1'b0), .h_raddr(16'd0), .h_q(), .h_we(1'b0), .h_waddr(16'd0),
+        .h_own(1'b0), .h_raddr(17'd0), .h_q(), .h_q2(), .h_we(1'b0), .h_we2(1'b0), .h_waddr(17'd0),
         .clk(clk), .rst_n(rst_n), .enable(1'b0), .forced_only(1'b0), .menu_mode(1'b0), .title_menu(1'b0),
         .interlaced(sp_interlaced),
         .sp_byte(8'd0), .sp_valid(1'b0), .sp_frame_start(1'b0),
@@ -504,6 +504,19 @@ module crt_ov_map_tb;
                     if (errors < 60) $display("T13 FAIL %0d->%0d@%0d: display x=%0d mapped to %0d, want %0d",
                                               sw, c, p, k, q_x_out, e);
                 end
+            end
+            crop_en = 0;
+        end
+    endtask
+
+    // the inverse alone: the forward path never scales the picture by this
+    task automatic t704(input integer d);
+        integer k, e;
+        begin
+            set_geom(704, d, 0); crop_en = 1;
+            for (k = 0; k < d; k = k + 1) begin
+                step_h(k[11:0]); e = (k * 704 + d / 2) / d;
+                if (q_x_out !== e[11:0]) begin errors = errors + 1; if (errors < 60) $display("T13 FAIL 704->%0d: display x=%0d mapped to %0d, want %0d", d, k, q_x_out, e); end
             end
             crop_en = 0;
         end
@@ -1103,6 +1116,9 @@ module crt_ov_map_tb;
         t11_h(240, 256, 234, 11, 0);     // a downscale, border both sides
         t11_h(240, 256, 234,  0, 0);     //   all of it on the right
         t11_h(240, 256, 234, 22, 0);     //   all of it on the left
+        // a raw disc's overlay plane is 704 wide (emu.sv ov_src_mb): over the filled raster; over an
+        // SVCD's and a VCD's own window on Progressive; and it is one to one over a 704 still
+        t704(720); t704(480); t704(352); t704(704);
         t11_h(200, 256, 120, 60, 0);     // near 2:1: the walk advances 2
         t11_h(128, 256, 234,  9, 0);     // an upscale with a border (Crop / SIF + overscan)
         t11_h(176, 256, 234, 11, 40);    // Crop + overscan: the window origin is kept

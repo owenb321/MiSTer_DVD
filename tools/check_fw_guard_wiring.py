@@ -45,10 +45,13 @@ def check(src):
     if gp.strip():
         bad.append('[guard] parameters overridden: ' + gp.strip())
     want = dict(clk='clk_sys', tick='tick10', hold='xm_cpu_hold', rst='fw_rst', mounted='start_streaming',
-                ejected='img_ejected', no_remount='cdda_toc_valid_w&~toc_kind_w[0]')
+                ejected='img_ejected', no_remount='cdda_toc_valid_w&toc_main_w&~toc_kind_w[0]')
     for p, w in want.items():
         if conn(g, p) != w:
             bad.append('[guard] .%s is %s, want %s' % (p, conn(g, p), w))
+    ts = instances(emu, 'toc_store')
+    if len(ts) != 1 or conn(ts[0][1], 'from_main') != 'toc_main_w':
+        bad.append('[guard] toc_main_w is not toc_store\'s from_main')
     rst = conn(c, 'reset') or ''
     if 'fw_rst' not in re.findall(r'\w+', rst):
         bad.append('[guard] fw_cpu_sys .reset(%s) is not the reset the guard watches' % rst)
@@ -106,6 +109,8 @@ def check(src):
 MUT = [
     ('guard', 'emu', r'\.tick(\s*)\(tick10\),(\s*)\.hold', r'.tick\1(1\'b0),\2.hold'),
     ('guard', 'emu', r'\.no_remount(\s*)\([^)]*\)', r".no_remount\1(1'b0)"),
+    ('guard', 'emu', r'cdda_toc_valid_w & toc_main_w & ', 'cdda_toc_valid_w & '),
+    ('guard', 'emu', r'\.from_main(\s*)\(toc_main_w\)', r'.from_main\1()'),
     ('kick', 'emu', r"fw_io_addr == 32'h3000_0100", "fw_io_addr == 32'h3000_0104"),
     ('kick', 'emu', r'\.kick(\s*)\(fw_io_stb & fw_io_we', r'.kick\1(fw_io_stb & ~fw_io_we'),
     ('act', 'emu', r'status\[0\] \| fwg_rst', 'status[0]'),

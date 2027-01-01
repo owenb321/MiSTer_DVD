@@ -410,7 +410,9 @@ starts in step), and `lin_events` returns at once when no event is pending. **An
 1,539 cycles (57 µs); one with a conversion is 2,365.** The update bound in `fw_xform_tb` is
 now 5,400 cycles (200 µs), a sixth of the HUD's ~1.2 ms reload. The old 2,700 bound (100 µs)
 had no consumer behind it, and every module ported into the loop lengthens the pass. The rule
-for the next modules is the same: do work when an input changed, never every pass.
+for the next modules is the same: do work when an input changed, never every pass. **One exception (2026-12-28):** while a
+VCD/SVCD subtitle is on its way a pass may reach ~10,000 cycles, 15,500 with an overlay drawn in it: still half the HUD's
+reload, and shorter visits lose their time to I-cache reloads (`vcd_svcd.md` §3e).
 
 **The fit after `lin_rate`** (SEED 13, the seed the scrub sweep left pinned, no sweep; first
 recorded here as SEED 9 by mistake, corrected from the build's `.rbf.json`): **41,382 ALMs needed (99 %),
@@ -959,6 +961,18 @@ Built because §4a's condition was met (above). The pieces, each with its own be
   The CPU side is a one-line buffer (32 bytes = a 4-beat burst) that acks each word as soon as
   its beat arrives, so an I-cache refill streams. The image is read-only; the line is never
   invalidated.
+  **Two hosts since 2026-12-28** (`feature/vcd-player`): the image is the window's whole
+  read-only part, 80 KiB (64 KiB on the first day). Its first 53,248 bytes are `spubuf` (`xmem.mif`);
+  the last 28,672 are the first 114,688 entries of `spu_decode`'s 2-bit bitmap (`xmem2.mif`, four entries a byte, low
+  bits first), which had no contents to lose and costs no block RAM. The two share the
+  `h_raddr`/`h_waddr` nets, with their own data (`h_q2`) and scrub enable (`h_we2`); the copy
+  takes ~19 ms (twelve cycles a byte there). Zeroed after it like `spubuf`: the bitmap also
+  powered up as zeros. Quartus 17 infers both init files (`Inferred altsyncram`, `DVD.map.rpt`).
+  The bitmap has 414,720 entries, so the image can grow by another ~72 KB without a new block:
+  widen `XBYTES`, the `h_*addr` nets, `i_x`/`d_xro` in `fw_cpu_sys` and `link.ld`, each held to
+  the others by `check_fw_xmem_wiring.py` [const]. What it costs is XDATA, which starts right
+  after the image (`0x4001_4000`, 880 KiB since then). The bench's `-DFULL` mode runs the real
+  sizes: the small one cannot see an address one bit short.
   Bench modes: normal, host all zeros, reset mid-copy, reset mid-scrub, one corrupt byte; arms
   `copy` (DDR3 = image, byte for byte), `sum`, `scrub` (host zero; CPU held; no ack before the
   copy, including a read posted from reset), `read` (I-cache-like refills and scattered reads),
@@ -973,11 +987,17 @@ Built because §4a's condition was met (above). The pieces, each with its own be
   port, and holds the decode FSM in reset; spubuf's `ram_init_file` is `dvd/fw/xmem.mif`. The
   xmem bench runs once more with the real `spu_decode` as host (`-DSPU_HOST`), its decoder fed
   garbage while it is owned.
-- **The CPU's window** (`fw_cpu_sys`): byte `0x4000_0000`, 64 KiB (`0x1000_0000` is the spike
+- **The CPU's window** (`fw_cpu_sys`): byte `0x4000_0000`, 80 KiB (`0x1000_0000` is the spike
   images' MMIO). Instruction refills and data reads share one outstanding request into
   `fw_xmem`'s port, data first, owner held to its ack; a write there is acked and dropped.
 - **Toolchain** (`dvd/fw/xmem.h`, `link.ld`, `tools/fw_mif.py --xhex/--xmem`): `FW_XMEM` puts a
-  function in `.xtext`, linked at the window (53,244 bytes: the host less the balancing word).
+  function in `.xtext`, linked at the window (81,916 bytes: the image less the balancing word).
+- **`gp` points at the VCD player's structs** (`FW_XGP`, `.xdata.gp`, `__global_pointer$` in `link.ld`; 2026-12-28). `pb`, `sb` and `vc` are
+  in DDR3 and used all through the player's code, a `lui` and an access each time; within 2 KB of `gp` the linker drops the `lui`. That gave
+  276 bytes of a full image back. gcc never uses `gp` itself, and `start.S` sets it at every reset. Use it for more state before cutting code.
+- **`FW_LINE`** (`xdata.h`) starts `ov_col` and `hud_popup2` on a cache line. Code that only shrank elsewhere had moved the overlays against
+  the main loop in the 4 KB cache and taken the worst HUD pass from under 5,400 to 5,661 cycles. After any change of size run `run_fw_hud.sh`;
+  a pass just over budget is this first, not new work.
   objcopy splits each ELF into the TCM `.hex` and the `.xtext` image; `fw_mif.py` pads it,
   appends the word that balances the sum, and writes `xmem.mif` byte-wide with zero runs
   compressed (144 bytes). TCM↔XMEM calls are auipc+jalr. The benches get the image's XMEM half
@@ -2055,7 +2075,7 @@ run of sectors from LBA 0. Three jobs:
 
 **Job 1: writable DDR3 (XDATA), and the title VOBs' table in it.**
 
-- **The window.** CPU bytes `0x4001_0000`–`0x4007_FFFF` (448 KiB; job 2 made it 896 KiB, to `0x400E_FFFF`) are read/write DDR3, straight after the code image's
+- **The window.** CPU bytes `0x4001_0000`–`0x4007_FFFF` (448 KiB; job 2 made it 896 KiB, to `0x400E_FFFF`; since 2026-12-28 it starts at `0x4001_4000`, 880 KiB) are read/write DDR3, straight after the code image's
   64 KiB in the same window, served by the same `fw_xmem` (ram2 bytes `0x3082_0000`–`0x3088_FFFF`, inside the
   retired audio window that ends at `0x3090_0000`). Code and data share the port and the line buffer.
   - A write is one 64-bit beat with the store's byte enables, acked when the command register takes it. One port, one
@@ -2227,20 +2247,23 @@ restarted the player with its state wiped, under a disc still playing, and raise
   and `ro_err` raises `fw_fault`.
 - **The stack is measured.** `tools/check_fw_stack.py` walks the built image's call graph and fails the build within
   128 bytes of the end; it refuses recursion, unknown pointer calls and computed frames. Today: the main stack
-  400 of 592 bytes, the coroutine 400 of 956. At run time `stack_ok()` reads a 16-byte guard below the
+  400 of 592 bytes, the coroutine 400 of 956 (with the VCD player 464 of 672 and 496 of 956). At run time `stack_ok()` reads a 16-byte guard below the
   stack once a pass and stops the CPU when it has changed. It was one word first, and in another image of this
   firmware a frame's padding fell on it and the overflow stepped across (2026-12-30). 16 bytes can still be
   stepped over, so the build check is the proof and the guard is the second line.
 - ⚠ **`stack_ok()` runs from the TCM.** From XMEM its cache misses made the longest pass up to 240 cycles longer, and since
   the overlays give way to a long pass (`OV_BUSY`), the seek bar's worst lag went from ~65,000 cycles to 110,000. To make room, the
   linker's stack floor went from 640 to 576 bytes; the measured need is 400, and the check wants 128 more.
+- **The first build with the VCD player failed the check:** `pb_goto`, `pb_start` and `pb_ended` called each other. One turn at most in
+  fact, but nothing proved it; `pb_over` is the half that cannot jump, and the ring is gone.
 
 **What it does not cover.**
 
 - A loop that still runs but decides wrongly keeps kicking.
 - Corrupted data in the DDR3 half of the image is not repaired: the copy runs once, at configuration.
-- An audio CD, or a VCD whose track table the Main sent, is reset but not mounted again (`no_remount`): the
-  Main sends the table once, at its own mount, and without it the disc plays wrong. It ends at the logo.
+- An audio CD, or a VCD whose track table is the Main's, is reset but not mounted again (`no_remount`): the
+  Main sends the table once, at its own mount, and without it the disc plays wrong. It ends at the logo. A VCD whose own
+  tables parsed is mounted again: the firmware builds its table from the disc (`toc_store.from_main` tells the two apart).
 - The place in the film is lost.
 
 **Gate:** `bench/dvd/run_fw_guard.sh` (`--red`: ten mutants). It builds the player with `HANG=1..5`, runs each on
@@ -2259,6 +2282,88 @@ the menu's highlight worked again. An image that stops at every mount (`HANG=6`)
 logo. The Main logs "the player CPU stopped; the core reset itself" and sets `flags.fw_restart`.
 The final build (`DVD_fwspike_20261230_0642`, the 16-byte stack guard) repeats it from the drive: 8 stops, reset after 0.52 to
 0.54 s (1.01 s for `HANG=6`), a picture 0.8 to 1.3 s after the press.
+
+### 4s. VCD and SVCD as a player (contract, written before any firmware code)
+
+The disc's own tables (`INFO`, `ENTRIES`, `PSD`) are read by the firmware, which decides what plays next; the reader learns
+one new thing, a **play item**: start at this sector, stop exactly after that one, say so. White Book playback control is
+then firmware only (`dvd/fw/rd_vcd.h` reads the tables, `dvd/fw/pbc.h` runs them).
+
+**Positions stay physical.** `strm_blk` is the 2,048-byte block of the file, as before, so the bar, the clock, scrubbing and
+the track table do not change. Only raw (2,352-byte) images have items.
+
+**The reader** (window words, `raw_mode` only, written *between* jobs, no claim needed):
+
+| Word | Name | Meaning |
+|---|---|---|
+| 0x40C | `W_IT_END` | the block after the one that holds the item's last byte; 0: no end (the file's) |
+| 0x40F | `W_IT_POS` | `raw_pos` at the first block's first byte: 0, or 2352 less the distance to the first sector |
+| 0x404 | `W_IT_GO` | the first block. Written last: it raises the same seek a user's scrub does |
+| JOB bit 28 | `JOB_ITEM` | parked: the item's (or the file's) last byte has left the pump, and no seek is pending |
+
+- **The end is a block, not a sector.** A sector is longer than a block, so at most one sector starts inside the item's last
+  block, and that one is never the item's: the pump drops it. No second counter is needed.
+- **The start is exact.** A user's seek uses the reader's approximate block-to-sector sum and drops the partial head sector;
+  an item brings its own `raw_pos`.
+- A user's seek inside an item keeps the item's end. A mount clears it. A user's seek in the same moment outranks a start.
+- `it_start_o` pulses with the `seek_ack` that starts an item. `mode_realign` opens its mount window on it, because a
+  704x480 still followed by a 352x240 film changes the raster exactly as a mount does (the issue #205 cut).
+
+**The demux.** At an item's end the input runs dry; the demux then feeds one `00 00 01 B7` and the still-frame filler, so the
+decoder puts out the last picture it holds. Once per item. While parked, the decoder's watchdog is held off as in a
+DVD still. `vid_sid` picks the video stream, 0xE0 plus it: film is 0xE0, a White Book still 0xE1 (352 wide) or 0xE2 (704
+wide), and one segment interleaves both. The other streams are stepped over by their length.
+
+**What the firmware must do.** On its own initiative it starts the next item only once JOB_ITEM is set *and* the audio and
+the video buffer have been dry (`SCR_F_AUD_DRY`, `SCR_F_VBUF_EMPTY`) for 0.3 s, or 5 s at the latest: the rule and the
+numbers of `dvd/lin_junction.sv`, and for the same reason. The start flushes everything, so starting early cuts the end off. A
+viewer's choice starts at once.
+
+**An SVCD's clock (`SEARCH.DAT`; written before its code).** An SVCD's stream is variable-rate, so a sector does not give a time. Its
+`SVCD/SEARCH.DAT` does: the address of the picture nearest every `f` half seconds, `f` from the file (the specification fixes 1; a real
+disc has 4), over all the films one after another, 32,767 points at most.
+- **Kept** as file sectors, three bytes each, in `xd_fx` (a UDF file's runs, which no raw disc has; the most points fit it exactly).
+- **Refused whole** when a field is out of range, an address falls, or it needs more than 170 sectors a second (a CD at double speed gives
+  150). Then, and on every VCD, the clock is the constant 75 sectors a second, which is exact for a VCD.
+- **`sr_time(sector)`** is in 1/16 s, straight between two points; past the last, at the average rate. `sr_sect(time)` is its inverse.
+- **Everything the viewer sees goes through these two** once a table is there (`sr_on`): elapsed, total and preview (`lin_secs`), a D-pad
+  jump, and a held scrub, whose cursor is then placed by the time counted and not by a rate. Times count from the film's start, because
+  the table's own total slips by about a second a film. `blk10` stays the constant, as the flag that a rate is known.
+- Before the first film (stills) the constant holds.
+
+**Auto Pause (the contract, written before its code).** A sector whose submode has the trigger bit (0x10) asks the player to pause on the picture it
+belongs to: in a play list for the time in the list's byte 13 (coded as the wait is; 255 for ever), in a selection list with no time given,
+so for ever. A byte of 0 is no pause. Play goes on at once; the other keys do what they always do, and a digit's second still runs out. Without
+lists there is no rule, and no pause.
+- **The bit's way to the picture.** The reader sees the submode when the sector goes *into* its cache, far ahead of the screen. It keeps the
+  cache address (one at a time; a second trigger before the first has left is the same moment) and pulses `trig_o` when that byte leaves.
+  `dvd/cd_trig.sv` gives it the next video PTS out of the demux. The FIFO between them can make that one picture early; the
+  specification allows ten.
+- **`IN_TRICK [20:4]`**: `{count[3:0], pts[23:11]}`, on the scale of `VCD_I_STC` (22.8 ms). The count goes up once a trigger. (The slot had
+  room; a slot of its own would touch every bench.)
+- **The firmware** keeps up to 8 of them (more: `W_FAULT`), the same time once, dropped at every item start and seek. The first in line
+  fires when the clock reaches it, *having been seen before it*, or 0.7 s after it came: right after a flush the clock is still the old one.
+  An item does not end while one waits. Those that arrive during a pause wait too; the viewer's own pause holds them all.
+- **`OUT_VCD [10]` `VCD_O_PAUSE`**: its rising edge sets `pause_q`, its falling edge clears it. The viewer's Play (or a jump) clears `pause_q`
+  itself, and the firmware, seeing no `OVG_PAUSE`, drops the bit. The status line does not come up for a pause of the disc's own.
+
+**Fast forward and rewind (likewise).** Trick play as on a DVD (`trick.h`: the same entry, speeds, cadence and exit), over a
+stream that has no VOBUs to walk. Measured: every I picture of the sampled discs follows a sequence header, at most 41 sectors apart on a VCD
+and 89 on an SVCD. So a **segment** is: start at a sector, stream until one I picture has passed `trick_es_filter`, stop.
+- **Start**: `W_IT_POS`, `W_IT_GO` as for an item, but while `trick_en` is up. The reader then pulses `seg_ack` instead of `seek_ack` and
+  `it_start_o`: everything in front of the decoder is emptied (cache, FIFO, demux, filter), the decoder and its buffer are not. The splice is
+  clean, because the last picture has already gone through the filter whole.
+- **Stop**: the filter's `cut` pulse. The reader asks for no more blocks, the filter (`once`) lets nothing more through.
+- **`JOB_SEG`** (JOB bit 27): stopped so. The firmware starts the next segment once that or `JOB_ITEM` is up *and* 250 ms have gone, or
+  after 3 s. `it_end_o` stays low in trick play: a segment that meets the file's end must not feed the end-of-item filler.
+- **Where**: 4, 10, 30 or 120 s from the last segment by `sr_off` or the constant rate, kept inside the film (in a list) or the disc's films.
+  At the film's edge trick play ends there, as at a DVD's.
+- **Who may**: `OUT_VCD [11]` `VCD_O_TRICK`: a film is playing, no menu, no still, no pause of the disc's own. `emu.sv` ORs it into
+  `trick_allowed`. A key that starts another item first drops the bit, waits for the exit, then acts: a start while `trick_en` is up
+  would be a segment. Meanwhile the event stays pending and is hidden from `toc.h`, which would answer it with a seek of its own.
+- **The clock** is of the place trick play is going to, not the reader's: with a block still on its way the reader is a step behind.
+- The exit is the ordinary seek to the last segment. A lone track without tables has it too. A flat `.mpg` does not: nothing says
+  where its sectors start.
 
 ## 5. Firmware structure and responsiveness
 
@@ -2623,7 +2728,7 @@ and popups use the same block, their decisions in `dvd/fw/hud.h`.
 **The seek bar** (`dvd/seek_bar.sv` retired from the core). Inputs: `IN_OV_GEO` (the box, and the menu / pause / force / no-notch
 levels that were its ports), `IN_OV` (the chapter count), `EV_SHOW` (`hud_user_evt`), `EV_PGC` (`pgc_loaded`). The rest the
 firmware already had: the scrub's base and target, the playhead, the track's bounds, the program map in `seek_map`. The cells'
-first sectors were write-only to it, so `rd_walk.h` now also stores each one in XDATA (`xd_cfirst`, fixed at `0x4001_0000`).
+first sectors were write-only to it, so `rd_walk.h` now also stores each one in XDATA (`xd_cfirst`, fixed at XDATA's start).
 
 What differs from `seek_bar`, deliberately:
 - **a cell past 128 is marked at its own start.** `seek_bar` read its cell table with a 7-bit index, so a program in cell 130
@@ -2633,7 +2738,7 @@ What differs from `seek_bar`, deliberately:
 
 **★ The pass budget shaped it.** Done in one go, a notch set made a 10,013-cycle pass against the 5,400 budget. So:
 - one small piece of work a turn (control, fill, cursor, or one notch step), and only in a pass still under `OV_BUSY`
-  (3,950 cycles; 3,700 since the text rows); after 8 refusals it goes anyway. Its events are sticky, so waiting loses nothing;
+  (3,950 cycles; 3,700 since the text rows, 3,500 since 2026-12-29: the longest turn had grown to 1,850); after 8 refusals it goes anyway. Its events are sticky, so waiting loses nothing;
 - **no turn at all while hidden and unchanged** (`ov_wanted`). A turn's DDR3 code pushes the main loop's lines out of the
   4 KiB I-cache, so an idle overlay still lengthened every pass;
 - the call from `main` passes nothing: `ov_run` re-reads its inputs. Values `main` keeps alive for a call cost `main` lines;

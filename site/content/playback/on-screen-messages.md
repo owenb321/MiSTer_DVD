@@ -60,12 +60,14 @@ check the current track, and are not errors:
 |---|---|
 | `AUDIO 2/4 FR` | Audio track 2 of 4, French |
 | `SUB 1/3 EN` / `SUB OFF` | Subtitle track, or subtitles disabled |
+| `AUDIO 1/1 LEFT` | On a [Video CD or SVCD](../formats/vcd-svcd.md#audio-two-languages-on-one-disc): the sound track, and whether you hear it as recorded (`STEREO`) or only its `LEFT` or `RIGHT` channel |
+| `SELECT 3` | The choice that Select will take in a [Video CD menu](../formats/vcd-svcd.md#menus) |
 | `ANGLE 2/3` | Camera angle on a multi-angle disc |
 | `CH 12/23` | Chapter, on a chapter step |
-| `TR 3/12` | Track, on an audio CD — it replaces `CH`, since a CD has no chapters. A multi-movie Video CD counts its movies the same way |
+| `TR 3/12` | Track, on an audio CD — it replaces `CH`, since a CD has no chapters. A Video CD or SVCD counts its films and chapters the same way |
 | `TT 2/6` | Title (recording) 2 of 6, on a [DVD recorder disc](../formats/dvd-vr.md) — it replaces `CH`. The recorder's chapter marks are skip stops but are not counted |
 | `TITLE 3/6` | A new recording has begun on a recorder disc with several titles, whether you skipped to it or it came next. Shown with the status line, a second or two before the new recording is on screen |
-| `►►►` | Speed while fast-forwarding or rewinding — two to five arrows, more the longer you hold (on a DVD film: 16×, 40×, 120×, 480×) |
+| `►►►` | Speed while fast-forwarding or rewinding — two to five arrows, more the longer you hold (on a DVD, VCD or SVCD film: 16×, 40×, 120×, 480×) |
 
 
 The status line along the bottom — `► 0:12:34/1:37:05 CH 12/23` — is toggled with **B9**
@@ -79,8 +81,8 @@ either of them as often as you like. See [Frame step](controls.md#frame-step).
 **While a seek is pending the time shows where you are going, not where you are.** Hold
 Fast Fwd or Rewind, step chapters, or tap out a D-pad seek and the elapsed time tracks the
 seek bar's cursor, so the two always agree; it returns to the live position once the seek
-lands. On a `.mpg`, `.VOB` or VCD/SVCD the clock is an estimate worked out from how
-fast the file is playing — see [VCD & SVCD](../formats/vcd-svcd.md). A
+lands. On a `.mpg` or `.VOB` the clock is an estimate worked out from how
+fast the file is playing (for discs see [VCD & SVCD](../formats/vcd-svcd.md#limitations)). A
 `.mpg`/`.VOB`'s total is exact from the start, and a recorder disc's clock runs per
 recording ([DVD recorder discs](../formats/dvd-vr.md)).
 

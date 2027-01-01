@@ -84,13 +84,13 @@ module fw_hli_tb;
         .io_ack(io_ack), .io_rdata(io_rdata), .irq(32'd0),
         .x_stb(x_stb), .x_addr(x_addr), .x_ack(x_ack), .x_data(x_data),
         .x_we(x_we), .x_wdata(x_wdata), .x_sel(x_sel));
-    fw_io #(.NIN(36), .NOUT(22), .NEV(32), .NPULSE(16), .NCAP(2), .NEVS(4), .NDAT(3), .RW_EN(1)) io (
+    fw_io #(.NIN(37), .NOUT(23), .NEV(32), .NPULSE(16), .NCAP(2), .NEVS(4), .NDAT(3), .RW_EN(1)) io (
         .rw_stb(io_rw_stb), .rw_we(hw_we), .rw_addr(hw_a), .rw_wdata(hw_wd), .rw_ack(io_rw_stb), .rw_rdata(32'd0),
         .vw_stb(io_vw_stb), .vw_ack(io_vw_stb), .vw_rdata(32'h8000_0000),   // the VM: claimed, idle
         .hw_stb(hw_stb), .hw_ack(hw_ack), .hw_rdata(hw_rd),
         .clk(clk), .rst(rst),
         .io_addr(io_addr), .io_wdata(io_wdata), .io_sel(io_sel), .io_we(io_we),
-        .io_stb(io_stb), .io_ack(io_ack), .io_rdata(io_rdata), .in_flat({{35{32'd0}}, 32'd1}),
+        .io_stb(io_stb), .io_ack(io_ack), .io_rdata(io_rdata), .in_flat({{36{32'd0}}, 32'd1}),
         .out_flat(), .ev_pulse(32'd0), .pulse_out(), .ev_dat(96'd0), .cap_in(2'b00), .io_err(io_err));
     wire hbx_stb = hw_stb;
 `else

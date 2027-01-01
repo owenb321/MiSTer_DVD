@@ -105,7 +105,7 @@ module mode_realign_chain_tb;
     `include "bench/dvd/reader_fw.svh"   // the player CPU: the reader's parse jobs (phase 3)
     dvd_iso_reader #(.NAV_CAP(8)) dut (
         `READER_FW_PORTS
-        .trick_en(1'b0), .trick_tier(2'd0), .trick_rev(1'b0), .trick_go(1'b0),   // trick play off (a new input floats Z)
+        .trick_en(1'b0), .trick_tier(2'd0), .trick_rev(1'b0), .trick_go(1'b0), .seg_cut(1'b0),   // trick play off (a new input floats Z)
         .cc_btns(1'b0),   // issue #176 hold off: a new input floats Z unless tied
         // new reader inputs tied off: a floating input is X, and X on
         // agl_vm_en would poison the angle resolve (see the port comments).
@@ -432,10 +432,11 @@ module mode_realign_chain_tb;
     // screen"), so the mount window (dvd/mode_realign.sv header) closes once the settle
     // time has run -- this bench's edge is a MID-TITLE switch, long after that.
     mode_realign #(.WDOG(20000), .MOUNT_SETTLE(16'd64)) mr (
+        .item_start(1'b0), .item_win(),
         .clk(clk), .rst_n(rst_n), .tick(1'b1),
         .mode_edge(mode_edge),
         .in_title(cell_ready), .dvd_mode(cell_ready), .lin_mode(1'b0),
-        .still_active(1'b0), .hold_freeze(1'b0),
+        .still_active(1'b0), .parked(1'b0), .hold_freeze(1'b0),
         .nav_flush(load_flush), .dsi_commit(ph_cmt), .dsi_stream(1'b0),
         .dsi_nv_pck_lbn(ph_lbn), .lin_blk(32'd0),
         .seek_ack(seek_ack), .jump_ack(1'b0), .keep_vbuf(keep_vbuf),

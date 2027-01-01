@@ -30,6 +30,7 @@ module resample_addrgen (
   output_frame, output_frame_valid, output_frame_rd,
   progressive_sequence, progressive_frame, top_field_first, repeat_first_field, mb_width, mb_height, horizontal_size, vertical_size,
   informative,               // DVD-FORK (film evidence gate): this displayed picture carried real evidence
+  output_mbw, geom_stale,                           // DVD-FORK FIX (2026-12-29): the held picture is not laid out as mb_width says
   output_pts, output_pts_valid, output_pts_2nd,     // DVD-FORK (PTS association): the waiting picture's tag (disp_sched reads it in mpeg2video)
   interlaced, deinterlace, persistence, repeat_frame,
   disp_wr_addr_full, disp_wr_addr_en, disp_wr_addr_ack, disp_wr_addr,
@@ -85,6 +86,14 @@ module resample_addrgen (
   input       [32:0]output_pts;
   input             output_pts_valid;
   input             output_pts_2nd;
+  /* DVD-FORK FIX (2026-12-29): THE HELD PICTURE'S SHAPE. mb_width is the stream's latest sequence
+   * header, and it is the line stride in memory. A header with another width (a 480-wide SVCD film,
+   * then its 704-wide menu) arrives while the old picture is still on screen, for as long as the new one
+   * takes to decode and come due. Until then the old picture was read at the new stride: sheared, and
+   * green where the old frame ends (measured on the rig). So the picture's own width comes with it, and
+   * geom_stale says "what is on screen cannot be read right now"; emu shows black. 0 = nothing yet. */
+  input        [7:0]output_mbw;
+  output reg        geom_stale;
   input             top_field_first;
   input             repeat_first_field;
   input         [7:0]mb_width;                 // par. 6.3.3. width of the encoded luminance component of pictures in macroblocks
@@ -1263,6 +1272,8 @@ module resample_addrgen (
       disp_y_sat <= (image == FRAME) ? ((disp_y_sat == 2'd2) ? 2'd2 : disp_y_sat + 2'd1) : 2'd2;
     else disp_y_sat <= disp_y_sat;
 
+  wire to_frame = deinterlace && ~interlaced;   // the raster scans frames: a held picture is shown as one
+
   /* one output frame may have to be shown up to three times (par. 7.12) */
   always @(posedge clk)
     if (~rst)
@@ -1370,6 +1381,10 @@ module resample_addrgen (
        * Repeat last shown image.
        * If last shown image was a frame, show frame.
        * If last shown image was a field image, show both fields.
+       * DVD-FORK (VCD menus, 2026-12-28): unless the raster has changed shape since. A held
+       * picture (a menu still) is then shown the way the raster now scans: a frame's lines
+       * on an interlaced raster put its top half in one field and its bottom half in the
+       * other, for as long as it is held.
        *
        * DVD-FORK (field-parity corrector, hold arm, 2026-09-04): on par_hold_ins the
        * pair is emitted in the OTHER ORDER for this one visit. The junction then repeats
@@ -1389,18 +1404,18 @@ module resample_addrgen (
         case (last_image)
           FRAME:
             begin
-              image_0 <= FRAME;
-              image_1 <= NO_OUTPUT;
+              image_0 <= interlaced ? TOP    : FRAME;
+              image_1 <= interlaced ? BOTTOM : NO_OUTPUT;
             end
           TOP:
             begin
-              image_0 <= par_hold_ins ? TOP    : BOTTOM;
-              image_1 <= par_hold_ins ? BOTTOM : TOP;
+              image_0 <= to_frame ? FRAME     : par_hold_ins ? TOP    : BOTTOM;
+              image_1 <= to_frame ? NO_OUTPUT : par_hold_ins ? BOTTOM : TOP;
             end
           BOTTOM:
             begin
-              image_0 <= par_hold_ins ? BOTTOM : TOP;
-              image_1 <= par_hold_ins ? TOP    : BOTTOM;
+              image_0 <= to_frame ? FRAME     : par_hold_ins ? BOTTOM : TOP;
+              image_1 <= to_frame ? NO_OUTPUT : par_hold_ins ? TOP    : BOTTOM;
             end
           NO_OUTPUT:
             begin
@@ -1454,6 +1469,14 @@ module resample_addrgen (
     if (~rst) output_frame_sav <= 3'b0;
     else if (clk_en && (state == STATE_INIT) && pickup_go && ~tail_swallow) output_frame_sav <= output_frame;   // DVD-FORK: a swallowed pre-flush picture keeps the held one (trick_pin_tail)
     else output_frame_sav <= output_frame_sav;
+
+  reg [7:0] disp_mbw;                    // DVD-FORK FIX (2026-12-29): the picture on screen was decoded at this width
+  always @(posedge clk)
+    if (~rst) disp_mbw <= 8'd0;
+    else if (clk_en && (state == STATE_INIT) && pickup_go && ~tail_swallow) disp_mbw <= output_mbw;
+  always @(posedge clk)
+    if (~rst) geom_stale <= 1'b0;
+    else geom_stale <= (disp_mbw != 8'd0) && (disp_mbw != mb_width);
 
   /* determine frame, top, bottom sequence */
   always @(posedge clk)

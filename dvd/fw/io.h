@@ -143,12 +143,27 @@
 #define LGH_1X       (1u << 18)   /* drawn at 1x */
 #define LGH_GOOD     (1u << 19 | 1u << 28)   /* magic and format; whole units, not past the bitmap */
 #define IN_LOGO_COL  35  /*       [23:0] its colour [31:24] its speeds */
-#define FW_NIN       36
+#define IN_VCD       36  /* VCD/SVCD: the last menu key as a mailbox: [4:0] its code (pbc.h K_*), then */
+#define VCD_I_SEQ    5   /*        [8:5] counts presses */
+#define VCD_I_MENUS  9   /*        Disc Menus is On */
+#define VCD_I_SEEN   10  /*        [18:10] streams met since the last flush: audio 0xC1; then SVCD
+                          *        subtitles 0-3, CVD subtitles 0-3 (ps_demux.sv) */
+#define VCD_I_STC    19  /*        [31:19] the clock pictures are shown by, 90 kHz / 2048 */
+#define IN_SUB       37  /* dvd/cd_sub.sv, a VCD's subtitles: [7:0] a byte, and */
+#define SUB_I_PTS32  8   /*        bit 32 of its packet's PTS */
+#define SUB_I_LAST   0x10000000u /* it is its packet's last */
+#define SUB_I_PTS    0x20000000u /* the packet has a PTS */
+#define SUB_I_FIRST  0x40000000u /* it is its packet's first */
+#define SUB_I_FULL   0x80000000u /* it is there */
+#define IN_SUB_PTS   38  /*        the PTS, [31:0] */
+#define FW_NIN       39
 
 #define TRK_F_FF     0x1u
 #define TRK_F_REW    0x2u
 #define TRK_F_ALLOW  0x4u
 #define TRK_F_EDGE   0x8u
+#define TRK_F_TRG_SH 4        /* a VCD's auto pause (dvd/cd_trig.sv): [16:4] the triggered picture's time, on
+                               * VCD_I_STC's scale, and [20:17] a count of them, 0 since a flush */
 
 #define CHAP_PREV      0x100u
 
@@ -158,6 +173,8 @@
 #define SCR_F_MENU_NAV 0x02u
 #define SCR_F_LIN_SEEK 0x08u
 #define SCR_F_DSI_BUSY 0x20u
+#define SCR_F_AUD_DRY  0x40u   /* aud_drained: the audio path has played out */
+#define SCR_F_VBUF_EMPTY 0x80u /* the decoder's bitstream buffer is empty */
 
 #define LIN_C_EN       (1u << 16)
 #define LIN_C_RAW      (1u << 17)
@@ -225,7 +242,26 @@
 #define TRK_O_REL    3   /*        need_rel: exited, FF/REW not yet both released */
 #define TRK_O_NENT   16  /*        n_entries [31:16] (telemetry; unused in the core) */
 #define OUT_TRK_RBN  21  /*        the entry / exit seek's target, written before the strobe */
-#define FW_NOUT      22
+#define OUT_VCD      22  /* VCD/SVCD (rd_vcd.h): the levels below */
+#define VCD_O_SID    0   /*        the video stream to decode, 0xE0 + this [1:0] */
+#define VCD_O_MENU   2   /*        a menu is up: the D-pad is its */
+#define VCD_O_AUD    3   /*        the MPEG audio stream, 0xC0 + this */
+#define VCD_O_CH     4   /*        [5:4] 0 both channels, 1 the left on both sides, 2 the right */
+#define VCD_O_SUB    6   /*        subtitles on */
+#define VCD_O_SKIND  7   /*        [7] 1: SVCD's (0xBD 0x70), 0: CVD's; [9:8] a CVD's stream */
+#define VCD_O_PAUSE  10  /*        the disc's own pause: its edges set and clear emu's pause_q */
+#define VCD_O_TRICK  11  /*        a film plays: FF/REW held are trick play's */
+#define OUT_SUB      23  /* cd_sub: [7:0] a byte for spu_decode; the bits below */
+#define SUB_O_FIRST  8   /*        it is the unit's first */
+#define SUB_O_PUSH   0x200u /*     changes: take this byte */
+#define SUB_O_POP    0x400u /*     changes: IN_SUB's byte has been read */
+#define SUB_O_PTS32  11
+#define OUT_SUB_PTS  24  /*        the unit's PTS, [31:0] */
+#define OUT_SUB_HX   25  /* an SVCD subtitle's second highlighted area (dvd/cd_hl2.sv): [31] there is
+                          *        one [29:20] first [17:8] last column, 704 to a line */
+#define OUT_SUB_HY   26  /*        [21:12] first [9:0] last line */
+#define OUT_SUB_HC   27  /*        its colours, as HW_COLI */
+#define FW_NOUT      28
 
 /* ---- PULSE bits (fw_io NPULSE) ---- */
 #define PULSE_SEEK    0x1u   /* scrub_seek_pulse */

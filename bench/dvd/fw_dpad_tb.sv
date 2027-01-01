@@ -114,7 +114,7 @@ module fw_dpad_tb;
         .jump_base(r_base), .jump_off(r_off), .pend(r_pend), .pend_dir(r_pdir), .pend_n(r_n),
         .pend_min(r_min), .pend_sec(r_sec), .pend_evt(r_evt), .pend_fail(r_fail));
 
-    wire [22*32-1:0] out_flat;
+    wire [23*32-1:0] out_flat;
     // seek_time as emu.sv wired it before the port: the RTL D-pad's pend fields, the mode's
     // live clock (lin_rate's while time_ok, as packed BCD, else the DVD playhead) and title
     wire [16:0] r_psecs;  wire r_pok;
@@ -160,13 +160,13 @@ module fw_dpad_tb;
     // answered at once with 0, so JOB reads "no job" and rd_pass does nothing.
     wire io_rw_stb;
     wire io_vw_stb, io_hw_stb;
-    fw_io #(.NIN(36), .NOUT(22), .NEV(32), .NPULSE(16), .NCAP(2), .NEVS(4), .NDAT(3), .RW_EN(1)) io (
+    fw_io #(.NIN(37), .NOUT(23), .NEV(32), .NPULSE(16), .NCAP(2), .NEVS(4), .NDAT(3), .RW_EN(1)) io (
         .rw_stb(io_rw_stb), .rw_we(), .rw_addr(), .rw_wdata(), .rw_ack(io_rw_stb), .rw_rdata(32'd0),
         .vw_stb(io_vw_stb), .vw_ack(io_vw_stb), .vw_rdata(32'h8000_0000),   // the VM: claimed, idle
         .hw_stb(io_hw_stb), .hw_ack(io_hw_stb), .hw_rdata(32'h8000_0000),   // the HLI window: the same
         .clk(clk), .rst(rst),
         .io_addr(io_addr), .io_wdata(io_wdata), .io_sel(io_sel), .io_we(io_we),
-        .io_stb(io_stb), .io_ack(io_ack), .io_rdata(io_rdata), .in_flat({{7{32'd0}} /* 35..29: the status line's and the logo's */, in_flat}),
+        .io_stb(io_stb), .io_ack(io_ack), .io_rdata(io_rdata), .in_flat({{8{32'd0}} /* 36..29: the status line's and the logo's */, in_flat}),
         .out_flat(out_flat),
         .ev_pulse({17'd0 /* the overlays' */, 4'd0, dn, up, lf, rt, cancel, f_commit, 1'b0, 1'b0, flush, mount, 1'b0}),
         .pulse_out(pulse), .ev_dat({lin_blk, 64'd0}), .cap_in({1'b0, want}), .io_err(io_err));

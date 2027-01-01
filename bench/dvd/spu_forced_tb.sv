@@ -45,7 +45,7 @@ module spu_forced_tb;
     wire  [3:0]  alpha0, alpha1, alpha2, alpha3, col0, col1, col2, col3;
 
     spu_decode dut (
-        .h_own(1'b0), .h_raddr(16'd0), .h_q(), .h_we(1'b0), .h_waddr(16'd0),
+        .h_own(1'b0), .h_raddr(17'd0), .h_q(), .h_q2(), .h_we(1'b0), .h_we2(1'b0), .h_waddr(17'd0),
         .clk(clk), .rst_n(rst_n), .enable(1'b1), .forced_only(forced_only),
         .interlaced(1'b0), .menu_mode(1'b0), .title_menu(1'b0), .new_cell(1'b0), .newcell_load(),
         .sp_byte(sp_byte), .sp_valid(sp_valid), .sp_frame_start(sp_frame_start),

@@ -62,9 +62,8 @@ VCD and SVCD carry no copy protection of any kind, so playing one from the drive
 nothing past step 2 above — no libdvdcss, no region. Insert the disc and it plays, exactly
 like a DVD-Video disc.
 
-The same one-track limitation as a [ripped VCD/SVCD image](vcd-svcd.md) applies: a
-multi-movie disc, or a disc with CD-DA audio tracks after the video, plays only the first
-data track.
+[Menus, chapters, sound tracks and subtitles](vcd-svcd.md#menus) work as they do from an image. CD audio
+tracks on a mixed disc do not play.
 
 Philips' earlier **[CD-i Digital Video](vcd-svcd.md#cd-i-digital-video-discs)** movie discs,
 labelled "Compact Disc Digital Video", play from the drive in the same way. Before mounting
