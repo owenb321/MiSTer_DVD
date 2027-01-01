@@ -594,9 +594,18 @@ the framework's Y/C encoder is off, the pins carry raw RGB, and the luma line sh
 stable colorless picture. The chroma standard (PAL/NTSC) is picked automatically once the
 encoder is on. See [Analog and CRT output](../video/analog-crt.md#turning-it-on).
 
+On a **SuperStation One** the factory `vga_mode=subcarrier` is right for composite and S-video,
+but DIP switch 3 has to be **down** for it. Up, it expects `vga_mode=svideo`.
+
 If `vga_mode` is set and other cores show color on the same cable but the DVD core does
 not — or an NTSC disc shows color while a PAL disc is B&W — that is worth
 [reporting](reporting-a-bug.md), along with the OSD's reported resolution line.
+
+### Fine diagonal or vertical lines over composite on a SuperStation One
+
+v0.12.0 and earlier show faint, fine lines over the whole picture, menus included, with
+`vga_mode=subcarrier`. Later versions do not. On an older version, use the `svideo` setup
+(DIP switch 3 up). No other board is affected.
 
 ### Dark scenes show bands or contours on a CRT
 
