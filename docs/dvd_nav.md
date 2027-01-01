@@ -341,6 +341,12 @@ python3 tools/iso_nav_check.py /path/to/disc.iso
 
 ## Transport: gamepad seek + pause (`feature/transport-seek-pause`)
 
+> **Firmware since 2026-12-24 (`feature/fw-spike`, local):** hold-to-seek and the transport
+> clocks' seconds→BCD conversion run on the player CPU (`dvd/fw/scrub.h`, `dvd/fw/player.c`).
+> `dvd/scrub_ctrl.sv` and `dvd/secs_bcd.sv` are no longer compiled. They stay as the
+> specification and the bench oracles (`run_fw_scrub.sh`, `run_fw_xform.sh`), so everything
+> below about their behaviour still holds; `docs/firmware_model.md` §4b explains the port.
+
 The reader exposes a **cell-granular seek** and the display pipeline a **pause**, both driven
 by the gamepad (`joystick_0`, previously wired to `hps_io` but unused). This is the reusable
 seek primitive that later unlocks chapters, fast-forward/skip, and menu "play title" — those

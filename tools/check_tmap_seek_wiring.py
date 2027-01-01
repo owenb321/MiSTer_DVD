@@ -13,6 +13,10 @@ passes every module bench, and quietly breaks the feature:
     the HUD previews another -- the defect this feature exists to remove;
   * dpad_tm_v set outside a DVD title (a linear file, a menu): a time map that is
     not the playing title's, or none;
+  * dpad_tm_v's window closed by a cycle count instead of the firmware's jump ack:
+    the scrub is firmware, which takes the jump a pass after the fire, so a window
+    sized for the RTL's two clocks had always closed by the seek and every gesture
+    took its sector fallback (it did, on the firmware branch, until the dpad port);
   * seek_time's bar left ungated / the HUD mux not holding the answer: after the
     fire the preview becomes an interpolation of the fallback sector again;
   * a save-state restore's landing seek (dvd/vm_snap.sv rst_seek_pulse,
@@ -37,6 +41,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.join(HERE, '..')
 sys.path.insert(0, HERE)
 from check_hl_btnn_wiring import strip_comments, instantiation_body  # noqa: E402
+from check_fw_io_wiring import scrub_wire                            # noqa: E402
+
+PLAYER_C = os.path.join(ROOT, 'dvd', 'fw', 'player.c')
 
 
 def port_expr(body, port):
@@ -58,7 +65,7 @@ def toks(e):
     return set(re.findall(r'[A-Za-z_]\w*', e or ''))
 
 
-def check(path):
+def check(path, player=PLAYER_C):
     src = strip_comments(open(path).read())
     bad = []
     rd = instantiation_body(src, 'dvd_iso_reader')
@@ -96,14 +103,20 @@ def check(path):
                        ('rst_seek_rbn', 'rst_seek_rbn')):
         if port_expr(vs, port) != want:
             bad.append('vm_snap .%s must drive %s' % (port, want))
-    sc = instantiation_body(src, 'scrub_ctrl')
-    if port_expr(sc, 'tm_title') != 'cell_ready':
-        bad.append("scrub_ctrl .tm_title is '%s', must be cell_ready (DVD titles only)" % port_expr(sc, 'tm_title'))
-    if 'seek_live_secs_w' not in toks(port_expr(sc, 'live_secs')):
-        bad.append("scrub_ctrl .live_secs must carry seek_time's live clock (seek_live_secs_w)")
-    sb = instantiation_body(src, 'secs_bcd')
-    if not {'scrub_tgt_ok', 'scrub_tgt_secs'} <= toks(port_expr(sb, 'secs2')):
-        bad.append("secs_bcd .secs2 is '%s' -- the scrub's time target is never converted" % port_expr(sb, 'secs2'))
+    # hold-to-seek is firmware (dvd/fw/scrub.h): its inputs are emu's scrub_* wires
+    if scrub_wire(src, 'tm_title') != 'cell_ready':
+        bad.append("scrub_tm_title is '%s', must be cell_ready (DVD titles only)" % scrub_wire(src, 'tm_title'))
+    pc = re.sub(r'/\*.*?\*/', '', open(player).read(), flags=re.S)
+    # the scrub's DVD live base is the playhead (IN_LIVE_BCD = whole_eltm_w, check_fw_io_wiring),
+    # decoded in the firmware -- seek_time's live_secs_o, which it replaced
+    if not re.search(r'in->live_secs\s*=\s*live_dec\(\s*FW_IN\(\s*IN_LIVE_BCD\s*\)\s*\)', pc) or \
+            not re.search(r'live_secs\s*=\s*sk_bcd_secs\(\s*raw\s*\)', pc):
+        bad.append("player.c's scrub live base is not the decoded DVD playhead (live_dec(FW_IN(IN_LIVE_BCD)))")
+    # ...and the third clock slot shows its time target while valid, chosen inside the
+    # firmware (the BCD converter is firmware too, and so is lin_rate, whose preview the
+    # slot shows otherwise: bench/dvd/fw_linrate_tb.sv)
+    if not re.search(r'put_bcd\(\s*2\s*,\s*tok\s*\?\s*ts\s*:', pc):
+        bad.append("player.c no longer converts the scrub's time target in slot 2 (put_bcd(2, tok ? ts : ...))")
 
     # (the reset also assigns it: look for the latch among every assignment)
     if 'seek_prev_secs_w' not in [x.strip() for x in re.findall(r'dpad_tm_s\s*<=\s*([^;]*);', src)]:
@@ -112,12 +125,32 @@ def check(path):
     if not m or not {'cell_ready', 'menu_active', 'seek_prev_ok_w'} <= toks(m.group(1)) \
             or '!menu_active' not in m.group(1).replace(' ', ''):
         bad.append('dpad_tm_v must require cell_ready && !menu_active && seek_prev_ok_w')
+    # the window closes on the firmware's answer to the jump (PULSE_JUMP_ACK goes out in
+    # the same store as the seek it causes: bench/dvd/fw_scrub_tb.sv [ack]), never on a count
+    if not re.search(r"if\s*\(\s*fw_jump_ack\s*\|\|\s*scrub_seek_pulse\s*\)\s*dpad_tm_v\s*<=\s*1'b0\s*;", src):
+        bad.append("dpad_tm_v must be cleared on (fw_jump_ack || scrub_seek_pulse): the firmware "
+                   "answers a jump a pass after the fire")
+    if re.search(r'\bdpad_tm_age\b', src):
+        bad.append('dpad_tm_age is back: a cycle-count window expires before the firmware seeks')
+    if not re.search(r'wire\s+fw_jump_ack\s*=\s*fw_pulse\[2\]\s*;', src):
+        bad.append('fw_jump_ack is not PULSE_JUMP_ACK (fw_pulse[2])')
 
-    st = instantiation_body(src, 'seek_time')
-    ba = port_expr(st, 'bar_active')
-    if ba != "1'b0":
-        bad.append("seek_time .bar_active is '%s' -- must be tied off: nothing previews an "
-                   "interpolated sector any more" % ba)
+    # The preview is firmware (dvd/fw/seek.h; seek_time's bar arm, tied off for this issue,
+    # was not ported). dpad_tm_s/v above latch it at dpad_jump_fire, so every write of
+    # OUT_SEEK_PREV must come AFTER the strobe's post-fire HUD write: written before it, a
+    # fired gesture's own pass would replace the answer the latch is about to take
+    # (docs/firmware_model.md 4b, the [seam] lesson; bench/dvd/fw_dpad_tb.sv [seam]).
+    # OUT_SEEK_PREV is written only inside seek_pass(), and main calls seek_pass() only
+    # after the post-strobe HUD write.
+    anchor = re.search(r'if\s*\(\s*hud\s*!=\s*dp_hud\s*\)\s*\{\s*FW_OUT\(\s*OUT_DPAD\s*\)', pc)
+    fn = re.search(r'\bvoid\s+seek_pass\s*\([^)]*\)\s*\{', pc)
+    body = (fn.end(), pc.find('\n}', fn.end())) if fn else (0, 0)
+    writes = [m.start() for m in re.finditer(r'FW_OUT\(\s*OUT_SEEK_PREV\s*\)\s*=', pc)]
+    calls = [m.start() for m in re.finditer(r'\bseek_pass\s*\(', pc) if not fn or m.start() != fn.start() + pc[fn.start():].find('seek_pass')]
+    if not anchor or not fn or not writes or not calls or \
+            any(not body[0] <= w < body[1] for w in writes) or min(calls) < anchor.start():
+        bad.append('player.c writes OUT_SEEK_PREV before the D-pad strobe (or not at all): the '
+                   'time-seek latch would take the next answer, not the fired one')
 
     m = re.search(r'wire\s+\[31:0\]\s+hud_prev_time\s*=\s*([^;]*);', src)
     if not m or not re.match(r'\(\s*dpad_hold\s*\|\|\s*dpad_pend\s*\)\s*\?\s*seek_prev_time_w', m.group(1).strip()):
@@ -158,13 +191,17 @@ def red():
         ('R12 the restore pops the HUD',
          '                  | scrub_seek_pulse\n                  | trick_seek_pulse\n                  | dpad_pend_evt;',
          '                  | seek_any_pulse\n                  | dpad_pend_evt;'),
+        ('R13 the window expires by count again',
+         "if (fw_jump_ack || scrub_seek_pulse) dpad_tm_v <= 1'b0;",
+         "if (dpad_tm_age == 2'd1 || scrub_seek_pulse) dpad_tm_v <= 1'b0;"),
+        ('R14 the window never closes on a refused jump',
+         "if (fw_jump_ack || scrub_seek_pulse) dpad_tm_v <= 1'b0;",
+         "if (scrub_seek_pulse) dpad_tm_v <= 1'b0;"),
         ('R2 the time is not seek_time\'s', 'dpad_tm_s     <= seek_prev_secs_w;', 'dpad_tm_s     <= 17\'d0;'),
         ('R3 time seeks outside a DVD title', 'dpad_tm_v     <= cell_ready && !menu_active && seek_prev_ok_w;',
          'dpad_tm_v     <= seek_prev_ok_w;'),
-        ('R4 seek_time interpolation back on', ".bar_active      (1'b0),", '.bar_active      (bar_active_w),'),
-        ('R7 a held scrub seeks by time in a linear file', '.tm_title        (cell_ready),', ".tm_title        (1'b1),"),
-        ('R8 the scrub time never reaches the HUD', '.secs2 (scrub_tgt_ok ? scrub_tgt_secs : lin_prev_secs_w),',
-         '.secs2 (lin_prev_secs_w),'),
+        ('R7 a held scrub seeks by time in a linear file', 'wire        scrub_tm_title    = cell_ready;',
+         "wire        scrub_tm_title    = 1'b1;"),
         ('R5 HUD does not hold the answer', 'wire [31:0] hud_prev_time = (dpad_hold || dpad_pend) ? seek_prev_time_w',
          'wire [31:0] hud_prev_time = (dpad_pend) ? seek_prev_time_w'),
     ]
@@ -177,12 +214,36 @@ def red():
     cases.append(('R6 connection only in a comment',
                   emu.replace('.seek_tm_req    ((scrub_seek_pulse & (dpad_tm_v | scrub_tm_req)) | rst_seek_pulse),',
                               ".seek_tm_req    (1'b0), // was ((scrub_seek_pulse & (dpad_tm_v | scrub_tm_req)) | rst_seek_pulse)")))
-    for label, text in cases:
+    pc = open(PLAYER_C).read()
+    a = 'put_bcd(2, tok ? ts : lin.prev_secs);'
+    if pc.count(a) != 1:
+        print('  BROKEN R8: anchor found %d times in player.c' % pc.count(a))
+        rc = 1
+    a4 = '        dpad_pass(ev, now,'
+    a15 = 'in->live_secs  = live_dec(FW_IN(IN_LIVE_BCD));'
+    for lb, x in (('R4', a4), ('R15', a15)):
+        if pc.count(x) != 1:
+            print('  BROKEN %s: anchor found %d times in player.c' % (lb, pc.count(x)))
+            rc = 1
+    pm = [('R8 the scrub time never reaches the HUD', pc.replace(a, 'put_bcd(2, lin.prev_secs);')),
+          ('R4 the preview written before the strobe',
+           pc.replace(a4, '        seek_pass(FW_IN(IN_CHAP), 0);\n' + a4)),
+          ('R16 the preview written outside seek_pass, before the strobe',
+           pc.replace(a4, '        FW_OUT(OUT_SEEK_PREV) = sk_out;\n' + a4)),
+          ('R15 the scrub base is the title length', pc.replace(a15, 'in->live_secs  = FW_IN(IN_T_SECS);'))]
+    for label, text, ptext in [(lb, t, None) for lb, t in cases] + [(lb, emu, t) for lb, t in pm]:
         with tempfile.NamedTemporaryFile('w', suffix='.sv', delete=False) as f:
             f.write(text)
             tmp = f.name
-        bad = check(tmp)
+        ptmp = PLAYER_C
+        if ptext is not None:
+            with tempfile.NamedTemporaryFile('w', suffix='.c', delete=False) as f:
+                f.write(ptext)
+                ptmp = f.name
+        bad = check(tmp, ptmp)
         os.unlink(tmp)
+        if ptext is not None:
+            os.unlink(ptmp)
         print(('  ok     %s -> %s' % (label, bad[0])) if bad else ('  MISSED %s' % label))
         rc |= 0 if bad else 1
     return rc

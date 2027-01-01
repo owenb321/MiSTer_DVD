@@ -215,6 +215,14 @@ module lin_rate #(
     wire [23:0] total_blk_c = (total_blk > 32'h00FF_FFFF) ? 24'hFF_FFFF : total_blk[23:0];
     wire [23:0] prev_rbn_c  = (prev_rbn  > 32'h00FF_FFFF) ? 24'hFF_FFFF : prev_rbn[23:0];
     reg         prev_new;               // prev_rbn_l has not been resolved yet
+    // DVD-FORK FIX (2026-12-24, found by the firmware port; this module is now the bench
+    // oracle for dvd/fw/linrate.h and no longer compiled): a preview target that changes
+    // in the very cycle S_IDLE starts the PREV job re-requests it, but the start's clear
+    // below came later in this block and won, so the new target was never converted (a
+    // jump raises bar_active one cycle before it moves the target: the preview clock kept
+    // the OLD target's time until the target moved again). The start now keeps a
+    // same-cycle re-request.
+    wire        prev_reload = !mount && prev_req && (!prev_new || (prev_rbn_c != prev_rbn_l));
     reg         tot_seen;               // total_time resolved at least once
     reg         cur_seen;
     reg         ok_d;                   // blk10_ok delayed, for the first-arm
@@ -314,7 +322,7 @@ module lin_rate #(
                         st <= S_MUL;
                     end else if (blk10 != 24'd0) begin
                         if (req[J_PREV]) begin
-                            job <= J_PREV; req[J_PREV] <= 1'b0;
+                            job <= J_PREV; req[J_PREV] <= prev_reload;
                             mul_a <= prev_rbn_l;
                             divisor <= blk10;
                             st <= S_MUL;

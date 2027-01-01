@@ -3,8 +3,10 @@
  * bench/dvd/fw_cpu_tb.sv, tools/rv32_iss.py, and the host (-DFW_HOST). */
 #include "mmio.h"
 
-static volatile int32_t  vi[8] = { 0, 1, -1, 7, -7, 0x7fffffff, (int32_t)0x80000000, 12345 };
-static volatile uint8_t  vb[8] = { 0x00, 0x7f, 0x80, 0xff, 0x12, 0x34, 0x56, 0x78 };
+/* volatile so gcc cannot fold the operands; .rodata by hand, as gcc files const volatile
+ * under .data, which link.ld refuses; .rovol is placed in .text by link.ld */
+__attribute__((section(".rovol.vi"))) static const volatile int32_t vi[8] = { 0, 1, -1, 7, -7, 0x7fffffff, (int32_t)0x80000000, 12345 };
+__attribute__((section(".rovol.vb"))) static const volatile uint8_t vb[8] = { 0x00, 0x7f, 0x80, 0xff, 0x12, 0x34, 0x56, 0x78 };
 static uint32_t crc_tab[256];
 
 /* The M instructions forced with inline asm: a C '/' lets gcc branch around the spec's

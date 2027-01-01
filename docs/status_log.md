@@ -20,7 +20,7 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
 
 ---
 
-## Firmware model: plan + phase 0 (2026-12-23/24; no firmware built)
+## Firmware model: plan, phase 0, phase 1, phase 2 under way (2026-12-23/24; local branches)
 
 - **What:** a plan to move the control plane (the reader's parse states, the VM, `nav_pci`'s
   decisions, the transport math, telemetry) onto an RV32IM soft CPU running C, with the decoders
@@ -55,8 +55,152 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
   Decided (maintainer, 2026-12-24): **on-chip first**. All firmware stays in an on-chip TCM
   paid for by retired blocks' M10K; the DDR3 boot copy and `ram2` arbiter are built only if the
   code outgrows it.
-- **Next concrete step:** phase 2, the transport math into C, which puts `fw_cpu_sys` in the core
-  (a reduced build is allowed) and retires its first modules.
+- **Phase 2 pilot (2026-12-24, `feature/fw-spike`, local):** `secs_bcd` is now firmware.
+  `dvd/fw_io.sv` is the CPU's register block (IN/OUT words, TIME_US, a W1C event latch, a sticky
+  IO_ERR that goes to telemetry word 26 [5]). `dvd/fw/io.h` holds the slot map,
+  `dvd/fw/xform.h` the pure functions, and `dvd/fw/player.c` the main loop. Gate:
+  `run_fw_xform.sh` uses the retired RTL as the oracle (worst update 1,923 cycles against a
+  2,700 bound; 7 red arms), plus `check_fw_io_wiring.py` (10 red arms).
+  **The full core does not fit with the CPU in it:** 42,344 ALMs needed (101 %), 4,271 / 4,191
+  LABs. `fw_cpu_sys` costs 923 ALMs in the core; secs_bcd returned ~108.
+- **Phase 2, `scrub_ctrl` → `dvd/fw/scrub.h` (2026-12-24, commit 91d17090):** `fw_io` gained an
+  edge capture (each change of the hold vector stamped with its cycle), so ticks and tiers are
+  the RTL's bit for bit and only the outputs are late. It also gained a PULSE register for the
+  seek strobes and write-only OUT words. Two seams had assumed the RTL's next-cycle timing (the
+  jump operands, the audio-CD span window). They are now latched and handshaked.
+  `run_fw_scrub.sh`: 6 arms against the retired RTL, with directed crossing and refused-jump
+  gestures added after the red run found those mutants uncaught. Fit: SEED 9 missed by
+  5 LABs; **SEED 13 routes** (41,479 ALMs) but clk_dec is 83.75 MHz, under the 86 MHz release
+  threshold, so it packs `MARGINAL`. ⚠ **M10K 549 / 553**: the CPU's TCM and I-cache cost
+  ~21, and the core is below the ≥ 20-free floor in M10K too.
+- **Phase 2, `lin_rate` → `dvd/fw/linrate.h` (2026-12-24):** `fw_io` gained stamped events and an
+  event data latch (the PTS with the reader position of its own cycle), and an `EV_OVR` flag.
+  The firmware takes PTS, mount, flush and tick in the order they happened.
+  `run_fw_linrate.sh` runs the real image against `lin_rate.sv`: 10 segments over every
+  mode, with the event order directed. Pass budget: converting a clock word only when its
+  seconds change took an idle pass from 3,054 to 1,539 cycles. The update bound is now
+  200 µs (a sixth of the HUD's reload). Accepted differences are in `linrate.h`. The port
+  found an RTL bug: `lin_rate` lost a preview re-request in the cycle its engine started the job
+  (fixed in the oracle). **Fit SEED 13 (the sweep's pin): 41,382 ALMs, clk_dec 89.67 MHz, timing-clean**;
+  `fw_io` grew to 471 ALMs.
+  **HIL on .149** against the phase 0 build: DVD-VR totals and title stepping, SVCD scrub,
+  WAV, `.mpg` rewind, DVD D-pad and 6 s holds all match; `hil_suite` 14 checks, 0 regressions.
+- **Phase 2, `dpad_seek` → `dvd/fw/dpad.h` (2026-12-24):** every seam keeps its wire; the
+  presses, cancel and DSI commit are events, nav_dsi's table port an IN slot and an OUT word.
+  The resolve runs whole in one pass and is trusted only if `dsi_busy` (new, one register in
+  `emu.sv`: a packet's first byte to its commit or a flush) is low and no commit or flush is
+  pending after the reads. That also closes an RTL hole: `dpad_seek` could resolve between two
+  DSI byte strobes, pairing a new packet's base with the old table. `run_fw_dpad.sh` runs
+  both against real `nav_dsi` instances. **A regression found on the way, from the scrub port
+  (91d17090, never shipped):** the D-pad time-map seek's pairing window (`dpad_tm_v`) closed
+  two clocks after the fire, the RTL scrub's latency, so with the firmware's one-pass latency
+  every DVD gesture took its sector fallback. It now closes on the firmware's jump ack.
+  Bench fixes from the red runs: `fw_linrate_tb` gained the PTS-before-flush case (only it
+  tells stamps from the table order) and a publishable rate in the en-low segment (it hid
+  the `en` mutant). The seed recorded for the lin_rate fit was wrong: SEED 13, not 9.
+- **The dpad fit (SEED 13, 2026-12-25): timing-clean** (clk_dec 93.6, clk_mem 102.1), 41,410
+  ALMs needed, 549 M10K. By entity `dpad_seek` −252 and `fw_io` +71 (542 now); the device total
+  moved +28, inside the packing slack of a 99 % fit, so ports are measured by entity.
+  `seek_time` still holds 4 M10K (all four shadows survive synthesis).
+- **HIL on .149 found a regression the benches missed, fixed (18fdc088):** every DVD D-pad seek
+  read `flags.tmap 0` (sector fallback) where v0.12.0's baseline reads 1 (Black Hawk Down). The
+  firmware cleared the HUD word's pend bit before the fire strobe; emu's time-seek latch reads
+  seek_time's `prev_ok` at the fire, a cycle behind pend. Fixed by holding pend over the strobe;
+  `fw_dpad_tb [seam]` checks that order. The fixed image went in by `quartus_cdb --update_mif` +
+  `quartus_asm` on the fitted design, no refit (`DVD_fwspike_20261225_0503`, the first board
+  boot of an updated image): `tmap 1` both directions, 0 lates. `.mpg` and VCD D-pad and DVD
+  FF/REW taps match the control build. ⏳ An `.mpg` SEEK BACK preview read later than the live
+  clock on BOTH builds (pre-existing, or the screenshot instrument's HUD toggling): a lead.
+- **Bench speed (f79a118e):** the CPU-in-the-loop benches run under Verilator (a `--red` suite
+  in about a minute, was 15–25), and `[pass]` gates the 5,400-cycle pass budget; measuring it
+  found and fixed two overruns (`firmware_model.md` §8).
+- **The seek_time port (2026-12-25, local):** the preview's two live arms (D-pad, chapter)
+  are `dvd/fw/seek.h`; the tables stay in logic as `dvd/seek_map.sv` (one 256 × 24 RAM read
+  through a window, its lost-write flag in telemetry word 26 bit 6). The answer is written after
+  the strobe (the dpad lesson), checked statically (`check_tmap_seek_wiring.py` R4/R16) and in
+  `fw_dpad_tb` (`seek_time.sv` as oracle; new `[prev]`, `[seam]` extended). Gates green except
+  **linrate `[pass]`: worst 5,418 against 5,400**. The cause is not the preview's work but the
+  2 KiB I-cache: the hot loop is ~3.6 KB, and each port's layout shift moves the worst pass
+  ±400 cycles (`firmware_model.md` §4b "The I-cache", with the measured fixes and the three
+  reverted). ⏳ **Maintainer decision:** a 4 KiB I-cache, a budget re-based on the requirement,
+  or shaving per port.
+- **The seek fit (SEED 13): timing-clean** (clk_dec 90.63, clk_mem 97.07), 41,274 ALMs
+  (−136), **546 M10K (−3)**; by entity `seek_time` −321/−4 M10K, `seek_map` +19/+1, `fw_io`
+  +42.
+- **✅ Seek HIL on .149** against `DVD_fwspike_20261225_0503`: DVD D-pad and chapter-burst
+  previews and landings identical to the second, `tmap 1` throughout; `.MPG` D-pad matches
+  within a second (`firmware_model.md` §4b "The seek HIL"). `fw_dpad` `--red` PASS.
+- **4 KiB I-cache (maintainer's decision, 2026-12-25):** VexRiscv regenerated with
+  `--iCacheSize 4096` in a pinned sbt/JDK 8 container (reproduction check: 2048 rebuilds the old
+  file byte for byte; `dvd/cpu/README.md`). Worst pass: linrate 5,418 → 4,394, dpad 3,792 →
+  2,963, scrub 3,840 → 2,639, xform 3,092 → 2,258. All firmware gates green.
+- **The 4 KiB fit (SEED 13): timing-clean** (clk_dec 94.3, clk_mem 94.88), 41,339 ALMs,
+  548 M10K (+2); `fw_cpu_sys` 898.8 ALMs (unchanged). ✅ Seek HIL on .149 = the 2 KiB build.
+- **The cdda_toc port (2026-12-25, `fw/toc-port`, parallel with `trick_ctrl`; merged after it):** the
+  track table's walk and skip resolver are `dvd/fw/toc.h`; the capture, the 1024 × 49 RAM,
+  the commit checks and a read window stay in logic as `dvd/toc_store.sv`. The firmware
+  scans each table once, then tracks the playhead's entry interval; a skip's target is read
+  by the store from its own port, its fire riding the jump ack's `FW_PULSE` store. A dropped
+  skip or a non-ascending table sets `toc_err` (telemetry word 26 [7]). Gate
+  `run_fw_toc.sh --red` (`cdda_toc.sv` is the oracle). Expected ≈ −150 to −250 ALM by
+  entity, M10K unchanged. Merged into `feature/fw-spike` after trick (cef83306; conflicts only
+  at the reserved join points). **The toc fit (SEED 13, `DVD_fwspike_20261225_1755`):
+  timing-clean** (clk_dec 92.07, clk_mem 95.21), 41,150 ALMs (−46 vs the trick fit), 548
+  M10K; by entity `cdda_toc` −403, `toc_store` +155, `fw_io` +70 (681) ≈ −178. Worst pass:
+  linrate 4,592, scrub 4,443, dpad 3,783. ✅ **HIL on .149** against the trick build: D2
+  (6 recordings) and D3 (5) step Next/Prev with `TITLE n/N`, the SVCD `.cue` steps `TR n/8`
+  with the CUE's totals, a `.mpg`'s 4:07 total, DVD chapters: the same HUD line for line, bar
+  one two-press Prev whose landing sat on the 3 s restart point (the control gives the same
+  `TT 4/6` on a timed repeat, 3/3 each). `toc_err` not read (the installed Main predates the
+  JSON field).
+- **Two bench results the merged firmware's longer pass moved, neither a firmware fault:**
+  `fw_linrate [bcd]` (a preview move one cycle after a PTS resolves on either rate; moves now
+  sit ≥ LAG from any PTS, as ticks do) and `fw_dpad` `prev_key` (caught only by a lucky random
+  tick; directed case D0t makes it deterministic). a4dcc3bb.
+- **`trick_ctrl` → `dvd/fw/trick.h` (parallel port, merged into `feature/fw-spike`
+  2026-12-25 as c96cabba; ✅ fit + HIL):** the state machine, tier ladder, `go`
+  pacing, entry/exit targets and TAIL_MAX are firmware. `trick_active`/`trick_tail` stay
+  flops in `emu.sv`, set and cleared by the firmware's strobes, so they change in the seek
+  strobe's cycle and the tail still ends at `seek_ack` in the RTL's cycle. `need_rel` (the
+  scrub's claim) and `rev`/tier go out before the strobe; a one-cycle break of the hold is an
+  event (`EV_TRK_BRK`). Trick's ranges: IN 26–28, OUT 20–21, PULSE 8–11, EVENT 14 (the rest
+  returned). `run_fw_trick.sh` (new, 8 arms incl. `[seam]` and a same-cycle `[tail]`);
+  worst pass linrate 4,394 → 4,497, dpad 2,963 → 3,049, scrub 2,639 → 2,974, trick 2,544
+  (`firmware_model.md` §4b "Seventh module").
+- **The trick merge's first compile failed in Quartus:** the port raised `NOUT`/`NPULSE` but
+  left `fw_out_flat` `[511:0]` and `fw_pulse` `[5:0]`. No bench sees `emu.sv`, so
+  `check_fw_io_wiring.py [map]` now requires both vectors to be `NOUT×32` and `NPULSE` wide.
+  **The trick fit (SEED 13, `DVD_fwspike_20261225_1506`): timing-clean** (clk_dec 88.75,
+  clk_mem 99.99), 41,196 ALMs (−143), 548 M10K; by entity `trick_ctrl` −97, `fw_io` +23.
+  ✅ **HIL on .149** against `DVD_fwspike_20261225_1147`: FF 10 s / REW 6 s / FF 3 s holds,
+  a tap, and a 25 s REW to the title's edge travel the same distances (within the
+  screenshot's few seconds), audio dropped in the hold, 0 drops on both.
+- **The fw_io trim (efca77fe; ✅ fit + HIL):** TIME_US retired (no reader), and the clock's
+  track-relative inputs (`lin_pos_blk`/`lin_tot_blk`/`cdda_prev_rel`, three subtractors)
+  formed in firmware (`read_lin_in`, `toc_bounds`) with `TOC_H_NAV` added to IN_TOC_HDR;
+  IN 0/1 returned, EV_DAT 2 still formed in hardware (latched with the PTS). New
+  `fw_toc_tb [lin]` arm. Fit `DVD_fwspike_20261225_1947`: timing-clean, **40,908 ALMs (−242)**,
+  548 M10K; `fw_io` 681 → 611. HIL on .149 = the toc build (track totals 9/9 at 2.5 s after a
+  skip). ⏳ scrub preview on hardware (a gamepad hold; the key daemon sends keyboard only).
+  ⚠ `fw_toc`'s worst pass is now 5,037 of 5,400 (the clock beside the scan, as on a CD).
+- **`ab_repeat` → `dvd/fw/ab.h` (9ca27e68; ✅ fit + HIL):** A-B repeat's state machine in
+  firmware on the D-pad's jump words (A-B's operands and direction 0 win a pass both fire, the
+  old mux's priority), the D-pad's DSI freshness, and `OUT_DPAD` [16:15] for the HUD state
+  (written before the strobe). EV_AB / EV_AB_CXL take the two event bits trick returned;
+  PULSE_AB_FIRE / _EVT (`NPULSE` 14). `run_fw_ab.sh` (new, 6 arms, 7 mutants; `ab_repeat.sv`
+  the oracle). Fit `DVD_fwspike_20261225_2115`: timing-clean, 40,925 ALMs (+17, noise),
+  registers −129. HIL on .149 = the trim build (the same 25 s loop, clear, Next Chapter
+  cancel). Then (update-MIF, `DVD_fwspike_20261225_2243`, HIL again = control): `ab_pass` split
+  by `FW_COLD` (`main` +348 → +212 bytes); a per-PC profile found `fw_pass.svh` counting the
+  boot after a bench CPU reset as a pass (four toc mutants "overran" by layout luck; fixed), and
+  the real worst pass a scan/lookup stack-up, now split across two passes (5,085 → 4,675);
+  dpad's D0t was vacuous (title 0 caps the preview) and now runs inside a title. ⚠ The hot run
+  is ~5.3 KB against the 4 KiB I-cache.
+- **Phase 2 is complete** (all eight transport blocks of §3 are firmware). Net against v0.12.0:
+  41,337 → 40,925 ALMs (−412) with the CPU and `fw_io` (~1,530) paid; 528 → 548 M10K.
+- **Next concrete step:** §7's stop rule: the phase-2 numbers and the projection for phases
+  3–5 go to the maintainer before phase 3 (the reader's parse states) starts. ⚠ 5 M10K free
+  against the ≥ 20 floor, and phase 3–4 code will not fit the 16 KB TCM.
 
 ---
 

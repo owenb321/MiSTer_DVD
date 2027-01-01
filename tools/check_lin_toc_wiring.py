@@ -1,16 +1,21 @@
 #!/usr/bin/env python3
 """check_lin_toc_wiring.py -- the track-table seams in dvd/emu.sv (format v2).
 
-The table (dvd/cdda_toc.sv) used to be audio-CD-only: every consumer in emu.sv
+The table (dvd/cdda_toc.sv; since the firmware port, its store dvd/toc_store.sv and its
+walk dvd/fw/toc.h, whose ports keep cdda_toc's names) used to be audio-CD-only: every consumer in emu.sv
 was gated on cdda_tracks_on = cdda_mode && valid. Format v2 (docs/dvd_vr.md §8)
 serves DVD-VR discs, VCD spans and flat files too, so the generic consumers now
 take toc_nav_on (valid && kind != flat). The modules' own benches are HANDED
 these values and cannot see a wrong wire, and emu.sv has no bench, so:
 
-    cdda_toc   .skip_req      chap_pulse & toc_nav_on   (was & cdda_mode_w: no VR skips)
-               .nav_on/.cur_blk10/.kind -> toc_nav_w / toc_blk10_w / toc_kind_w
-    lin_rate   .host_blk10    toc_blk10_w               (the Main's exact rate)
-               .lin_blk/.total_blk/.prev_rbn re-based on the recording under toc_nav_on
+    toc_skip_ev chap_pulse & toc_nav_on   (cdda_toc's .skip_req, now the firmware's
+               EV_TOC_SKIP; was & cdda_mode_w: no VR skips)
+    toc_store  .nav_on/.cur_blk10/.kind -> toc_nav_w / toc_blk10_w / toc_kind_w
+    lin_rate   (player firmware since phase 2: dvd/fw/linrate.h, behind fw_io)
+               IN_LIN_CTL carries toc_blk10_w            (the Main's exact rate)
+               lin_pos_blk (EV_DAT 2) re-based on the recording under toc_nav_on; the IN
+               words the firmware re-bases itself (read_lin_in, under IN_TOC_HDR's
+               TOC_H_NAV = toc_nav_w: check_fw_io_wiring.py)
     scrub_ctrl .title_*_rbn   cdda_trk_span, itself keyed on toc_nav_on
     seek_bar   .first/last_rbn toc_nav_on; .ticks_off includes toc_nav_on
     transport_hud .trk_mode   toc_nav_on && kind != DVD-VR  ("TR": CD and VCD)
@@ -19,7 +24,7 @@ these values and cannot see a wrong wire, and emu.sv has no bench, so:
                .chap_evt      toc_nav_on
     toc_rec_chg   the recording number changed (multi-title VR / multi-movie VCD),
                   ORed into hud_user_evt; the burst preview is off under toc_vr
-    seek_time  .chap_prev     masked by toc_nav_on
+    fw_io IN_CHAP chap_prev   masked by toc_nav_on (the seek preview, dvd/fw/seek.h)
     the burst projection (burst_cur/burst_nr/chap_past_start), hud_user_evt and
     the chapter debounce gate: toc_nav_on
 
@@ -36,6 +41,10 @@ import tempfile
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, 'tools'))
 from check_prov_scan_wiring import strip_comments, connections, tokens  # noqa: E402
+
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from check_fw_io_wiring import scrub_wire  # noqa: E402
 
 
 def assign_expr(src, name):
@@ -64,28 +73,29 @@ def check(path):
                 bad(what, 'carries %r, must not use %s' % (expr, f))
 
     insts = {k: connections(src, k) for k in
-             ('cdda_toc', 'lin_rate', 'scrub_ctrl', 'seek_bar', 'transport_hud', 'seek_time')}
+             ('toc_store', 'fw_io', 'seek_bar', 'transport_hud')}
     for k, v in insts.items():
         if v is None:
             bad(k, 'no instantiation found')
     if fails:
         return fails
-    ct, lr, sc, sb, th, st = (insts[k] for k in
-                              ('cdda_toc', 'lin_rate', 'scrub_ctrl', 'seek_bar', 'transport_hud', 'seek_time'))
+    ct, lr, sb, th = (insts[k] for k in ('toc_store', 'fw_io', 'seek_bar', 'transport_hud'))
 
     need('toc_nav_on', assign_expr(src, 'toc_nav_on'), ['toc_nav_w'])
-    need('cdda_toc.skip_req', ct.get('skip_req'), ['chap_pulse', 'toc_nav_on'], ['cdda_mode_w'])
-    need('cdda_toc.nav_on', ct.get('nav_on'), ['toc_nav_w'])
-    need('cdda_toc.cur_blk10', ct.get('cur_blk10'), ['toc_blk10_w'])
-    need('cdda_toc.kind', ct.get('kind'), ['toc_kind_w'])
+    need('toc_skip_ev', assign_expr(src, 'toc_skip_ev'), ['chap_pulse', 'toc_nav_on'], ['cdda_mode_w'])
+    if 'toc_skip_ev' not in tokens(lr.get('ev_pulse') or ''):
+        bad('toc_skip_ev', 'is not a fw_io event (EV_TOC_SKIP): %r' % lr.get('ev_pulse'))
+    need('toc_store.nav_on', ct.get('nav_on'), ['toc_nav_w'])
+    need('toc_store.cur_blk10', ct.get('cur_blk10'), ['toc_blk10_w'])
+    need('toc_store.kind', ct.get('kind'), ['toc_kind_w'])
 
-    need('lin_rate.host_blk10', lr.get('host_blk10'), ['toc_blk10_w'])
-    for p in ('lin_blk', 'total_blk', 'prev_rbn'):
-        need('lin_rate.' + p, lr.get(p), ['toc_nav_on'])
+    need('lin_rate host_blk10 (fw_io in_flat)', lr.get('in_flat'), ['toc_blk10_w'])
+    need('lin_rate lin_pos_blk', assign_expr(src, 'lin_pos_blk'), ['toc_nav_on'])
+    need('lin_rate TOC_H_NAV (fw_io in_flat)', lr.get('in_flat'), ['toc_nav_w'])
 
     need('cdda_trk_span', assign_expr(src, 'cdda_trk_span'), ['toc_nav_on'])
-    for p in ('title_first_rbn', 'title_last_rbn'):
-        need('scrub_ctrl.' + p, sc.get(p), ['cdda_trk_span'])
+    for p in ('title_first_rbn', 'title_last_rbn'):     # hold-to-seek is firmware (phase 2)
+        need('scrub_' + p, scrub_wire(src, p), ['cdda_trk_span'])
     for p in ('first_rbn', 'last_rbn'):
         need('seek_bar.' + p, sb.get(p), ['toc_nav_on', 'cdda_cur_start_w' if p == 'first_rbn' else 'cdda_trk_last'])
     need('seek_bar.ticks_off', sb.get('ticks_off'), ['toc_nav_on', 'cdda_mode_w'])
@@ -94,7 +104,9 @@ def check(path):
     if not re.search(r"toc_kind_w\s*!=\s*2'd1", th.get('trk_mode') or ''):
         bad('transport_hud.trk_mode', 'must exclude DVD-VR (kind 1): %r' % th.get('trk_mode'))
     need('transport_hud.chap_evt', th.get('chap_evt'), ['toc_nav_on'])
-    need('seek_time.chap_prev', st.get('chap_prev'), ['toc_nav_on'])
+    # the chapter preview's request bit (IN_CHAP [8]; check_fw_io_wiring pins its slot)
+    if not re.search(r'chap_disp_act\s*&\s*~\s*toc_nav_on\s*,\s*hud_cur_ch', lr.get('in_flat') or ''):
+        bad('IN_CHAP chap_prev', 'is not chap_disp_act & ~toc_nav_on (DVD maps only)')
 
     for w in ('burst_cur', 'burst_nr', 'chap_past_start', 'hud_user_evt'):
         need(w, assign_expr(src, w), ['toc_nav_on'])
@@ -122,12 +134,14 @@ def check(path):
 # (name, the seam its failure must name, pattern, replacement) -- each pattern is
 # unique in the file, so the substitution lands on the seam it names.
 MUTANTS = [
-    ('skips back on cdda_mode', 'cdda_toc.skip_req',
-     r'\.skip_req\s*\(chap_pulse & toc_nav_on\)', '.skip_req       (chap_pulse & cdda_mode_w)'),
-    ('host rate not wired', 'lin_rate.host_blk10',
-     r'\.host_blk10\s*\(toc_blk10_w\)', ".host_blk10    (16'd0)"),
-    ('clock not re-based on a VR recording', 'lin_rate.lin_blk',
-     r'\.lin_blk\s*\(toc_nav_on \?', '.lin_blk       (cdda_mode_w ?'),
+    ('skips back on cdda_mode', 'toc_skip_ev',
+     r'wire        toc_skip_ev = chap_pulse & toc_nav_on;', 'wire        toc_skip_ev = chap_pulse & cdda_mode_w;'),
+    ('skip request not an event', 'toc_skip_ev',
+     r'\.ev_pulse \(\{toc_skip_ev, ', '.ev_pulse ({'),
+    ('host rate not wired', 'lin_rate host_blk10 (fw_io in_flat)',
+     r'raw_mode_w, lin_mode_w, toc_blk10_w,', "raw_mode_w, lin_mode_w, 16'd0,"),
+    ('clock not re-based on a VR recording', 'lin_rate lin_pos_blk',
+     r'wire \[31:0\] lin_pos_blk  = toc_nav_on \?', 'wire [31:0] lin_pos_blk  = cdda_mode_w ?'),
     ('VR labelled TR', 'transport_hud.trk_mode',
      r"\.trk_mode\s*\(toc_nav_on && \(toc_kind_w != 2'd1\)\)", '.trk_mode     (toc_nav_on)'),
     ('scrub clamp ignores VR recordings', 'cdda_trk_span',
@@ -150,6 +164,8 @@ MUTANTS = [
     ('toc_vr is any table', 'toc_vr',
      r"wire        toc_vr          = toc_nav_on && \(toc_kind_w == 2'd1\);",
      'wire        toc_vr          = toc_nav_on;'),
+    ('chapter preview from a DVD map on a CD', 'IN_CHAP chap_prev',
+     r'chap_disp_act & ~toc_nav_on, hud_cur_ch', 'chap_disp_act, hud_cur_ch'),
     ('HUD count stays the DVD chapter', 'burst_cur',
      r'wire \[7:0\]  burst_cur       = toc_nav_on', 'wire [7:0]  burst_cur       = 1\'b0'),
 ]

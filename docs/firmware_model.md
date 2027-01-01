@@ -2,8 +2,12 @@
 
 ## 0. Status
 
-**Phase 0 under way (2026-12-24): the bench instrument, the first disc's baseline (§6) and the
-reader-split measurement (§7) are done; no firmware is built.** Written 2026-12-23 on the maintainer's request. The §10
+**Phase 2 complete (2026-12-25, `feature/fw-spike`, local).** Phase 0 (the bench instrument,
+the baselines in §6, the reader-split measurement in §7) and the phase 1 spike (§4a) are done.
+Phase 2's eight transport blocks (`secs_bcd`, `scrub_ctrl`, `lin_rate`, `dpad_seek`,
+`seek_time`, `cdda_toc`, `trick_ctrl`, `ab_repeat`) are firmware. The full core fits
+timing-clean on SEED 13 at 40,925 ALMs (v0.12.0: 41,337), but M10K is at 548 / 553 (§4b). §7's
+stop rule applies here: the numbers go to the maintainer before phase 3. Written 2026-12-23 on the maintainer's request. The §10
 decisions were answered the same day; none is open. Benchmark: **v0.12.0** (tag `v0.12.0`, release commit `2f9d0750`).
 
 Decided with the maintainer before writing (2026-12-23):
@@ -165,8 +169,10 @@ and the net saving is small, the old decision stands.
   file named by the `ram_init_file` attribute: the updated `.rbf` is bit-identical to a full
   compile of the new image. A `$readmemh`-initialised RAM would not work: Quartus turns that
   into its own MIF at synthesis and `--update_mif` never re-reads the source. ⏳ Still to see on
-  the board: boot the updated firmware (with the boot copy, the image moves to its host RAM;
-  the same attribute applies there). An ioctl dev-firmware override
+  the board: ✅ done 2026-12-25 on the full design (`DVD_fwspike_20261225_0503`: the `[seam]`
+  fix applied to the dpad fit with `quartus_cdb DVD -c DVD --update_mif` + `quartus_asm DVD -c
+  DVD` in the pinned image, then `build_release.sh` to pack; it booted and ran the new image).
+  With the boot copy the image moves to its host RAM, and the same attribute applies there. An ioctl dev-firmware override
   for HIL stays optional and was not chosen.
 
 ### 4a. Phase 1 spike results (2026-12-24, `feature/fw-spike`, local)
@@ -236,6 +242,670 @@ VM. So §4's "Firmware image" and "`ram2` gains a second user" bullets are on ho
 
 ⏳ **Still open in phase 1:** a VM-handler budget (phase 4 ports the VM; its commands are tens
 of instructions each against the PGC parse's 82k, so it is not expected to move the clock).
+
+### 4b. Phase 2: the integration pattern and the first fit (2026-12-24)
+
+**The pilot: `dvd/secs_bcd.sv` → C.** It is the smallest transport module (four seconds → BCD
+slots) and the one every clock goes through. It sets the pattern each later module follows:
+
+- **`dvd/fw_io.sv`**, the firmware's register block on `fw_cpu_sys`'s io port:
+  `IN[k]` at `0x3000_0000 + 4k` (core → firmware, read only), `OUT[k]` at `0x3000_0100 + 4k`
+  (firmware → core, registered, byte selects, reset 0), `TIME_US` / `CYCLES`, `EVENTS` (sticky
+  bits from one-cycle pulses, write 1 to clear; a pulse in the clearing cycle survives), and
+  `IO_ERR` (sticky, set by any access outside the map, which is acked and reads 0, so a bad
+  pointer cannot hang the bus). `IO_ERR` goes to telemetry word 26 [5] (Main JSON `fw_io_err`):
+  never silent.
+- **`dvd/fw/io.h`** is the one place the slot map lives. **`dvd/fw/xform.h`** holds the pure
+  functions, each naming the RTL module whose behaviour (clamps included) is its specification,
+  tested exhaustively on the host (`test_xform.c`). **`dvd/fw/player.c`** is the main loop: every
+  pass services every job once, and each `OUT` word is written with one full-word store, so a
+  consumer never sees a torn value.
+- **The retired RTL stays as the oracle.** `bench/dvd/fw_xform_tb.sv` runs the CPU with the
+  player image beside `secs_bcd.sv` on the same inputs: `[conv]` (the settled word `!==` the
+  oracle's and a third, bench-side copy), `[glitch]` (each output changes at most once per input
+  change), `[latency]` (worst measured 1,923 cycles = 71 µs against a 2,700-cycle bound; the HUD
+  reads every ~1.2 ms), `[ioerr]`. `run_fw_xform.sh --red`: 7 mutations, firmware ones rebuilt in
+  the pinned image (`tools/fw_build.sh` with `FW_DIR`), each failing only its own arms.
+- **`tools/check_fw_io_wiring.py`** reads `emu.sv` against `io.h`: which signal feeds each `IN`
+  slot, which wire each `OUT` slot drives, the bus and reset nets, `NIN`/`NOUT`, the `.mif` in
+  `DVD.qsf`, the image `emu.sv` simulates against the one the Makefile puts in the `.mif`, and
+  `IO_ERR` at word 26 [5]. 10 mutations.
+- **Reset:** a 2-FF synchronous copy of `reset_n`. The CPU restarts but the TCM keeps its
+  contents (it is only loaded at configuration), so `link.ld` refuses any initialized mutable
+  data: a `.data` variable would restart from its last value. Use `const` or initialize at run
+  time.
+
+**The first full fit fails** (SEED 9, CORE_VERSION `dev-fwspike`): **42,344 / 41,910 ALMs needed
+(101 %)**; the fitter needs 4,271 LABs and the device has 4,191. In the core, `fw_cpu_sys` is
+923 ALMs (`VexRiscv` 910 of it); `secs_bcd` gave back ~108. This is the transition cost §9
+predicted. Decision 2 allows a reduced build, but the phase 2 modules that are still RTL hold
+~2,300 ALMs (scrub_ctrl 756, cdda_toc 403, seek_time 376, lin_rate 350, dpad_seek ~250,
+trick_ctrl ~100, ab_repeat ~80). Moving them is the job anyway, so **the plan is to move modules
+until the full core fits, starting with `scrub_ctrl`, rather than drop a feature.**
+
+**Second module: `dvd/scrub_ctrl.sv` → `dvd/fw/scrub.h`** (hold-to-seek, 756 ALMs). It is the
+first module whose behaviour is counted in cycles: a tick every `TICK+1` cycles from the
+hold's rise or a direction flip, a tier from how long the hold has lasted, a linger from the
+release, one-cycle seek pulses. How it moved:
+
+- **Exact values, late outputs.** `emu.sv` keeps the `want` vector (`{want_bwd, want_fwd}`,
+  so `hold_freeze` still pauses at once). `fw_io` gains an **edge capture**: it latches each
+  change of that vector with the `CYCLES` value of the cycle it happened (`CAP_STAMP`). The
+  firmware counts ticks and tiers from the stamps, so its targets, times and tiers are the
+  RTL's bit for bit. Only the outputs are late, by up to one loop pass. A second edge inside
+  one pass is an overrun and is captured late; at the real scale a pass is ~100 µs and a tick
+  60 ms, so a button cannot cause one.
+- **Strobes:** `fw_io` gains a **PULSE** register (a write gives one-cycle strobes):
+  `scrub_seek_pulse` and `scrub_tm_req`, written after every OUT word, so the seek path sees
+  the target and `scrub_tgt_secs` already updated. `jmp_fire` (D-pad, A-B, audio-CD jumps) is
+  an EVENTS bit.
+- **Two seams that assumed the RTL's timing**, found by reading the consumers:
+  `jmp_dir/base/off` are a mux keyed on the one-cycle fire flags, so they are now latched
+  at the fire (`scrub_jump_*`), because the firmware reads them a pass later. The audio-CD
+  disc-span window (a track skip must not see the track-narrowed clamp) was a fixed 3-cycle
+  count, sized for the RTL's next-cycle resolve. It is now held until the firmware
+  acknowledges the jump (`PULSE_JUMP_ACK`, sent for every jump event, taken or refused).
+- **The third clock slot** shows the held scrub's time target while it is valid. The firmware
+  now chooses that internally (since lin_rate moved too, the slot's other source,
+  `prev_secs`, is internal as well).
+- **Gate** (`bench/dvd/run_fw_scrub.sh`): `fw_scrub_tb.sv` runs the CPU (bench image
+  `player_b1000.hex`: every scrub time constant ÷ 1000) beside `scrub_ctrl.sv` with the same
+  constants ÷ 1000, on random gestures: every tier, flips, leaving the title mid-hold, jumps
+  (including one refused outside a title), span-1 titles, program order ≠ physical order,
+  playheads outside the program, linear rates, odd duration buckets. Arms:
+  - `[seek]`: every RTL seek is matched with the same target, time qualifier and time target,
+    in order, within LAG.
+  - `[outputs]`: each firmware output value is one the RTL held within the last LAG cycles.
+  - `[bcd]`, `[ack]`, `[ioerr]`.
+  - `[constants]` (`tools/fw_scrub_consts.py`) compares the full-scale constants with
+    `scrub_ctrl.sv`'s defaults, which the scaled bench cannot see.
+
+  40 gestures, 46 seeks identical; worst seek lag 4,313 cycles (160 µs). Not covered at this
+  scale: a hold shorter than one tick (`scrub_ctrl_tb` covers it in RTL).
+- **Checkers moved with it:** `check_tmap_seek_wiring`, `check_trick_wiring` and
+  `check_lin_toc_wiring` read `scrub_ctrl`'s ports off its instance. They now read the
+  `scrub_<port>` wires that replaced those ports (`check_fw_io_wiring.scrub_wire()`), and
+  `check_fw_io_wiring` proves each wire reaches its `io.h` slot. ⚠ The pilot commit had
+  already broken `check_tmap_seek_wiring` (it read `secs_bcd`'s `.secs2`): **run every
+  `tools/check_*_wiring.py` after retiring a module**, not only the new one.
+- `fw_io`'s OUT words became write-only: a read is an IO_ERR, because a `|=` would silently
+  read 0. That saves a read-back mux.
+
+**The fit after `scrub_ctrl`** (SEED 9): 41,539 ALMs needed (99 %), 4,196 LABs of 4,191, so it
+missed by 5 LABs. A 4-seed sweep: SEEDs 7 and 11 do not route. **SEED 13 routes**: clk_dec
+83.75 MHz at 100 °C (the sweep's dev target is 81), clk_mem 93.85, 41,479 ALMs. It packs
+`MARGINAL`, because `fmax_check`'s release threshold for clk_dec is 86 MHz (the chroma-fringe
+lottery), so it is a testing build only. ⚠ **M10K: 549 / 553.** The CPU costs ~21 M10K (the
+16 KiB TCM plus VexRiscv's instruction cache) against `main`'s 528. §4's ledger said M10K only
+come back as blocks retire. Right now the core is below the ≥ 20-free floor in M10K as well as ALMs,
+so a phase 3 module must give M10K back before it may take any.
+
+**Third module: `dvd/lin_rate.sv` → `dvd/fw/linrate.h`** (the linear-stream rate and clock,
+350 ALMs). Its inputs are events, not edges: a video PTS paired with the reader position in
+that cycle, a mount, a flush, the 1 Hz tick. Its serial multiply-divide engine runs one job at
+a time, RATE first, then the preview, the clock and the total. The order of those events
+decides the result: a flush just before a PTS anchors the next window at that PTS, and a flush
+just after it does not. A tick before a PTS converts with the old rate, a tick after it with the
+new one. So:
+
+- **`fw_io` gains stamped events and an event data latch.** Events `0..NEVS-1` latch the
+  `CYCLES` value when they are *taken* (their bit was clear, or cleared in that very cycle),
+  at `EV_STAMP[k]` (`0x380 + 4k`). Event 0 also latches `NDAT` words of `ev_dat` at
+  `EV_DAT[k]` (`0x3C0 + 4k`). Stamp and data hold until the firmware clears the bit, so what it
+  reads belongs to that event. A pulse on a bit that is still set raises `EV_OVR[k]`
+  (`0x30C`, W1C) instead of overwriting them. `emu.sv` wires `EV_PTS` (event 0:
+  `ps_vid_pts_valid`, with `{lin_pos_blk, pts[32], pts[31:0]}`), `EV_MOUNT`, `EV_FLUSH`,
+  `EV_SEC` (stamped) and `EV_JUMP`.
+- **The firmware takes them in stamp order**, and same-cycle ties in lin_rate's priority
+  (mount, flush, PTS, tick). It runs the jobs each one queues before taking the next, so a
+  job that the RTL ran 60 cycles after its event sees the same state here. Ages are measured
+  from a `CYCLES` read taken *after* `EVENTS`, so no taken stamp is later than it.
+- **Position inputs** (`lin_pos_blk`, `lin_tot_blk`, `lin_prev_rbn`: the audio-CD track
+  re-base and the preview mux stay in `emu.sv`) and a control word (`IN_LIN_CTL`: host rate,
+  en, raw, CD-DA, fs, prev_req) replace the three seconds slots. lin_rate's cur/prev seconds
+  never leave the firmware, and neither does the scrub's rate and live time.
+- **Accepted differences, documented in `linrate.h`:** the clock, total and preview jobs read
+  their position when the firmware runs them, up to a pass after the tick, where the RTL read it
+  a cycle or a job later (a second boundary can land one tick apart). `en` is read once per
+  pass. A RATE job started < 60 cycles before a mount publishes after it in the RTL, so a stale
+  rate survives there; here the mount wins.
+- **An RTL bug the port found:** `lin_rate.sv` lost a preview re-request when the target
+  changed in the very cycle its engine started the PREV job. The start's `req <= 0` came after
+  the re-request in the same block and won. A jump raises `bar_active` one cycle before it moves
+  the target, so the preview clock kept the *old* target's time until the target moved again.
+  `fw_scrub_tb`'s `[bcd]` arm caught the firmware disagreeing (4:09, correct, against 4:15). The
+  oracle is fixed (`DVD-FORK FIX` in `lin_rate.sv`, which is no longer compiled), and
+  `fw_linrate_tb` now moves the target twice on consecutive cycles. In v0.12.0 the stale time
+  was mostly hidden: a D-pad gesture's HUD shows seek_time's answer instead.
+- **Arithmetic:** the RATE quotient is the one 64-bit divide (`__udivdi3`, once per window).
+  The seconds conversions fit in 32 bits, since the position is ≤ 24 bits × 10.
+
+**The pass budget.** VexRiscv_Lite's multiply and divide are iterative (~34 cycles each), so
+each `secs_bcd` costs ~400 cycles. Converting all four clock words every pass had made an idle
+pass 3,054 cycles once lin_rate joined (PC-sampled: 53 % in `secs_bcd`). Now each word is
+converted only when its seconds change (OUT resets to 0 = `secs_bcd(0)`, so the zeroed cache
+starts in step), and `lin_events` returns at once when no event is pending. **An idle pass is
+1,539 cycles (57 µs); one with a conversion is 2,365.** The update bound in `fw_xform_tb` is
+now 5,400 cycles (200 µs), a sixth of the HUD's ~1.2 ms reload. The old 2,700 bound (100 µs)
+had no consumer behind it, and every module ported into the loop lengthens the pass. The rule
+for the next modules is the same: do work when an input changed, never every pass.
+
+**The fit after `lin_rate`** (SEED 13, the seed the scrub sweep left pinned, no sweep; first
+recorded here as SEED 9 by mistake, corrected from the build's `.rbf.json`): **41,382 ALMs needed (99 %),
+clk_dec 89.67 MHz, clk_mem 94.45: timing-clean**, the first full-core fit with the CPU that
+passes `fmax_check`'s release thresholds. M10K is unchanged at 549 / 553. The net saving is
+smaller than lin_rate's 350 ALMs because `fw_io` grew from 289 to 471 ALMs (four 32-bit
+stamps, the 96-bit data latch, the wider read mux). `fw_cpu_sys` is 908. ⏳ `fw_io` is now
+worth a look itself: the `IN` read mux (15 words) and the per-event stamps are most of it.
+
+**Gate** (`bench/dvd/run_fw_linrate.sh`): `fw_linrate_tb.sv` runs the **real** `player.hex`.
+lin_rate's constants are PTS units, which the bench drives, so nothing is scaled. It runs
+beside `lin_rate.sv` + `secs_bcd.sv`, wired as `emu.sv` is, over segments that each mount in a
+mode (host rate, raw, CD-DA 44.1/48, en off then on, measured), then stream pictures at a random
+rate. The streams include PTS going backwards, PTS jumping past 20 s, the reader going
+backwards or past 256 MB in a window, flushes a few cycles either side of a picture, ticks in
+the same cycle as one, positions and totals past 24 bits, PTS near the 33-bit wrap, and a
+moving preview. The position changes only in a PTS cycle, and a tick lands in a picture's cycle,
+one cycle before it, or ≥ LAG clear, so the accepted sampling skew stays out of the
+comparison. Arms:
+- `[order]`: a directed opening with a flush 5 cycles before a PTS, inside one pass, then a
+  tick one cycle before a window-completing PTS.
+- `[outputs]`: blk10, blk10_ok, time_ok, prev_ok and total_secs, by the same ring check as
+  the scrub.
+- `[bcd]`: the three clock words.
+- `[ioerr]`.
+- `[constants]` (`tools/fw_linrate_consts.py`): 11 constants against `lin_rate.sv`.
+
+Bench validity: `EV_OVR` never set, and every mode and outcome reached. The result: 10
+segments, 14 rates published, 14 rejected, time_ok reached 11 times, 46 previews. `fw_scrub_tb`
+now takes the scrub's rate, live time and `live_ok` from an oracle lin_rate (host-rate mode),
+because the firmware gets them from its own. `fw_xform_tb` keeps the conversion test on the one
+seconds slot still read from the core (`seek_prev_secs`; since the fifth module, the seek
+preview's chapter arm) and requires the three lin_rate words to hold `0:00:00` while lin_rate
+is idle.
+
+**HIL, rig .149, against the phase 0 build** (v0.12.0 + the bench event; 2026-12-24): a
+scripted pass over a DVD-VR image (Next/Prev across recordings, a scrub), an SVCD `.cue`
+(scrub), a WAV, a flat `.mpg` (rewind scrub) and I, Robot (a 6 s hold with Trick Play off,
+then D-pad ±). The firmware build matches on every reading: per-recording totals 2:15 / 2:23 /
+2:04, `TT n/6`, `TR 1/8`, WAV 3:00, D-pad +19 s / −10 s. A 6 s DVD hold, 5 reps per build:
+content jump 8.4–10.2 s (control) against 9.3–10.3 s (firmware), the same within ssh
+jitter on the hold.
+
+**HIL suite** (`tools/hil_suite.py`, the same two builds, 2026-12-24): 14 checks over
+Dragon's Lair 2 and 20th, Mad Dog (first shootout, VTS 15), Thayer's Quest, Time Traveler and
+The Weakest Link: **0 regressions, 0 fixed**. These discs exercise none of the ported modules
+directly; the run says the CPU and `fw_io` disturb nothing around them.
+
+**Fourth module: `dvd/dpad_seek.sv` → `dvd/fw/dpad.h`** (the D-pad fixed-time seek,
+~250 ALMs). Every seam keeps its wire. The press edges (still gated by O[45], the keyboard and
+pad taps not), the cancel (`jump_ack | chap_pulse`) and `dsi_commit` are `fw_io` events; a
+mount is `EV_MOUNT` and a held scrub the firmware's own want, which together were dpad_seek's
+`cancel`. The levels are `IN_SCR_FLAGS` bits, the DSI scalars and nav_dsi's one table read
+port are IN slots (`IN_DSI_*`) and `OUT_DSI_ADDR`. The outputs come back as the same
+`dpad_*` wires (`OUT_DPAD`, `OUT_DPAD_BASE/OFF`, `PULSE_DPAD_*`), so the jmp mux, the HUD,
+`seek_time` and the time-seek latch are unchanged; the fire returns to the firmware as
+`EV_JUMP` a pass later. No RAM window was needed: nav_dsi's RAM answers one cycle after the
+address, and the firmware's next bus access is later than that (a dummy read is kept as
+margin against a register added on either wire).
+
+- **The resolve is whole, in one pass.** The RTL walked the ladder one read per state and
+  restarted on any DSI byte, commit or flush. The firmware reads the base, the rungs and the
+  fallback scalars in one go, then trusts the result only if **`dsi_busy`** is low and no
+  commit or flush is pending. `dsi_busy` is one register in `emu.sv`: set at a packet's first
+  byte, cleared at its commit or a flush. One check, after the reads, is enough: a resolve that
+  began inside a packet ends with it still busy, or with its commit pending. A plain sampled
+  level of `ps_dsi_valid` would not do: it is a byte strobe, low between bytes. Each table
+  entry is read at most once; the RTL re-read a rung on every greedy term, 128 reads for a
+  70-press gesture past an END_OF_CELL 120 s rung.
+- **An RTL hole it closes:** `dpad_seek` could enter a resolve in any cycle between two DSI
+  byte strobes, with `dsi_fresh` still set by the previous commit, and so read a new packet's
+  base (nav_dsi rewrites it at byte 7) against the old table.
+- **Accepted differences** (in `dpad.h`): windows timed from the pass that saw the press; a
+  flush and a commit in one pass leave the table not fresh (the next VOBU's commit, ≤ 1 s, makes
+  it fresh); a cancel and a press in one pass drop the press; the MM:SS readout is exact at once.
+- **A regression the port found, from the scrub port.** `emu.sv` pairs a fired gesture's TIME
+  with the seek pulse it causes (`dpad_tm_v`, issue #127's time-map seek) in a window that
+  closed two clocks after the fire, which was `scrub_ctrl`'s latency. With the scrub in the
+  firmware the seek comes a pass later, so the window had always closed by then, and every D-pad
+  gesture in a DVD title took its sector fallback (~1 s coarser). Never shipped: it existed on
+  this branch from 91d17090. The window now closes on `fw_jump_ack`, which the firmware sends
+  in the same store as the seek; `tools/check_tmap_seek_wiring.py` requires it (R13, R14).
+
+**Gate** (`bench/dvd/run_fw_dpad.sh`): `fw_dpad_tb.sv` runs `player_b1000.hex` beside
+`dpad_seek.sv`, both reading **real `nav_dsi.sv` instances** fed the same synthesized DSI
+packets (one table port each), so the base changes at byte 7, the table at 0xEE..0x18D and the
+commit fires at 0x191, as on the board. Directed: one tap on a known table, exactly 120 s, a
+Left (the mirror), each cancel route, L+R cancelling out, the descent to a fine rung both
+ways, the ±1-VOBU fallback, a flush with no packet (the 2 s timeout) and with a late one, a
+70-press gesture past MAXTERMS, a linear file with and without a rate, 2^24 offsets. Then
+random gestures. Arms: `[outcome]` (every jump's dir, base and offset, or failure, in order),
+`[evt]`, `[hud]` (ring), `[retry]` (continuous DSI traffic with no oracle: every jump pairs a
+packet's base with that packet's table), `[ioerr]`, `[constants]`
+(`tools/fw_dpad_consts.py`). ⚠ The bench's packet serializer first took each byte's lane
+from `i % 4`, which rotated every entry of the non-aligned table by 16 bits; the compare
+passed anyway (both sides read the same rotated table) and only the `[retry]` arm, which
+knows the values, caught it. It now checks each commit's scalars against what was sent.
+
+**The dpad fit and its HIL (2026-12-25).** Timing-clean at SEED 13; by entity `dpad_seek`
+−252, `fw_io` +71 (542). On the board every DVD D-pad seek took the sector fallback
+(`flags.tmap 0`; v0.12.0's baseline reads 1): `player.c` wrote the HUD word, pend clear,
+before the fire strobe, and emu's time-seek latch reads seek_time's `prev_ok` at the fire, a
+cycle behind pend. ⚠ **The lesson for every port: a seam's contract includes the ORDER of the
+words the firmware writes, not only their values.** The bench scored the HUD and the outcomes
+as separate streams and could not see it; `[seam]` now scores the order the consumer depends
+on. Look for the same shape in each later port: any RTL consumer that samples one output at
+another output's strobe.
+
+**Fifth module: `dvd/seek_time.sv` → `dvd/fw/seek.h`** (the seek-preview clock, 321 ALMs and
+4 M10K in the f79a118e fit). Two arms were live: a D-pad gesture (the live clock ± the request,
+floored at 0 and capped at the title) and a chapter burst (program map → entry cell → that
+cell's authored start). The bar arm, tied off for issue #127, was not ported; its three sector
+shadows were dead but still synthesised. Only the tables stay in logic, as **`dvd/seek_map.sv`**:
+one 256 × 24 RAM, `[23:16]` the program map and `[15:0]` the cell start. The reader's two
+streams arrive at parse speed, far faster than a pass, so they cannot be firmware events. The
+firmware reads the RAM through a window (`OUT_SMAP_ADDR` → `IN_SMAP` a cycle later, the
+nav_dsi pattern), and the counts ride in `IN_CHAP` beside the chapter question. The two
+streams write different fields at different indexes in one port, so the RAM has byte lanes. A
+program-map write that meets a cell write waits a cycle in a one-entry hold, and one that would
+have to wait behind it sets a sticky **`ovr`** (telemetry word 26 bit 6, `smap_ovr` in the
+Main's JSON). The reader never produces that: its cell pulses never run on consecutive cycles.
+The bench asserts `ovr` stays low.
+
+- **The answer goes out on `OUT_SEEK_PREV`, written after the strobe.** It is the fourth
+  module's lesson again: emu's time-seek latch takes `prev_ok`/`prev_secs` at
+  `dpad_jump_fire`, so a fired gesture's answer must still be up then. The preview runs in
+  `seek_pass()`, called after the post-strobe HUD write. `check_tmap_seek_wiring.py` requires
+  both the call order and that `OUT_SEEK_PREV` is written nowhere else (R4, R16), and
+  `fw_dpad_tb [seam]` requires the firmware's word at each fire to be the RTL's at its fire.
+- **The DVD playhead comes in as packed BCD** (`IN_LIVE_BCD` = `whole_eltm_w`) and is decoded
+  in the firmware, memoised because it changes about once a second. The scrub's live base,
+  seek_time's `live_secs_o` until now, is that decode too.
+- **Kept from the RTL:** an answer is worked out only when the question changes (a map
+  rewritten under an unchanged question is not re-read); no question clears ok and keeps the
+  seconds; a failed chapter lookup does the same. Accepted differences: the answer is ready in
+  the pass that saw the change (the RTL took 2–5 cycles, so a press inside its chapter lookup
+  pre-empted the chapter answer, which a pass-per-question firmware cannot mirror). A press
+  and a clock tick in the same pass can pair the new second with the request before that
+  press, for one pass.
+- **The pass budget, again.** The port put linrate's worst pass over budget (6,197 against
+  5,400). That was not the preview's own work, which is gated off outside a question; it was
+  the I-cache. Inlined, `seek_pass` grew `main` by ~500 bytes and pushed the hot loop out of
+  the cache. Fixes, measured one at a time: `seek_pass` is `FW_COLD` and called only when a
+  question is up (5,505); the live decode is memoised; `lin_secs` is `noinline`, because `-Os`
+  had hoisted its two multiplies into `lin_jobs`' preamble, so every call paid ~70 cycles for
+  them (5,418). Three more were measured and **reverted**, because each made it worse:
+  straight-line reciprocal BCD digits (6,110: larger code), forcing `lin_blk10_ok` inline
+  (5,690) and `-falign-functions=32` (5,495). ⏳ **linrate's worst pass is 5,418, 0.3 % over
+  the budget: a decision for the maintainer** (see the I-cache below).
+
+**Gates** (2026-12-25): `run_fw_dpad.sh` gained `seek_time.sv` as an oracle beside the
+firmware, fed by the RTL D-pad's pend fields and the same map streams as the firmware's
+`seek_map`. The stimulus adds random PGC loads (some writes of the two streams in one cycle),
+chapter bursts (chapters past the map, entry cells past the count, chapter 0), a chapter
+question under a D-pad gesture, and a playhead and title that move between and during
+gestures, near 0 and near the title. `[prev]` checks `OUT_SEEK_PREV` and `OUT_BCD3` against the
+RTL's values held within LAG; `[seam]` also checks the preview at each fire. Green: 18 map loads,
+14 chapter answers (9 failed lookups), 159 D-pad answers (9 capped, 8 floored). ⚠ Press
+spacing in the bench is now 5,500–9,000 cycles, longer than the pass **budget**. It had been
+3,000–8,000 ("each > a pass"), and D6's 3,500 sat 300 cycles above the measured worst pass, so
+the preview's work made two presses land in one pass (`EV_OVR`). `fw_xform_tb`'s slot 3 now
+goes through the chapter arm and a real `seek_map` (program 1 → cell 3, program 2 → cell 1,
+cells 2 and 4 decoys, so an off-by-one index reads a wrong number, never an unwritten word). The bench waits until the firmware has read `IN_CHAP` twice since each
+flip, because two flips unseen look like none. Once was not enough: the firmware's map reads
+come ~500 cycles after its `IN_CHAP` read, so the bench rewrote the map under them and the
+firmware answered the old chapter from the new map. Cells 1 and 3 holding the same value hid
+it, and two mutants exposed it. `fw_scrub_tb` drives `IN_LIVE_BCD` as BCD.
+
+**The seek fit (SEED 13, 2026-12-25, `DVD_fwspike_20261225_0623`): timing-clean** (clk_dec
+90.63, clk_mem 97.07), 41,274 ALMs needed (−136), **546 M10K (−3)**, 86 DSP. By entity:
+`seek_time` (321 ALM, 4 M10K) is gone, `seek_map` is 18.6 ALM and 1 M10K (inferred as one
+256 × 24 simple-dual-port RAM), and `fw_io` is +42 (584: two IN and two OUT words). Net
+≈ −260 ALM by entity.
+
+**The seek HIL (.149, 2026-12-25)**, against the control build `DVD_fwspike_20261225_0503`
+(the same script on both, Black Hawk Down, Disc Menus Off): D-pad Right ×1/×3 and Left previews
+and landings, Next ×2/×3 and Prev ×2 chapter-burst previews (`CH n/28` at the entry cell's
+authored start) and their landings all match the control to the second, with `flags.tmap 1`
+after every seek. On a linear `.MPG` the D-pad previews and landings match the control within
+a second. The late SEEK BACK preview on `.mpg` shows on both builds (pre-existing).
+
+**Sixth module (parallel port): `dvd/cdda_toc.sv` → `dvd/fw/toc.h`** (the linear-stream track
+table's walk and skip resolver, 420 ALMs and 5 M10K in the 4 KiB fit; branch `fw/toc-port`,
+local). What moved: the sweep (current entry, the recording's bounds, rate, count and number,
+Previous's past-3 s test) and the skip resolver. What stays in logic, as **`dvd/toc_store.sv`**:
+the ioctl capture, the 1024 × 49 entry RAM (still 5 M10K), the commit checks copied verbatim,
+and one synchronous read port the firmware reads through a window (`OUT_TOC_ADDR` → `IN_TOC_LO`
+/ `IN_TOC_HI`, the nav_dsi pattern). The RTL walked all n entries every n + 1 cycles; a pass
+cannot read 1,024 entries, so the firmware **scans** each new table once (16 entries a pass,
+~70 passes at 1,024, a few ms), lists the recording starts in a 2 KiB `.bss` array and checks
+the starts ascend, then compares the playhead only with the cached entry interval. Leaving
+it costs one binary search (≤ 11 reads) plus ≤ 3 reads for the recording.
+- **The skip target never crosses the bus.** The firmware points the window at the target
+  entry and pulses `PULSE_TOC_FIRE` (or `PULSE_TOC_FIRE_END` for the image end), and the store
+  takes the start from its own read port that cycle. The pulse rides the **same `FW_PULSE`
+  store as a jump ack**: emu's `cdda_skip_hold` is set by the fire and cleared by
+  `fw_jump_ack`, the fire winning a tie, so a fire in a store of its own after the ack would
+  leave the hold up, and one before it would see it cleared.
+- **Order and latency.** `OUT_TOC_START` and `OUT_TOC_END` are written before `OUT_TOC_TRK`
+  (recording number, count, rate, past flag), because emu's `toc_rec_chg` is registered off
+  `cur_track`. The store masks every number (not `past_start`) until the firmware echoes the
+  table's 4-bit commit generation in `OUT_TOC_ADDR`, written last. A crossing is published
+  within 2 passes of the reader's block moving (~0.4 ms; the RTL took ≤ ~2,050 cycles); a
+  skip resolves in the pass that takes `EV_TOC_SKIP`; a commit is served after the scan
+  (bench worst 154,086 cycles, ~5.7 ms at 1,024 entries; the RTL took one sweep).
+- **Never silent:** a skip that cannot fire (no table, a table refused or replaced under
+  it, or one taken in the pass that first sees a new table or the next, when the firmware
+  cannot tell which table it was pressed on) sets a sticky **`toc_err`**, telemetry word 26
+  bit 7 (`toc_err` in the Main's JSON). So does a table whose starts do not ascend, which is
+  refused (the RTL gave it a defined but meaningless walk); the Main sorts, so it never sends
+  one. The RTL's pend timeout has no counterpart: nothing waits.
+- **The pass budget.** The hot path is one interval compare and a `trk` write; the scan,
+  lookup and resolver are `FW_COLD` in `toc_slow`. A 64-entry scan chunk measured 7,482 cycles;
+  register locals and 16 entries a pass fixed it. `main`'s hot run grew 164 bytes.
+  Worst passes before → after (green, Verilator): linrate 4,394 → 4,432, dpad 2,963 → 3,361,
+  scrub 2,639 → 3,424, xform's worst update 2,258 → 2,472; `fw_toc` 4,413. The other benches'
+  `fw_io` gained the new slots (the table's IN words read 0: no table) and the wider vectors;
+  with the old map the firmware's `IN_TOC_*` reads were unmapped and `[ioerr]` failed.
+
+**Gates:** `run_fw_toc.sh` runs `cdda_toc.sv` as the oracle beside the CPU, `fw_io` and
+`toc_store`, on the same downloads and playhead: directed tables (rated VR, 1,024 entries,
+v1, flat, refused) and 40 random segments. Arms: `[store]` (the commit and its checks),
+`[outputs]` (every number against the oracle's, delayed 2,300 cycles), `[skip]` (each fire's
+target, queued either side), `[seam]` (bounds at each `cur_track` change were the oracle's;
+`cdda_skip_hold` is never cleared before the skip's jump is taken), `[settle]`, `[err]`,
+`[ioerr]`, `[pass]`, plus an Icarus X run on the directed cases. `--red`: 23 mutants, each
+must fail exactly its arms. Two windows are not exercisable and have no mutant: a table
+changing between a skip's resolution and its strobe (`toc_recheck`), and a fire landing on an
+invalid store. `check_fw_io_wiring.py` gains the slot map, the store's port map, the order
+checks in `toc.h` and `player.c`, and `cdda_toc` in `[retired]`; `check_lin_toc_wiring.py`
+now reads `toc_store` and requires the skip request to be an event.
+
+**The toc fit and HIL.** Merged after trick (conflicts only at the reserved join points: the
+`io.h` definitions, one `FW_PULSE` store carrying both ports' strobes, `emu.sv`'s CPU wiring,
+the bench maps, the checker tables). SEED 13, `DVD_fwspike_20261225_1755`: timing-clean
+(clk_dec 92.07 / 90.63, clk_mem 95.21 / 95.4), 41,150 ALMs, 548 M10K; by entity `cdda_toc`
+(403) gone, `toc_store` 155, `fw_io` 611 → 681, net ≈ −178 (−46 in the total, fitter
+noise). HIL on .149 against the trick build: DVD-VR D2/D3 recordings, an SVCD `.cue`'s
+tracks, a `.mpg` total and DVD chapters give the same HUD line for line; the one difference,
+a two-press Prev landing on the 3 s restart point, the control reproduces on a timed repeat.
+The merged pass moved two bench results that were timing luck, not faults (a preview move a
+cycle after a PTS in `fw_linrate`, a lucky random tick in `fw_dpad`'s `prev_key`); both
+benches now place those cases on purpose.
+
+**The fw_io trim (2026-12-25, efca77fe).** What costs LUTs in `fw_io` is not its slot count
+(synthesis prunes constant bits, so packing zero-padded slots saves nothing) but the live
+bits into the read mux, about 776 from the IN words plus about 320 from the timers, stamps
+and event data. The trim removed live bits and the `emu.sv` logic that formed them:
+- **TIME_US** (a 32-bit microsecond counter, its divider and its mux input): no firmware read
+  it; CYCLES serves every timing need. `0x3000_0200` is now an unmapped IO_ERR.
+- **IN 0 / IN 1** (`lin_pos_blk`, `lin_tot_blk`) and the subtract-and-floor of IN 2
+  (`cdda_prev_rel`): three 32-bit subtractors, a compare and their muxes, formed in fabric
+  from values the firmware already had. `read_lin_in` now forms them from IN_TOC_LIN,
+  IN_T_LAST + 1 and the raw IN_PREV_RBN, re-based under `toc_bounds()`: `toc_store`'s
+  `fresh ? fw_start/fw_end : 0` rule, read from shadows of what was actually written
+  (`r_lo`/`r_hi` are reset without a write, so they are not the hardware's bounds). The
+  header gains `TOC_H_NAV` (bit 22, `toc_nav_w`) for the one fact the firmware lacked, the
+  table's kind. IN 0 and IN 1 are tied 0, returned.
+- **Kept in hardware:** `lin_pos_blk` for EV_DAT 2. It is latched in the PTS's own cycle, with
+  the bounds live in that cycle; re-forming it in firmware means knowing which bounds were up
+  at the stamp, the decision-vs-real-time race §3 warns about, for ~32 ALUTs.
+- **Not done:** IN 28 (`dsi_nv_pck_lbn`) duplicates IN 5 only while `cell_ready`; trick's exit
+  target must not become the linear block when it falls, so it stays.
+
+`fw_toc_tb` gained `[lin]`: `lin_rate.sv` on `emu.sv`'s old expressions over the store's
+outputs, scored against the firmware's preview clock. The preview job is level-tracked on
+both sides (re-run on any change of its input, the track start included), so with the request
+held on and the fixed CD rate no tick placement is needed. Mutants on the floor, the fresh
+gate and the nav gate each fail exactly `[lin]`; the store's `mask` mutant now fails it too.
+The bench's clock running beside the table scan raised its worst pass to 5,037 cycles (of
+5,400): that is an audio CD's real load, and the thinnest margin in the suite.
+
+Fit (SEED 13, `DVD_fwspike_20261225_1947`): timing-clean (clk_dec 92.37 / 89.47, clk_mem
+97.51 / 99.63), **40,908 ALMs (−242)**, 548 M10K; `fw_io` 681 → 611 (823 → 781 registers),
+the rest out of `emu.sv`'s own logic. HIL on .149 against the toc build: D2/D3, the SVCD
+`.cue`, `.mpg` and DVD chapters as before; two `.cue` totals read the old track's length 1.2 s
+after a skip (the 1 Hz tick not yet come), and a repeat at 2.5 s gave every track its own
+length 9/9. ⏳ The scrub preview on hardware: a scrub is a gamepad hold and the rig's key
+daemon sends keyboard keys only, so only `[lin]` covers it.
+
+**Seventh module (parallel port): `dvd/trick_ctrl.sv` → `dvd/fw/trick.h`** (branch
+`fw/trick-port`, merged 2026-12-25; fitted and HIL-tested, below). Trick play's controller: the
+state machine (idle, a session, waiting for the release), the hold timer and the
+16×/40×/120×/480× ladder, the 250 ms `go`, the entry and exit seeks and their targets, and the
+tail's TAIL_MAX bound. It uses trick's reserved ranges: IN 26–28, OUT 20–21, PULSE 8–11,
+EVENT 14; IN 29, OUT 22–23, EVENT 15–17 and both CAP bits went back unused, and IN 20–25 are
+tied to 0 for `cdda_toc`. What stayed in logic is decided by what each consumer tolerates, a
+firmware pass being up to 5,400 cycles (200 µs):
+
+- **`trick_active` and `trick_tail` stay flops, but the firmware drives them.**
+  `PULSE_TRK_ENTER` sets `active`, `PULSE_TRK_EXIT` clears it and sets `tail`, and `seek_ack`
+  (or `PULSE_TRK_TAILEND`, the firmware's TAIL_MAX) clears `tail`. So both change in the seek
+  strobe's own cycle, as `trick_ctrl`'s registers did. An OUT bit cannot: the firmware writes
+  OUT words a few cycles before the strobe, so the reader would see `trick_en` without its
+  seek, and if `tail` (a flop set by the strobe) and `active` (an OUT bit cleared before it)
+  came from different sources, `trick_hold` would dip for those cycles, and two flops carry it
+  into `clk_dec`'s cadence. The tail must also end in the RTL's cycle: ended a pass after
+  `seek_ack`, the ES filter, the audio drop and the cadence would run over the landing's first
+  pictures, the leak "The tail" in `trick_play.md` exists to stop.
+- **`tier`, `rev` and `need_rel` are OUT bits (`OUT_TRICK`), written before the strobe.**
+  The reader reads `tier` at each NAV arm and the HUD shows it, both on a 250 ms rhythm, so a
+  pass of latency is invisible. `rev` and tier 0 must already be up when the entry strobe
+  raises `trick_active`. **`need_rel` must be up when the exit strobe drops it**:
+  `trick_owns = trick_active | need_rel` gates the scrub's want vector, so a dip of a few
+  cycles while `allowed` is low and the button is held would start a scrub (this port's
+  instance of the dpad lesson). `need_rel` clears up to a pass after the release, which only
+  keeps the claim 200 µs longer, after both buttons are already up.
+- **`go` is a PULSE.** The reader keeps a credit, and the firmware schedules each `go` from
+  the session's start, not from the pass that sent the last one, so the pacing does not drift.
+- **A break is an event, `EV_TRK_BRK`.** `trick_ctrl` exited on any single cycle in which the
+  held direction stopped being a clean allowed hold. The firmware samples levels once a pass,
+  so `emu.sv` latches the falling edge of that condition, gated by `trick_active` so a pending
+  break always belongs to the session the firmware is running.
+- **No event for the reader's arms.** `trick_ctrl` kept `nav_last` and exited at the edge on
+  `ex_last = trick_vobu ? trick_nav : nav_last`. The reader's `trick_nav` is that value: it
+  changes only with `trick_vobu`, in the same clock, only while `trick_en`, and holds once
+  `trick_edge` is up. So the firmware reads `IN_TRK_NAV` after the edge flag. The release
+  target is `IN_TRK_CUR` = `dsi_nv_pck_lbn`, not `IN_CUR_RBN`, which becomes the linear block
+  once `cell_ready` falls (one of the exits).
+- **Accepted differences** (in `trick.h`): entry, release exit and `need_rel`'s clear happen a
+  pass late, and the tiers and `go` follow from the entry pass; a `go` due in the exit's own
+  pass is not sent. Two gestures differ in outcome, both inside one pass of a press: if
+  `allowed` falls within a pass of a press, the RTL entered and left at once (two seeks, then
+  waited for the release) where the firmware never enters, and a held button not owned by
+  trick play then goes to the scrub; and a dip of `allowed` in the pass before the firmware's
+  entry is unseen, so it enters where the RTL entered, exited and waited.
+
+The pass cost: `tk_pass` inlined into `main` grew it by ~430 bytes. It is out of line behind
+an inline idle test (`tk_busy`: a session, its release wait or tail bound, or a button held),
+so an idle pass reads one IN slot. `main` is now 1,676 bytes (1,520 before) and the hot run
+0x99c–0x1bf8. **Worst pass per bench, before → after:** `fw_linrate` 4,394 → 4,497,
+`fw_dpad` 2,963 → 3,049, `fw_scrub` 2,639 → 2,974 (worst seek lag 3,672 → 4,003),
+`fw_xform` update 2,258 → 2,159, `fw_trick` 2,544 (new).
+
+**Gate** (`bench/dvd/run_fw_trick.sh`): `fw_trick_tb.sv` runs `player_b1000.hex` (trick play's
+constants ÷ 100, `-DTRICK_SCALE=100u`: at ÷ 1000 the 250 ms `go` would be about one pass, so
+pulses would merge) beside `trick_ctrl.sv` ÷ 100, with `emu.sv`'s flops and break event copied
+in. The reader is a script (arms, the edge held until both sides have left the session); the
+reader's `seek_ack` answers the firmware side's seeks, or never (TAIL_MAX). Directed gestures
+first (tier 3, both edge forms, the other button, `allowed` falling, one-cycle dips of
+`allowed` and of the button, both buttons, a hold through `allowed` rising, no flush), then
+random ones. Arms: `[seek]` (kind and target at the strobe, in order), `[go]` (paired, within
+LAG either way), `[levels]` (the ring check), `[tail]` (an end the flush caused in the SAME
+cycle as the RTL's, a TAIL_MAX end within LAG), `[seam]` (the claim never low where the RTL's
+is high, cycle for cycle; `rev` and tier 0 at the entry strobe; `need_rel` at the exit strobe;
+`trick_hold` rises only with an entry strobe), `[ioerr]`, `[pass]`, `[constants]`
+(`tools/fw_trick_consts.py`). Green: 34 sessions, 68 seeks, 309 gos, 32 tails ended by the
+flush and 2 by TAIL_MAX, every exit cause; worst seek lag 2,678 cycles, worst `go` lag 2,861, no `go` lead. Red: 13 firmware mutants, each failing exactly its own arms (a tier dwell below the bench's resolution → `[constants]` only; the tier-1 dwell → `[levels]`; no `go`, a drifting `go` → `[go]`; either exit target, the target written after the strobe → `[seek]`; no EV_TRK_BRK → `[seek] [go] [levels]`; no release wait → `[seek] [levels] [tail] [seam]`; entry while not allowed → `[seek] [go] [levels] [tail]`; both buttons → `[seek] [levels] [tail]`; no TAIL_MAX → `[levels] [tail]`; OUT_TRICK after the strobe → `[levels] [seam]`). The validity counters are scored after the arms, so a broken firmware reports its arms instead of voiding the run. The script keeps the accepted differences out of the
+comparison (no exit within LAG of a `go` boundary, no playhead move near an entry or exit, no
+`allowed` change near an entry). `run_trick_ctrl.sh` still gates the oracle itself, and
+`check_trick_wiring.py` now reads the strobe-driven flops (R30/R34–R38) instead of the old
+instance's ports.
+
+**The trick fit and HIL (2026-12-25).** The merge's first Quartus run stopped in elaboration:
+the port had raised fw_io's `NOUT` to 22 and `NPULSE` to 12 but not the vectors on them
+(`fw_out_flat [511:0]`, `fw_pulse [5:0]`). `emu.sv` has no bench, so no simulation could see it;
+`check_fw_io_wiring.py [map]` now checks both widths (mutants `outw`, `pulw`). The refit
+(SEED 13, `DVD_fwspike_20261225_1506`) is timing-clean (clk_dec 88.75/90.88, clk_mem
+99.99/103.22), 41,196 ALMs needed (−143), 548 M10K; by entity `trick_ctrl` (97) is gone and
+`fw_io` is +23 (610.7). HIL on .149 against `DVD_fwspike_20261225_1147`, the same script
+(keyboard holds through the key daemon, Black Hawk Down): FF 10 s 0:45 → 22:48 (control 0:40
+→ 22:50), REW 6 s 23:01 → 18:47 (23:07 → 18:48), FF 3 s, a tap, and a 25 s REW that reaches
+the title's start and plays on, all matching; audio dropped through each hold, 0 drops.
+
+**Eighth module: `dvd/ab_repeat.sv` → `dvd/fw/ab.h`** (2026-12-25, on `feature/fw-spike`).
+A-B repeat (B17): press for A, again for B, again to clear; the playhead reaching B loops back
+to A through the scrub's jump port. It is the D-pad's neighbour in every respect, so it takes
+the D-pad's resources instead of new ones:
+- **The jump words are the D-pad's** (`OUT_DPAD_BASE/OFF`, the direction in `OUT_DPAD` [14]).
+  The old `jmp` mux gave A-B priority over the D-pad in a cycle both fired (A-B's jump is
+  automatic, the D-pad's a press the user repeats); the firmware keeps it by writing A-B's
+  operands, and direction 0, in a pass where both fire. `emu.sv`'s mux shrinks to "the CD's
+  skip or the D-pad words", and `jmp_fire` still ORs A-B's own pulse.
+- **The freshness is the D-pad's `dp.fresh`** (set by EV_DSI, cleared by EV_FLUSH, the flush
+  winning a pass with both). `ab_repeat.sv` kept its own copy of that flop; the stale-table
+  trap its header records (every seek zeroes `dsi_nv_pck_lbn` while the tables keep the old
+  VOBU, and A-B seeks by construction) is the same rule.
+- **The state is two bits of `OUT_DPAD`** ([16:15]), written in the HUD word before the
+  strobe, so at `PULSE_AB_EVT` the HUD already reads the new state, as it read
+  `state_o` beside `evt` in one cycle.
+- **New:** EV_AB (`ab_edge`) and EV_AB_CXL (`chap_pulse | stop_restart`; the third cancel,
+  `start_streaming`, is EV_MOUNT), the two event bits trick's port returned, and
+  PULSE_AB_FIRE / PULSE_AB_EVT (`NPULSE` 12 → 14). `in_title` needs no slot: `ab_repeat`'s
+  `cell_ready && !menu_active && !in_title_menu && !menu_nav` is IN_SCR_FLAGS' `in_title &&
+  tm_title && !menu_nav`, term for term. The playhead is IN_TRK_CUR (`dsi_nv_pck_lbn`).
+- **Accepted differences** (in `ab.h`; none moves a mark or a landing): everything is a pass
+  late, against a playhead that moves once a VOBU; a flush and a commit in one pass leave the
+  table stale until the next commit; a press and a cancel in one pass resolve as the cancel,
+  which the RTL did only when they shared a cycle.
+
+The pass cost: inlined whole, `ab_pass` grew `main` by 348 bytes (1,820 → 2,168), so it is
+split by the `FW_COLD` rule: the press is `ab_press` (cold), the armed compare `ab_armed`
+(out of line, hot only while a loop is set), and `main` keeps two tests (`main` 2,032 bytes).
+IN_SCR_FLAGS is read once for the D-pad and A-B; IN_TRK_CUR only when a press or the compare
+uses it. ⚠ The hot run (`main` onward) is ~5.3 KB against the 4 KiB I-cache: not every
+function in it runs every pass, but the margin the 4 KiB cache bought is used up.
+
+**Gate** (`bench/dvd/run_fw_ab.sh`): `fw_ab_tb.sv` runs `player_b1000.hex` beside
+`ab_repeat.sv` on a scripted title: VOBU commits, presses, every cancel source (chapter/stop,
+mount, and `in_title` dropping on each of its three terms), user seeks (a flush, a press on the
+stale table, a landing), commits behind A (re-marks). The reader answers the ORACLE's loop-back
+(sometimes one more commit past B before the seek lands, the lockout case; then the flush and a
+landing near A), so a broken firmware cannot steer the script. Stimulus events sit ≥ LAG apart.
+Arms: `[jump]` (each loop-back matched in order within LAG, base and offset at the strobe),
+`[state]` (the ring check), `[evt]` (matched in order), `[seam]` (the new state already up at
+PULSE_AB_EVT; direction 0 at PULSE_AB_FIRE), `[ioerr]`, `[pass]`. Green: 30 loop-backs, 79
+state changes, 12 re-marks, 5 clears while armed, 12 stale-table presses, 9 lockout commits;
+worst jump lag 5,894 cycles, worst pass 3,621. Red: 7 firmware mutants, each failing exactly
+its own arms (no freshness → `[jump] [state] [evt]`; no lockout → `[jump]`; no re-mark →
+`[jump] [state] [seam]`; the mount not cancelling → `[jump] [state] [seam]`; `menu_nav`
+ignored → `[jump] [state] [evt]`; the operands after the strobe → `[jump]`; the state after
+the strobe → `[state] [seam]`). `check_fw_io_wiring.py` gains the A-B events, pulses and state
+field, `ab_repeat` in `[retired]`, the reduced operand mux, and the C side of the priority and
+direction (`[seam]`), with mutants for each. A direction bit left at the D-pad's last value
+would pass the bench (no D-pad gesture precedes a loop-back there); the checker's `ab_jdir`
+mutant covers it. `bench/dvd/ab_repeat_tb.sv` still gates the oracle.
+
+**Two `[pass]` findings on the way (2026-12-25).** The first red run after the port moved two
+results with no logic change: dpad's `prev_key` survived and four toc mutants also failed
+`[pass]`. A per-PC profile of the worst pass (a local bench include charging each cycle to the
+last retired PC, kept for the worst pass, attributed through `player.map`) found two things:
+- **The four toc overruns were a bench artefact.** `fw_pass.svh` did not restart its
+  measurement on a CPU reset, so the first pass after `fw_toc_tb`'s `[err]` resets was measured
+  from the last read before the reset and counted the boot (the register and `.bss` clears,
+  ~3.3k cycles). All four "overran" at that one bench moment; their margin was layout luck. A
+  reset now restarts the measurement.
+- **The real worst pass was a stack-up**: the scan's last chunk and the first lookup in one pass
+  (`toc_scan` 723 + `toc_slow` 582 + `toc_lookup` 871 + `toc_put_addr` 665 cycles, with `main`
+  and the clock: 5,085 of 5,400). The pass that ends a scan now does nothing else; the lookup,
+  the track word and the echo follow a pass later (~200 µs). Worst pass 5,085 → 4,675, now the
+  first pass after a reset with a cold cache.
+- **`prev_key`'s directed case raced the pass.** D0t ticked the playhead a fixed 2,750 cycles
+  after the press; once the pass grew, the press's own pass came after the tick and answered it,
+  hiding the stale key. The tick now waits for the firmware's preview to come up.
+
+**The A-B fit and HIL (2026-12-25).** SEED 13, `DVD_fwspike_20261225_2115`: timing-clean
+(clk_dec 93.53 / 92.41, clk_mem 100.07 / 99.68), 40,925 ALMs (+17 against the trim's 40,908:
+fitter noise; `ab_repeat` was small), registers 55,299 → 55,170 (−129, about `ab_repeat`'s 135
+flops), 548 M10K; `fw_io` 611 → 614. HIL on .149 against the trim build, one script (Black Hawk
+Down, keyboard L = B17): A at 0:50, B 25 s later, the clock sampled every ~13 s through three
+loops: both builds play the same 25 s loop (the samples land at different phases of it: the
+port's caught landings at 0:50–0:56, the control's the B side up to 1:15); A-B OFF plays
+straight on; armed again, Next Chapter cancels and chapter 2 runs on. Popups (`A SET`, `ON`,
+`OFF`) identical.
+The split, the toc deferral and the bench fixes changed only the image, so they went into that
+fit by update-MIF (`DVD_fwspike_20261225_2243`, no refit). On it, the A-B script again matches
+the control, and the track-table script matches the trim build bar the known 1 Hz tick race: one
+SVCD track total read 1.2 s after a skip was stale on the CONTROL this time, and the 2.5 s total
+script gives every track its own length on the new build.
+
+#### Parallel ports (2026-12-25)
+
+`cdda_toc` and `trick_ctrl` are ported in two worktrees at once (maintainer's request): the
+C, its bench and its checker are most of a port's time, and they do not touch each other.
+What stays serial is the fit, the HIL and the merge, done one branch at a time on
+`feature/fw-spike`. Each port owns a range of `fw_io` IN/OUT slots and PULSE/EVENT/CAP bits,
+listed at the top of `dvd/fw/io.h`, so the second merge has no numbering to resolve, only
+the textual joins in `player.c`'s loop, `emu.sv`'s `in_flat` and the checker. The pass budget
+is shared, so it is re-measured after each merge, not trusted from either branch alone.
+
+#### The I-cache
+
+The CPU's I-cache was 2 KiB (4 KiB since 2026-12-25, below), direct-mapped, 32-byte lines, refilled from the single-port TCM
+it shares with data. Once `dpad.h` landed, `-Os` inlined every helper into `main`
+(3,332 bytes), and the main loop's own lines evicted each other on every pass. The first sign
+was `fw_scrub_tb` failing `[bcd]` (a seconds digit written one pass late), with the worst seek
+lag up from 4,439 to 6,204 cycles. Nothing in the logic had changed. The fix is layout, not code:
+
+- Code that runs on an event, not every pass (`dp_press`, `dp_ladder`, `dp_fire`, `scr_edge`,
+  `scr_jump`, `lin_mount`, `lin_pts`), is marked `FW_COLD` (`noinline, cold`) and so lands in
+  `.text.unlikely.*`. `dpad_pass` and `lin_events` are `noinline`, so their early returns
+  touch few lines.
+- `link.ld` places `.text.unlikely*` ahead of the hot text (as GNU ld's default script does),
+  so the hot path is one contiguous run after it: `main` is now 1,432 bytes.
+
+All four gates pass again. The worst seek lag is 6,117 cycles (bound 8,000), against 4,439
+before dpad. The rest of the difference is real per-pass work (`dpad_pass` every pass), not
+thrash. The hot span (`main` plus the per-pass helpers) is ~3.9 KB, still over 2 KiB, so
+each new module adds to it. ⚠ **Rule for each later port:** mark event-only code `FW_COLD`,
+check `player.map` for what landed in the hot run, and watch the scrub gate's lag figure: it
+is the most cache-sensitive measurement on the bench. If the hot run outgrows the cache for
+good, the option is a larger I-cache (~1 M10K per doubling, against the M10K ledger). Decide by
+measurement.
+**The measurement (seek_time port, 2026-12-25).** A per-PC profile of linrate's worst pass:
+`lin_jobs` took 2,131 cycles, of which its 13 multiplies and divides account for ~750. Most
+of the rest are refill stalls (~10 cycles per instruction on lines just fetched). The pass
+executes ~3.6 KB of code against a 2 KiB direct-mapped cache, so nearly every line is
+refilled every pass, and the worst pass is decided by where functions land. Each port moves
+the worst pass by ±400 cycles, and adding or removing code moves it either way. ⏳ The options
+for the maintainer:
+- **(a)** a 4 KiB I-cache: about +2 M10K (the seek port frees 3 net), and regenerating
+  VexRiscv (SpinalHDL + sbt, not installed here) with its gates and a fit;
+- **(b)** a budget that reflects the requirement: 5,400 is a sixth of the HUD's ~1.2 ms
+  reload, so it has a 6× margin;
+- **(c)** keep shaving per port, accepting that layout makes it a lottery.
+
+**Decided (maintainer, 2026-12-25): (a), a 4 KiB I-cache.** VexRiscv was regenerated with
+`--iCacheSize 4096` and nothing else changed (`dvd/cpu/README.md` has the provenance and the
+reproduction check: the same command at 2048 rebuilds the committed 2 KiB core byte for
+byte). The diff is the cache alone: data bank 512 → 1,024 words, tags 64 → 128 lines, one
+more flush-counter bit (the boot-time flush takes 128 cycles, was 64). With the firmware
+unchanged, the worst pass per bench:
+
+| Bench | 2 KiB | 4 KiB |
+|---|---|---|
+| `fw_linrate` | 5,418 | 4,394 |
+| `fw_dpad` | 3,792 | 2,963 |
+| `fw_scrub` | 3,840 | 2,639 |
+| `fw_xform` (update) | 3,092 | 2,258 |
+
+**The 4 KiB fit (SEED 13, `DVD_fwspike_20261225_1147`): timing-clean** (clk_dec 94.3/91.48,
+clk_mem 94.88/97.13), 41,339 ALMs needed, **548 M10K (+2)**, 86 DSP; `fw_cpu_sys` 898.8 ALMs
+(902.5 before: the cache costs memory, not logic). The seek HIL script on .149 reads the same
+previews, landings and `tmap 1` as the 2 KiB build, within the screenshot's ~1 s.
+
+The hot span (~3.6 KB) now fits, so the layout lottery is gone for now. The `FW_COLD` rule
+above still holds: each port adds to the hot span, and 4 KiB is the new ceiling.
 
 ## 5. Firmware structure and responsiveness
 
@@ -489,6 +1159,45 @@ every new `emu.sv` seam. Added for firmware:
 - host unit tests: the same C compiled natively and diffed against `tools/nav_isa.py` and the
   reader oracles;
 - a boot-path bench: the image copy, the checksum, a failure arm that must raise the flag.
+
+**Simulators (2026-12-24).** The CPU-in-the-loop benches (`fw_scrub_tb`, `fw_dpad_tb`,
+`fw_linrate_tb`) simulate VexRiscv running the real image for millions of cycles. Under
+Icarus a run took 5–10 minutes and a module's `--red` suite 15–25, which made the bench the
+slowest step of each port. `bench/dvd/fw_sim.sh` (sourced by the runners) now builds them under
+**Verilator** by default: `fw_scrub_tb`'s 40 gestures run in 3.7 s, and each `--red` suite runs
+its mutants at full size, `FW_JOBS` (default 4) at once, in about a minute.
+- **What Verilator cannot see:** it is two-state, so a bench's `!==` against X is vacuous
+  under it. The green run therefore also builds the bench under Icarus at a small size
+  (`NGEST_X`/`NSEG_X`) with `+xrun`, which skips the coverage floors (the main run owns them)
+  and keeps the X checks. `FW_SIM=iverilog` runs everything under Icarus.
+- **Directed, not random, coverage.** Verilator's random stream differs from Icarus's. Two
+  coverage floors had silently depended on Icarus's (linrate's out-of-range rates; scrub's
+  taken jump at the red size), and they are directed cases now. Rule: a claim's coverage must
+  not depend on the seed or the simulator.
+- `FW_JOBS` is capped for memory, not cores: a Quartus fit takes 6–8 GB, so a fit and a
+  parallel `--red` should not share a workstation that is already busy.
+- `fw_xform_tb` is short under Icarus (6 s) and stays there; only its mutants run in parallel.
+
+**The pass budget is a gate (`[pass]`, `bench/dvd/fw_pass.svh`).** No main-loop pass may
+exceed 5,400 cycles (200 µs), measured between the loop's reads of `CAP_STAT`. The ring
+benches' `LAG` is derived from it: 2 × 5,400, because a value the firmware times itself trails
+by the pass that saw its cause plus the pass that posts it. A fixed `LAG = 8000`, picked when
+passes were 2–3k, failed spuriously at 8,013 once the D-pad port lengthened them. Once the
+budget was measured instead of assumed, it showed the firmware over it in two places, both
+fixed without changing results:
+- `dp_ladder` walked a MAXTERMS gesture's 64 terms one per loop trip (7,151 cycles). It now
+  takes k terms of one rung at once (one multiply, one saturating add; exact, because a rung
+  above the current one is either too big or known unusable). Worst D-pad pass: 3,155.
+- linrate passes ran ~1,100 instructions in ~5,800 cycles: stalls in `secs_bcd`'s four
+  divides and four multiplies (the core's MUL/DIV are iterative, ~34 cycles each), up to four
+  conversions a pass, and libgcc's 64-bit divide in `lin_rate_q` (~600 cycles). `secs_bcd`
+  now uses subtraction loops (the RTL's own method; host test exhaustive), and `lin_rate_q`
+  uses two 32-bit divides (`x*100/d = (x/d)*100 + (x%d)*100/d`, exact; 10.5 M host checks).
+  Worst linrate pass: 5,181, **96 % of the budget** and the closest of the four. The seek_time
+  port then took it to 5,418 through layout alone, and the profile showed the I-cache, not
+  compute, sets the worst pass (§4b "The I-cache": the measurement and the open decision).
+- A PC profile is how both were found: sample `cpu.cpu.lastStagePc` per cycle in a long pass
+  and attribute it through `player.map`. Do that before guessing.
 
 ## 9. Risks
 
