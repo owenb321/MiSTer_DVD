@@ -25,8 +25,20 @@
 `undef DEBUG
 //`define DEBUG 1
 
-/* 
- * Converts a normal fifo to a a first-word fall-through fifo.
+/*
+ * DVD-FORK (lean FIFO, docs/logic_reclaim.md 12). Upstream's readers asked for the next word with a
+ * registered fifo_rd_en, so they had to catch up to two words already on their way: three copies of the
+ * word here, five in the double-width reader, with a mux in front of each. xfifo_sc's dout now HOLDS its
+ * word until the next accepted read, so that register is the reader's second stage and `held` remembers
+ * that it is still unused. fifo_rd_en is combinational: the word behind leaves the fifo in the cycle the
+ * one in front is taken, so a reader still delivers one word per clock.
+ *
+ * These readers need a fifo whose dout holds (xfifo_sc). xilinx_fifo_dc's does not promise it.
+ * Bench: bench/dvd/run_lean_fifo.sh, against upstream's (bench/dvd/ref/fwft_ref.v).
+ */
+
+/*
+ * Converts a normal fifo to a first-word fall-through fifo.
  * Does not change data width: output data has same width as input data.
  */
 
@@ -39,130 +51,38 @@ module fwft_reader (rst, clk, clk_en,
   input                 rst;
   input                 clk;
   input                 clk_en;
-  output reg            fifo_rd_en;
+  output                fifo_rd_en;
   input                 fifo_valid;
   input  [dta_width-1:0]fifo_dout;
-  output                valid;
-  output [dta_width-1:0]dout;
+  output reg            valid;
+  output reg [dta_width-1:0]dout;
   input                 rd_en;
 
-  reg    [dta_width-1:0]dta_0;
-  reg    [dta_width-1:0]next_dta_0;
-  reg                   dta_0_valid;
-  reg                   next_dta_0_valid;
+  reg  held;                                         // the fifo's dout holds a word not taken yet
+  wire ready = fifo_valid | held;
+  wire take  = clk_en & ready & (~valid | rd_en);
 
-  reg    [dta_width-1:0]dta_1;
-  reg    [dta_width-1:0]next_dta_1;
-  reg                   dta_1_valid;
-  reg                   next_dta_1_valid;
+  assign fifo_rd_en = rst & (take | ~ready);
 
-  reg    [dta_width-1:0]dta_2;
-  reg    [dta_width-1:0]next_dta_2;
-  reg                   dta_2_valid;
-  reg                   next_dta_2_valid;
-
-  /* keep reading until dta_1 valid */
   always @(posedge clk)
-    if (~rst) fifo_rd_en <= 1'b0;
-    else if (clk_en) fifo_rd_en <= ~next_dta_1_valid;
+    if (~rst) held <= 1'b0;
+    else held <= ready & ~take;
 
-  /* outputs */
-  assign valid = dta_0_valid;
-  assign dout  = dta_0;
-
-  /* writing data */
-  always @*
-    if (fifo_valid && ~dta_0_valid && ~dta_1_valid && ~dta_2_valid)
-      begin
-        next_dta_0 = fifo_dout;
-        next_dta_0_valid = fifo_valid;
-      end
-    else
-      begin
-        next_dta_0 = dta_0;
-        next_dta_0_valid = dta_0_valid;
-      end
-
-  always @*
-    if (fifo_valid &&  dta_0_valid && ~dta_1_valid && ~dta_2_valid)
-      begin
-        next_dta_1 = fifo_dout;
-        next_dta_1_valid = fifo_valid;
-      end
-    else
-      begin
-        next_dta_1 = dta_1;
-        next_dta_1_valid = dta_1_valid;
-      end
-
-  always @*
-    if (fifo_valid &&  dta_0_valid &&  dta_1_valid && ~dta_2_valid)
-      begin
-        next_dta_2 = fifo_dout;
-        next_dta_2_valid = fifo_valid;
-      end
-    else
-      begin
-        next_dta_2 = dta_2;
-        next_dta_2_valid = dta_2_valid;
-      end
-
-  /* reading data */
   always @(posedge clk)
-    if (~rst)
-      begin
-        dta_0 <= {dta_width{1'b0}};
-        dta_1 <= {dta_width{1'b0}};
-        dta_2 <= {dta_width{1'b0}};
-        dta_0_valid <= 1'b0;
-        dta_1_valid <= 1'b0;
-        dta_2_valid <= 1'b0;
-      end
-    else if (clk_en && rd_en && valid) /* discard rd_en if dout not valid */
-      begin
-        dta_0 <= next_dta_1;
-        dta_1 <= next_dta_2;
-        dta_2 <= {dta_width{1'b0}};
-        dta_0_valid <= next_dta_1_valid;
-        dta_1_valid <= next_dta_2_valid;
-        dta_2_valid <= 1'b0;
-      end
-    else if (clk_en)
-      begin
-        dta_0 <= next_dta_0;
-        dta_1 <= next_dta_1;
-        dta_2 <= next_dta_2;
-        dta_0_valid <= next_dta_0_valid;
-        dta_1_valid <= next_dta_1_valid;
-        dta_2_valid <= next_dta_2_valid;
-      end
-    else
-      begin
-        dta_0 <= dta_0;
-        dta_1 <= dta_1;
-        dta_2 <= dta_2;
-        dta_0_valid <= dta_0_valid;
-        dta_1_valid <= dta_1_valid;
-        dta_2_valid <= dta_2_valid;
-      end
+    if (~rst) valid <= 1'b0;
+    else if (take) valid <= 1'b1;
+    else if (clk_en & rd_en) valid <= 1'b0;
 
-`ifdef DEBUG
   always @(posedge clk)
-    if (clk_en)
-      begin
-        $strobe("%m\tdout: %h valid: %h rd_en: %h fifo_dout: %h fifo_valid: %h fifo_rd_en: %h",
-                     dout, valid, rd_en, fifo_dout, fifo_valid, fifo_rd_en);
-        $strobe("%m\tdta_0: %h dta_0_valid: %h dta_1: %h dta_1_valid: %h dta_2: %h dta_2_valid: %h",
-	             dta_0, dta_0_valid, dta_1, dta_1_valid, dta_2, dta_2_valid)
-      end
-`endif
+    if (take) dout <= fifo_dout;
 
 endmodule
 
 
 /*
- * Converts a normal fifo to a a first-word fall-through fifo.
- * Converts data width: output data is 2 times as wide as input data. 
+ * Converts a normal fifo to a first-word fall-through fifo.
+ * Converts data width: output data is 2 times as wide as input data.
+ * The first word read is the upper half.
  */
 
 module fwft2_reader (rst, clk, clk_en,
@@ -174,7 +94,7 @@ module fwft2_reader (rst, clk, clk_en,
   input                 rst;
   input                 clk;
   input                 clk_en;
-  output reg            fifo_rd_en;
+  output                fifo_rd_en;
   input                 fifo_valid;
   input  [dta_width-1:0]fifo_dout;
   output                valid;
@@ -182,164 +102,41 @@ module fwft2_reader (rst, clk, clk_en,
   input                 rd_en;
 
   reg    [dta_width-1:0]dta_0;
-  reg    [dta_width-1:0]next_dta_0;
-  reg                   dta_0_valid;
-  reg                   next_dta_0_valid;
-
   reg    [dta_width-1:0]dta_1;
-  reg    [dta_width-1:0]next_dta_1;
-  reg                   dta_1_valid;
-  reg                   next_dta_1_valid;
+  reg                   dta_0_valid;
+  reg                   dta_1_valid;                 // only ever set with dta_0_valid
 
-  reg    [dta_width-1:0]dta_2;
-  reg    [dta_width-1:0]next_dta_2;
-  reg                   dta_2_valid;
-  reg                   next_dta_2_valid;
+  reg  held;                                         // the fifo's dout holds a word not taken yet
+  wire ready  = fifo_valid | held;
+  wire pop    = rd_en & dta_1_valid;                 // discard rd_en if dout not valid
+  wire take_0 = clk_en & ready & (~dta_0_valid | pop);
+  wire take_1 = clk_en & ready & dta_0_valid & ~dta_1_valid;
+  wire take   = take_0 | take_1;
 
-  reg    [dta_width-1:0]dta_3;
-  reg    [dta_width-1:0]next_dta_3;
-  reg                   dta_3_valid;
-  reg                   next_dta_3_valid;
-
-  reg    [dta_width-1:0]dta_4;
-  reg    [dta_width-1:0]next_dta_4;
-  reg                   dta_4_valid;
-  reg                   next_dta_4_valid;
-
-  /* keep reading until dta_3 valid */
-  always @(posedge clk)
-    if (~rst) fifo_rd_en <= 1'b0;
-    else if (clk_en) fifo_rd_en <= ~next_dta_3_valid;
-
-  /* outputs */
   assign valid = dta_1_valid;
   assign dout  = {dta_0, dta_1};
+  assign fifo_rd_en = rst & (take | ~ready);
 
-  /* writing data */
-  always @*
-    if (fifo_valid && ~dta_0_valid && ~dta_1_valid && ~dta_2_valid && ~dta_3_valid && ~dta_4_valid)
-      begin
-        next_dta_0 = fifo_dout;
-        next_dta_0_valid = fifo_valid;
-      end
-    else
-      begin
-        next_dta_0 = dta_0;
-        next_dta_0_valid = dta_0_valid;
-      end
+  always @(posedge clk)
+    if (~rst) held <= 1'b0;
+    else held <= ready & ~take;
 
-  always @*
-    if (fifo_valid &&  dta_0_valid && ~dta_1_valid && ~dta_2_valid && ~dta_3_valid && ~dta_4_valid)
-      begin
-        next_dta_1 = fifo_dout;
-        next_dta_1_valid = fifo_valid;
-      end
-    else
-      begin
-        next_dta_1 = dta_1;
-        next_dta_1_valid = dta_1_valid;
-      end
-
-  always @*
-    if (fifo_valid &&  dta_0_valid &&  dta_1_valid && ~dta_2_valid && ~dta_3_valid && ~dta_4_valid)
-      begin
-        next_dta_2 = fifo_dout;
-        next_dta_2_valid = fifo_valid;
-      end
-    else
-      begin
-        next_dta_2 = dta_2;
-        next_dta_2_valid = dta_2_valid;
-      end
-
-  always @*
-    if (fifo_valid &&  dta_0_valid &&  dta_1_valid &&  dta_2_valid && ~dta_3_valid && ~dta_4_valid)
-      begin
-        next_dta_3 = fifo_dout;
-        next_dta_3_valid = fifo_valid;
-      end
-    else
-      begin
-        next_dta_3 = dta_3;
-        next_dta_3_valid = dta_3_valid;
-      end
-
-  always @*
-    if (fifo_valid &&  dta_0_valid &&  dta_1_valid &&  dta_2_valid &&  dta_3_valid && ~dta_4_valid)
-      begin
-        next_dta_4 = fifo_dout;
-        next_dta_4_valid = fifo_valid;
-      end
-    else
-      begin
-        next_dta_4 = dta_4;
-        next_dta_4_valid = dta_4_valid;
-      end
-
-  /* reading data */
   always @(posedge clk)
     if (~rst)
       begin
-        dta_0 <= {dta_width{1'b0}};
-        dta_1 <= {dta_width{1'b0}};
-        dta_2 <= {dta_width{1'b0}};
-        dta_3 <= {dta_width{1'b0}};
-        dta_4 <= {dta_width{1'b0}};
         dta_0_valid <= 1'b0;
         dta_1_valid <= 1'b0;
-        dta_2_valid <= 1'b0;
-        dta_3_valid <= 1'b0;
-        dta_4_valid <= 1'b0;
-      end
-    else if (clk_en && rd_en && valid) /* discard rd_en if dout not valid */
-      begin
-        dta_0 <= next_dta_2;
-        dta_1 <= next_dta_3;
-        dta_2 <= next_dta_4;
-        dta_3 <= {dta_width{1'b0}};
-        dta_4 <= {dta_width{1'b0}};
-        dta_0_valid <= next_dta_2_valid;
-        dta_1_valid <= next_dta_3_valid;
-        dta_2_valid <= next_dta_4_valid;
-        dta_3_valid <= 1'b0;
-        dta_4_valid <= 1'b0;
       end
     else if (clk_en)
       begin
-        dta_0 <= next_dta_0;
-        dta_1 <= next_dta_1;
-        dta_2 <= next_dta_2;
-        dta_3 <= next_dta_3;
-        dta_4 <= next_dta_4;
-        dta_0_valid <= next_dta_0_valid;
-        dta_1_valid <= next_dta_1_valid;
-        dta_2_valid <= next_dta_2_valid;
-        dta_3_valid <= next_dta_3_valid;
-        dta_4_valid <= next_dta_4_valid;
-      end
-    else
-      begin
-        dta_0 <= dta_0;
-        dta_1 <= dta_1;
-        dta_2 <= dta_2;
-        dta_3 <= dta_3;
-        dta_4 <= dta_4;
-        dta_0_valid <= dta_0_valid;
-        dta_1_valid <= dta_1_valid;
-        dta_2_valid <= dta_2_valid;
-        dta_3_valid <= dta_3_valid;
-        dta_4_valid <= dta_4_valid;
+        dta_0_valid <= take_0 | (dta_0_valid & ~pop);
+        dta_1_valid <= take_1 | (dta_1_valid & ~pop);
       end
 
-`ifdef DEBUG
   always @(posedge clk)
-    if (clk_en)
-      begin
-        $strobe("%m\tdout: %h valid: %h rd_en: %h fifo_dout: %h fifo_valid: %h fifo_rd_en: %h",
-                     dout, valid, rd_en, fifo_dout, fifo_valid, fifo_rd_en);
-        $strobe("%m\tdta_0: %h dta_0_valid: %h dta_1: %h dta_1_valid: %h dta_2: %h dta_2_valid: %h dta_3: %h dta_3_valid: %h dta_4: %h dta_4_valid: %h",
-	             dta_0, dta_0_valid, dta_1, dta_1_valid, dta_2, dta_2_valid, dta_3, dta_3_valid, dta_4, dta_4_valid);
-      end
-`endif
+    if (take_0) dta_0 <= fifo_dout;
+
+  always @(posedge clk)
+    if (take_1) dta_1 <= fifo_dout;
+
 endmodule
-/* not truncated */
