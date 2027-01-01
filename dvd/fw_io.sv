@@ -108,7 +108,7 @@ module fw_io #(
     output                      hw_stb,
     input                       hw_ack,
     input             [31:0]    hw_rdata,
-    // the overlay window: ov_we for one cycle, address rw_addr[8:2], data rw_wdata
+    // the overlay window: ov_we for one cycle, address rw_addr[9:2], data rw_wdata
     output                      ov_we
 );
     reg [31:0] cycles = 0;
@@ -133,7 +133,7 @@ module fw_io #(
     wire           a_rw   = a_win && io_addr[15:14] == 2'd0;
     wire           a_vw   = a_win && io_addr[15:14] == 2'd1;
     wire           a_hw   = a_win && io_addr[15:14] == 2'd2;
-    wire           a_ov   = (RW_EN != 0) && io_addr[31:9] == 23'h100060 && io_we && io_sel == 4'hF;
+    wire           a_ov   = (RW_EN != 0) && io_addr[31:10] == 22'h080030 && io_we && io_sel == 4'hF;
     wire           a_ok   = a_in & ~io_we | a_out & io_we | (a_cyc | a_err | a_cst) & ~io_we
                           | a_ev | a_pul & io_we | a_cs
                           | a_eo | (a_es | a_ed) & ~io_we | a_win | a_ov;

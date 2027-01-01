@@ -42,6 +42,7 @@
 
 #include <stdint.h>
 #include <stddef.h>
+#include "dvd_cdinfo.h"
 
 #define DVD_CUE_MAX_TRACKS  99
 #define DVD_CUE_MAX_FILES   99
@@ -73,6 +74,7 @@ typedef struct {
 	int ssize;          // bytes per sector in the file (2352, 2336, 2048, ...)
 	int idx0_file, idx0;   // INDEX 00: FILE index and sector from that file's start; -1 = none
 	int idx1_file, idx1;   // INDEX 01 (required)
+	int pregap;         // PREGAP: sectors of silence on the disc but not in any file
 } dvd_cue_track;
 
 typedef struct {
@@ -80,6 +82,7 @@ typedef struct {
 	int           nfiles;
 	dvd_cue_track t[DVD_CUE_MAX_TRACKS];
 	int           ntracks;
+	dvd_cdinfo_text text;   // TITLE and PERFORMER, the disc's and each track's
 } dvd_cue_sheet;
 
 // A run of consecutive served sectors, all from one FILE.
@@ -107,8 +110,8 @@ typedef struct {
 
 // Parse a sheet. Returns 0 and fills `out`, or -1 with a one-line reason in
 // `err`. Keywords are case-insensitive; CRLF and a UTF-8 BOM are accepted; lines
-// it has no use for (REM, TITLE, PERFORMER, CATALOG, ISRC, FLAGS, CDTEXTFILE,
-// SONGWRITER, PREGAP, POSTGAP) are ignored.
+// it has no use for (REM, CATALOG, ISRC, FLAGS, CDTEXTFILE, SONGWRITER, POSTGAP)
+// are ignored.
 int dvd_cue_parse(const char *text, size_t len, dvd_cue_sheet *out, char *err, int errsz);
 
 // Lay the sheet out against its files. `file_bytes[i]` is the playable length of
@@ -116,6 +119,11 @@ int dvd_cue_parse(const char *text, size_t len, dvd_cue_sheet *out, char *err, i
 // Returns 0 and fills `out`, or -1 with a reason.
 int dvd_cue_build(const dvd_cue_sheet *s, const uint64_t *file_bytes,
                   dvd_cue_layout *out, char *err, int errsz);
+
+// The disc the sheet was ripped from, for its disc ID (dvd_cdinfo.h): PREGAPs put back,
+// FILEs end to end. 0, or -1 when the sheet does not say enough (a sector size other
+// than 2352 somewhere, or track numbers that do not run on by one).
+int dvd_cue_disc_toc(const dvd_cue_sheet *s, const uint64_t *file_bytes, dvd_cdinfo_toc *out);
 
 // The 16 bytes a MODE2/2336 sector is missing to become a raw 2352-byte one:
 // the sync pattern, the BCD MSF of `lba` (+150, the lead-in) and mode 2.

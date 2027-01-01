@@ -26,6 +26,7 @@
 #include <limits.h>   // INT_MAX -- CDSL_CURRENT expands to it via <linux/cdrom.h>
 
 #include "dvd_cdda.h"
+#include "dvd_cdinfo.h"
 #include "../../user_io.h"
 
 // Bursts are capped at what one 16 KB window can possibly touch: 16384 payload
@@ -266,6 +267,22 @@ int dvd_cdda_open(int fd, const char *dev)
 
 	g_toc_pending = 1;
 
+	// The disc's text. Its ID needs the WHOLE table, data tracks included.
+	{
+		dvd_cdinfo_toc full;
+		int served[DVD_CDDA_MAX_TRACKS];
+		memset(&full, 0, sizeof(full));
+		full.first = hdr.cdth_trk0; full.last = hdr.cdth_trk1; full.leadout = leadout;
+		for (int i = 0; i < n; i++)
+			if (num[i] >= 1 && num[i] <= DVD_CDINFO_TRACKS)
+			{
+				full.lba[num[i]]  = lba[i];
+				full.data[num[i]] = !is_audio[i];
+			}
+		for (int i = 0; i < g_toc.ntracks; i++) served[i] = g_toc.tr[i].num;
+		dvd_cdinfo_open(fd, &full, 0, served, g_toc.ntracks);
+	}
+
 	printf("DVD_CDDA: %d audio track(s), %d sectors, %llu-byte virtual WAV\n",
 	       g_toc.ntracks, g_toc.nsectors,
 	       (unsigned long long)dvd_cdda_image_size(&g_toc));
@@ -307,6 +324,7 @@ void dvd_cdda_close(void)
 {
 	if (g_scratch) { free(g_scratch); g_scratch = 0; }
 	memset(&g_toc, 0, sizeof(g_toc));
+	dvd_cdinfo_close();
 	// ⚠ THE FD IS OURS TO CLOSE. dvd_cdda_open() takes ownership on success --
 	// its caller closes only on failure -- and g_fd is assigned in the same breath
 	// as g_open on the ONE success path, so it is -1 unless we own it. A guarded
@@ -441,4 +459,6 @@ void dvd_cdda_toc_upload(void)
 void dvd_cdda_toc_service(void)
 {
 	if (g_toc_pending && g_open) dvd_cdda_toc_upload();
+	// ...then the text, behind the same mount and after the tracks it names.
+	if (g_open) dvd_cdinfo_service();
 }

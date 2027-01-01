@@ -38,7 +38,9 @@ and works out what the disc is:
 - **An audio CD** plays exactly as a [music CD in the drive](../formats/physical-discs.md#audio-cds)
   does: the bouncing logo, `TR 3/12` with the time *within* the track, a per-track
   progress bar, and **Next / Previous Chapter** skipping tracks. Data tracks on an enhanced
-  or mixed-mode disc are skipped.
+  or mixed-mode disc are skipped. The sheet's album, artist and track titles are
+  [shown on screen](../formats/physical-discs.md#album-artist-and-track-titles); a sheet
+  with none shows its own file name as the album.
 - **A Video CD or SVCD** plays as described on [Video CD / SVCD](../formats/vcd-svcd.md) —
   but you no longer need to know which `.bin` holds the movie, and any audio tracks on the
   disc are left out cleanly.

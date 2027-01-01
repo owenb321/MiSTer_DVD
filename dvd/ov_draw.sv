@@ -10,16 +10,19 @@
 // the bench oracles, and the picture must be theirs pixel for pixel.
 //
 // THE WINDOW. Write only, word writes, one cycle each (fw_io's window 3, 0x2000_C000):
-//   0x00..0x3F  text plane {row, col[4:0]}: [6] accent, [5:0] glyph (row 0 = the status
-//               line, row 1 = the popup)
+//   0x00..0x3F  text plane {row, col[4:0]}: [6] accent, {[7] bank, [5:0]} glyph (row 0
+//               = the status line, row 1 = the popup). Bank 1 is lowercase and punctuation
 //   0x40..0x5F  notch words: bar columns 16k .. 16k+15 in bits [0..15]
 //   0x60        flags: [0] notches shown [1] cursor shown [2] popup row shown
 //               [3] status line shown [4] bar shown [5] wide (512 px box; else 256)
+//               [6] the name rows shown
 //   0x61        [11:0] the box's left edge, [23:12] its right edge (exclusive)
 //   0x62        [11:0] status row top, [23:12] bar top
 //   0x63        [11:0] popup row top
 //   0x64        [9:0] played columns (0..512), [19:10] cursor column (0..512)
 //   0x65..0x67  dvd/logo_draw.sv's
+//   0x68        [11:0] the top of an audio CD's three name rows (docs/cdda.md), 32 lines each
+//   0x80..0xDF  their text {row, col[4:0]}: title, artist, album, a cell as above
 //   0x70..0x7F  palette entry k, {R, G, B}: the PGC's 16 subpicture and highlight colours,
 //               converted by the firmware (dvd/fw/rd_walk.h; the old converter,
 //               dvd/pgc_palette.sv, is the bench oracle). Not reset: a mount writes the
@@ -56,7 +59,7 @@ module ov_draw #(
     input  wire [11:0] short_h,             // the picture's height if 288 lines or less, else 0
 
     input  wire        we,
-    input  wire  [6:0] waddr,
+    input  wire  [7:0] waddr,
     input  wire [31:0] wdata,
 
     input  wire  [3:0] pal_idx,             // combinational; the caller registers it
@@ -70,20 +73,22 @@ module ov_draw #(
     output reg   [3:0] hud_alpha
 );
     // ---- the firmware's registers --------------------------------------------
+    reg        inf_vis;
+    reg [11:0] y_inf;
     reg        tick_show, curs, pop_vis, stat_vis, bar_vis, wide;
     reg [11:0] x0, x1, y_stat, y_bar, y_pop;
     reg  [9:0] fill_px, curs_px;
-    reg  [6:0] plane [0:63];
+    reg  [7:0] plane [0:255];               // rows 0, 1 and 4..6; one M10K either way
     (* ramstyle = "MLAB, no_rw_check" *) reg [15:0] notch [0:31];
     (* ramstyle = "MLAB, no_rw_check" *) reg [23:0] pal [0:15];
     assign pal_rgb = pal[pal_idx];
-    reg [15:0] font_rom [0:1023];           // {glyph, row} -> 8 px x 2 bpp (tools/hud_font.py)
-    initial $readmemh("dvd/hud_font.mem", font_rom);
+    reg [15:0] font_rom [0:2047];           // {bank, glyph, row} -> 8 px x 2 bpp (tools/hud_font.py)
+    initial $readmemh("dvd/hud_font2.mem", font_rom);
 
     always @(posedge clk) begin
-        if (we && !waddr[6])            plane[waddr[5:0]] <= wdata[6:0];
-        if (we && waddr[6:4] == 3'b111) pal[waddr[3:0]]   <= wdata[23:0];
-        if (we && waddr[6:5] == 2'b10)  notch[waddr[4:0]] <= wdata[15:0];
+        if (we && (waddr[7] || !waddr[6])) plane[waddr]     <= wdata[7:0];
+        if (we && waddr[7:4] == 4'b0111)   pal[waddr[3:0]]   <= wdata[23:0];
+        if (we && waddr[7:5] == 3'b010)    notch[waddr[4:0]] <= wdata[15:0];
     end
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
@@ -91,13 +96,15 @@ module ov_draw #(
             x0 <= 12'd104; x1 <= 12'd616;
             y_stat <= 12'd416; y_bar <= 12'd402; y_pop <= 12'd368;
             fill_px <= 10'd0; curs_px <= 10'd0;
-        end else if (we && waddr[6:5] == 2'b11) begin
+            inf_vis <= 1'b0; y_inf <= 12'd272;
+        end else if (we && waddr[7:5] == 3'b011) begin
             case (waddr[4:0])
-                5'd0: {wide, bar_vis, stat_vis, pop_vis, curs, tick_show} <= wdata[5:0];
+                5'd0: {inf_vis, wide, bar_vis, stat_vis, pop_vis, curs, tick_show} <= wdata[6:0];
                 5'd1: {x1, x0}           <= wdata[23:0];
                 5'd2: {y_bar, y_stat}    <= wdata[23:0];
                 5'd3: y_pop              <= wdata[11:0];
                 5'd4: {curs_px, fill_px} <= wdata[19:0];
+                5'd8: y_inf              <= wdata[11:0];
                 default: ;
             endcase
         end
@@ -161,32 +168,35 @@ module ov_draw #(
     wire [11:0] yp   = v - y_pop;
     wire        in_s = stat_vis && (ys < ROW_H);
     wire        in_p = pop_vis  && (yp < ROW_H);
+    wire [11:0] yi   = v - y_inf;               // 96 lines, above the popup's
+    wire        in_i = inf_vis  && (yi < 12'd96);
 
-    reg        a_in, a_row, b_in, c_in, c_act, c_acc;
+    reg  [2:0] a_row;                           // the plane's row: 0, 1, 4..6
+    reg        a_in, b_in, c_in, c_act, c_acc;
     reg  [4:0] a_col;
     reg  [2:0] a_gx, b_gx, c_gx;
     reg  [3:0] a_gy, b_gy;
-    reg  [6:0] tp_q;
+    reg  [7:0] tp_q;
     reg [15:0] rom_q;
     always @(posedge clk) begin
         tp_q  <= plane[{a_row, a_col}];
-        rom_q <= font_rom[{tp_q[5:0], b_gy}];
+        rom_q <= font_rom[{tp_q[7], tp_q[5:0], b_gy}];
     end
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            a_in <= 1'b0; a_row <= 1'b0; a_col <= 5'd0; a_gx <= 3'd0; a_gy <= 4'd0;
+            a_in <= 1'b0; a_row <= 3'd0; a_col <= 5'd0; a_gx <= 3'd0; a_gy <= 4'd0;
             b_in <= 1'b0; b_gx <= 3'd0; b_gy <= 4'd0;
             c_in <= 1'b0; c_gx <= 3'd0; c_act <= 1'b0; c_acc <= 1'b0;
             hud_on <= 1'b0; hud_rgb <= 24'd0; hud_alpha <= 4'd0;
         end else begin
-            a_in  <= (in_s || in_p) && tinx;
-            a_row <= in_p;
+            a_in  <= (in_s || in_p || in_i) && tinx;
+            a_row <= in_i ? {1'b1, yi[6:5]} : {2'b00, in_p};
             a_col <= wide ? tx[8:4] : tx[7:3];
             a_gx  <= wide ? tx[3:1] : tx[2:0];
-            a_gy  <= in_p ? yp[4:1] : ys[4:1];
+            a_gy  <= in_i ? yi[4:1] : in_p ? yp[4:1] : ys[4:1];
             b_in  <= a_in; b_gx <= a_gx; b_gy <= a_gy;
             c_in  <= b_in; c_gx <= b_gx;
-            c_act <= (tp_q[5:0] != G_NONE);
+            c_act <= ({tp_q[7], tp_q[5:0]} != {1'b0, G_NONE});
             c_acc <= tp_q[6];
 
             hud_on    <= 1'b0;

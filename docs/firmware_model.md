@@ -995,9 +995,10 @@ Built because §4a's condition was met (above). The pieces, each with its own be
 - **`gp` points at the VCD player's structs** (`FW_XGP`, `.xdata.gp`, `__global_pointer$` in `link.ld`; 2026-12-28). `pb`, `sb` and `vc` are
   in DDR3 and used all through the player's code, a `lui` and an access each time; within 2 KB of `gp` the linker drops the `lui`. That gave
   276 bytes of a full image back. gcc never uses `gp` itself, and `start.S` sets it at every reset. Use it for more state before cutting code.
-- **`FW_LINE`** (`xdata.h`) starts `ov_col` and `hud_popup2` on a cache line. Code that only shrank elsewhere had moved the overlays against
+- **`FW_LINE`** (`xdata.h`) starts `ov_col`, `hud_popup2` and the `ov_txt*` turns on a cache line. Code that only shrank elsewhere had moved the overlays against
   the main loop in the 4 KB cache and taken the worst HUD pass from under 5,400 to 5,661 cycles. After any change of size run `run_fw_hud.sh`;
-  a pass just over budget is this first, not new work.
+  a pass just over budget is this first, not new work. (Again 2026-12-31: `cdtext.h` took seed 2 from 5,357 to 5,654 in a DVD's
+  HUD, where none of its code runs; aligned, the worst of ten seeds is 5,209.)
   objcopy splits each ELF into the TCM `.hex` and the `.xtext` image; `fw_mif.py` pads it,
   appends the word that balances the sum, and writes `xmem.mif` byte-wide with zero runs
   compressed (144 bytes). TCM↔XMEM calls are auipc+jalr. The benches get the image's XMEM half

@@ -98,7 +98,7 @@ module fw_hud_tb;
     reg  [11:0] h_pos = 0, v_pos = 0;
     wire        f_on;  wire [23:0] f_rgb;  wire [3:0] f_a;
     ov_draw #(.BAR_QX_ADJ(4), .HUD_QX_ADJ(5)) dut (.clk(clk), .rst_n(~rst), .h_pos(h_pos), .v_pos(v_pos), .short_h(12'd0),
-        .we(ov_we), .waddr(rw_addr[8:2]), .wdata(rw_wdata),
+        .we(ov_we), .waddr(rw_addr[9:2]), .wdata(rw_wdata),
         .bar_on(), .bar_rgb(), .bar_alpha(), .hud_on(f_on), .hud_rgb(f_rgb), .hud_alpha(f_a));
 
     // ---- the oracle, behind emu.sv's old muxes ----

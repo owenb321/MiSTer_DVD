@@ -53,6 +53,8 @@ static uint8_t        *ring;         // RA_CAP * 2048
 static uint8_t        *tmp;          // RA_BURST * 2048, worker only
 static uint32_t        base, fill, gen;
 static int             src_busy;     // atomic: inside a source read
+static void          (*job)(void);   // under mx: dvd_ra_job()
+static uint32_t        job_ahead;
 
 // A wait at the head of the ring (not a seek) is the thing this module exists to
 // prevent, so its duration is logged: no such lines during a hitch report means the
@@ -178,6 +180,18 @@ static void *worker(void *)
 	while (!stop_req)
 	{
 		uint32_t head = base + fill;
+		if (job && (fill >= job_ahead || head >= total))
+		{
+			void (*j)(void) = job;
+			job = 0;
+			pthread_mutex_unlock(&mx);
+			// As a source read: dvd_phys_tick() must not queue a probe behind it.
+			__atomic_store_n(&src_busy, 1, __ATOMIC_SEQ_CST);
+			j();
+			__atomic_store_n(&src_busy, 0, __ATOMIC_SEQ_CST);
+			pthread_mutex_lock(&mx);
+			continue;
+		}
 		if (head >= total || fill >= RA_CAP) { pthread_cond_wait(&cv, &mx); continue; }
 
 		uint32_t n = fill ? RA_BURST : RA_FIRST;
@@ -276,6 +290,17 @@ void dvd_ra_stop(void)
 	ring = tmp = 0;
 	src = 0;
 	total = 0;
+	job = 0;
+}
+
+void dvd_ra_job(void (*j)(void), uint32_t ahead)
+{
+	if (!running) return;
+	pthread_mutex_lock(&mx);
+	job = j;
+	job_ahead = ahead < RA_CAP ? ahead : RA_CAP;
+	pthread_cond_broadcast(&cv);
+	pthread_mutex_unlock(&mx);
 }
 
 int dvd_ra_active(void) { return running; }

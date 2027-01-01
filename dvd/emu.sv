@@ -778,7 +778,7 @@ assign CE_PIXEL = interlaced_eff ? ce_pix_q : 1'b1;
 // the branch changes the netlist anyway - and NEVER PER COMMIT. Do not derive
 // either from a git SHA or a timestamp: every compile would become a new
 // netlist. Same-day rebuilds on one branch append a digit ("dev-seekrealign2").
-`define CORE_VERSION "dev-ycsub2"
+`define CORE_VERSION "dev-cdtext"
 
 parameter CONF_STR = {
     "DVD;;",
@@ -1135,6 +1135,10 @@ parameter CONF_STR = {
     // bump (that is exactly why v3 exists -- see the A/V Offset note below).
     // Bits 47/48 were never allocated, so adding this row needs no bump.
     "P5O[48:47],Screensaver,5min,Off,2min,10min;",
+    // CD Lookup: the Main's alone (main/support/dvd/dvd_cdinfo.cpp reads it; nothing in the
+    // core does). Off by default, and it must stay so: On sends an unnamed audio CD's table of
+    // contents to musicbrainz.org. Bit 86 was never allocated, so no saved config carries it.
+    "P5O[86],CD Lookup,Off,On;",
 
 
     // ---- Save State (page 6; save states step 4, docs/nav_engine.md §11) ----------
@@ -1861,6 +1865,8 @@ wire        cdda_past_start_w;       // >~3 s into the track (cdda_toc's own rul
 wire [10:0] toc_n_ent_w;
 wire [31:0] toc_total_w;
 wire [3:0]  toc_gen_w;
+wire        toc_txt_v;                 // an audio CD's names are in the table RAM's top
+wire [2:0]  toc_txt_gen;
 wire [48:0] toc_rdata_w;             // {flag, blk10, start}, one cycle after toc_raddr
 wire [9:0]  toc_raddr;               // OUT_TOC_ADDR [9:0]
 wire [3:0]  toc_echo;                // OUT_TOC_ADDR [15:12]
@@ -2860,6 +2866,8 @@ toc_store toc_store_inst (
     .n_ent          (toc_n_ent_w),
     .total_blk      (toc_total_w),
     .gen            (toc_gen_w),
+    .txt_valid      (toc_txt_v),
+    .txt_gen        (toc_txt_gen),
     .raddr          (toc_raddr),
     .rdata          (toc_rdata_w),
     .fw_start       (toc_fw_start),
@@ -7876,7 +7884,7 @@ fw_io #(.NIN(39), .NOUT(28), .NEV(32), .NPULSE(16), .NCAP(2), .NEVS(4), .NDAT(3)
                 15'd0, toc_rdata_w[48:32],                       // 23 IN_TOC_HI
                 toc_rdata_w[31:0],                               // 22 IN_TOC_LO
                 toc_total_w,                                     // 21 IN_TOC_TOT
-                9'd0, toc_nav_w, chap_mag, chap_dir, toc_gen_w,  // 20 IN_TOC_HDR
+                5'd0, toc_txt_gen, toc_txt_v, toc_nav_w, chap_mag, chap_dir, toc_gen_w,  // 20 IN_TOC_HDR
                 cdda_toc_valid_w, toc_n_ent_w,
                 8'd0, smap_rdata,                                // 19 IN_SMAP
                 dsi_tbl_rdata,                                   // 18 IN_DSI_TBL
@@ -8116,7 +8124,7 @@ ov_draw #(.BAR_QX_ADJ(4), .HUD_QX_ADJ(5)) ov_draw_inst (
     .v_pos      (ov_vy),
     .short_h    (act_h_eff <= 12'd288 ? ov_ah : 12'd0),   // a VCD: half the lines, the same shape
     .we         (fw_ov_we),
-    .waddr      (fw_rw_addr[8:2]),
+    .waddr      (fw_rw_addr[9:2]),
     .wdata      (fw_rw_wdata),
     .pal_idx    (sp_sel_col),
     .pal_rgb    ({pal_r, pal_g, pal_b}),
@@ -8141,8 +8149,9 @@ ov_draw #(.BAR_QX_ADJ(4), .HUD_QX_ADJ(5)) ov_draw_inst (
 // can be on screen before a mount), but each covers a real path --
 // video_live_s2/img_streaming catch the OSD-Reset-while-mounted case
 // (reset_n clears media_seen but the HPS does not re-pulse img_mounted);
-// img_unplayable yields to the UNSUPPORTED IMAGE popup; ioctl_download
-// hides a half-rewritten bank; the firmware's LG_DLY (~1.2 s from the reset, dvd/fw/logo.h)
+// img_unplayable yields to the UNSUPPORTED IMAGE popup; a download to
+// index 0 hides a half-rewritten bank (only that one: an audio CD's names arrive on 249
+// mid-play, and the logo must not blink for them); the firmware's LG_DLY (~1.2 s from the reset, dvd/fw/logo.h)
 // kills the flash of the DEFAULT logo between core load and Main's boot.rom push. ⚠ HW round 3: do NOT gate on OSD_STATUS -- the
 // framework OSD covers only part of the screen and the logo bouncing
 // BEHIND the file browser is the intended (and README-promised) look; the
@@ -8172,7 +8181,7 @@ wire cd_screen = cdda_mode_w && media_seen;
 wire logo_hold = saver_on_w || stopped_w;
 assign logo_base = (logo_hold || cd_screen ||
                  (!media_seen && !video_live_s2 && !img_streaming)) &&
-                !img_unplayable && !ioctl_download;
+                !img_unplayable && !(ioctl_download && ioctl_index == 16'd0);
 // The firmware's refresh tick (IN_OV_GEO's OVG_TICK): it flips at each refresh, but only while
 // the logo may show, so a hidden logo costs the CPU nothing.
 always @(posedge clk_sys)

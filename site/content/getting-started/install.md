@@ -55,7 +55,8 @@ what each piece does.
 ├── Scripts/
 │   ├── install_dvdcss.sh       fetches libdvdcss
 │   ├── set_dvd_region.sh       reads/sets a USB drive's region
-│   └── dvd_report.py           builds a bug-report bundle
+│   ├── dvd_report.py           builds a bug-report bundle
+│   └── cd_lookup.py            names an audio CD online, only if you turn CD Lookup on
 └── DVD_INSTALL.txt             the same instructions, on the card
 ```
 

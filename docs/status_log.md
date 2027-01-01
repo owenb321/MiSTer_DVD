@@ -20,6 +20,60 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
 
 ---
 
+## Audio CD names on screen (✅ MERGED PR #227, ✅ HW-CONFIRMED 2027-01-01)
+
+An audio CD or `.cue` shows the track title, artist and album above the status line. Design:
+`docs/cdda.md` "Names on screen".
+
+| Part | Where |
+|---|---|
+| CD-Text, `.cue` names, the user's file, disc ID, upload | `main/support/dvd/dvd_cdinfo.cpp` |
+| Opt-in MusicBrainz lookup, OSD `CD Lookup` `O[86]`, Off | `tools/cd_lookup.py` |
+| Store (ioctl 249, entries 128+) | `dvd/toc_store.sv` |
+| Copy, track, scroll | `dvd/fw/cdtext.h` |
+| Three rows, glyph bank 1 | `dvd/ov_draw.sv`, `tools/hud_font.py` |
+
+Found on the way:
+- **A disc without CD-Text takes the rig's drive up to 6.4 s to say so** (first real CD, 18
+  tracks). The first version asked from the poll thread at the mount with a 5 s limit: a 5 s
+  freeze and a possible drive reset for most CDs. It is the read-ahead worker's job now.
+- `fw_io`'s overlay window decoded 128 words; it is 256 now. `logo_draw` still takes `[8:2]`:
+  the name rows alias onto words it ignores.
+- `ioctl_download` hid the idle logo for any index, so the names arriving would have blinked it.
+  It hides for index 0 (boot.rom) only.
+- The copy shares `OUT_TOC_ADDR` with the echoed generation. Writing the address alone blanks the
+  track numbers (`run_cdtext.sh --red`, `echo`).
+- A mount and the track table inside one firmware pass overrun the budget (5,473 of 5,400 on
+  `main`, 5,555 here). The Main sends the table a poll later, so it cannot happen; the bench
+  spaces them. Otherwise the worst pass is `main`'s, 5,120.
+
+Size: XMEM 72,864 of 81,916 bytes. Gates: `run_cdtext.sh --red`, `main/tests/run_tests.sh --red`,
+`tools/test_cd_lookup.py`, `check_fw_io_wiring.py --red`.
+Rig, read-only: the drive reports CD-Text support; HTTPS to MusicBrainz works from `python3`.
+
+- MusicBrainz answered 503 on the second lookup; `cd_lookup.py` now asks again twice.
+
+**Fit** (`DVD_cdtext_20270101_0438`, SEED 7): 34,776 ALMs (+25), 529 M10K (+2), timing and
+`clock_check` PASS.
+
+**HW (2027-01-01, rig drive HL-DT-ST GUD1N, control = `main`'s `DVD_combined`):**
+- Four pressed CDs (18, 20, 7 and 20 tracks), **none with CD-Text**: the looked-up names came up and
+  followed a skip and a disc swap. Lookup Off = `main`'s screen.
+- No audio gap over the CD-Text query and a failed lookup (33 s capture). Skips during the query land.
+- An eject during the CD-Text query holds the Main 2.6 s (the worker is joined; up to the query's
+  6.4 s), then the tray opens and it goes on. A skip during it does not hold the Main.
+- `.cue`: accent, guest artist, untitled track, no titles at all, scroll; 480i and 480p.
+- **CD-Text from a real disc:** a CD-R written by `cdrdao` (`--driver generic-mmc:0x10`), CD Lookup Off,
+  no saved file. The drive returned 508 bytes, 13 strings; all six tracks showed the right rows:
+  accents, a 59-character title scrolling, a guest artist, an untitled track, `' ( ) # , ?`.
+  `cdrdao` refuses an empty TITLE: write one space for an untitled track. `simulate -v 4` prints the
+  packs without burning. Untested: other CD-Text encoders (pressed discs), tab repeats, several languages.
+- `hil_suite` quick tier against `main`: 14 of 14 checks PASS, 0 regressions, same move counts.
+- New Main with `main`'s core plays. A DVD: telemetry = `main`, 0 lates.
+
+**Next:** a pressed CD with CD-Text when one turns up. The rig was rebooted once
+during the maintainer's disc swaps, reason not known; nothing above reproduced a hang.
+
 ## Composite colour on an external encoder: exact subcarrier (✅ MERGED PR #225; ✅ HW NTSC by eye 2026-12-31, ⏳ PAL)
 
 **Report:** faint diagonal lines on a CRT, SuperStation One, composite, v0.12.0 and the firmware build alike. Never seen on a

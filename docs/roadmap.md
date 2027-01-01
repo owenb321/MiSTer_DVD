@@ -518,6 +518,9 @@ av_sync). Fixed by slaving the burst release to the video STC (`head_delta ≥ 0
 
 ## Music CD playback (WAV now, physical CD-DA next)
 
+- ✅ **Names on screen** (`docs/cdda.md` "Names on screen"), MERGED PR #227, HW-confirmed 2027-01-01. Follow-ups
+  over the same path, not started: DVD disc titles, `.wav` tags, DVD-VR recording names.
+
 Standalone DVD players played audio CDs; ours ignores them (`dvd_phys.cpp` skips
 any non-DVD-Video disc). The work splits into a core half and a Main half, and
 the split is deliberate:
@@ -2614,6 +2617,19 @@ every one of them — the trail is worth more than the clone size. Note the larg
 
 **Remaining: the final soak** (film + TV + one game disc on shipping defaults), then tag.
 
+### VCD / SVCD player: optional gaps (listed 2026-12-31, not scheduled)
+
+Left over from the player (PR #223, `docs/vcd_svcd.md` §3d, §3e). None is a known bug on a disc we have.
+
+- **Dual-channel audio** (a language on each channel) starts as stereo, not on the left channel.
+- **The Menu key does nothing during a disc's intro**, until a selection list has been shown.
+- **Captions** in a VCD's or SVCD's video user data are not handled.
+- **CD audio tracks** of a mixed disc cannot be played as menu items (decided: they stay out; the manual says so).
+- **Not used:** SVCD command lists, multi-disc albums, karaoke text information, `SCANDATA.DAT`, and direct access through the
+  LOT (list ID offset table).
+- **The clock is an estimate** on an SVCD without `SEARCH.DAT`, and on a lone track.
+- **To check on hardware:** a real disc with SVCD subtitles, and the blank-sector fix on a drive that sticks (`docs/status_log.md`).
+
 ## User bug reports — repro bundles (2026-09-01) — ⏳ HW-confirm pending (chord only)
 
 **Branch `feature/bug-report-bundle`; design in `docs/bug_reports.md` +
@@ -2935,6 +2951,28 @@ PGC pre/post execution.
 All phases are done and pass against v0.12.0: 41,337 → 34,257 ALMs (99 % → 82 %). Plan, gate and measurements:
 [`firmware_model.md`](firmware_model.md) (§7b gate, §7d last round). Not started, from the survey in §7c: LPCM on the audio
 engine, small data buffers, the reader's remaining decisions.
+
+## MPEG-2 decoder area reclaim: estimates (2026-12-28/29, not scheduled)
+
+Ideas for `rtl/mpeg2`, adding to `docs/logic_reclaim.md` §10d. ⚠ Every figure predates the firmware merge, and none has had a
+full-core fit or a hardware test. Measure again before relying on one.
+
+| Idea | Estimated saving | Evidence |
+|---|---|---|
+| Lean FIFOs and readers | 1,200–1,700 ALMs | extrapolated from three fitted sizes; simulated |
+| One shared 1-D IDCT unit for both passes, 128 clocks a block | 200–250 ALMs, 6 DSPs | speed simulated, area estimated |
+| The chroma interpolator's duplicate pixel storage | 250–350 ALMs | reading the code only |
+| Motion compensation 4 pixels wide instead of 8 | ~200 ALMs | reading the code only |
+
+- **Lean FIFOs, the strongest of the four.** A new word becomes visible one clock later and stays in the block RAM's output
+  register. FIFO plus reader, fitted alone: motion vectors 404 → 19 ALMs, reference pixels 244 → 56 each (there are two), IDCT output
+  192 → 41. With every decoder FIFO swapped in simulation, the average picture time moved by at most 0.02 ms over five clips and
+  the frames matched ffmpeg. ⚠ That simulation does not fully cover the current display path.
+- **Shared IDCT.** Six film clips (13 pictures each) and two synthetic streams: the worst picture went from 19.5 to 19.2 ms against a
+  33.4 ms budget. 192 clocks a block is too slow.
+- **From the HDHR core, for speed rather than area.** Its faster memory responses cut B-picture time by 10–16 % on HD streams.
+  They might remove ROGER's one late frame on Progressive (`docs/decode_pacing.md`); untried here.
+- **Unchecked:** whether dropping the leading B-pictures at a stream's start depends on a reset race in code the two cores share.
 
 ## DVD-VR recorder discs — ✅ MERGED PR #213 (2026-12-22); ✅ HIL with images incl. joins, mode changes, captions, the D2 −RW in the drive, by ear (2026-12-21); ✅ VR timeline MERGED PR #215 (✅ HIL 2026-12-23)
 

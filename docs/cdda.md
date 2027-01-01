@@ -112,6 +112,50 @@ files mounted and read back through the REAL `dvd_cdda.cpp`, byte for byte; two 
 layouts of one disc must produce one stream) and 12 mutations in
 `main/tests/run_tests.sh --red`, each matched on its own `FAIL` line.
 
+## Names on screen (MERGED PR #227, 2026-12-31) — title, artist, album
+
+Status, gates and measurements: `docs/status_log.md`. Scope by user decision: audio CDs only,
+offline first with an opt-in lookup, rows up with the status line, lowercase in the font.
+
+```
+file > .cue > CD-Text ─┐
+cd_lookup.py (child) ──┴> dvd_cdinfo.cpp ─ioctl 249─> toc_store RAM 128+ ─> XDATA ─> 3 rows
+```
+
+- **The Main sends the whole disc's text once; the firmware picks the track.** The Main never
+  needs the playhead, so there is no polling and a skip cannot show the wrong name. A late
+  lookup re-sends the same blob.
+- **Format `CDTX` v1:** `tools/cdtext_ref.py` states it independently; the Main's tests compare
+  bytes with it and `fw_cdtext_tb` compares cells. At most 5,376 bytes; 99 long titles are cut
+  with `...`, longest first, and logged.
+- **No block RAM for the text:** an audio CD's table uses 99 of `toc_store`'s 1,024 entries.
+  The text has its own valid flag and generation, and never touches `toc_valid`. A mount clears
+  it, and so does any table that reaches entry 128.
+- **Glyph bank 1** (`tools/hud_font.py` `F2`): bit 7 of a cell, so the accent stays bit 6 and
+  the status line's cells are unchanged. `hud_font.mem` stays for the bench oracle. The bank is
+  ordered so a character needs no table: 0x20-0x3F and 0x60-0x7F by their low bits, capitals
+  from bank 0. There is no room for `[ ] \ ^ _` (folded by the Main); `@` travels as 0x7F.
+- **Sources are never mixed:** the first that names anything wins whole, so a wrong name has one
+  place to fix. The lookup runs only when no *track* is named, which a sheet whose file name
+  stands in for the album still counts as.
+- **CD-Text:** READ TOC format 5, once, **on the read-ahead's worker** (`dvd_ra_job()`) when 30 s are
+  buffered, 15 s limit a command. The rig's drive takes 1.3 to 6.4 s to say a disc has none, by
+  where its head is: on the poll thread that freezes the core, and a limit it misses makes the
+  kernel reset the drive. So names from CD-Text come 10 to 20 s in, and a skip past the buffer
+  during those seconds waits for the drive, once per disc. Packs
+  with a bad CRC drop the strings they touch and no others. English block preferred; only
+  ISO-8859-1 and ASCII blocks are read (MS-JIS is logged).
+- **Disc ID:** MusicBrainz's, from the full TOC. On an enhanced CD it covers the audio session,
+  whose lead-out is the data track less 11,400. A `.cue` rip leaves that gap out, so
+  `dvd_cue_disc_toc()` puts it back, and it counts PREGAP.
+- **The lookup** is Python in a forked child (the rig's `curl` fails certificate checks, its
+  `python3` passes): CPU 0, nice 19, no inherited files (an open drive cannot eject), 75 s at
+  most, killed at an eject. A busy answer (503, seen on the rig) is asked again twice, 5 and 15 s later. A fuzzy match counts only if every track's length agrees within 3 s.
+
+Rejected: sending each track's text as it starts (needs the playhead in the Main, and lags a
+skip); a RAM of its own (+1 M10K); TheDiscDB (few discs, no CDs); the DVD disc's own text table
+(`docs/conformance.md`: authoring-tool junk).
+
 ## Probe (the mount job, `dvd/fw/rd_mount.h`)
 
 Firmware since 2026-12-26 (`docs/firmware_model.md` §4l; it was the RTL's

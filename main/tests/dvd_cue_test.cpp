@@ -17,6 +17,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <string>
 #include <stdint.h>
 #include <unistd.h>
 #include <fcntl.h>
@@ -36,13 +37,17 @@ static void check_str(const char *what, const char *got, const char *want)
 }
 
 // ---- the Main the module reaches for (the harness stages EMPTY headers) -----
-static int      up_count = 0;
+static int      up_count = 0, up_index = 0;
+static std::string up_text;                    // the CD text (index 249), kept apart
 static uint8_t  up_blob[512];
 static uint32_t up_len = 0;
-void user_io_set_index(unsigned char)                   {}
+void user_io_set_index(unsigned char i)                 { up_index = i; }
 void user_io_set_download(unsigned char, int = 0)       {}
 void user_io_file_tx_data(const uint8_t *a, uint32_t n)
-{ up_count++; up_len = n; if (n <= sizeof(up_blob)) memcpy(up_blob, a, n); }
+{
+	if (up_index == 249) { up_text.assign((const char *)a, n); return; }
+	up_count++; up_len = n; if (n <= sizeof(up_blob)) memcpy(up_blob, a, n);
+}
 
 static char g_info[256];
 static int  g_info_n = 0;
@@ -74,6 +79,13 @@ static int g_vcd_start[99], g_vcd_nstart = -1;
 void dvd_vcd_set_tracks(const int *start, int n)
 { g_vcd_nstart = n; for (int i = 0; i < n && i < 99; i++) g_vcd_start[i] = start[i]; }
 
+static char g_root[] = "/nonexistent";
+const char *getRootDir(void) { return g_root; }
+static int g_lookup_on = 0;
+int  dvd_ra_active(void) { return 0; }
+void dvd_ra_job(void (*)(void), uint32_t) {}
+int user_io_status_get(const char *o, int = 0) { return g_lookup_on && !strcmp(o, "[86]"); }
+#include "dvd_cdinfo.cpp"
 #include "dvd_cdda.cpp"
 #include "dvd_cue.cpp"
 
@@ -392,6 +404,43 @@ static void arm_mount_single_and_case(void)
 	dvd_cdda_close();
 }
 
+// What the sheet calls the disc: kept by the parser, sent with the mount.
+static void arm_text(void)
+{
+	printf("[6t] the sheet's names, and the disc's own addresses\n");
+	static dvd_cue_sheet s;
+	char err[200];
+	const char *t =
+		"PERFORMER \"The Band\"\r\nTITLE \"An \\ Album\"\r\nFILE \"a.bin\" BINARY\r\n"
+		"TRACK 01 AUDIO\r\n TITLE \"One\"\r\n PERFORMER \"Guest\"\r\n INDEX 01 00:00:00\r\n"
+		"TRACK 02 AUDIO\r\n TITLE Bare words  \r\n PREGAP 00:02:00\r\n INDEX 01 00:10:00\r\n"
+		"TRACK 03 MODE1/2352\r\n INDEX 01 00:20:00\r\n";
+	check("[6t1] parses", dvd_cue_parse(t, strlen(t), &s, err, sizeof(err)), 0);
+	check("[6t2] the disc's title", strcmp(s.text.title[0], "An \\ Album"), 0);
+	check("[6t3] the disc's performer", strcmp(s.text.artist[0], "The Band"), 0);
+	check("[6t4] a track's title", strcmp(s.text.title[1], "One"), 0);
+	check("[6t5] a track's performer", strcmp(s.text.artist[1], "Guest"), 0);
+	check("[6t6] without quotes", strcmp(s.text.title[2], "Bare words"), 0);
+	uint64_t bytes[1] = { 2000ull * 2352 };
+	dvd_cdinfo_toc d;
+	check("[6t7] the disc's table", dvd_cue_disc_toc(&s, bytes, &d), 0);
+	check("[6t8] track 1", d.lba[1], 0);
+	check("[6t9] PREGAP moves the later tracks", d.lba[2], 750 + 150);
+	check("[6t10] the data session's gap", d.lba[3], 1500 + 150 + 11400);
+	check("[6t11] the lead-out", d.leadout, 2000 + 150 + 11400);
+	check("[6t12] the last track is data", d.last == 3 && d.data[3] && !d.data[2], 1);
+
+	write_sectors("n.bin", 0, 20, 2352);
+	write_text("My Mix.cue", "FILE \"n.bin\" BINARY\nTRACK 01 AUDIO\nINDEX 01 00:00:00\n");
+	char p[512]; path_of(p, "My Mix.cue");
+	up_text.clear();
+	check("[6t13] mounts", dvd_cue_mount(p), DVD_CUE_AUDIO);
+	check("[6t14] nothing sent at the mount itself", (long long)up_text.size(), 0);
+	dvd_cdda_toc_service();
+	check("[6t15] with no names, the file's own", up_text.find("My Mix") != std::string::npos, 1);
+	dvd_cdda_close();
+}
+
 static void put32(FILE *f, uint32_t v) { for (int i = 0; i < 4; i++) fputc((v >> (8 * i)) & 0xFF, f); }
 static void put16(FILE *f, uint16_t v) { fputc(v & 0xFF, f); fputc(v >> 8, f); }
 static void write_wav(const char *name, int ch, int d0, int n)
@@ -525,6 +574,7 @@ int main(void)
 	arm_build_vcd();
 	arm_mount_audio_layouts();
 	arm_mount_single_and_case();
+	arm_text();
 	arm_mount_wave();
 	arm_mount_vcd();
 	arm_mount_failures();

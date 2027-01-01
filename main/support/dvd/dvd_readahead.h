@@ -44,6 +44,12 @@ int  dvd_ra_source_busy(void);
 // so during a busy spell the scan alone could not.
 long dvd_ra_wait_ms(void);
 
+// Run `job` once on the worker, when `ahead` sectors are buffered (or the source is all
+// read): a slow drive command then costs neither the poll thread nor the playback, which
+// runs off the ring meanwhile. A retarget empties the ring, so jumping about puts it off.
+// Poll thread. Dropped by dvd_ra_stop(), which waits for one that is running.
+void dvd_ra_job(void (*job)(void), uint32_t ahead);
+
 // Non-blocking. 1 when [lba, lba+count) (clipped to the source) is in the ring;
 // otherwise 0, retargeting the worker first if `lba` is not on its way.
 int  dvd_ra_ready(uint32_t lba, uint32_t count);

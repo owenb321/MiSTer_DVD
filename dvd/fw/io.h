@@ -109,6 +109,8 @@
 #define TOC_H_DIR    (1u << 16)
 #define TOC_H_MAG_SH 17
 #define TOC_H_NAV    (1u << 22)   /* toc_nav_w: valid && kind != flat (skips, span, bounds) */
+#define TOC_H_TXT    (1u << 23)   /* an audio CD's text is in the store, entries 128 up */
+#define TOC_H_TXG_SH 24           /* its generation [26:24], +1 per commit (cdtext.h) */
 #define TOC_HI_FLAG  (1u << 16)
 #define IN_OV        25  /* overlays: [7:0] the chapter count (hud_nr_ch), read at EV_PGC */
 #define IN_TRICK     26  /* trick: [0] held_ff [1] held_rew (pad | keyboard holds) [2] allowed
