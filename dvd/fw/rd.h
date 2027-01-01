@@ -24,6 +24,7 @@
 #pragma once
 #include <stdint.h>
 #include "io.h"
+#include "xdata.h"
 
 #define RD_PBU(i)    (*(volatile uint32_t *)(0x20000000u + 4u * (i)))
 #define RD_JOB       (*(volatile uint32_t *)0x20002000u)
@@ -36,6 +37,7 @@
 
 #define JOB_ON       0x80000000u
 #define JOB_BUSY     0x40000000u
+#define JOB_MAP      0x20000000u       /* no job: the mapped stream wants its next run (rd_vr.h) */
 
 #define JOB_MOUNT    1u                /* the mount walk (rd_mount.h) */
 #define JOB_SRP      7u                /* the PGC lookup (rd_look.h), PGCIT known */
@@ -54,7 +56,9 @@
 #define W_VMGI       0x01u             /* vmgi_found <= 1 */
 #define W_EXT_HI     0x05u             /* extent start (staged) */
 #define W_EXT_LO     0x06u             /* extent blocks (staged) */
-#define W_EXT_ADDR   0x07u             /* ext_mem[k] <= staged: the strobe */
+#define W_EXT_ADDR   0x07u             /* ext_mem[k] <= staged: the strobe (the playing set's
+                                        * VOBs, rd_sel.h) */
+#define W_FAULT      0x17u             /* fw_bad <= 1: a table was too small (never silent) */
 #define W_BEST       0x11u             /* best_vtsn: the largest title set */
 #define W_BEST_MVTS  0x14u             /* best_mnu_vts: the one with the largest menu VOB */
 
@@ -67,6 +71,7 @@
 
 typedef struct {                       /* JOB_MOUNT's state (rd_mount.h) */
     uint8_t  ph, walk;
+    uint8_t  ps;                       /* the file starts with a program stream's pack header */
     uint32_t vd, dir_lba, dir_remain, p;
     uint32_t all_n;
     uint32_t grp_vts, grp_valid, grp_base, grp_total;
@@ -100,8 +105,7 @@ typedef struct {                       /* the PGC lookup's state (rd_look.h) */
 #define NVTS 100u                      /* rows are indexed by the name's two digits */
 enum { IFO_VMG, IFO_TT, IFO_MNU };
 typedef struct {                       /* the title sets and the selection (rd_sel.h) */
-    struct { uint32_t ifo, bup, mnu, mblk; } row[NVTS];   /* VTSI, its .BUP, the menu VOB */
-    uint16_t bc[NVTS];                 /* {base[14:8], cnt[6:0]} in ext_mem; 0: not there */
+    uint16_t bc[NVTS];                 /* {base[13:4], cnt[3:0]} in xd_ext; 0: not there */
     uint32_t vmgi, vmgi_bup, vmgm, vmgm_blk;   /* the VMGI (0: none), its .BUP, VIDEO_TS.VOB */
     uint32_t ifo, bup;                 /* the playing selection's VTSI (or its .BUP) */
     uint32_t jifo, jbup;               /* a VTSM jump's */
@@ -198,12 +202,17 @@ static inline __attribute__((always_inline)) uint32_t sh32(const rd_t *r, uint32
 #include "rd_jump.h"
 #include "rd_sel.h"
 #include "rd_tmap.h"
+#include "coro.h"
+#include "rd_udf.h"
+#include "rd_uvts.h"
+#include "rd_vr.h"
+#include "rd_flat.h"
 
 /* Once a pass: find the open job, claim it, run a slice. */
 static void rd_pass(rd_t *r)
 {
     uint32_t j = RD_JOB;
-    if (!(j & JOB_ON)) { r->live = 0; return; }
+    if (!(j & JOB_ON)) { r->live = 0; if (j & JOB_MAP) vr_map(); return; }
     uint32_t seq = (j >> 8) & 0xFFu;
     if (!r->live || r->seq != seq) {           /* a new job: claim it, reset its state */
         RD_CLAIM = seq;

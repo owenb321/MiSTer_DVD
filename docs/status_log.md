@@ -20,8 +20,31 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
 
 ---
 
-## Firmware model: plan, phases 0–3, phase 4 under way (2026-12-23/26; local branches)
+## Firmware model: plan, phases 0–5 coded, phase 6 started, HIL under way (2026-12-23/26; local branches)
 
+- **The merge gate found a real regression behind a dead flag (2026-12-27):** the firmware fault flag was a constant 1 in
+  hardware (Quartus ignores a power-up value in the port list), so nothing could be read from it. Repaired, it rose on
+  Atmosfear: a menu's button packet was dropped when two came ~1.1 ms apart, which v0.12.0 never did. The stream now
+  waits for the firmware (`firmware_model.md` §4n "Overrun"). **Lesson:** a flag that is always on is a finding, not noise;
+  read every fault field against the control build before a HIL round.
+- **Phase 6 job 4, a plain `.mpg`/`.VOB`'s exact running time from the core itself (2026-12-27, sim):** the probe of
+  `dvd_flat.cpp` as firmware (`dvd/fw/rd_flat.h`; `firmware_model.md` §4q "Job 4"), so the total is exact from the first
+  frame on stock Main too. Main's table wins whenever it sends one. Gate: `run_flat.sh --red`. **Next:** the fit and HIL on stock Main.
+- **Phase 6 job 2, DVD-VR images read by the core itself (2026-12-26, sim):** a DVD recorder disc's image no longer
+  needs the custom Main. The firmware reads its UDF filesystem and `VR_MANGR.IFO`, and the reader plays the recordings
+  as one linear stream whose sectors the firmware maps run by run (`firmware_model.md` §4q "Job 2 result"). Track
+  table, per-recording aspect and CPRM skipping are as in the Main, whose code is the reference on the host.
+  New on screen: `PROTECTED nn`. Gates: `run_vr_fw.sh --red`, `run_vr_map.sh --red`, `check_vr_map_wiring.py --red`.
+  HIL on stock Main (two real recorder images): the same as the custom Main, step for step.
+- **Phase 6 job 3, DVD-Video images with no ISO9660 (2026-12-26, sim):** `VIDEO_TS` is found through UDF when
+  ISO9660 is missing or leaves it out, and fills the same tables (`dvd/fw/rd_uvts.h`; `firmware_model.md` §4q "Job 3
+  result"). Gate: `run_uvts.sh --red`. This closes the "UDF-only images" known gap. HIL on stock Main: a converted disc boots, shows its menus and plays.
+- **Phase 6 job 1, writable DDR3 and all 891 title VOBs (2026-12-26, sim):** the CPU can now store to 448 KiB of
+  DDR3 after its code image, through the same port (`firmware_model.md` §4q "Job 1 result"). The first table there is
+  every title VOB on the disc, the spec's 891, where the RTL held 100 and dropped the rest silently. The pump
+  keeps the playing set's only. Passing 891, or 15 in one set, raises the firmware fault.
+  Gates: `run_maxvob.sh --red`, `run_fw_xmem.sh --red`, `run_fw_cpu.sh --red`, `check_fw_xmem_wiring.py --red`,
+  the reader regression. **Next:** the fit, then job 2 (the mapped linear stream, UDF, the VR index).
 - **What:** a plan to move the control plane (the reader's parse states, the VM, `nav_pci`'s
   decisions, the transport math, telemetry) onto an RV32IM soft CPU running C, with the decoders
   kept as logic. It is in [`firmware_model.md`](firmware_model.md).
@@ -229,7 +252,7 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
   window), 548 M10K (+0). HIL A/B against the XMEM build, seven mounts (T2, The Matrix,
   Terminator 3, a DVD-VR image, an SVCD `.cue`, a flat `.vob`, a `.wav`): the same mode,
   flags and raster on every one, 0 lates or drops, `fw_io_err` (word 26 [5]) 0, DTS image intact.
-  ⚠ `MAXEXT` = 100 title VOBs is below the spec maximum (891). It is unchanged by the port.
+  ⚠ `MAXEXT` = 100 title VOBs was below the spec maximum (891), unchanged by the port (fixed in phase 6 job 1).
   Decided 2026-12-26: plan for the spec maximum, not a priority (after the phase 3 jobs).
 - **Phase 3 job 2, the PGC walker (2026-12-26, sim):** `S_WALK_RD`/`S_WALK_CAP`, the cell
   block's capture and their arithmetic (BCD prefix sum, still heuristic, frame round-up,
@@ -298,8 +321,13 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
 - **The first cell waits for PRE (2026-12-26, sim):** the firmware VM lost a race the microcode nearly
   always won, and a dispatcher's cell streamed a sector before its PRE linked away. The angle-only
   hold now covers every PGC (`S_PRE_WAIT`, §4m; `run_angle.sh --red` M6).
-- **Next:** one fit for phase 3 jobs 4–9 and phase 4 jobs 1–2, `clock_check`, then HIL against the
-  job 3 build.
+- **Fit (2026-12-26):** **36,658 ALMs (87 %; v0.12.0: 41,337)**, 538 M10K, SEED 7, timing-clean. The
+  reader is 2,848 ALMs (was 5,072), the VM 377, the buttons 110. By entity: `firmware_model.md` §4p.
+- **Phase 5 (2026-12-26, sim):** `dvd_telem`'s reply and `vm_snap`'s position header moved from registers into
+  RAM; both stay logic, and `nav_trace` is untouched until the merge gate (§4o).
+- **Shallow memories to MLABs (2026-12-26):** the motion vector FIFO (−5 M10K), which reached the ≥ 20 free floor (§4p).
+  `pts_assoc`'s ring was one too, until a fit missed its hold time at −40 °C; it is back in block RAM.
+- **Next:** HIL of this fit against the job 3 build, then a fit with phase 5 and the MLABs.
 
 ---
 

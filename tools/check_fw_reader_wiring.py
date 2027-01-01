@@ -46,12 +46,15 @@ from check_fw_io_wiring import instances, conn  # noqa: E402
 RW = ['rw_stb', 'rw_we', 'rw_addr', 'rw_wdata', 'rw_ack', 'rw_rdata']
 # rd.h W_* -> the register its reader case label must write
 W_TARGET = {
+    # phase 6: the mapped stream (rd_udf.h; its table words are a strobe, checked below)
+    'W_MAP_END': 'map_end<=rw_wdata;', 'W_MAP_ASP': 'map_asp<=rw_wdata[1:0];',
+    'W_MAP_OK': "if(map_go)map_ok<=1'b1;", 'W_MAP_ON': "map_on<=1'b1;",
     'W_ISO': 'iso_mode<=', 'W_VMGI': "vmgi_found<=1'b1",
-    'W_EXT_HI': 'ext_w_data[63:32]<=', 'W_EXT_LO': 'ext_w_data[31:0]<=', 'W_EXT_ADDR': 'ext_w_addr<=',
+    'W_EXT_HI': 'ext_w_data[63:32]<=', 'W_EXT_LO': 'ext_w_data[31:0]<=', 'W_EXT_ADDR': 'ext_w_addr<=rw_wdata[3:0]', 'W_FAULT': "fw_bad<=1'b1;",
     'W_BEST': 'best_vtsn<=rw_wdata[7:0]', 'W_BEST_MVTS': 'best_mnu_vts<=rw_wdata[7:0]',
     # job 8 (rd_sel.h)
     'W_MENU_LBA': 'menu_base_blk<=rw_wdata;', 'W_MENU_BLK': 'menu_blocks<=rw_wdata;',
-    'W_TITLE': '{play_vtsn,eff_base,eff_cnt}<={rw_wdata[23:16],rw_wdata[14:8],rw_wdata[6:0]};',
+    'W_TITLE': '{play_vtsn,eff_cnt}<={rw_wdata[23:16],rw_wdata[3:0]};',
     'W_NAV': '{vmgm_title_ok,vmgm_probed,nav_ready}<=rw_wdata[2:0];',
     'W_BUPF': "if(rw_wdata[0])ifo_bup_vmg<=1'b1;if(rw_wdata[1])ifo_bup_vts<=1'b1;"
               "if(rw_wdata[2])ifo_nogood<=1'b1;",
@@ -97,7 +100,8 @@ W_TARGET = {
     'W_TMRBN': 'if(!seek_pending)seek_rbn_l<=rw_wdata;',
 }
 # rd_walk.h R_* (a label k: RD_R(k) reads the reader's 11'h000 + k) -> what it must return
-R_TARGET = {'R_JPTT': "{jhint_l,8'd0,jttn_l,5'd0,jptt_l}",   # job 4 (rd_vtsi.h)
+R_TARGET = {'R_MAPBLK': 'strm_blk',   # phase 6 (rd_vr.h)
+            'R_JPTT': "{jhint_l,8'd0,jttn_l,5'd0,jptt_l}",   # job 4 (rd_vtsi.h)
             'R_JVTS': "{9'd0,title_sel,8'd0,jvts_l}",   # job 8 (rd_sel.h)
             'R_SIZE_LO': 'file_size[31:0]', 'R_SIZE_HI': 'file_size[63:32]',   # job 9 (rd_mount.h)
             'R_TMS': "{15'd0,seek_tm_s}", 'R_CPGCN': "{16'd0,cur_pgcn}",   # job 7 (rd_tmap.h)
@@ -198,6 +202,13 @@ def check_hli(emu, fb, terms, nav, hh):
     ovr = conn(nb, 'hli_ovr')
     if not ovr or ovr not in terms:
         fails.append(f'[hli] nav_pci\'s hli_ovr ({ovr}) is not a term of fw_fault ({terms})')
+    # the overrun hold: BOTH halves of the demux's input handshake, or a held byte is lost or seen twice
+    hold = conn(nb, 'pci_hold')
+    dm = instances(emu, 'ps_demux')
+    dv = re.sub(r'\s+', '', conn(dm[0][1], 'in_valid') or '') if dm else ''
+    rdy = re.search(r'assign\s+demux_in_ready\s*=\s*([^;]+);', emu)
+    if not hold or f'&~{hold}' not in dv or not rdy or f'&~{hold}' not in re.sub(r'\s+', '', rdy.group(1)):
+        fails.append(f'[hli] nav_pci\'s pci_hold ({hold}) does not gate both the demux\'s in_valid ({dv}) and its ready')
     if not re.search(r'HL_R\(a\)\s+\(\*\(volatile uint32_t \*\)\(0x20008000u', hh) or \
        not re.search(r'HL_W\(a, v\)\s+\(\*\(volatile uint32_t \*\)\(0x20008000u', hh):
         fails.append('[hli] hli.h HL_R / HL_W are not at 0x2000_8000')
@@ -254,7 +265,7 @@ def check(p):
     emu = strip_comments(open(p['emu']).read())
     rd = strip_comments(open(p['rd']).read())
     fio = strip_comments(open(p['fwio']).read())
-    rdh = open(p['rdh']).read() + open(p['wkh']).read() + open(p['lkh']).read() + open(p['vth']).read() + open(p['jph']).read() + open(p['pch']).read() + open(p['tmh']).read() + open(p['slh']).read() + open(p['mth']).read()
+    rdh = open(p['rdh']).read() + open(p['wkh']).read() + open(p['lkh']).read() + open(p['vth']).read() + open(p['jph']).read() + open(p['pch']).read() + open(p['tmh']).read() + open(p['slh']).read() + open(p['mth']).read() + open(p['udh']).read() + open(p['vrh']).read()
     d = cdefs(rdh)
 
     fios, rds = instances(emu, 'fw_io'), instances(emu, 'dvd_iso_reader')
@@ -306,8 +317,14 @@ def check(p):
             fails.append(f'[map] rd.h has no {name}')
         elif want not in arms.get(0x400 + k, ''):
             fails.append(f"[map] rd.h {name} = {k:#x}: the reader's label {0x400 + k:#05x} does not write {want}")
-    if "{fw_on,fw_on&&(state!=S_FW),14'd0,fw_seq,fw_job}" not in arms.get(0x000, ''):
-        fails.append('[map] JOB is not {on, busy, 14\'d0, seq, job}')
+    if "{fw_on,fw_on&&(state!=S_FW),map_need,13'd0,fw_seq,fw_job}" not in arms.get(0x000, ''):
+        fails.append('[map] JOB is not {on, busy, map_need, 13\'d0, seq, job}')
+    if d.get('JOB_MAP') != 1 << 29:
+        fails.append('[map] rd.h JOB_MAP is not bit 29')
+    # the table's words: one strobe for labels 11'h418..41C, its low bits the kind
+    if [d.get(n) for n in ('W_TOC_START', 'W_TOC_ENT', 'W_TOC_TOT', 'W_TOC_GO', 'W_CPRM')] != [0x18, 0x19, 0x1A, 0x1B, 0x1C] \
+       or "rw_addr[12:5]==8'h83&&rw_addr[4:2]<=3'd4;" not in re.sub(r'\s+', '', rd):
+        fails.append("[map] rd_udf.h W_TOC_* / W_CPRM are not the reader's toc_w labels 11'h418..41C")
     if d.get('JOB_ON') != 1 << 31 or d.get('JOB_BUSY') != 1 << 30:
         fails.append('[map] rd.h JOB_ON / JOB_BUSY are not bits 31 / 30')
     if d.get('RD_R') != 0x20002000:
@@ -371,6 +388,8 @@ RED = [  # (name, file key, regex, replacement, arm that must fail)
     ('hl_ack',   'emu',  r'\.hw_ack        \(fw_hw_ack\)', '.hw_ack        ()', '[hli]'),
     ('hl_data',  'emu',  r'\.hw_wdata      \(fw_rw_wdata\)', '.hw_wdata      (fw_vw_rdata)', '[hli]'),
     ('hl_ovr',   'emu',  r' \| hli_ovr;', ';', '[hli]'),
+    ('hl_hold_v', 'emu', r'\(demux_in_valid & ~hli_pci_hold\)', '(demux_in_valid)', '[hli]'),
+    ('hl_hold_r', 'emu', r'ps_demux_in_ready & ~hli_pci_hold;', 'ps_demux_in_ready;', '[hli]'),
     ('hl_reg',   'hlih', r'#define HW_COLI      0x2010u', '#define HW_COLI      0x2014u', '[hli]'),
     ('hl_stat',  'nav',  r'nav_rt, nav_lf, nav_dn, nav_up\}', 'nav_lf, nav_rt, nav_dn, nav_up}', '[hli]'),
     ('hl_pulse', 'nav',  r'dbg_rj, user_move, hli_arm, btn_cmd_valid\} <=', 'dbg_rj, hli_arm, user_move, btn_cmd_valid} <=', '[hli]'),
@@ -386,8 +405,12 @@ RED = [  # (name, file key, regex, replacement, arm that must fail)
     ('go_code',  'rdh',  r'#define GO_FLAT      5u', '#define GO_FLAT      6u', '[map]'),
     ('reg_addr', 'rdh',  r'RD_READ      \(\*\(volatile uint32_t \*\)0x20002008u\)',
                          'RD_READ      (*(volatile uint32_t *)0x2000200Cu)', '[map]'),
-    ('job_bits', 'rd',   r'\{fw_on, fw_on && \(state != S_FW\), 14\'d0,',
-                         "{fw_on && (state != S_FW), fw_on, 14'd0,", '[map]'),
+    ('job_bits', 'rd',   r'\{fw_on, fw_on && \(state != S_FW\), map_need,',
+                         "{fw_on && (state != S_FW), fw_on, map_need,", '[map]'),
+    ('map_bit',  'rd',   r'\(state != S_FW\), map_need, 13\'d0,', "(state != S_FW), 1'b0, map_need, 12'd0,", '[map]'),
+    ('map_label', 'udh', r'#define W_MAP_END   0x0Cu', '#define W_MAP_END   0x0Eu', '[map]'),
+    ('map_blk',  'rd',   r"11'h00E: rw_rdata <= strm_blk;", "11'h00E: rw_rdata <= seek_rbn_l;", '[map]'),
+    ('toc_word', 'udh',  r'#define W_TOC_TOT   0x1Au', '#define W_TOC_TOT   0x1Bu', '[map]'),
     ('claim',    'rd',   r"rw_addr\[12:2\] == 11'h001\)", "rw_addr[12:2] == 11'h005)", '[map]'),
     ('mt_open',  'rd',   r'fw_job <= JOB_MOUNT;', 'fw_job <= JOB_JUMP;', '[map]'),
     ('mt_label', 'mth',  r'#define W_RAW     0x08u', '#define W_RAW     0x09u', '[map]'),
@@ -395,7 +418,7 @@ RED = [  # (name, file key, regex, replacement, arm that must fail)
     ('mt_wav',   'rd',   r"wav_doff <= rw_wdata\[11:0\];", '', '[map]'),
     ('sl_label', 'slh',  r'#define W_MENU_BLK 0x03u', '#define W_MENU_BLK 0x02u', '[map]'),
     ('sl_menu',  'rd',   r"11'h402: menu_base_blk <= rw_wdata;", "11'h402: menu_blocks <= rw_wdata;", '[map]'),
-    ('sl_title', 'rd',   r"\{play_vtsn, eff_base, eff_cnt\} <=", "{best_vtsn, eff_base, eff_cnt} <=", '[map]'),
+    ('sl_title', 'rd',   r"\{play_vtsn, eff_cnt\} <=", "{best_vtsn, eff_cnt} <=", '[map]'),
     ('sl_nav',   'rd',   r"\{vmgm_title_ok, vmgm_probed, nav_ready\}", "{vmgm_probed, vmgm_title_ok, nav_ready}", '[map]'),
     ('sl_bupf',  'rd',   r"if \(rw_wdata\[2\]\) ifo_nogood", "if (rw_wdata[1]) ifo_nogood", '[map]'),
     ('sl_jvts',  'rd',   r"\{9'd0, title_sel, 8'd0, jvts_l\}", "{9'd0, title_sel, 8'd0, play_vtsn}", '[map]'),
@@ -435,7 +458,7 @@ def main():
              'wkh': j('dvd', 'fw', 'rd_walk.h'), 'lkh': j('dvd', 'fw', 'rd_look.h'),
              'vth': j('dvd', 'fw', 'rd_vtsi.h'), 'jph': j('dvd', 'fw', 'rd_jump.h'),
              'pch': j('dvd', 'fw', 'rd_pgc.h'), 'tmh': j('dvd', 'fw', 'rd_tmap.h'),
-             'slh': j('dvd', 'fw', 'rd_sel.h'), 'mth': j('dvd', 'fw', 'rd_mount.h'),
+             'slh': j('dvd', 'fw', 'rd_sel.h'), 'mth': j('dvd', 'fw', 'rd_mount.h'), 'udh': j('dvd', 'fw', 'rd_udf.h'), 'vrh': j('dvd', 'fw', 'rd_vr.h'),
              'vm': j('dvd', 'dvd_vm.sv'), 'vmh': j('dvd', 'fw', 'vm.h'),
              'nav': j('dvd', 'nav_pci.sv'), 'hlih': j('dvd', 'fw', 'hli.h')}
     for k in paths:

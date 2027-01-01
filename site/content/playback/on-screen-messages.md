@@ -6,7 +6,7 @@ themselves; the ones that persist are describing a condition, not an event.
 | Message | Meaning | What to do |
 |---|---|---|
 | `CSS ENCRYPTED` | The core is seeing scrambled sectors, so nothing available is decrypting this disc or image. Audio is muted to give you silence rather than static; video keeps playing so the disc stays identifiable. | Install libdvdcss, or use a decrypted rip — see [What you need](../getting-started/what-you-need.md). If the picture is perfect and only the sound is missing, the message is wrong — please [report it](../reference/reporting-a-bug.md). |
-| `UNSUPPORTED IMAGE` | Not an ISO9660 DVD image — a UDF-only DVD-Video image, for instance (a [DVD recorder disc](../formats/dvd-vr.md) image is UDF-only too, and plays with `MiSTer_DVDcss`) — or not a playable stream at all. Also a `.wav` the core cannot play (mono, 24-bit, floating point, 96 kHz). | Check the file is a whole-disc DVD image, or a 16-bit stereo 44.1/48 kHz `.wav`. See [Compatibility](../reference/compatibility.md). |
+| `UNSUPPORTED IMAGE` | The file is not a DVD image the core can read, and not a playable stream either. Also a `.wav` the core cannot play (mono, 24-bit, floating point, 96 kHz). | Check the file is a whole-disc DVD image, or a 16-bit stereo 44.1/48 kHz `.wav`. See [Compatibility](../reference/compatibility.md). |
 | `Cannot play this CUE sheet` | A [`.cue` sheet](../getting-started/loading.md#playing-a-cue) could not be played; the next line says why (a missing file, an unsupported file type, a data-only disc). | See [Troubleshooting](../reference/troubleshooting.md#cannot-play-this-cue-sheet). |
 | `AUDIO UNSUPPORTED` | The selected audio track is in a format the core cannot decode. | Change track with B7 (press it twice: once to show the track, again to change it), or use [passthrough](../audio/passthrough.md). On a DTS track it means the DTS decoder could not load its tables at start-up — please report it. On an LPCM track it means the track's header declares a rate or word length DVD-Video does not allow (44.1/32 kHz, or an undefined word length). |
 | `DRIVE BUSY` | The disc drive is too busy to answer quickly. On a CD-i Digital Video disc put in while the core is running, the MiSTer's own disc check keeps the drive busy for a minute or two. `UNSUPPORTED IMAGE` is held back while this shows. Needs `MiSTer_DVDcss`. | Wait — the film starts once the drive is free. Next time, insert the disc before you load the core. See [Troubleshooting](../reference/troubleshooting.md#drive-busy). |
@@ -15,6 +15,7 @@ themselves; the ones that persist are describing a condition, not an event.
 | `SEEK FWD 12:30` | How far the pending [D-pad seek](controls.md#d-pad-seek) will jump, while you are still tapping. | Informational — stop tapping and the jump happens. |
 | `No drive region: cracking` | A physical disc is playing on a drive with no region set, so keys are being recovered from the disc data. | Playback starts in a few seconds. [Set the drive region](../formats/physical-discs.md#set-the-drive-region) to avoid the wait. |
 | `Decrypting ISO` | An encrypted image's keys are being recovered on first play. | Wait. It is cached afterwards, so this happens once per disc. |
+| `PROTECTED nn` | A [recorder disc](../formats/dvd-vr.md) image holds this many copy-protected (CPRM) recordings. They are left out. The message goes away when something else on the disc plays, and stays when there is nothing else. | Nothing to fix: CPRM recordings only play on a device that can decrypt them. |
 | `DVD-VR disc` / `N protected recordings skipped (CPRM)` | A [recorder disc](../formats/dvd-vr.md) holds recordings made with copy protection. They are left out; everything else plays. | Nothing to fix: CPRM recordings only play on a device that can decrypt them. |
 | `DVD-VR disc` / `All recordings are copy-protected (CPRM)` | Every recording on the recorder disc is protected, so there is nothing to play. | As above. The disc will not play on this core. |
 
@@ -79,8 +80,8 @@ either of them as often as you like. See [Frame step](controls.md#frame-step).
 Fast Fwd or Rewind, step chapters, or tap out a D-pad seek and the elapsed time tracks the
 seek bar's cursor, so the two always agree; it returns to the live position once the seek
 lands. On a `.mpg`, `.VOB` or VCD/SVCD the clock is an estimate worked out from how
-fast the file is playing — see [VCD & SVCD](../formats/vcd-svcd.md). With `MiSTer_DVDcss`,
-a `.mpg`/`.VOB`'s total is exact from the start, and a recorder disc's clock runs per
+fast the file is playing — see [VCD & SVCD](../formats/vcd-svcd.md). A
+`.mpg`/`.VOB`'s total is exact from the start, and a recorder disc's clock runs per
 recording ([DVD recorder discs](../formats/dvd-vr.md)).
 
 ## HDMI audio

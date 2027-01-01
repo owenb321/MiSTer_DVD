@@ -242,6 +242,11 @@ def run_rtl(exe, lines, tag):
     return open(log).read().splitlines(), None
 
 
+def set_arm(arm):
+    global FW_ARM
+    FW_ARM = arm
+
+
 def run_py(lines, mutate=None, engine='fw'):
     try:
         return S.run_script(lines, mutate, engine=engine).log, None
@@ -359,7 +364,9 @@ def main():
 
     jobs = [(name, lines, old, new, bool(a.script), a.red) for name, lines in corpus]
     # VM_AB_JOBS workers (default 12): with --new each one is a simulated CPU
-    with concurrent.futures.ProcessPoolExecutor(int(os.environ.get('VM_AB_JOBS', '12'))) as ex:
+    # initializer: a forkserver worker (Python 3.14's default) does not see main()'s globals
+    with concurrent.futures.ProcessPoolExecutor(int(os.environ.get('VM_AB_JOBS', '12')),
+                                                initializer=set_arm, initargs=(a.mutate,)) as ex:
         if a.first_fail:
             results = []
             for f in concurrent.futures.as_completed([ex.submit(one, j) for j in jobs]):

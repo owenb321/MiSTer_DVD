@@ -16,7 +16,9 @@
 //   [early]  hli_seen and btns_pend never read 0 while the RTL's has read 1 for the whole last
 //            LAG, nor fall between a commit and the slot it goes to
 //   [reset]  a reset darkens the menu in its own cycle, and an interrupted pass cannot relight it
-//   [ovr]    no commit is dropped at the script's spacing; a burst faster than a pass raises hli_ovr
+//   [ovr]    no commit is dropped at the script's spacing, nor when packets come back to back and
+//            the stream honours pci_hold; a stream that does not raises hli_ovr, and a firmware
+//            that never answers delays the stream for a bounded time and raises it
 //   [ioerr] [pass]   (CPU build) as in the other fw_*_tb.sv
 // Every stimulus keeps clear of the RTL's own due times by LAG: two things inside one pass have no
 // single right order, and the firmware's is §4n's.
@@ -69,18 +71,19 @@ module fw_hli_tb;
     `NP_WIRES(f_)
     nav_pci_hw #(.PROMOTE_FALLBACK(FB), .ACT_FLASH(FLASH)) oracle (`NP_IN, `NP_OUT(o_));
 
-    wire        ovr;
+    wire        ovr, phold;
 `ifdef HLI_CPU
     wire        hw_stb, hw_ack, hw_we;  wire [13:2] hw_a;  wire [31:0] hw_wd, hw_rd;
     nav_pci dut (`NP_IN, `NP_OUT(f_), .hw_stb(hw_stb), .hw_we(hw_we), .hw_addr(hw_a), .hw_wdata(hw_wd),
-        .hw_ack(hw_ack), .hw_rdata(hw_rd), .hw_want(), .hli_ovr(ovr));
+        .hw_ack(hw_ack), .hw_rdata(hw_rd), .hw_want(), .pci_hold(phold), .hli_ovr(ovr));
     wire [31:0] io_addr, io_wdata, io_rdata;  wire [3:0] io_sel;  wire io_we, io_stb, io_ack, io_err;
     wire        io_rw_stb, io_vw_stb;
     `include "fw_xmem_bm.svh"
     fw_cpu_sys #(.FW_HEX(FW_HEX)) cpu (.clk(clk), .reset(rst), .io_addr(io_addr),
         .io_wdata(io_wdata), .io_sel(io_sel), .io_we(io_we), .io_stb(io_stb),
         .io_ack(io_ack), .io_rdata(io_rdata), .irq(32'd0),
-        .x_stb(x_stb), .x_addr(x_addr), .x_ack(x_ack), .x_data(x_data));
+        .x_stb(x_stb), .x_addr(x_addr), .x_ack(x_ack), .x_data(x_data),
+        .x_we(x_we), .x_wdata(x_wdata), .x_sel(x_sel));
     fw_io #(.NIN(29), .NOUT(22), .NEV(15), .NPULSE(14), .NCAP(2), .NEVS(4), .NDAT(3), .RW_EN(1)) io (
         .rw_stb(io_rw_stb), .rw_we(hw_we), .rw_addr(hw_a), .rw_wdata(hw_wd), .rw_ack(io_rw_stb), .rw_rdata(32'd0),
         .vw_stb(io_vw_stb), .vw_ack(io_vw_stb), .vw_rdata(32'h8000_0000),   // the VM: claimed, idle
@@ -94,7 +97,7 @@ module fw_hli_tb;
     wire io_err = 1'b0;
     `HLI_BOX(clk)
     nav_pci dut (.hw_stb(hbx_stb), .hw_we(hbx_we), .hw_addr(hbx_addr), .hw_wdata(hbx_wdata),
-        .hw_ack(hbx_ack), .hw_rdata(hbx_rdata), .hw_want(), .hli_ovr(ovr), `NP_IN, `NP_OUT(f_));
+        .hw_ack(hbx_ack), .hw_rdata(hbx_rdata), .hw_want(), .pci_hold(phold), .hli_ovr(ovr), `NP_IN, `NP_OUT(f_));
 `endif
 
     integer cyc = 0;
@@ -161,13 +164,16 @@ module fw_hli_tb;
         if (!rst && io_err !== 1'b0) e_ioerr = 1;
     end
     // ---- [early] ----
-    integer s_hi = 0, p_hi = 0;
+    integer s_hi = 0, p_hi = 0;  reg early_q = 0;
     always @(posedge clk) begin
         s_hi = (rn && o_seen) ? s_hi + 1 : 0;
         p_hi = (rn && o_pend) ? p_hi + 1 : 0;
         // the commit itself is visible in logic: no pass's grace once the bank is latched
-        if (!burst && ((s_hi > 2 && f_seen !== 1'b1 && (s_hi > LAG || (dut.cm_v && dut.cm_multi))) ||
-                       (p_hi > 2 && f_pend !== 1'b1 && (p_hi > LAG || (dut.cm_v && dut.cm_btn))))) begin
+        // (one cycle on, and not while the firmware is an event AHEAD: its fallback second can end up
+        // to a pass before the RTL's, and then the slot it emptied is still pending there)
+        early_q <= !burst && ((s_hi > 2 && f_seen !== 1'b1 && (s_hi > LAG || (dut.cm_v && dut.cm_multi))) ||
+                       (p_hi > 2 && f_pend !== 1'b1 && (p_hi > LAG || (dut.cm_v && dut.cm_btn))));
+        if (early_q && !burst && !(fw > ow) && ((o_seen && f_seen !== 1'b1) || (o_pend && f_pend !== 1'b1))) begin
             if (!e_early) $display("fw_hli_tb: [early] cycle %0d: seen %b/%b pend %b/%b (RTL/firmware)", cyc, o_seen, f_seen, o_pend, f_pend);
             e_early = 1;
         end
@@ -268,12 +274,17 @@ module fw_hli_tb;
     function [2:0] rtype(input dummy);
         case (rnd(0, 5)) 0: rtype = 3'd0; 1: rtype = 3'd1; 2: rtype = 3'd2; 3: rtype = 3'd4; 4: rtype = 3'd6; default: rtype = 3'd3; endcase
     endfunction
-    reg sync_take = 0, hold_cm = 0;  integer n_sync = 0, n_ack2 = 0;
+    reg sync_take = 0, hold_cm = 0, honour = 1;  integer n_sync = 0, n_ack2 = 0, n_held = 0, w_held = 0;
     task feed(input integer holes);
         integer i;
         begin
             for (i = 0; i < 980; i = i + 1) begin
                 @(negedge clk);
+                if (honour && !sync_take && phold !== 1'b0) begin   // as the demux's input does
+                    q = 0; pv = 0; pf = 0;
+                    while (phold !== 1'b0 && q < 300000) begin @(negedge clk); q = q + 1; end
+                    n_held = n_held + 1; if (q > w_held) w_held = q;
+                end
 `ifndef HLI_CPU
                 // held at its last-but-164th byte, the one that commits, for the TAKE of the one before
                 if (sync_take && i == 'h315) begin
@@ -379,6 +390,11 @@ module fw_hli_tb;
 `endif
                 k = 14;
             end
+            else if (k < 48) begin       // two packets back to back: the second waits for the first
+                more = 3 * LAG; gap(); more = 0;
+                build(); feed(0); build(); feed(0);
+                k = 15;
+            end
             else if (k < 62) begin @(negedge clk); key = 5'd1 << rnd(0, 3); @(negedge clk); key = 0; k = 1; end
             else if (k < 69) begin @(negedge clk); key = 5'd16; @(negedge clk); key = 0; k = 2; end
             else if (k < 73) begin @(negedge clk); num = 1; num_b = rnd(0, 9); @(negedge clk); num = 0; num_b = rr(0); k = 3; end
@@ -403,20 +419,24 @@ module fw_hli_tb;
         if (ovr !== 1'b0) begin e_ovr = 1; $display("fw_hli_tb: [ovr] a commit was dropped at the script's spacing"); end
         // a burst nothing can keep up with: the flag must say so
         burst = 1;
-        for (s = 0; s < 40; s = s + 1) begin
-            build();
+        for (s = 0; s < 40; s = s + 1) begin build(); feed(0); end
+        if (ovr !== 1'b0) begin e_ovr = 1; $display("fw_hli_tb: [ovr] 40 back-to-back packets: one was dropped although the stream waits"); end
 `ifndef HLI_CPU
-            hbx.hold = 1;
+        // a firmware that never answers: the stream goes on after the bound, and the flag says so
+        hbx.hold = 1; w_held = 0;
+        for (s = 0; s < 3; s = s + 1) begin build(); feed(0); end
+        if (w_held < 100000 || w_held > 200000) begin e_ovr = 1; $display("fw_hli_tb: [ovr] a dead firmware held the stream %0d cycles", w_held); end
+`else
+        honour = 0;                      // a stream that does not wait
+        for (s = 0; s < 40; s = s + 1) begin build(); feed(0); end
 `endif
-            feed(0);
-        end
-        if (ovr !== 1'b1) begin e_ovr = 1; $display("fw_hli_tb: [ovr] 40 back-to-back packets and no flag"); end
+        if (ovr !== 1'b1) begin e_ovr = 1; $display("fw_hli_tb: [ovr] dropped commits and no flag"); end
 
         $display("fw_hli_tb: %0d steps; worst event latency %0d cycles", NSTEP, worst);
         $display("fw_hli_tb: dark %0d fallback %0d arm %0d move %0d fire %0d re-judge %0d (RTL fetch races %0d)", n_k[1], n_k[2], n_k[3], n_k[4], n_k[5], n_k[6], n_race);
         for (k = 0; k < 12; k = k + 1) if (c_in[k] < NSTEP / 200 && !$test$plusargs("xrun")) $fatal(1, "fw_hli_tb: bench invalid -- input kind %0d driven %0d times", k, c_in[k]);
         for (k = 1; k < 7; k = k + 1) if (n_k[k] < NSTEP / 200 && !$test$plusargs("xrun")) $fatal(1, "fw_hli_tb: bench invalid -- event kind %0d seen %0d times", k, n_k[k]);
-        for (k = 12; k < 15; k = k + 1) if (c_in[k] < NSTEP / 200 && !$test$plusargs("xrun")) $fatal(1, "fw_hli_tb: bench invalid -- overlap %0d driven %0d times", k, c_in[k]);
+        for (k = 12; k < 16; k = k + 1) if (c_in[k] < NSTEP / 200 && !$test$plusargs("xrun")) $fatal(1, "fw_hli_tb: bench invalid -- overlap %0d driven %0d times", k, c_in[k]);
         if (n_ack2 < NSTEP / 400 && !$test$plusargs("xrun")) $fatal(1, "fw_hli_tb: bench invalid -- %0d keys met an ACK", n_ack2);
         $display("[event] %s", e_event ? "FAIL" : "PASS");
         $display("[state] %s", e_state ? "FAIL" : "PASS");

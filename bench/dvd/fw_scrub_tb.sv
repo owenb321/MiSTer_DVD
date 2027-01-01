@@ -109,7 +109,8 @@ module fw_scrub_tb;
     fw_cpu_sys #(.FW_HEX(FW_HEX)) cpu (.clk(clk), .reset(rst), .io_addr(io_addr),
         .io_wdata(io_wdata), .io_sel(io_sel), .io_we(io_we), .io_stb(io_stb),
         .io_ack(io_ack), .io_rdata(io_rdata), .irq(32'd0),
-        .x_stb(x_stb), .x_addr(x_addr), .x_ack(x_ack), .x_data(x_data));
+        .x_stb(x_stb), .x_addr(x_addr), .x_ack(x_ack), .x_data(x_data),
+        .x_we(x_we), .x_wdata(x_wdata), .x_sel(x_sel));
     // The reader window as emu.sv has it (RW_EN=1), with no reader: every access is
     // answered at once with 0, so JOB reads "no job" and rd_pass does nothing.
     wire io_rw_stb;

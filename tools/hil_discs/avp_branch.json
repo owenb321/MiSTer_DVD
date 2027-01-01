@@ -17,6 +17,11 @@
   }
  ],
  "scenarios": {
+  "mount": {
+    "description": "The mount alone, for its slow-mode rate over many reps (docs/firmware_model.md section 6).",
+    "opts": {"D-Pad Seek": "On", "Disc Menus": "Off"}, "capture_s": 0,
+    "steps": [{"wait": "live and not menu", "timeout": 120}, {"sleep": 2}]
+  },
   "bench": {
    "description": "Firmware-model latency bench (docs/firmware_model.md section 6): the seamless-branch feature in auto mode: mount, Next x3 / Prev, D-pad seeks x4.",
    "opts": {

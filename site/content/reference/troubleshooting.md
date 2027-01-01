@@ -40,8 +40,7 @@ when the file is on a network share that takes a moment to wake. See
 
 ### `UNSUPPORTED IMAGE`
 
-Either the image is not ISO9660 — a **UDF-only** DVD-Video image will not load — or the
-file is not a playable stream at all. Check you ripped a whole-disc DVD-Video image rather
+The file is not a DVD image the core can read, and not a playable stream either. Check you ripped a whole-disc DVD-Video image rather
 than a transcode. See [Compatibility](compatibility.md).
 
 If the image is of a **DVD recorder disc** (it has a `DVD_RTAV` folder), see the next
@@ -101,11 +100,11 @@ at that moment would stall the launch), but it is always written to `/tmp/dvd_cu
 
 ### A DVD recorder disc does not play
 
-Recorder discs in VR mode are read by the custom Main, so check `MiSTer_DVDcss` is
-installed and selected (the same three checks as
-[a physical disc](#the-core-loads-but-a-physical-disc-does-nothing)). With it in place:
+An image plays with any Main. A disc in the drive needs `MiSTer_DVDcss` installed and
+selected (the same three checks as
+[a physical disc](#the-core-loads-but-a-physical-disc-does-nothing)). With that in place:
 
-- **`DVD-VR disc` / `All recordings are copy-protected (CPRM)`** — every recording on the
+- **`PROTECTED nn` that stays up, or `DVD-VR disc` / `All recordings are copy-protected (CPRM)`** — every recording on the
   disc was made with copy protection. Nothing on the core can play those.
 - **No message, and the disc still does not play** — it is probably a DVD-R recorded in
   VR mode, or a packet-written DVD-RW, which use a filesystem layout the reader does not

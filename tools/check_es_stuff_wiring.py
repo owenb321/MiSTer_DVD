@@ -138,12 +138,18 @@ def main():
             if a is not None and b is not None and a != b:
                 bad.append(f"ps_demux.{dp} ('{a}') != es_stuff.{sp} ('{b}') -- the shim is bypassed")
     else:
+        # the byte alone goes through dvd/seq_aspect.sv first (tools/check_vr_map_wiring.py)
+        sa = instantiation_body(src, 'seq_aspect')
         for dp, fp, fo, sp in (('vid_byte', 'in_byte', 'out_byte', 'in_byte'),
                                ('vid_mark', 'in_mark', 'out_mark', 'in_mark'),
                                ('vid_valid', 'in_valid', 'out_valid', 'in_valid'),
                                ('vid_ready', 'in_ready', 'out_ready', 'in_ready')):
             a = net(pd, dp, 'ps_demux')
             b = net(tf, fp, 'trick_es_filter')
+            if sa is not None and dp == 'vid_byte':
+                if b != net(sa, 'out_byte', 'seq_aspect'):
+                    bad.append(f"trick_es_filter.{fp} ('{b}') is not seq_aspect.out_byte")
+                b = net(sa, 'in_byte', 'seq_aspect')
             c = net(tf, fo, 'trick_es_filter')
             d = net(sh, sp, 'es_stuff')
             if a is not None and b is not None and a != b:

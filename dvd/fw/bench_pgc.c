@@ -140,6 +140,33 @@ PGC_FN static uint32_t fold(void)
     return h;
 }
 
+/* the CPU's data memory in DDR3 (XDATA, xdata.h): in bench_pgc_x this array is there, in the
+ * other builds it is ordinary memory, and the traces must be equal. Bytes, halfwords and words
+ * at every lane, read back in another order, with a line re-read after a store into it. */
+#ifdef PGC_XMEM
+__attribute__((section(".xdata")))
+#endif
+static volatile union { uint32_t w[64]; uint16_t h[128]; uint8_t b[256]; } xd;
+PGC_FN static uint32_t xdata_test(void)
+{
+    uint32_t f = 0, i;
+    for (i = 0; i < 64; i++) xd.w[i] = 0x01020304u + i * 0x11111111u;
+    for (i = 0; i < 256; i += 7) xd.b[i] = (uint8_t)(i ^ 0x5Au);
+    for (i = 0; i < 128; i += 5) xd.h[i] = (uint16_t)(i << 8 | 0xA5u);
+    for (i = 64; i-- > 0;) f = (f << 1 | f >> 31) ^ xd.w[i];
+    for (i = 0; i < 32; i++) {              /* read, store into the same line, read again */
+        uint32_t a = xd.w[i];
+        xd.b[4u * i + (i & 3u)] ^= 0xFFu;
+        f = (f << 1 | f >> 31) ^ a ^ (xd.w[i] * 3u);
+    }
+#ifdef PGC_XMEM                             /* the image is read-only: a store is dropped */
+    { volatile uint32_t *img = (volatile uint32_t *)0x40000100u; uint32_t was = *img;
+      *img = ~was;
+      f += img[16] - img[16] + (*img ^ was); }
+#endif
+    return f;
+}
+
 int main(int argc, char **argv)
 {
 #ifdef FW_HOST
@@ -158,6 +185,7 @@ int main(int argc, char **argv)
     if (pgcit == 0 || pgcit + 8 > IFO_WIN) DONE(3);
     uint32_t nsrp = rd16(pgcit);
     TRACE(nsrp);
+    TRACE(xdata_test());
     uint32_t pgcs = 0;
     for (uint32_t s = 0; s < nsrp; s++) {
         uint32_t po = pgcit + rd32(pgcit + 8 + 8 * s + 4);

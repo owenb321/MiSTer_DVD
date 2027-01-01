@@ -199,6 +199,18 @@ else
     OUT="releases/${NAME}${FMAX_TAG}_$(date +%Y%m%d_%H%M).rbf"
 fi
 
+# Constant fault flag gate (tools/check_port_init.py): a power-up value in an ANSI port list
+# is ignored by Quartus 17 and honoured by every simulator, so a set-only flag becomes a
+# constant 1 and hides the faults ORed with it. Read from the synthesis report.
+if ! INIT_OUT=$(python3 "$(dirname "$0")/tools/check_port_init.py" --map "output_files/${PROJECT}.map.rpt" 2>&1); then
+    echo "$INIT_OUT" >&2
+    if [[ "$RELEASE_GATE" -eq 1 ]]; then
+        echo "ERROR: --release build refused: a fault flag is a constant." >&2
+        trap - EXIT
+        exit 1
+    fi
+fi
+
 # Undriven-signal gate (tools/lint_undriven.sh): a declared, consumed signal with no
 # driver. Quartus ties it low and everything downstream keeps working, so it survives
 # synthesis, fit, and every module bench that drives the input directly. Two shipped

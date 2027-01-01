@@ -68,6 +68,9 @@ if [ "${1:-}" != "--red" ]; then
     join
     if python3 tools/check_fw_reader_wiring.py >"$OUT/wire.log" 2>&1; then echo "[wire] PASS"
     else echo "[wire] FAIL"; cat "$OUT/wire.log"; fail=1; fi
+    # hli_ovr's power-up value: simulation honours it wherever it is written, Quartus does not
+    if python3 tools/check_port_init.py >"$OUT/init.log" 2>&1 && python3 tools/check_port_init.py --red >>"$OUT/init.log" 2>&1
+    then echo "[init] PASS"; else echo "[init] FAIL"; cat "$OUT/init.log"; fail=1; fi
     [ $fail = 0 ] && { echo "RESULT: PASS"; exit 0; } || { echo "RESULT: FAIL"; exit 1; }
 fi
 

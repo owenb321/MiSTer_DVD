@@ -58,7 +58,8 @@ libdvdread `ifo_types.h`/`nav_types.h` + *DVD Demystified* (both under
 | Cells per PGC (`MAXCELL`) | 255 | 255 (u8) — exact |
 | PGCN / SRP scan / next·prev·goup | 16-bit | 15-bit (fixed PR fj#164) |
 | Programs (`pm` BRAM) | 128 | 99 |
-| VTS groups (`MAXGRP`/`MAXEXT`) | 100 | 99 |
+| Title sets (`dvd/fw/rd.h` `NVTS`) | 100 | 99 |
+| Title VOBs (`dvd/fw/xdata.h` `MAXEXT`; 100 until 2026-12-26) | 891 | 99 × 9 = 891 — exact |
 | HLI buttons / colour groups | 36 / 3 (incl. `coln=0` quirk) | 36 / 3 |
 | Angles | 9 | 9 |
 | `jump_ptt` | 10-bit | 99 |

@@ -504,7 +504,7 @@ otherwise; `--red` runs its mutation arms).
 
 - ❌ HD output (720p/1080p): fixed 27 MHz SD dot clock.
 - ⏳ Audio dead until a reboot after ~25 core loads in one boot, v0.10.0 too (`dts_ok` 0, cause unknown; `standard_convert.md`). `dts_ok` 0 voids a HIL run.
-- ❌ UDF-only images, parental control.
+- ❌ Parental control.
 - ⏳ 3rd-ed. audit tail (1–8 and 10b shipped): `docs/roadmap.md` "2026-10-01 spec-audit".
 - ⚠ `lates` counts one per refresh while a PGC still is held, so boot/menu windows
   over-report (`docs/decode_pacing.md` §2c). Real lates are 0 on the census set since F1 +
@@ -529,7 +529,9 @@ Each of these cost at least one hardware round. The story is in `docs/status_log
   `function`s. When sim says correct and silicon says broken, A/B against an older build of
   our own. After any edit near a memory's write sites, grep `DVD.map.rpt` for its
   "Inferred altsyncram" line. It also rejects default port values (error 10231), and a
-  module parameter named `INIT_FILE` leaks into the module's OTHER inferred RAMs.
+  module parameter named `INIT_FILE` leaks into the module's OTHER inferred RAMs. It ignores a power-up
+  value on an ANSI `output reg x = 1'b0`: a set-only flag becomes a constant 1
+  (`tools/check_port_init.py`).
 - **Benches:** `$fatal`, not `$finish` (vvp exits 0 otherwise); runners require the PASS
   marker; assert against the *consumer's* contract, not the producer's belief; every claim
   gets a mutation that must fail *exactly* its own arm. Don't run many `--red` gates at once:

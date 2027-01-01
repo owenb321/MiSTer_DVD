@@ -192,11 +192,19 @@ module nav_pci (
     input  wire [31:0] hw_wdata,
     output wire        hw_ack,
     output reg  [31:0] hw_rdata,
+    // Hold the demux's input: the next PCI byte would commit while the last commit still waits
+    // for the firmware. From registers only (the demux's pci_valid is combinational from it).
+    output wire        pci_hold,
     output wire        hw_want,       // latched work is waiting (the benches' clock gate)
     // Sticky, and it survives this module's reset: a commit arrived while one still waited
     // for the firmware, and was dropped (telemetry word 26 [5]).
-    output reg         hli_ovr = 1'b0
+    output reg         hli_ovr
 );
+// ⚠ Here and not in the port list: Quartus 17 silently ignores an initialiser on an ANSI
+// output port. This register has no reset and only a set, so without a power-up value it
+// became a constant 1 (map.rpt "Stuck at VCC") and buried every other fault in word 26 [5].
+// tools/check_port_init.py.
+initial hli_ovr = 1'b0;
 
 // =========================================================================
 // THE STORE AND THE FILL
@@ -248,6 +256,15 @@ wire       commit = pci_valid && (cur == 10'h315);
 // refilled; one in TAKE's own cycle is not.
 wire       take   = w_own && (ra == 4'd1);
 
+// ★ THE STREAM WAITS (docs/firmware_model.md 4n "Overrun"). Taking a commit is two passes or
+// more, up to ~1.5 ms beside a reader job, and a menu's NAV packs can be 14 sectors (~1.1 ms at
+// the demux's full rate) apart: Atmosfear lost one. The RTL took a commit in its own cycle, so
+// the byte that would commit waits for TAKE instead. BOUNDED (131,072 cycles, 4.9 ms): a CPU
+// that never answers costs an overrun, which hli_ovr reports, and never the picture.
+reg  [17:0] ht;
+wire        at_cm = cm_v && (fidx == 10'h315);
+assign      pci_hold = at_cm && !ht[17];
+
 // The latched inputs (STAT [8:0]); ACK clears, and a set in the same cycle wins.
 //   {settled, re-anchor, force, num, act, rt, lf, dn, up}
 reg  [8:0] lat;
@@ -293,7 +310,7 @@ always @(posedge clk or negedge rst_n) begin
         f_nz <= 1'b0; f_btn <= 1'b0; f_multi <= 1'b0;
         cm_v <= 1'b0; cm_btn <= 1'b0; cm_multi <= 1'b0; cm_bank <= 3'd0; cm_stc <= 32'd0;
         lat <= 9'd0; park_aft <= 1'b0; ra_aft <= 1'b0; force_q <= 6'd0; num_q <= 6'd0;
-        own <= 1'b0;
+        own <= 1'b0; ht <= 18'd0;
         fw_pend <= 1'b0; fw_seen <= 1'b0;
         hl_on <= 1'b0; hl_x1 <= 10'd0; hl_x2 <= 10'd0; hl_y1 <= 10'd0; hl_y2 <= 10'd0;
         hl_coli <= 32'd0; btn_cmd <= 64'd0; btn_cmd_valid <= 1'b0;
@@ -310,6 +327,7 @@ always @(posedge clk or negedge rst_n) begin
                 f_multi <= f_nz && (pci_byte[5:1] != 5'd0);
             end
         end
+        ht <= !at_cm ? 18'd0 : ht[17] ? ht : ht + 18'd1;
         // ---- the window ----
         if (w_reg && ra == 4'd9) own <= 1'b1;                          // CLAIM
         lat <= (lat & ~((w_own && ra == 4'd0) ? hw_wdata[8:0] : 9'd0)) | lat_set;

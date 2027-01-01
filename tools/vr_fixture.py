@@ -36,7 +36,10 @@ Variants (--variant) cover the UDF refusals and the other allocation forms:
     in-place copies poisoned; the first sparing-table copy is a stale, older
     sequence that lacks the second remap),
   vat (an unsupported partition map: must NOT be claimed),
-  allcprm (every recording protected: must NOT be claimed, and says why).
+  allcprm (every recording protected: must NOT be claimed, and says why),
+  wrapmark (a damaged chapter table: the last cell claims 32768 entries and inherits a
+    131072-byte stride from the one before, a product of exactly 2^32, so a bound worked
+    out in 32 bits passes and the reader runs off the index. Same recordings and marks).
 
 The oracles are what keep this generator honest: tools/check_vr_oracles.sh runs
 libudfread's udfcat over disc.img and pixelbeat dvd-vr over the loose files, and
@@ -170,7 +173,7 @@ FORMATS = [
     0x0400,   # 3: MPEG-1, aspect field set -- must NOT be applied
 ]
 
-def build_ifo(layout, cprm):
+def build_ifo(layout, cprm, wrapmark=False):
     # PGIT at 512: pgiti_t, vob_format_t[3], pgi_gi_t, vvobi_sa[], then the vvobs.
     fmts = b""
     for va in FORMATS:
@@ -227,7 +230,11 @@ def build_ifo(layout, cprm):
         for e in eps:
             c += bytes([0]) + struct.pack(">IH", e, 0)       # type, PTM[6]
         cells.append(c)
-    srp_len = 4 * nprog
+    if wrapmark:
+        cells.append(struct.pack(">HHH", 0, 1, 1) + bytes(12 + 0x20000))
+        cells.append(struct.pack(">HHH", 0, 1, 0x8000) + bytes(12 + 64))
+        psi = psi[:2] + struct.pack(">H", len(cells)) + psi[4:]
+    srp_len = 4 * len(cells)
     off = len(psi) + srp_len
     for c in cells:
         psi += struct.pack(">I", off)
@@ -535,7 +542,7 @@ def build_image(ifo, vro, variant, outdir):
 # ----------------------------------------------------------------- main
 
 VARIANTS = ["basic", "longad", "efe", "aed", "anchor_end", "deleted", "videots",
-            "sparable", "spared", "vat", "allcprm"]
+            "sparable", "spared", "vat", "allcprm", "wrapmark"]
 
 def toc_entries(layout, playable):
     out, virt = [], 0
@@ -557,7 +564,7 @@ def main():
 
     all_cprm = a.variant == "allcprm"
     vro, layout = build_vro(all_cprm)
-    ifo = build_ifo(layout, cprm=True)
+    ifo = build_ifo(layout, cprm=True, wrapmark=a.variant == "wrapmark")
     exp = expected_stream(vro, layout, all_cprm)
     info = build_image(ifo, vro, a.variant, a.outdir)
 

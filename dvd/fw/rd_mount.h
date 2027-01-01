@@ -9,20 +9,23 @@
  *   file byte 0 (§4l, the RTL's S_CHK_RAW / S_WAV_HDR): a raw MODE2/2352 image or a
  *     RIFF/CDXA -> raw mode, FLAT; a RIFF/WAVE -> its chunk walk, FLAT or wav_bad + ERROR;
  *     too small for an ISO -> FLAT
- *   volume descriptors 16..32: not "CD001" -> FLAT; type 1 (PVD) -> iso_mode, its root
+ *   an ISO9660 root with no VIDEO_TS: a DVD-VR disc that has both file systems, or ERROR
+ *   sector 16 "BEA01": a UDF volume with no ISO9660 -> a DVD-VR disc's mapped stream, or FLAT
+ *     as it always was (rd_vr.h)
+ *   volume descriptors 16..32: not "CD001" -> FLAT, a program stream timed first (rd_flat.h); type 1 (PVD) -> iso_mode, its root
  *     record at 156; type 255, or LBA 32 reached -> iso_error, ERROR
  *   the root directory: VIDEO_TS -> walk it; not found -> iso_error, ERROR
  *   VIDEO_TS: VIDEO_TS.IFO/.VOB/.BUP; VTS_xx_0.IFO/.BUP/.VOB held pending for the next
- *     group; VTS_xx_1..9.VOB -> one extent each (all_n < 100) and the per-VTS groups
+ *     group; VTS_xx_1..9.VOB -> one extent each (xd_ext) and the per-VTS groups
  *     (rd_sel.h's rows), the largest by bytes (best_*), the largest menu VOB (best_mnu_*)
  *   end of VIDEO_TS: close the open group, then on to the title in the same job (rd_sel.h)
  *
  * Arithmetic is at the RTL's widths: p and its sums 12 bits, the parse_buf offset 11
- * bits, all_n/base/cnt 7 bits, vts_num/part_num 8 bits.
+ * bits, vts_num/part_num 8 bits.
  *
- * ⚠ ext_mem holds 100 title VOBs (MAXEXT); a VOB past the 100th is skipped, silently,
- * exactly as the RTL did. That bound is below the spec maximum (99 VTS x 9 parts): a
- * known gap, recorded in docs/firmware_model.md 4d, not fixed inside the port.
+ * xd_ext holds the spec's 891 title VOBs (docs/firmware_model.md 4q; the RTL's table held
+ * 100). Only a directory that names a set's VOBs twice could pass that, or 15 in one set:
+ * what is over is left out and raises the firmware fault (W_FAULT).
  */
 #pragma once
 
@@ -30,9 +33,12 @@
 #define M_VD     1u
 #define M_WALK   2u
 #define M_BYTE0  3u
+#define M_VR     4u                             /* a UDF volume: rd_vr.h's coroutine has it */
+#define M_FLAT   5u                             /* a program stream: rd_flat.h's has it */
 #define WALK_ROOT 0u
 #define WALK_VTS  1u
-#define MAXEXT   100u
+#define WALK_NONE 2u                            /* there was no ISO9660 to walk */
+#define SETMAX   15u                            /* VOBs of one set the pump can hold (spec: 9) */
 
 static void mount_init(mount_t *m)
 {
@@ -46,6 +52,8 @@ static void mount_init(mount_t *m)
 }
 
 FW_XMEM static void sl_mounted(rd_t *r);       /* rd_sel.h */
+FW_XMEM static int vr_step(rd_t *r, int first);        /* rd_vr.h */
+FW_XMEM static void fl_step(rd_t *r, int first);       /* rd_flat.h */
 
 /* The byte-0 probe (docs/firmware_model.md §4l; golden: tools/wav_ref.py). Input */
 #define R_SIZE_LO 0x07u                        /* file_size, bytes */
@@ -106,7 +114,7 @@ FW_XMEM static int mount_flat(rd_t *r)
     else if (w0 == C4('R','I','F','F') && w8 == C4('W','A','V','E')) {
         if (!mount_wav(r)) { RD_W(W_WAVBAD) = 1u; RD_GO = GO_ERROR; r->live = 0; return 1; }
     } else if (RD_R(R_SIZE_HI) != 0 || RD_R(R_SIZE_LO) > 16u * 2048u)
-        return 0;                              /* it can hold an LBA 16: try ISO9660 */
+        { r->m.ps = w0 == C4(0, 0, 1, 0xBA); return 0; }   /* it can hold an LBA 16: try ISO9660 */
     RD_GO = GO_FLAT;
     r->live = 0;
     return 1;
@@ -120,23 +128,43 @@ FW_XMNT static void mount_close(rd_t *r)
     mount_t *m = &r->m;
     sel_t *s = &r->s;
     if (!m->grp_valid) return;
-    uint32_t cnt = (m->all_n - m->grp_base) & 0x7Fu;
+    uint32_t cnt = m->all_n - m->grp_base;
     if (m->grp_total > m->best_total) {
         m->best_total = m->grp_total;
         s->best_vts = (uint8_t)m->grp_vts;
-        s->cur_bc = (uint16_t)(m->grp_base << 8 | cnt);   /* the selection, until a pick */
+        s->cur_bc = (uint16_t)(m->grp_base << 4 | cnt);   /* the selection, until a pick */
         s->ifo = m->grp_ifo; s->bup = m->grp_bup;
         RD_W(W_BEST) = m->grp_vts;
     }
     if (s->bc[m->grp_vts] == 0) {              /* the first group of a number wins */
-        s->bc[m->grp_vts] = (uint16_t)(m->grp_base << 8 | cnt);
-        s->row[m->grp_vts].ifo = m->grp_ifo; s->row[m->grp_vts].bup  = m->grp_bup;
-        s->row[m->grp_vts].mnu = m->grp_mnu; s->row[m->grp_vts].mblk = m->grp_mblk;
+        s->bc[m->grp_vts] = (uint16_t)(m->grp_base << 4 | cnt);
+        xt_row_t *w = &xd_row[m->grp_vts];
+        w->ifo = m->grp_ifo; w->bup = m->grp_bup; w->mnu = m->grp_mnu; w->mblk = m->grp_mblk;
     }
     if (m->grp_mblk > m->best_mblk) {
         m->best_mblk = m->grp_mblk;
         RD_W(W_BEST_MVTS) = m->grp_vts;
     }
+}
+
+/* A title VOB (or a piece of one: UDF only): the set's group, opened by its first, and an
+ * entry in the table. The pending records are the ones named before it. */
+FW_XMNT static void mount_title(rd_t *r, uint32_t vts, uint32_t extlba, uint32_t blocks, uint32_t datalen)
+{
+    mount_t *m = &r->m;
+    if (m->all_n >= MAXEXT || (vts == m->grp_vts && m->all_n - m->grp_base >= SETMAX)) { RD_W(W_FAULT) = 1u; return; }
+    if (vts != m->grp_vts) {
+        mount_close(r);
+        m->grp_base = m->all_n; m->grp_total = datalen; m->grp_vts = vts; m->grp_valid = 1;
+        m->grp_ifo  = m->pend_ifo_vts == vts ? m->pend_ifo : 0;
+        m->grp_bup  = m->pend_bup_vts == vts ? m->pend_bup : 0;
+        m->grp_mnu  = m->pend_mnu_vts == vts ? m->pend_mnu : 0;
+        m->grp_mblk = m->pend_mnu_vts == vts ? m->pend_mblk : 0;
+    } else
+        m->grp_total += datalen;
+    xd_ext[m->all_n].lba = extlba;
+    xd_ext[m->all_n].blocks = blocks;
+    m->all_n++;
 }
 
 /* One VIDEO_TS record (S_WALK_VTS's rec_ok arm, before its advance). Masks and
@@ -169,30 +197,12 @@ FW_XMNT static void mount_vts_rec(rd_t *r)
     if (vmgi_pfx && ext == C4(0,'I','F','O')) { r->s.vmgi = extlba; RD_W(W_VMGI) = 1u; }
     if (vmgi_pfx && ext == C4(0,'V','O','B')) { r->s.vmgm = extlba; r->s.vmgm_blk = blocks; }
     if (vmgi_pfx && ext == C4(0,'B','U','P')) r->s.vmgi_bup = extlba;
-    /* the pending records: read below by this record's own group open with their OLD
-     * values (nonblocking in the RTL); a record cannot be both one of these and a title
-     * VOB, so assigning them first changes nothing */
-    uint32_t o_ifo = m->pend_ifo, o_ifo_vts = m->pend_ifo_vts;
-    uint32_t o_bup = m->pend_bup, o_bup_vts = m->pend_bup_vts;
-    uint32_t o_mnu = m->pend_mnu, o_mblk = m->pend_mblk, o_mnu_vts = m->pend_mnu_vts;
+    /* a record is one of these or a title VOB, never both, so the group a title opens
+     * reads the pending records as they were before it (they were nonblocking in the RTL) */
     if (zero && ext == C4(0,'I','F','O')) { m->pend_ifo = extlba; m->pend_ifo_vts = vts; }
     if (zero && ext == C4(0,'B','U','P')) { m->pend_bup = extlba; m->pend_bup_vts = vts; }
     if (vob && part == 0) { m->pend_mnu = extlba; m->pend_mblk = blocks; m->pend_mnu_vts = vts; }
-    if (vob && part >= 1 && part <= 9 && m->all_n < MAXEXT) {
-        if (vts != m->grp_vts) {
-            mount_close(r);
-            m->grp_base = m->all_n; m->grp_total = datalen; m->grp_vts = vts; m->grp_valid = 1;
-            m->grp_ifo  = o_ifo_vts == vts ? o_ifo : 0;
-            m->grp_bup  = o_bup_vts == vts ? o_bup : 0;
-            m->grp_mnu  = o_mnu_vts == vts ? o_mnu : 0;
-            m->grp_mblk = o_mnu_vts == vts ? o_mblk : 0;
-        } else
-            m->grp_total += datalen;
-        RD_W(W_EXT_HI)   = extlba;
-        RD_W(W_EXT_LO)   = blocks;
-        RD_W(W_EXT_ADDR) = m->all_n;
-        m->all_n = (m->all_n + 1u) & 0x7Fu;
-    }
+    if (vob && part >= 1 && part <= 9) mount_title(r, vts, extlba, blocks, datalen);
 }
 
 /* Read the next directory sector, or end the directory (S_WALK_*'s !rec_ok arm).
@@ -207,9 +217,8 @@ FW_XMNT static int mount_next_sector(rd_t *r)
         RD_READ = m->dir_lba;
         return 1;
     }
-    if (m->walk == WALK_ROOT) { RD_W(W_ISO) = 3u; RD_GO = GO_ERROR; }   /* no VIDEO_TS */
-    else { mount_close(r); sl_mounted(r); return 1; }
-    r->live = 0;
+    if (m->walk == WALK_ROOT) { m->ph = M_VR; (void)vr_step(r, 1); }  /* no VIDEO_TS */
+    else { mount_close(r); sl_mounted(r); }
     return 1;
 }
 
@@ -230,7 +239,13 @@ FW_XMNT static void mount_step(rd_t *r)
         r->fb = 0;
         (void)rd_fetch(r);                     /* offset 0: never crosses */
         uint32_t vd_type = sh8(r, 0);
-        if (sh32(r, 1) != C4('C','D','0','0') || sh8(r, 5) != '1') { RD_GO = GO_FLAT; r->live = 0; return; }
+        if (sh32(r, 1) != C4('C','D','0','0') || sh8(r, 5) != '1') {
+            if (m->vd == 16u && sh32(r, 1) == C4('B','E','A','0') && sh8(r, 5) == '1') {
+                m->walk = WALK_NONE; m->ph = M_VR; (void)vr_step(r, 1); return;   /* UDF alone: a recorder's disc? */
+            }
+            if (m->vd == 16u && m->ps) { m->ph = M_FLAT; fl_step(r, 1); return; }   /* time it first */
+            RD_GO = GO_FLAT; r->live = 0; return;
+        }
         if (vd_type == 1) {                       /* the PVD: its root record (S_CHK_VD1) */
             RD_W(W_ISO) = 1u;
             r->fb = 156;
@@ -244,6 +259,12 @@ FW_XMNT static void mount_step(rd_t *r)
         if (vd_type == 255 || m->vd >= 32u) { RD_W(W_ISO) = 3u; RD_GO = GO_ERROR; r->live = 0; return; }
         m->vd++;
         RD_READ = m->vd;
+        return;
+    case M_VR:
+        (void)vr_step(r, 0);
+        return;
+    case M_FLAT:
+        fl_step(r, 0);
         return;
     case M_WALK:                               /* S_WALK_ROOT / S_WALK_VTS */
         for (;;) {

@@ -115,6 +115,9 @@ module pts_assoc #(
     // ready. A same-cycle write to the address being read is bypassed
     // (byp_*), the one read-during-write case a sync RAM cannot serve itself.
     // No init, no reset of the ring: entries beyond cnt are unreachable.
+    // Two M10Ks for 16 entries is the price of its write address: as an MLAB, wr_ptr reached
+    // the LUT RAM's own address register with no logic between and missed clk_dec's hold by
+    // 73 ps at -40 C (clock_check, 2026-12-27; docs/firmware_model.md 4p).
     (* ramstyle = "no_rw_check" *) logic [EW-1:0] mem [DEPTH];
     logic [AW-1:0] rd_ptr, wr_ptr;
     logic [CW-1:0] cnt;

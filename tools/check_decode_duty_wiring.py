@@ -28,7 +28,7 @@ WHAT IS PINNED
                  22..24 only behind the word-21 marker.
   PER PICTURE (docs/decode_pacing.md §7 "Instrument"): dec_duty .frame_rate_code <-
   the decoder's frame_rate_code (the over-budget threshold); pic_max/pic_n/pic_over ->
-  dbg_pic_* -> core_pic_* -> dvd_telem .dec_pic_* -> src[21..23] -> words 22..24,
+  dbg_pic_* -> core_pic_* -> dvd_telem .dec_pic_* -> src[22..24] = words 22..24,
   word 21 = PIC_MAGIC.
 
 strip_comments() first; every test is over tokens; a missing instance is a named
@@ -125,18 +125,15 @@ def main():
     for i, cls in zip(range(17, 21), ('disp', 'starve', 'back', 'ref')):
         ok(re.search(r'\bassign\s+src\[%d\]\s*=\s*dec_%s\s*;' % (i, cls), te) is not None,
            f'src[{i}] = dec_{cls}')
-    ok(re.search(r"5'd16\s*:\s*dout_r\s*<=\s*DUTY_MAGIC\s*;", te) is not None,
-       'word 16 = DUTY_MAGIC')
-    for i, f in zip(range(21, 24), ('max', 'n', 'over')):
+    ok(re.search(r'\bassign\s+src\[16\]\s*=\s*DUTY_MAGIC\s*;', te) is not None, 'word 16 = DUTY_MAGIC')
+    for i, f in zip(range(22, 25), ('max', 'n', 'over')):
         ok(re.search(r'\bassign\s+src\[%d\]\s*=\s*dec_pic_%s\s*;' % (i, f), te) is not None,
            f'src[{i}] = dec_pic_{f}')
-    ok(re.search(r"5'd21\s*:\s*dout_r\s*<=\s*PIC_MAGIC\s*;", te) is not None, 'word 21 = PIC_MAGIC')
-    for w, qn in ((22, 'q22'), (23, 'q23'), (24, 'q24')):
-        ok(re.search(r"5'd%d\s*:\s*dout_r\s*<=\s*%s\s*;" % (w, qn), te) is not None, f'word {w} = {qn}')
-    for qn, sn, i in (('q22', 's_pmax', 21), ('q23', 's_pn', 22), ('q24', 's_pover', 23)):
-        ok(re.search(r'\b%s\s*<=\s*%s\s*;' % (qn, sn), te) is not None
-           and re.search(r'\b%s\s*=\s*q\[%d\]' % (sn, i), te) is not None,
-           f'{qn} <= {sn} = q[{i}]')
+    ok(re.search(r'\bassign\s+src\[21\]\s*=\s*PIC_MAGIC\s*;', te) is not None, 'word 21 = PIC_MAGIC')
+    # word n of the reply is src[n]: the sampler writes ram[n], the readout reads it at the word count
+    ok(re.search(r'ram\[cur\]\s*<=\s*s2\s*;', te) is not None and 'src[cur]' in te
+       and re.search(r"ram_q\s*=\s*ram\[af_sel\s*\?\s*5'd0\s*:\s*wcnt\]\s*;", te) is not None,
+       'word n = src[n]')
 
     print('== DVD.qsf ==')
     q = open(a.qsf).read()

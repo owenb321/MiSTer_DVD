@@ -32,6 +32,11 @@ run_arms() {
                 grep -q "^\[$a\] PASS" "$d/sim.log" || fails="$fails $a"
             done; }
     else fails="$fails $ARMS"; fi
+    # [xmem] where ab_press is linked. The bench counts line misses, and since the reader's jobs
+    # moved there something always misses. The listing exists only where the firmware was built.
+    if [ -s "$fw/player_b1000.lst" ]; then
+        grep -qE '^4[0-9a-f]{7} <ab_press[^>]*>:' "$fw/player_b1000.lst" || case "$fails" in *xmem*) ;; *) fails="$fails xmem";; esac
+    fi
     echo "${fails# }"
 }
 

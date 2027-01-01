@@ -56,6 +56,7 @@ module transport_hud_tb;
     reg  [15:0] aud_lang = 0, sub_lang = 0;
     reg         sub_enabled = 0;
     reg         trk_mode = 0;      // audio CD: TR instead of CH
+    reg         prot_evt = 0, prot_hold = 0;  reg [6:0] prot_no = 0;   // DVD-VR: CPRM
     reg         ttl_mode = 0, ttl_evt = 0;   // DVD-VR: TT, and the TITLE popup
     wire        hud_on;
     wire        aud_step_o, sub_step_o;
@@ -87,6 +88,7 @@ module transport_hud_tb;
         .display_edge(display_edge), .load_evt(load_evt), .show_evt(show_evt),
         .persist_set(1'b0), .persist_o(), .trk_mode(trk_mode),
         .ttl_mode(ttl_mode), .ttl_evt(ttl_evt),
+        .prot_evt(prot_evt), .prot_hold(prot_hold), .prot_no(prot_no),
         .cur_time(cur_time), .total_time(total_time),
         .cur_pgm(cur_pgm), .nr_pgm(nr_pgm),
         .aud_evt(aud_evt), .sub_evt(sub_evt), .angle_evt(angle_evt),
@@ -687,6 +689,18 @@ module transport_hud_tb;
         check_popup("T25f title skip popup", "TT     2/ 6~~~~~~~~~~~~~~~~~~~~~");
         cur_pgm = 8'd3; ttl_evt = 1; @(posedge clk); ttl_evt = 0;
         check_popup("T25g new-title popup", "TITLE  3/ 6~~~~~~~~~~~~~~~~~~~~~");
+        // T25i..k: recordings left out (CPRM). The mount's own TITLE popup must not take the
+        // slot; with nothing to play the message stays.
+        prot_no = 7'd12; prot_evt = 1; @(posedge clk); prot_evt = 0;
+        repeat (5) @(posedge clk); ttl_evt = 1; @(posedge clk); ttl_evt = 0;
+        check_popup("T25i protected popup", "PROTECTED 12~~~~~~~~~~~~~~~~~~~~");
+        wait (dut.pop_tmr == 27'd0); @(posedge clk);
+        ttl_evt = 1; @(posedge clk); ttl_evt = 0;
+        check_popup("T25j title popup after it", "TITLE  3/ 6~~~~~~~~~~~~~~~~~~~~~");
+        wait (dut.pop_tmr == 27'd0); prot_no = 7'd1; prot_hold = 1;
+        repeat (5000) @(posedge clk);             // well past SHOW_TICKS
+        check_popup("T25k held while nothing plays", "PROTECTED 01~~~~~~~~~~~~~~~~~~~~");
+        prot_hold = 0; wait (dut.pop_tmr == 27'd0); @(posedge clk);
         ttl_mode = 0; cur_pgm = 8'd3; nr_pgm = 8'd12; @(posedge clk);
         check_line("T25h CH restored after TT", ">     0:12:34/1:37:05 CH  3/12~~");
 

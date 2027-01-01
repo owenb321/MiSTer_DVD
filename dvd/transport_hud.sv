@@ -178,6 +178,13 @@ module transport_hud #(
     // heuristic path (Disc Menus Off) where a wrong pick is actually possible.
     input  wire        vts_evt,
     input  wire [7:0]  vts_no,
+    // DVD-VR recordings left out because they are copy-protected (CPRM; pop_type 15,
+    // "PROTECTED nn"): a PULSE when the firmware has read the disc, and a LEVEL while there
+    // is nothing else on it to play. A recording's own TITLE popup, which the same mount
+    // raises, does not take its slot.
+    input  wire        prot_evt,
+    input  wire        prot_hold,
+    input  wire [6:0]  prot_no,
     // O[45] D-Pad Seek (dvd/dpad_seek.sv): pulses on every counted press while
     // the coalesce window is open, so the popup tracks the running total and the
     // user can see "SEEK FWD 30S" BEFORE the jump commits.
@@ -327,7 +334,9 @@ module transport_hud #(
             else if (sub_evt)   begin pop_type <= 4'd1; pop_tmr <= SHOW_TICKS; end
             else if (angle_evt) begin pop_type <= 4'd2; pop_tmr <= SHOW_TICKS; end
             else if (chap_evt)  begin pop_type <= 4'd3; pop_tmr <= SHOW_TICKS; end
-            else if (ttl_evt)   begin pop_type <= 4'd14; pop_tmr <= SHOW_TICKS; end
+            else if (prot_evt)  begin pop_type <= 4'd15; pop_tmr <= SHOW_TICKS; end
+            else if (ttl_evt && !(pop_type == 4'd15 && pop_tmr != 27'd0))
+                                begin pop_type <= 4'd14; pop_tmr <= SHOW_TICKS; end
             else if (vts_evt)   begin pop_type <= 4'd7; pop_tmr <= SHOW_TICKS; end
             else if (seek_evt)  begin pop_type <= 4'd8; pop_tmr <= SHOW_TICKS; end
             else if (aspct_evt) begin pop_type <= 4'd11; pop_tmr <= SHOW_TICKS; end
@@ -360,6 +369,8 @@ module transport_hud #(
                                    pop_type == 4'd4 || pop_type == 4'd5 ||
                                    pop_type == 4'd6))
                                 begin pop_type <= 4'd13; pop_tmr <= SHOW_TICKS; end
+            else if (prot_hold && (pop_tmr == 27'd0 || pop_type == 4'd15))
+                                begin pop_type <= 4'd15; pop_tmr <= SHOW_TICKS; end
             else if (css_warn && (pop_tmr == 27'd0 ||
                                   pop_type == 4'd5 || pop_type == 4'd6))
                                 begin pop_type <= 4'd4; pop_tmr <= SHOW_TICKS; end
@@ -714,6 +725,23 @@ module transport_hud #(
                 5'd11: fmt_g = {1'b0, 2'b00, f2_n[3:0]};
                 default: fmt_g = {1'b0, G_NONE};
             endcase
+        end else if (fmt_col[5] && f2_type == 4'd15) begin
+            // ---- popup row: "PROTECTED nn" (cols 0-8 label, 10-11 digits) --
+            case (fmt_col[4:0])
+                5'd0:  fmt_g = {1'b1, a2g("P")};
+                5'd1:  fmt_g = {1'b1, a2g("R")};
+                5'd2:  fmt_g = {1'b1, a2g("O")};
+                5'd3:  fmt_g = {1'b1, a2g("T")};
+                5'd4:  fmt_g = {1'b1, a2g("E")};
+                5'd5:  fmt_g = {1'b1, a2g("C")};
+                5'd6:  fmt_g = {1'b1, a2g("T")};
+                5'd7:  fmt_g = {1'b1, a2g("E")};
+                5'd8:  fmt_g = {1'b1, a2g("D")};
+                5'd9:  fmt_g = {1'b0, G_SPACE};
+                5'd10: fmt_g = {1'b0, 2'b00, f2_n[7:4]};
+                5'd11: fmt_g = {1'b0, 2'b00, f2_n[3:0]};
+                default: fmt_g = {1'b0, G_NONE};
+            endcase
         end else if (fmt_col[5]) begin
             // ---- popup row: [label 0-4] sp [n/N 6-10] sp [lang 12-13] ------
             case (fmt_col[4:0])
@@ -828,6 +856,7 @@ module transport_hud #(
                 f2_l1   <= G_NONE;
                 f2_l2   <= G_NONE;
                 if (pop_type == 4'd7) f2_n <= bin2bcd99(vts_no);
+                if (pop_type == 4'd15) f2_n <= bin2bcd99({1'b0, prot_no});
                 if (pop_type == 4'd9)
                     f2_n <= bin2bcd99((link_pgcn > 8'd99) ? 8'd99 : link_pgcn);
                 if (pop_type == 4'd8) begin

@@ -9,23 +9,21 @@ What plays, what does not, and what is untested. Current as of **v0.12.0**.
 | **DVD-Video, ISO9660 image** | Full support — menus, navigation, chapters, subtitles, angles |
 | **DVD-Video, physical disc** | Full support, with [`MiSTer_DVDcss`](../formats/physical-discs.md) |
 | **DVD-Video, CSS-encrypted** | Full support, with `MiSTer_DVDcss` + libdvdcss |
-| **UDF-only DVD-Video image** | **Not supported** — reports `UNSUPPORTED IMAGE` |
-| **DVD recorder disc in VR mode** (a `DVD_RTAV` folder instead of `VIDEO_TS`) | [Recordings play back to back](../formats/dvd-vr.md), image or physical disc, with `MiSTer_DVDcss`. Next/Previous by recording and by the recorder's chapter marks, a clock per recording. No playlists or copy-protected recordings. |
+| **UDF-only DVD-Video image** | Full support, the same as an ISO9660 one |
+| **DVD recorder disc in VR mode** (a `DVD_RTAV` folder instead of `VIDEO_TS`) | [Recordings play back to back](../formats/dvd-vr.md), as an image, or from a drive with `MiSTer_DVDcss`. Next/Previous by recording and by the recorder's chapter marks, a clock per recording. No playlists or copy-protected recordings. |
 | **Video CD / SVCD** | [Basic playback](../formats/vcd-svcd.md) — no menus/PBC; image or [physical disc](../formats/physical-discs.md#video-cd-super-video-cd-from-the-drive). With `MiSTer_DVDcss`, Next/Previous step between the movie tracks of a multi-movie disc |
 | **CD-i Digital Video** | [The movie plays](../formats/vcd-svcd.md#cd-i-digital-video-discs), from a `.cue` or a physical disc; CD-i games are not played |
-| **`.VOB` / `.mpg` / `.m2v`** | Linear playback, no navigation. With `MiSTer_DVDcss`, a `.VOB`/`.mpg` shows its exact total running time from the start |
+| **`.VOB` / `.mpg` / `.m2v`** | Linear playback, no navigation. A `.VOB`/`.mpg` shows its exact total running time from the start |
 | **`.wav` audio file** | 16-bit stereo PCM at 44.1/48 kHz only — audio, no picture |
 | **Audio CD (physical)** | Plays with track skip and a progress bar, needs [`MiSTer_DVDcss`](../formats/physical-discs.md#audio-cds) |
 | **Audio CD image (`.cue` + `.bin` or `.wav`)** | Plays exactly as the physical disc does, needs `MiSTer_DVDcss` — see [Playing a `.cue`](../getting-started/loading.md#playing-a-cue). `.wav` tracks must be 16-bit stereo 44.1 kHz; MP3/FLAC sheets are refused |
 | **VCD/SVCD image via `.cue`** | Same playback as the `.bin`, without having to pick the track; also plays `MODE2/2336` rips and [CD-i Digital Video](../formats/vcd-svcd.md#cd-i-digital-video-discs) sheets (`CDI/2352`). Needs `MiSTer_DVDcss` |
 | **CHD images** | **Not supported** |
 
-!!! note "ISO9660 only, for DVD-Video"
-    Practically every DVD-Video image is ISO9660 (usually with a UDF structure alongside
-    it, which is fine). A **UDF-only** DVD-Video image will not load. If your ripper offers
-    the choice, take the default. Recorder discs are the exception: they are always
-    UDF-only, and the custom Main reads them itself (see
-    [DVD recorder discs](../formats/dvd-vr.md)).
+!!! note "ISO9660 and UDF"
+    Practically every DVD-Video image carries both file systems. The core reads ISO9660
+    first and falls back to UDF when the disc's `VIDEO_TS` folder is not there. Blu-ray and
+    data-only discs are UDF too, but there is nothing on them the core can play.
 
 ## Video
 

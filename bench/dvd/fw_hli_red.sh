@@ -24,7 +24,7 @@ par red flash_len    fw 's/now - h->act_t0 >= HLI_FLASH/now - h->act_t0 >= 2u * 
 par red claim_btnn   fw 's/h->sel = \(uint8_t\)\(b \? b : 1u\);/h->sel = 1u;/' "event state"
 par red bank_free    fw 's/\| \(h->armed \? 1u << h->bank : 0u\)//' "event state"
 par red half_swap    fw 's/\(p & 2u \? 1 : 0\)/(p \& 2u ? 0 : 1)/' "event state"
-par red wrap         fw 's/q >= 0x300u \? q - 0x300u : q/q/' "event"
+par red wrap         fw 's/q >= 0x300u \? q - 0x300u : q/q/' "event state"
 par red pend_nx2     fw 's/ \|\| \(h->nx2\.v && h->nx2\.ns\);/;/' "state early"
 # ---- the shell ----
 par red ra_held      rtl 's/ \|\| \(ra_aft && take\);/;/' "event state early"
@@ -35,9 +35,12 @@ par red park_first   rtl 's/\(menu_settled && \(!cm_v \|\| take\)\)/(menu_settle
 par red seen_early   rtl 's/hli_seen  = fw_seen \|\| \(cm_v && cm_multi\)/hli_seen  = fw_seen/' "early"
 par red pend_early   rtl 's/cm_v && cm_btn\);/1'"'"'b0);/' "early"
 par red lit_reset    rtl 's/hl_on <= 1.b0; hl_x1/hl_x1/' "reset"
-par red own_reset    rtl 's/        own <= 1.b0;\n//' "event state early reset"
+par red own_reset    rtl 's/        own <= 1.b0; ht <= 18.d0;\n/        ht <= 18'"'"'d0;\n/' "event state early reset"
 par red take_race    rtl 's/if \(commit && \(!cm_v \|\| take\)\)/if (commit \&\& !cm_v)/' "event state early"
 par red ovr_dead     rtl 's/hli_ovr <= 1.b1;/hli_ovr <= 1'"'"'b0;/' "ovr"
+# the stream does not wait for a commit; it waits for ever for a dead firmware
+par red hold_dead    rtl 's/pci_hold = at_cm && !ht\[17\]/pci_hold = 1'"'"'b0/' "ovr"
+par red hold_ever    rtl 's/pci_hold = at_cm && !ht\[17\]/pci_hold = at_cm/' "ovr"
 par red ack_set      rtl 's/lat <= \(lat & ~(\(\(w_own.*?9.d0\))\) \| lat_set;/lat <= (lat | lat_set) \& ~$1;/' "event"
 par red cm_stc_live  rtl 's/cm_stc <= stc\[31:0\];/cm_stc <= stc[31:0] + 32'"'"'d20000;/' "event state early"
 par red vptm         rtl 's/cur\[6\] \| is_vptm/cur[6]/' "event state early"

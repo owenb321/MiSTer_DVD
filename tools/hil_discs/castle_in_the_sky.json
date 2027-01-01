@@ -194,6 +194,79 @@
      "sleep": 2
     }
    ]
+  },
+  "menus": {
+   "description": "The bench without its seeks and skips: menu entry, highlight, button jump, for many interleaved reps (docs/firmware_model.md section 6).",
+   "opts": {
+    "D-Pad Seek": "On",
+    "Disc Menus": "On"
+   },
+   "capture_s": 0,
+   "steps": [
+    {
+     "wait": "live and not menu",
+     "timeout": 90
+    },
+    {
+     "sleep": 2
+    },
+    {
+     "key": "menu",
+     "probe": "menu_entry"
+    },
+    {
+     "sleep": 1
+    },
+    {
+     "wait": "nav.get('armed') and menu",
+     "timeout": 60
+    },
+    {
+     "sleep": 3
+    },
+    {
+     "key": "down",
+     "probe": "key_highlight"
+    },
+    {
+     "sleep": 2
+    },
+    {
+     "key": "up",
+     "probe": "key_highlight"
+    },
+    {
+     "sleep": 2
+    },
+    {
+     "key": "select",
+     "probe": "button_jump"
+    },
+    {
+     "sleep": 0
+    },
+    {
+     "wait": "nav.get('vts')==2 and live and not menu",
+     "timeout": 90
+    },
+    {
+     "sleep": 3
+    },
+    {
+     "key": "menu",
+     "probe": "menu_entry"
+    },
+    {
+     "sleep": 1
+    },
+    {
+     "wait": "nav.get('armed') and menu",
+     "timeout": 30
+    },
+    {
+     "sleep": 2
+    }
+   ]
   }
  }
 }

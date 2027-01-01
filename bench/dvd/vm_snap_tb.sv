@@ -426,9 +426,28 @@ module vm_snap_tb;
         first_ref_ea = 32'd45;
         request; wait_done(`VMW); nclk(4); read_all;
         check(w[4] === 16'b01, "flags not {fresh=0, has_video=1} after a flush");
+        // a NAV pack lands while the position is being copied: the copy starts again, and
+        // the reader is told nothing (busy) until every word is that pack's
+        request;
+        for (i = 0; i < 200000 && !(dut.cp === 1'b1 && dut.cp_w === 5'd12); i = i + 1) @(negedge clk);
+        check(dut.cp === 1'b1, "the position copy never ran");
+        check(dut.busy === 1'b1, "busy fell before the position was copied");
+        nv_pck_lbn = 32'h0002_6624; prev_video = 32'h0000_0044; c_eltm = 32'h0002_2934;
+        vob_idn = 16'd8; c_idn = 8'd5; eltm = 32'h0013_62E1; vobu_sptm = 32'h0003_8BD5;
+        pos_commit = 1; @(negedge clk) pos_commit = 0;
+        wait_done(`VMW); nclk(24); read_all;
+        check({w[5], w[6]} === 32'h0002_6624 && {w[7], w[8]} === 32'h0000_0044 && {w[9], w[10]} === 32'h0002_2934
+              && w[11] === 16'd8 && w[12] === 16'd5 && {w[13], w[14]} === 32'h0013_62E1
+              && {w[15], w[16]} === 32'h0003_8BD5 && w[4][1] === 1'b1, "a NAV pack inside the copy left words of two VOBUs");
+        nv_pck_lbn = 32'h0001_5513; prev_video = 32'hBFFF_FF3C; c_eltm = 32'h0001_1823;
+        vob_idn = 16'd7; c_idn = 8'd4; eltm = 32'h0012_51D0; vobu_sptm = 32'h0002_7AC4;
         @(negedge clk) pos_commit = 1; @(negedge clk) pos_commit = 0;
         request; wait_done(`VMW); nclk(4); read_all;
         check(w[4] === 16'b11, "flags not {fresh=1, has_video=1} after a NAV pack");
+        // the player moves on: the snapshot does not
+        nv_pck_lbn = 32'h0009_9999; read_all;
+        check({w[5], w[6]} === 32'h0001_5513, "the snapshot's position followed the player");
+        nv_pck_lbn = 32'h0001_5513;
         end_arm;
 
         // ------------------------------------------------------------ [reread]

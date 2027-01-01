@@ -137,7 +137,7 @@ MUTANTS = [
     ('skips back on cdda_mode', 'toc_skip_ev',
      r'wire        toc_skip_ev = chap_pulse & toc_nav_on;', 'wire        toc_skip_ev = chap_pulse & cdda_mode_w;'),
     ('skip request not an event', 'toc_skip_ev',
-     r'\.ev_pulse \(\{toc_skip_ev, ', '.ev_pulse ({'),
+     r'ab_edge, toc_skip_ev, dpad_dn_ev', 'ab_edge, dpad_dn_ev'),
     ('host rate not wired', 'lin_rate host_blk10 (fw_io in_flat)',
      r'raw_mode_w, lin_mode_w, toc_blk10_w,', "raw_mode_w, lin_mode_w, 16'd0,"),
     ('clock not re-based on a VR recording', 'lin_rate lin_pos_blk',

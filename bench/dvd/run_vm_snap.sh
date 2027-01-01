@@ -23,6 +23,8 @@ fail=0
 TB=bench/dvd/vm_snap_tb.sv
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
+OUT="$tmp"; JOBS=${JOBS:-10}
+source bench/dvd/par_arms.sh        # the mutants run side by side, each in its own directory
 
 # sim <vm_snap.sv> -> prints the sorted FAIL arm list ("-" when none), or BUILD/NOVERDICT
 sim() {
@@ -51,8 +53,9 @@ fi
 if [ "${1:-}" = "--red" ]; then
     echo "== RED (RTL: each must fail exactly its arms)"
     # mut <name> <expected arms, space separated> <old> <new> [<old2> <new2>]
-    mut() {
-        local name=$1 want=$2; shift 2
+    mut() { par mut1 "$@"; }
+    mut1() {
+        local name=$1 want=$2 tmp; shift 2; tmp=$(mktemp -d "$OUT/m.XXXXXX")
         python3 - "$tmp/m.sv" "$@" <<'PYEOF'
 import sys
 dst, *pairs = sys.argv[1:]
@@ -77,20 +80,26 @@ PYEOF
     mut "S3 len one short"                       "busy req words" \
         "len  <= {1'b0, wa};" "len  <= {1'b0, wa} - 8'd1;"
     mut "S4 seq never moves"                     "busy req" \
-        "busy <= 1'b0; seq <= seq + 16'd1;" "busy <= 1'b0; seq <= seq;"
+        "cp <= 1'b0; busy <= 1'b0; seq <= seq + 16'd1;" "cp <= 1'b0; busy <= 1'b0; seq <= seq;"
     mut "S5 has_video stuck at 1"                "pos" \
         "p_video <= |first_ref_ea;" "p_video <= 1'b1;"
     mut "S6 freshness survives a flush"          "pos" \
         "if (pos_clr)         fresh <= 1'b0;" "if (1'b0)            fresh <= 1'b0;"
     # S7 also corrupts the reference blob the restore arms read back, and [wb]'s read
-    mut "S7 no read-ahead restart"               "land load refuse reread wb" \
-        "begin dout_r <= p_stc[15:0]; raddr <= 7'd0; end" "begin dout_r <= p_stc[15:0]; end"
+    mut "S7 no read-ahead restart"               "reread wb words" \
+        "begin dout_r <= pos_q; raddr <= 7'd0; end" "begin dout_r <= pos_q; end"
     mut "S8 a busy buffer streamed"              "busy" \
         "left   <= busy ? 8'd0 : len;" "left   <= len;"
     mut "S9 position latched live, not at done"  "pos" \
-        "p_lbn <= nv_pck_lbn; p_prev <= prev_video;" "p_prev <= prev_video;" \
-        "5'd5: dout_r <= p_lbn[31:16];" "5'd5: dout_r <= nv_pck_lbn[31:16] ^ 16'h0001;"
-    mut "S10 words past len not zero"            "busy empty words" \
+        "5'd5, 5'd6, 5'd7, 5'd8, 5'd9," "5'd5: dout_r <= nv_pck_lbn[31:16]; 5'd6: dout_r <= nv_pck_lbn[15:0]; 5'd7, 5'd8, 5'd9,"
+    mut "S9b a NAV pack inside the copy"         "pos" \
+        "else if (pos_commit || pos_clr) cp_w <= 5'd5;" "else if (1'b0) cp_w <= 5'd5;"
+    mut "S9c busy drops before the copy is done" "pos" \
+        "p_armed <= hl_armed_in;" "p_armed <= hl_armed_in; busy <= 1'b0; seq <= seq + 16'd1;" \
+        "cp <= 1'b0; busy <= 1'b0; seq <= seq + 16'd1;" "cp <= 1'b0; busy <= 1'b0;"
+    mut "S9d the position read one word late"    "pos" \
+        "raddr <= {2'b11, wcnt + 5'd1};" "raddr <= {2'b11, wcnt};"
+    mut "S10 words past len not zero"            "busy" \
         "end else dout_r <= 16'd0;
                 endcase" "end else dout_r <= q;
                 endcase"
@@ -124,7 +133,7 @@ PYEOF
     mut "S19 the target not under the checksum"  "keep land load menusoff pending refuse" \
         "8'd5: begin h_tm   <= io_din; h_acc <= h_acc + io_din; end" "8'd5: h_tm <= io_din;"
     mut "S20 the cell clock latched, not the PGC's" "pos" \
-        "p_tm <= eltm;" "p_tm <= c_eltm;"
+        "5'd13, 5'd14: cp_src = eltm;" "5'd13, 5'd14: cp_src = c_eltm;"
 
     # ---- the OSD's Save State rows (save states step 4) ----
     mut "S22 the slot read live, not at the press" "ui" \
@@ -144,7 +153,7 @@ PYEOF
 
     # ---- the armed bit (the Main lands at the cell start: Mad Dog's hideout reticle) ----
     mut "S36 hl_armed never latched"             "armed" \
-        "p_video <= |first_ref_ea; p_armed <= hl_armed_in;" "p_video <= |first_ref_ea; p_armed <= 1'b0;"
+        "p_armed <= hl_armed_in;" "p_armed <= 1'b0;"
     mut "S37 hl_armed read live, not at done"    "armed" \
         "5'd4: dout_r <= {verdict, rcount, 4'd0, auto_l, p_armed, p_fresh, p_video};" "5'd4: dout_r <= {verdict, rcount, 4'd0, auto_l, hl_armed_in, p_fresh, p_video};"
 
@@ -163,8 +172,9 @@ PYEOF
             keep_sel <= 1'b0; own_pgc <= 1'b0;"
 
     # ---- the Audio / Subtitle write-back (dvd_vm.sv) ----
-    vmmut() {   # like mut, on dvd/dvd_vm.sv
-        local name=$1 want=$2 old=$3 new=$4
+    vmmut() { par vmmut1 "$@"; }
+    vmmut1() {   # like mut1, on dvd/dvd_vm.sv
+        local name=$1 want=$2 old=$3 new=$4 tmp; tmp=$(mktemp -d "$OUT/m.XXXXXX")
         python3 - "$tmp/v.sv" "$old" "$new" <<'PYEOF'
 import sys
 dst, old, new = sys.argv[1:]
@@ -184,6 +194,8 @@ PYEOF
         "if (ast_set) sprm1 <= {8'd0, ast_set_val};" "if (1'b0) sprm1 <= {8'd0, ast_set_val};"
     vmmut "S27 the subtitle write-back dropped" "wb" \
         "if (spst_set) sprm2 <= {8'd0, spst_set_val};" "if (1'b0) sprm2 <= {8'd0, spst_set_val};"
+
+    join
 
     echo "== RED (wiring: the checker must catch each)"
     python3 tools/check_vm_snap_wiring.py --red || fail=1

@@ -99,7 +99,7 @@
 // ⚠ THE SNAPSHOT IS ATOMIC, and it has to be. The counters live in three clock
 // domains and advance while the transaction runs; reading them one word at a
 // time would mix samples taken milliseconds apart and turn a ratio of exactly
-// 2.000 into noise. They are latched together on the command strobe.
+// 2.000 into noise. The sampler stops for the whole transaction, so the reply is frozen.
 //
 // ⚠ CDC IS A STABILITY FILTER, NOT A PLAIN 2-FF SYNC. These are multi-bit
 // BINARY counters from clk_dec/clk_mem: catching one mid-increment can read
@@ -200,36 +200,23 @@ module dvd_telem #(
     input  [3:0]  rq_voldn_seq            // +1 per Vol Down press (wraps)
 );
 
-    // ---- ONE round-robin two-consecutive-agree sampler (area pass 2026-09-10) --
-    // This used to be 19 telem_sync instances, each holding s1/s2/q = three
-    // copies of its word (864 flops for 288 bits of data). The filter needs
-    // two consecutive samples of ONE source to agree; nothing here changes
-    // faster than ~60 Hz, so one sampler can walk the sources in turn (19
-    // then; NSRC now) -- sample source n at cycle A, sample it again at cycle
-    // B, commit q[n] at C if the two registered samples agree -- and every q
-    // is refreshed every 3*NSRC cycles (72 = 2.7 us at 27 MHz). Same filter, same
-    // registered-sample commit (never the raw asynchronous input), 1/3 the
-    // flops. The atomic snapshot below is untouched: q[] is latched together
-    // on the command strobe exactly as the 19 outputs were.
-    localparam int NSRC = 30;
+    // ---- ONE round-robin two-consecutive-agree sampler, writing ONE RAM ---------
+    // The filter needs two consecutive samples of one source to agree, and nothing here
+    // changes faster than ~60 Hz, so one sampler walks the sources in turn: sample source n
+    // at cycle A, again at B, commit at C if the two registered samples agree (never the raw
+    // asynchronous input). A disagreement writes nothing, so the last good value stands.
+    //
+    // ★ THE RAM IS THE SNAPSHOT (2026-12-26). Until then every source had a 16-bit register
+    // here and a second one latched on the command strobe: 960 flops and a 31-way mux,
+    // ~505 ALMs. Word n of the reply now lives at address n, and the walk STOPS while a
+    // transaction of ours is open, which freezes the whole reply. The registers it froze
+    // were up to one walk old already, so the words are as close together as they were:
+    // within a walk (96 cycles, 3.6 us) of the command.
+    // ⚠ A command less than one walk after the last one's end could still read words of the
+    // walk before; the host polls every 20 ms or slower.
+    localparam int NSRC = 32;
     wire [15:0] src [0:NSRC-1];
-    assign src[0]  = refreshes;
-    assign src[1]  = pickups;
-    assign src[2]  = lates;
-    assign src[3]  = drops;
-    assign src[4]  = vid_err;
-    assign src[5]  = drop_costs;
-    assign src[6]  = aud_frames;
-    assign src[7]  = {8'd0, vbuf_fill};
-    assign src[8]  = {8'd0, flags};
-    assign src[9]  = aud_play;
-    assign src[10] = aud_gate;
-    assign src[11] = disp_lag;
-    assign src[12] = play_err;
-    assign src[13] = av_drift;
-    assign src[14] = sched_flags;
-    assign src[15] = sched_dur;
-    // CMD_AF word layout:
+    // CMD_AF word layout (its own command; word 1 there, address 0 here):
     //   [15]    format v2  -- this word carries bit 2 (bs_session)
     //   [14]    the core reads cfg[15] (issue #201: DTS decoded for an AC-3-only sink)
     //   [13]    cfg[15] as received
@@ -240,68 +227,67 @@ module dvd_telem #(
     //   [2]     bitstream session   [1] PCM session   [0] Passthru
     // See the port comments for why the requests are a toggle and counters
     // rather than levels, and why bit 12 has to exist.
-    assign src[16] = {1'b1, 1'b1, af_no_dts, 1'b1,
+    assign src[0]  = {1'b1, 1'b1, af_no_dts, 1'b1,
                       rq_voldn_seq, rq_volup_seq, rq_eject_tgl,
                       af_bs_session, af_pcm_session, af_passthru};
+    assign src[1]  = refreshes;
+    assign src[2]  = pickups;
+    assign src[3]  = lates;
+    assign src[4]  = drops;
+    assign src[5]  = vid_err;
+    assign src[6]  = drop_costs;
+    assign src[7]  = {vbuf_fill, flags};
+    assign src[8]  = aud_frames;
+    assign src[9]  = aud_play;
+    assign src[10] = aud_gate;
+    assign src[11] = disp_lag;
+    assign src[12] = play_err;
+    assign src[13] = av_drift;
+    assign src[14] = sched_flags;
+    assign src[15] = sched_dur;
+    assign src[16] = DUTY_MAGIC;
     assign src[17] = dec_disp;
     assign src[18] = dec_starve;
     assign src[19] = dec_back;
     assign src[20] = dec_ref;
-    assign src[21] = dec_pic_max;
-    assign src[22] = dec_pic_n;
-    assign src[23] = dec_pic_over;
-    assign src[24] = dts_flags;
-    assign src[25] = cb_sum[31:16];
-    assign src[26] = cb_sum[15:0];
-    assign src[27] = eng_frames;
-    assign src[28] = eng_refused;
-    assign src[29] = field_par;
+    assign src[21] = PIC_MAGIC;
+    assign src[22] = dec_pic_max;
+    assign src[23] = dec_pic_n;
+    assign src[24] = dec_pic_over;
+    assign src[25] = AUD_MAGIC;
+    assign src[26] = dts_flags;
+    assign src[27] = cb_sum[31:16];
+    assign src[28] = cb_sum[15:0];
+    assign src[29] = eng_frames;
+    assign src[30] = eng_refused;
+    assign src[31] = field_par;
 
-    reg  [4:0]  cur;                        // source being sampled
+    reg  [4:0]  cur;                        // source being sampled = its word's address
     reg  [1:0]  sph;                        // 0: sample A, 1: sample B, 2: compare+commit
     reg  [15:0] s1, s2;
-    reg  [15:0] q [0:NSRC-1];
+    (* ramstyle = "MLAB, no_rw_check" *) reg [15:0] ram [0:NSRC-1];
+    reg         active;                     // a transaction of ours is open
     integer qi;
-    // Power-up state (this module has no reset; telem_sync never needed one
-    // because its samplers free-ran, but a walk needs a defined cursor).
+    // Power-up state (this module has no reset; the walk needs a defined cursor).
     initial begin
-        cur = 5'd0; sph = 2'd0;
-        for (qi = 0; qi < NSRC; qi = qi + 1) q[qi] = 16'd0;
+        cur = 5'd0; sph = 2'd0; active = 1'b0;
+        for (qi = 0; qi < NSRC; qi = qi + 1) ram[qi] = 16'd0;
     end
-    always @(posedge clk) begin
+    always @(posedge clk) if (!active) begin
         case (sph)
             2'd0: begin s1 <= src[cur]; sph <= 2'd1; end
             2'd1: begin s2 <= src[cur]; sph <= 2'd2; end
-            default: begin
-                if (s1 == s2) q[cur] <= s2;   // commit only a value seen twice running
-                cur <= (cur == NSRC - 1) ? 5'd0 : cur + 5'd1;
-                sph <= 2'd0;
-            end
+            default: begin cur <= cur + 5'd1; sph <= 2'd0; end
         endcase
     end
+    always @(posedge clk)
+        if (!active && sph == 2'd2 && s1 == s2) ram[cur] <= s2;   // only a value seen twice running
 
-    wire [15:0] s_refresh = q[0],  s_pickup = q[1],  s_late  = q[2],  s_drop  = q[3];
-    wire [15:0] s_viderr  = q[4],  s_costs  = q[5],  s_aud   = q[6];
-    wire  [7:0] s_vbuf    = q[7][7:0], s_flags = q[8][7:0];
-    wire [15:0] s_play    = q[9],  s_gate   = q[10];
-    wire [15:0] s_dlag    = q[11], s_perr   = q[12], s_drift = q[13];
-    wire [15:0] s_sfl     = q[14], s_sdu    = q[15];
-    wire [15:0] s_afmt    = q[16];
-    wire [15:0] s_ddisp   = q[17], s_dstarve = q[18], s_dback = q[19], s_dref = q[20];
-    wire [15:0] s_pmax    = q[21], s_pn      = q[22], s_pover = q[23];
-    wire [15:0] s_dflags  = q[24], s_sumhi   = q[25], s_sumlo = q[26];
-    wire [15:0] s_efr     = q[27], s_eref    = q[28];
-    wire [15:0] s_fpar    = q[29];
-
+    // ---- the readout ------------------------------------------------------------
     reg  [4:0] wcnt;
-    reg        active;
     reg [15:0] dout_r;
-
-    // the atomic snapshot
-    reg [15:0] q1, q2, q3, q4, q5, q6, q7, q8, q9, q10, q11, q12, q13, q14, q15;
-    reg [15:0] q17, q18, q19, q20, q22, q23, q24, q26, q27, q28, q29, q30, q31;
-    reg [15:0] q_afmt;
     reg        af_sel;
+    wire [15:0] ram_q = ram[af_sel ? 5'd0 : wcnt];
 
     always @(posedge clk) begin
         if (!io_enable) begin
@@ -313,74 +299,9 @@ module dvd_telem #(
             if (wcnt == 5'd0) begin
                 active <= (io_din == CMD) || (io_din == CMD_AF);
                 af_sel <= (io_din == CMD_AF);
-                q1 <= s_refresh;
-                q2 <= s_pickup;
-                q3 <= s_late;
-                q4 <= s_drop;
-                q5 <= s_viderr;
-                q6 <= s_costs;
-                q7 <= {s_vbuf, s_flags};
-                q8 <= s_aud;
-                q9 <= s_play;
-                q10 <= s_gate;
-                q11 <= s_dlag;
-                q12 <= s_perr;
-                q13 <= s_drift;
-                q14 <= s_sfl;
-                q15 <= s_sdu;
-                q17 <= s_ddisp;
-                q18 <= s_dstarve;
-                q19 <= s_dback;
-                q20 <= s_dref;
-                q22 <= s_pmax;
-                q23 <= s_pn;
-                q24 <= s_pover;
-                q26 <= s_dflags;
-                q27 <= s_sumhi;
-                q28 <= s_sumlo;
-                q29 <= s_efr;
-                q30 <= s_eref;
-                q31 <= s_fpar;
-                q_afmt <= s_afmt;
                 dout_r <= MAGIC;
-            end else begin
-                if (af_sel) dout_r <= (wcnt == 5'd1) ? q_afmt : 16'd0;
-                else
-                case (wcnt)
-                    5'd1:    dout_r <= q1;
-                    5'd2:    dout_r <= q2;
-                    5'd3:    dout_r <= q3;
-                    5'd4:    dout_r <= q4;
-                    5'd5:    dout_r <= q5;
-                    5'd6:    dout_r <= q6;
-                    5'd7:    dout_r <= q7;
-                    5'd8:    dout_r <= q8;
-                    5'd9:    dout_r <= q9;
-                    5'd10:   dout_r <= q10;
-                    5'd11:   dout_r <= q11;
-                    5'd12:   dout_r <= q12;
-                    5'd13:   dout_r <= q13;
-                    5'd14:   dout_r <= q14;
-                    5'd15:   dout_r <= q15;
-                    5'd16:   dout_r <= DUTY_MAGIC;
-                    5'd17:   dout_r <= q17;
-                    5'd18:   dout_r <= q18;
-                    5'd19:   dout_r <= q19;
-                    5'd20:   dout_r <= q20;
-                    5'd21:   dout_r <= PIC_MAGIC;
-                    5'd22:   dout_r <= q22;
-                    5'd23:   dout_r <= q23;
-                    5'd24:   dout_r <= q24;
-                    5'd25:   dout_r <= AUD_MAGIC;
-                    5'd26:   dout_r <= q26;
-                    5'd27:   dout_r <= q27;
-                    5'd28:   dout_r <= q28;
-                    5'd29:   dout_r <= q29;
-                    5'd30:   dout_r <= q30;
-                    5'd31:   dout_r <= q31;
-                    default: dout_r <= 16'd0;
-                endcase
-            end
+            end else
+                dout_r <= (af_sel && wcnt != 5'd1) ? 16'd0 : ram_q;
             if (wcnt != 5'h1F) wcnt <= wcnt + 5'd1;
         end
     end

@@ -144,15 +144,33 @@ module xfifo_sc (
    * dual-port ram w/registered output
    */
 
-  reg    [dta_width-1:0]ram[(1 << addr_width)-1:0];
+  // DVD-FORK FIX: a FIFO of 16 words or fewer goes in MLABs. The motion vector FIFO (8 x 188)
+  // took five M10Ks for 1.5 kbit; docs/firmware_model.md "Shallow memories". The read is
+  // guarded by ~empty and the write by ~full, so the two never touch the same word in one
+  // cycle and no_rw_check is safe.
+  generate
+    if (addr_width <= 9'd4) begin : g_mlab
+      (* ramstyle = "MLAB, no_rw_check" *) reg [dta_width-1:0]ram[(1 << addr_width)-1:0];
 
-  always @(posedge clk)
-    if (~rst) dout <= 0;
-    else if (~empty) dout <= ram[rd_addr[addr_width-1:0]];
-    else dout <= dout;
+      always @(posedge clk)
+        if (~rst) dout <= 0;
+        else if (~empty) dout <= ram[rd_addr[addr_width-1:0]];
+        else dout <= dout;
 
-  always @(posedge clk)
-    if (wr_en && ~full) ram[wr_addr[addr_width-1:0]] <= din;
+      always @(posedge clk)
+        if (wr_en && ~full) ram[wr_addr[addr_width-1:0]] <= din;
+    end else begin : g_ram
+      reg    [dta_width-1:0]ram[(1 << addr_width)-1:0];
+
+      always @(posedge clk)
+        if (~rst) dout <= 0;
+        else if (~empty) dout <= ram[rd_addr[addr_width-1:0]];
+        else dout <= dout;
+
+      always @(posedge clk)
+        if (wr_en && ~full) ram[wr_addr[addr_width-1:0]] <= din;
+    end
+  endgenerate
 
 endmodule
 /* not truncated */

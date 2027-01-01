@@ -18,8 +18,13 @@
 //
 // Then it serves the CPU's reads in the window (instruction refills and data reads) from a
 // one-line buffer (32 bytes = 8 words = one 4-beat DDR burst), acking each word as soon as
-// its beat has arrived, so an I-cache refill streams. The image is read-only: the buffer is
-// never invalidated after the copy.
+// its beat has arrived, so an I-cache refill streams.
+//
+// The window is 1 MiB. Its first 64 KiB hold the image and are read-only (fw_cpu_sys drops
+// a store there); the rest is the CPU's data memory in DDR3 (XDATA, docs/firmware_model.md
+// 4q), right after the image's region. A store is one 64-bit beat with byte enables, acked
+// when the command register takes it: one master and one port, so a later read of the same
+// word sees it. It drops the buffered line if it falls in it. XDATA is never initialised.
 //
 // Never silent: `xok` low (the sum missed, e.g. the host's init file was dropped and it
 // read all zeros, which a plain sum of 0 would pass: hence the non-zero magic) is in
@@ -47,9 +52,12 @@ module fw_xmem #(
     output reg         xok,               // sticky: the image's sum was SUM_MAGIC
     output reg  [31:0] sum,               // what pass 1 summed (telemetry)
 
-    // the CPU's reads in the window (one at a time; c_stb held until c_ack)
+    // the CPU's accesses in the window (one at a time; c_stb held until c_ack)
     input  wire        c_stb,
-    input  wire [15:2] c_addr,            // byte offset in the window, word aligned
+    input  wire        c_we,              // XDATA only (c_addr >= 64 KiB)
+    input  wire [19:2] c_addr,            // byte offset in the window, word aligned
+    input  wire [31:0] c_wdata,
+    input  wire  [3:0] c_sel,
     output reg         c_ack,
     output reg  [31:0] c_data,
 
@@ -59,13 +67,11 @@ module fw_xmem #(
     output reg         ddr_read,
     output reg         ddr_write,
     output reg  [63:0] ddr_wdata,
-    output wire  [7:0] ddr_be,
+    output reg   [7:0] ddr_be,
     input  wire        ddr_busy,
     input  wire [63:0] ddr_rdata,
     input  wire        ddr_rvalid
 );
-    assign ddr_be = 8'hFF;
-
     // ---- configuration-only flags (no reset term) ----
     reg copied   = 1'b0;
     reg scrubbed = 1'b0;
@@ -95,20 +101,20 @@ module fw_xmem #(
     localparam integer NBEAT = XBYTES / 8;
 
     // ---- the line buffer (no reset) ----
-    reg  [10:0] tag = 0;                  // c_addr[15:5]
+    reg  [14:0] tag = 0;                  // c_addr[19:5]
     reg         tvalid = 0;
     reg  [31:0] line [0:7];
     reg   [7:0] have = 0;                 // words arrived
     reg         fill = 0;                 // a burst is requested or in flight
     reg   [1:0] fbeat = 0;                // its next beat
-    wire [10:0] c_tag = c_addr[15:5];
+    wire [14:0] c_tag = c_addr[19:5];
     wire  [2:0] c_w   = c_addr[4:2];
     wire        hit   = tvalid && tag == c_tag && have[c_w];
     wire        cmd_free = !(ddr_write || ddr_read) || !ddr_busy;   // no command left waiting
 
     initial begin
         h_raddr = 0; h_we = 0; h_waddr = 0; c_ack = 0; c_data = 0;
-        ddr_addr = 0; ddr_burstcnt = 8'd1; ddr_read = 0; ddr_write = 0; ddr_wdata = 0;
+        ddr_addr = 0; ddr_burstcnt = 8'd1; ddr_read = 0; ddr_write = 0; ddr_wdata = 0; ddr_be = 8'hFF;
     end
 
     always @(posedge clk) begin
@@ -136,7 +142,7 @@ module fw_xmem #(
                 if (cmd_free) begin
                     ddr_write <= 1'b1; ddr_burstcnt <= 8'd1;
                     ddr_addr  <= DDR_BASE + {16'd0, beat};
-                    ddr_wdata <= acc; wpend <= 1'b0; beat <= beat + 13'd1;
+                    ddr_wdata <= acc; ddr_be <= 8'hFF; wpend <= 1'b0; beat <= beat + 13'd1;
                 end
             end else if (i < XBYTES) begin
                 case (ph)
@@ -162,14 +168,23 @@ module fw_xmem #(
                     h_we <= 1'b1; h_waddr <= i[15:0]; i <= i + 17'd1;
                 end else scrubbed <= 1'b1;
             end
-            // ---- CPU reads (only once the image is in DDR3) ----
-            if (c_stb && !c_ack && hit) begin
+            // ---- CPU accesses (only once the image is in DDR3) ----
+            if (c_stb && !c_ack && c_we) begin
+                if (cmd_free) begin
+                    ddr_write <= 1'b1; ddr_burstcnt <= 8'd1;
+                    ddr_addr  <= DDR_BASE + {12'd0, c_addr[19:3]};
+                    ddr_wdata <= {c_wdata, c_wdata};
+                    ddr_be    <= c_addr[2] ? {c_sel, 4'd0} : {4'd0, c_sel};
+                    c_ack     <= 1'b1;
+                    if (tag == c_tag) tvalid <= 1'b0;
+                end
+            end else if (c_stb && !c_ack && hit) begin
                 c_ack <= 1'b1; c_data <= line[c_w];
             end else if (c_stb && !c_ack && !fill && !(tvalid && tag == c_tag) && cmd_free) begin
                 // a miss: fetch the whole line (in order, so the refill streams)
                 tag <= c_tag; tvalid <= 1'b1; have <= 8'd0; fill <= 1'b1; fbeat <= 2'd0;
-                ddr_read <= 1'b1; ddr_burstcnt <= 8'd4;
-                ddr_addr <= DDR_BASE + {16'd0, c_tag, 2'd0};
+                ddr_read <= 1'b1; ddr_burstcnt <= 8'd4; ddr_be <= 8'hFF;
+                ddr_addr <= DDR_BASE + {12'd0, c_tag, 2'd0};
             end
         end
     end

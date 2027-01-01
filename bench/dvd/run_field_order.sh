@@ -68,7 +68,7 @@ if [ ! -f "$FLD.hex" ] && [ -n "${FIELD_ORDER_ISO:-}" ] && [ -f "$FIELD_ORDER_IS
   done
 fi
 
-if [ ! -f "$FLD.hex" ] || [ ! -f "$FRM.hex" ]; then
+if [ ! -f "$FLD.hex" ] || [ ! -f "$FRM.hex" ] || [ ! -f "$FLD.truth" ] || [ ! -f "$FRM.truth" ]; then
   echo "== field_order: SKIPPED -- fixtures missing (they are not committed)."
   echo "   This gate needs a FIELD-CODED disc; the genre is laserdisc-era FMV"
   echo "   (Thayer's Quest, Dragon's Lair II, Mad Dog 2, Time Traveler)."

@@ -2,17 +2,22 @@
 
 ## 0. Status
 
-**Phases 3 and 4 under way (2026-12-26, `feature/fw-spike`, local).** Phases 0 to 2 are done: the bench
+**All six phases are coded (2026-12-27, `feature/fw-spike`, local); what is left is the merge gate (§7b).** Phases 0 to 2 are done: the bench
 instrument and baselines (§6), the spike (§4a), and eight transport blocks as firmware (§4b). Phase 3
 moves the reader's IFO side to C, one job at a time (§4d is the contract, §4e to §4l the jobs).
-Phase 4 has started: the DVD VM (§4m) and the menu buttons (§4n) are C as well, in sim:
+Phase 4 did the same to the DVD VM (§4m) and the menu buttons (§4n), and phase 5 moved copies into RAM (§4o):
 
 | Jobs | What left the reader | State |
 |---|---|---|
 | 1–3 | the mount walk, the PGC walker, the PGC lookup | fit and HIL done |
-| 4–9 | the title chain, a jump's hops, the PGC chain, the time-map seek, the title sets and header gate, the byte-0 probe | sim; one fit and HIL for all six ⏳ |
-| phase 4, 1 | the DVD VM's sequencer (`nav_seq`) | sim; fit and HIL ⏳ |
-| phase 4, 2 | the menu buttons' decisions (`nav_pci`, §4n) | sim; fit and HIL ⏳ |
+| 4–9 | the title chain, a jump's hops, the PGC chain, the time-map seek, the title sets and header gate, the byte-0 probe | fit done (§4p); HIL ⏳ |
+| phase 4, 1 | the DVD VM's sequencer (`nav_seq`) | fit done (§4p); HIL ⏳ |
+| phase 4, 2 | the menu buttons' decisions (`nav_pci`, §4n) | fit done (§4p); HIL ⏳ |
+| phase 5 | telemetry's and the snapshot's register copies (§4o) | fit done (§4p); HIL ⏳ |
+| phase 6, 1 | (new) writable DDR3 for the CPU, and all 891 title VOBs in it (§4q) | fit done (§4p); mounts on the rig, rest of HIL ⏳ |
+| phase 6, 2 | (new) DVD-VR images read by the core itself: UDF, the VR index, a mapped linear stream (§4q) | HIL on stock Main done; timing-clean fit done (§4p) |
+| phase 6, 3 | (new) DVD-Video images with no ISO9660 file system (§4q) | HIL on stock Main done; timing-clean fit done (§4p) |
+| phase 6, 4 | (new) a plain `.mpg`/`.VOB`'s exact running time, worked out by the core (§4q) | fit and HIL done (§7b) |
 
 With job 9, no parsing is left in the reader's RTL: what remains is the pump. The maintainer approved phase 3 on
 2026-12-25 after phase 2's numbers (40,925 ALMs, 548 M10K). The plan was written 2026-12-23 at the
@@ -1127,7 +1132,7 @@ the firmware fault bit at 0.
   become firmware variables, and the reader loses them.
 - `GO`: `FINALIZE` (the rest of `S_FINALIZE`: `nav_ready`, the title-entry probe, the title
   pick), `FLAT` (not ISO9660: `S_FLAT_INIT`), `ERROR` (`S_ERROR`).
-- ⚠ Known gap, unchanged by the port: `ext_mem` holds 100 title VOBs (`MAXEXT`), and a VOB past
+- ✅ Closed by phase 6 job 1 (§4q). A known gap, unchanged by the port: `ext_mem` held 100 title VOBs (`MAXEXT`), and a VOB past
   the 100th is skipped silently. The table's comment says that covers the spec maximum, but it
   confuses 99 VTS with up to 891 title VOBs. Recorded in "Design to the DVD spec maximum" terms:
   the fix (a firmware-side table or a wider M10K, and a visible flag) is a decision for after
@@ -1285,6 +1290,24 @@ HIL on .149:
   shared rate). Castle's button `parse` has the same shape (a ~42 ms mode, 6 of 9 v0.12.0 reps
   today, 0 of 4 two days earlier). ⏳ Before the merge gate: score a bimodal measure by its
   slow-mode rate over 30+ pooled reps per side, not by `max` of 10.
+- ★ **Baselines go stale, and reps cluster (2026-12-27).** The 5-rep sets of the build with phases 3 and 4 in failed the
+  gate mostly on the mount. v0.12.0 re-measured the same day was as slow (AVP's mount parse: median 320 ms, against
+  251 three days before), so **a base set counts only if it was taken interleaved with the build it judges**. Done that
+  way with a mount-only scenario (`fw_bench run --scenario mount`): AVP, 32 reps a side, parse 320 against 326 ms and
+  first picture 351 against 362, inside the gate; I, Robot's directory walk, 72 against 40 reps, 79.1 against 78.8 ms.
+  At 32 reps I, Robot had shown +28 ms, which was two runs of slow reps landing on one side: reps come in clusters, so
+  swap the builds every few. The firmware's own cost is about 1 ms a PGC hop, 5 ms over a whole mount.
+  The chapter-skip and time-seek first-picture rows (+20–40 ms at 5 reps) got the same treatment: AVP, 24 reps a side,
+  swapped every 4, medians in ms, v0.12.0 against the firmware (`23378be5`). Chapter skips 702/710, 660/666, 619/619,
+  619/619; time seeks 721/729, 585/575, 577/576, 655/646. **No shift**: the 5-rep rows were clustering.
+- ★ **Menus and buttons (2026-12-27).** Interleaved, 24 reps a side, three discs, against v0.12.0 with the bench
+  events. First picture, median / upper quartile in ms, base then build: Castle's first Menu 200 / 202 and 202 / 206,
+  Menu again 96 / 98 and 95 / 108, its button jump 23 / 69 and 14 / 24; I, Robot's first Menu 212 / 220 and 212 / 225,
+  its button jump 19 / 31 and 18 / 34; Thayer's Quest's four jumps 13–100 and 9–97. A highlight moves inside the
+  bench's 1 ms resolution on both. Thayer's mount, 40 reps a side over two sets, has the
+  same median (249–254 ms on both) but 5 firmware reps over 370 ms against none. The extra is one step, the last
+  PGC to the first stream PTS (166 ms instead of 10), a read stall of the share: over the three discs' mounts it
+  exceeds 150 ms in 18 of 88 base reps and 17 of 88 firmware reps, so it is not the build's.
 - **`hil_suite` quick tier** against the job 1 build: 14 checks, 0 regressions (Dragon's Lair
   2 and 20th, Mad Dog ×2, Thayer's Quest, Time Traveler, The Weakest Link; no picture-dead
   gaps on either arm).
@@ -1830,7 +1853,8 @@ removes the hold).
 hold patched in*, so that only the firmware differs. No verdict changes in any bench. The untimed traces
 of eight benches (auddrain, auddrain_noaudio, celldur, cmdhold, menudrain, montage, vm, zerocell)
 still differ, and were read by hand: how many bytes stream, and how often a loop turns, while the VM
-thinks. Accepted.
+thinks. Accepted. Since phase 6 job 4 `iso_reader_mount` and `iso_reader_raw` differ too: each mounts a plain program
+stream, and the running-time probe (§4q) reads it before it plays. Ten in all.
 
 ### 4n. Phase 4 job 2: the HLI store and the buttons (contract, written before any code)
 
@@ -1894,8 +1918,24 @@ commit, filing it, or the clock. What it leaves is not acknowledged, so it is st
 on the next pass. The longest chain (seen, judged, filed, promoted, button loaded) is six passes, ~1.2 ms
 at the budget and ~0.5 ms typically.
 
-**Overrun.** A second commit while one waits is dropped, the store keeps the first, and a sticky flag says so
-(telemetry word 26). It needs two NAV packs within one pass. The RTL never dropped one.
+**Overrun: the stream waits (2026-12-27).** As first written, a second commit while one waited was dropped
+and a sticky flag said so (telemetry word 26 [5]), on the claim that it needs two NAV packs within one
+pass. That was wrong twice:
+- **Taking a commit is two passes or more** (one kind of work a pass: judged, then filed), up to ~1.5 ms
+  beside a reader job. Atmosfear's menus put NAV packs with buttons 14 to 16 sectors apart, ~1.1 ms at
+  the demux's full rate, and lost one on every start. The RTL took each commit in its own cycle.
+- **The flag could not say so.** Quartus 17 ignored `hli_ovr`'s power-up value (written in the ANSI port
+  list), made it a constant 1, and with it removed the other four fault sources from the OR. Every
+  build from phase 4 on read `fw_io_err` 1 from power-up on every disc, and nobody asked why until the
+  merge gate. `tools/check_port_init.py` gates the form and reads the synthesis report.
+
+Now `nav_pci.pci_hold` holds the demux's input at the byte that would commit (0x315) until TAKE. It gates
+both halves of the handshake in `emu.sv` (`check_fw_reader_wiring.py` [hli]). The hold is bounded at
+131,072 cycles (4.9 ms): a CPU that never answers costs a dropped commit, which the flag reports, and
+never the picture. A deeper queue was the alternative; it needs more banks, and the store is 4 M10K
+full at five. Bench: `fw_hli_tb` step kind 15 and [ovr], mutants `hold_dead` and `hold_ever`.
+**On the rig (2026-12-27):** `fw_io_err` 0 a minute into 11 launches (Atmosfear three times, menus, DTS, a
+recorder disc, a UDF-only image, an SVCD) and after the `nav_diff` runs; Atmosfear raised it on every start before.
 
 **Not a cycle match.** The highlight, a press and a promotion are up to a pass late (~0.1 ms, 0.5 ms beside
 a reader job's slice). Everything else must be the RTL's: which button, which window, which command, in
@@ -1935,6 +1975,228 @@ cycle a bit, a multiply ~34. Fields come out by halfword reads or by the window'
 
 **The old suites run the same C** (`bench/dvd/hli_sim.sh`), with their mutations moved into it:
 `run_hli_window`, `run_link_button`, `run_cmd_hold`, `run_still_off`, `run_kbd`.
+
+### 4o. Phase 5: telemetry, the snapshot, the event log (decided 2026-12-26)
+
+The plan was to turn all three into firmware buffers. Read closely, two of them did not need the CPU:
+their area was *copies*, not decisions, and the third is the instrument the firmware is judged by.
+
+- **`dvd_telem` stays logic, with its reply in a RAM.** It held every word twice (the sampler's registers
+  and the copy frozen at the command: 960 flops) and a 31-way mux. The sampler now writes word n to
+  address n of a 32 × 16 MLAB and stops while a transaction is open, so the RAM is the frozen copy.
+  Same words, same order, same CDC filter. As C it would have cost the main loop a pass's work every few
+  milliseconds, to save nothing more. One new condition: a command within 3.6 µs of the last one's end
+  can read words from before it. The host polls every 20 ms or slower.
+  Gate: `run_telem.sh` (M9 lets the sampler run on, M10 drops the CDC agreement: the bench's header
+  claimed that arm, but nothing tested it until now).
+- **`vm_snap` stays logic, with the position in its own buffer.** The 14 position words were 224 flops and
+  a mux. They are copied, one a cycle, into the unused end of the snapshot's M10K when a snapshot completes;
+  `busy` stays up until the last, and a NAV pack during the copy starts it again. The landing seek
+  reads the applied load's target directly instead of a third copy. While a restore has the read port,
+  the position words read 0. Gate: `run_vm_snap.sh --red` (S9, S9b to S9d).
+- **`nav_trace` stays as it is until the merge gate.** Every latency in §6 is measured by its timestamps
+  (0.356 ms, taken in the cycle of the event). Logged by the firmware, an event would carry the time the
+  firmware got to it, so the very delay being measured would vanish from the measurement. Its 328 ALMs
+  can be looked at again once v0.12.0 has been compared.
+
+### 4p. The fit after phase 3 and phase 4 (2026-12-26)
+
+`DVD_fwspike_20261227_0340.rbf` (commit `84bccd55`, SEED 7, first seed tried; `BUILD_DATE` is UTC): timing-clean
+(clk_dec 90.50, clk_mem 101.45, `clock_check` PASS). It contains jobs 4 to 9, the VM and the buttons, not phase 5.
+
+| | v0.12.0 | job 3 fit | this fit |
+|---|---|---|---|
+| ALMs needed | 41,337 (99 %) | 39,054 | **36,658 (87 %)** |
+| M10K | 528 | 548 | 538 |
+| DSP | 86 | 84 | 84 |
+| `dvd_iso_reader` | 5,072 | 4,336 | **2,848** |
+| `dvd_vm` | – | 923 | **377** |
+| `nav_pci` | – | 498 | **110** |
+| `fw_cpu_sys` / `fw_io` | – | 907 / 590 | 917 / 588 |
+
+The ALM half of the headroom floor (≤ 90 %) is met. The M10K half (≥ 20 free) is not: 15 are free.
+
+**Shallow memories.** An M10K is at most 40 bits wide, so a wide, shallow memory burns whole blocks. Two of them
+are now MLABs: `xfifo_sc` at 16 words or fewer (the motion vector FIFO, 8 × 188, was 5 blocks for 1.5 kbit)
+and `pts_assoc`'s ring (16 × 57, 2 blocks). Expected −7 M10K for about +130 ALMs, and the next fit agreed
+(table below). Next candidates if more are needed: `idct_dta_ram` (32 × 72, 2) and `mem_req_prefetch`'s slots (4 × 88, 3), left
+alone because the second sits on the `clk_mem` path that was retimed for speed (`timing.md`).
+
+Later fits, all SEED 7, timing-clean unless marked ⛔. From phase 5 on, **both halves of the headroom floor are met**:
+
+| Fit | ALMs needed | M10K (free) | DSP |
+|---|---|---|---|
+| phase 5 (`9d4d496f`) | 36,278 | 531 (22) | 84 |
+| phase 6 job 1 (`77a25eb6`) | 36,406 | 529 (24) | 84 |
+| ⛔ phase 6 jobs 2 and 3 (`23378be5`) | 36,544 | 529 (24) | 84 |
+| phase 6, all four jobs (`a3fc52c9`) | 36,460 | 531 (22) | 84 |
+| **the final build, with the parser fix** (`bc3dfb7c`) | 36,460 | 531 (22) | 84 |
+
+The last row is the merge gate's build: `clock_check` 0 failures and 0 warnings; against v0.12.0 (41,337 ALMs, 528, 86)
+that is −4,877 ALMs, and the device is at 87 %.
+
+⛔ The jobs 2 and 3 fit **fails** `clock_check`: `pts_assoc`'s ring misses `clk_dec`'s hold by 73 ps at −40 °C. As an MLAB its write
+address register is fed straight from `wr_ptr`, with no logic in between, and two earlier fits had only been lucky. It is
+back in block RAM (+2 M10K). `xfifo_sc`'s shallow FIFO stays an MLAB; `clock_check` watches it.
+
+⚠ The job 1 fit's `clock_check` passes with one warning: `clk_hdmi` at −3.386 ns, stock `ascal`'s own path, which moves
+from fit to fit (`timing.md`) and is now past the −3.0 ns the check calls usual.
+
+### 4q. Phase 6: what it needs first, and the DVD-VR job (contract, written before any code)
+
+The goal is §7a item 1: a DVD-VR image plays on **stock** Main. Two shapes in the way: the CPU has no memory
+for a disc's tables (736 bytes of TCM are left, and they are the stack), and the pump's linear path knows one
+run of sectors from LBA 0. Three jobs:
+
+**Job 1: writable DDR3 (XDATA), and the title VOBs' table in it.**
+
+- **The window.** CPU bytes `0x4001_0000`–`0x4007_FFFF` (448 KiB; job 2 made it 896 KiB, to `0x400E_FFFF`) are read/write DDR3, straight after the code image's
+  64 KiB in the same window, served by the same `fw_xmem` (ram2 bytes `0x3082_0000`–`0x3088_FFFF`, inside the
+  retired audio window that ends at `0x3090_0000`). Code and data share the port and the line buffer.
+  - A write is one 64-bit beat with the store's byte enables, acked when the command register takes it. One port, one
+    master, commands in order: a later read sees it.
+  - A write into the buffered line drops the line. (Patching it would be faster and one more thing to get wrong.)
+  - The first 64 KiB stay read-only: a store there is acked and dropped, as before.
+  - Contents are undefined after configuration **and survive a core reset**. Firmware initialises what it uses.
+  - Cost of an access: ~2 µs worst (a miss behind a DTS read), so nothing in the per-pass path lives there.
+- **`MAXEXT` goes to the spec maximum.** The walk writes all title VOBs (99 sets × 9 parts = 891) to a table in XDATA.
+  The pump only ever reads the *playing* set's entries (at most 9, `eff_base..eff_base+eff_cnt`), so choosing a
+  title set copies its entries to `ext_mem[0..8]`, which shrinks from 100 entries (2 M10K) to 16 (an MLAB), and
+  `eff_base` leaves. A 10th part in one set cannot be named (`VTS_xx_1`–`9`); an 892nd VOB cannot exist.
+  This closes the gap §4d recorded. The per-set rows (1,800 bytes of TCM) move to XDATA with it.
+
+**Job 2: the mapped linear stream, UDF and the VR index.**
+
+- **The pump gets a map, not a table.** In linear mode `strm_blk` stays the position in the *virtual* stream, so
+  seeks, the playhead, the bar, the scrub clamp and the end of the stream do not change. New: `map_on`, and one
+  run `{delta, end}`: virtual blocks below `end` are at disc sector `strm_blk + delta`. At `end`, and on every
+  linear seek, `map_ok` drops and the pump stops *issuing* reads. The firmware polls for it once a pass, looks the
+  block up in its run list (XDATA, binary search) and writes the run that holds it.
+  - Nothing is flushed at a join. The 16 KB cache holds ~13 ms at 10 Mbit/s; the firmware answers in under 1 ms.
+  - It is §3's rule kept: a run is up to 1 GiB. A disc has a few to a few hundred.
+  - With `map_on` = 0 the path is today's, bit for bit.
+  - (As built: no `{delta, end}` registers of its own. Extent 0 is the map; see the result below.)
+- **The virtual size** replaces `total_blocks` while `map_on`.
+- **UDF** (`dvd/fw/rd_udf.h`): the scope and the refusals of `dvd_udf.cpp`, which stays the reference: Type-1 or
+  Sparable, short/long descriptors, continuations, unrecorded extents, deleted entries skipped. Entered from
+  the mount walk where it now gives up: sector 16 is not `CD001`, or an ISO9660 root has no `VIDEO_TS`.
+- **The index** (`dvd/fw/rd_vr.h`): `parse_ifo` and `parse_marks` of `dvd_vr.cpp`. It fills the run list and the track
+  table (`toc_store` gains a firmware write port; the Main's download keeps priority).
+- **Aspect:** Main rewrote the sequence header's aspect nibble in the bytes it served. In the core that is a patch
+  on the video elementary stream entering the buffer, armed per recording by the firmware.
+- **CPRM:** a scrambled recording is left out, as in Main, and the player says so.
+- **On the custom Main nothing changes:** it claims the disc first and serves the flat stream, whose sector 16 is
+  not a volume descriptor and whose sector 256 is not an anchor.
+
+**Job 3: UDF-only DVD-Video images.** The same UDF lookup feeds `VIDEO_TS`'s entries to the existing walk.
+
+**Job 1 result (2026-12-26, sim).** Built as written above.
+
+- **What the CPU got:** `fw_xmem` takes stores (`c_we`/`c_sel`), `fw_cpu_sys` decodes the 512 KiB window, and
+  `dvd/fw/xdata.h` names what lives there (`FW_XDATA`; the linker section is NOLOAD, so nothing zeroes it).
+  Free TCM went from 736 to about 2,300 bytes.
+- **What the pump lost:** `ext_mem` is 16 entries in an MLAB holding the playing set only, the indices are 4 bits,
+  `eff_base` is gone.
+- **Overflow is loud.** A directory that names VOBs twice can still pass 891 entries, or 15 in one set (the pump's
+  4-bit count). What is over is left out and the firmware raises `rd_fw_bad` (reader window `W_FAULT`), which is
+  the telemetry's firmware-fault bit.
+- **Gates:** `run_maxvob.sh --red` (a 99-set, 891-VOB directory: the largest, first and last set each play exactly
+  their nine VOBs in order; two overflow directories), `run_fw_xmem.sh --red` [xdata] (random byte lanes at both
+  ends of the window, beside code refills, DTS traffic and resets), `run_fw_cpu.sh --red` [xmem] (the C side, a
+  store to the image included), `check_fw_xmem_wiring.py --red`, and the reader regression with no output change.
+- ⚠ A bench trap: a slave model smaller than the window aliases its top onto whatever sits at the bottom. The first
+  run "failed" the DTS master for that reason.
+
+**Job 2 result (2026-12-26, sim).** Built as written above, with these choices made on the way.
+
+- **The parse is a coroutine** (`dvd/fw/coro.h`), not a state machine. The reader's other jobs keep an explicit state
+  and return at each sector read. A filesystem walk is several calls deep when it needs a sector, so it runs on its
+  own 1 KiB stack and yields there, and once per slice. There is one, it never nests, and nothing preempts it. A mark
+  in the stack's last word is checked at every return: an overflow is a fault and ends the mount.
+- **Tables** (XDATA, 896 KiB now): the index 512 KiB, 1,024 programs, 4,096 marks, 8,192 runs, 8,192 extents of the
+  open file, 4,096 spared packets. DVD-VR's own maxima are 99 programs and 999 marks a disc. The others have no stated
+  maximum known to us; passing any of them raises the firmware fault or refuses the disc, never a shorter disc in silence.
+- **The pump.** `ext_mem[0]` is the map: its start is the run's *offset* and its length the *virtual stream's*, so the
+  read address and every end-of-stream test stay the ones the linear path had. New are `map_on`, `map_ok` and `map_end`.
+  JOB bit 29 asks for a run while no job is open. The firmware's last write names the block it looked up, and the pump
+  takes the run only if that is still the block it wants: a seek can land between the two.
+- **Aspect.** The run carries the aspect, the reader hands it out as `lin_asp` when the cache has given out the last
+  byte of the run before, and `dvd/seq_aspect.sv` puts it into `00 00 01 B3`'s fourth byte after `ps_demux`.
+  It can lead by the 16 bytes of `ps_stream_fifo`. That is exact in effect, because a recording never ends within 16
+  bytes of a sequence header.
+- **The track table** goes through `toc_store`'s download registers, one strobe a word. A download in progress wins.
+- **What a refusal does.** UDF alone and not a recorder's disc: the image streams flat, as it always did. An ISO9660
+  disc with no `VIDEO_TS`: an error, as it always was. All recordings protected: an error and `PROTECTED nn` for as long
+  as the disc is in. Some protected: `PROTECTED nn` once, and the rest plays.
+- **Cost:** a mount of the fixture disc takes 11 ms of parse. A flat file never pays a read for this. Cold code +9 KB
+  (38.6 of 53.2 KB used); TCM +1.1 KB, which is the coroutine's stack.
+- **Gates:** `run_vr_fw.sh --red` (the parse on the host against the Main's own code *and* the fixtures' manifests;
+  11 fixtures, a bridge disc, two real recorder images; 19 mutants), `run_vr_map.sh --red` (the reader, the CPU, the
+  demux, the patch and the table together: played end to end, and 48 seeks a disc, a third of them cut short),
+  `check_vr_map_wiring.py --red`, `transport_hud_tb` T25i–k.
+- ⚠ A bench trap: the CPU's clock in the reader benches runs only while a job is open, so the first run stalled at the
+  first join. `fw_open` now also covers a wanted run.
+
+**Job 3 result (2026-12-26, sim).** `dvd/fw/rd_uvts.h`: `VIDEO_TS` read from UDF, for an image without ISO9660 or one
+whose ISO9660 leaves the directory out.
+
+- The mount's walk depends on name order (a set's IFO and menu come before its titles), which ISO9660 guarantees and
+  UDF does not. So the names go into a table with one place per possible file (12 a set, 1,200), and the files are
+  opened in that order. No sort.
+- Each file goes into the same tables the walk fills (`mount_title` was split out of it), and the rest of the mount
+  is the same code.
+- DVD-Video wants every file in one piece. A title VOB in several is taken piece by piece. Any other file in several, or
+  one that cannot be read, is left out and raises the firmware fault.
+- Behaviour change: an ISO9660 disc with no `VIDEO_TS` used to be an error at once. It is now one only after UDF has none
+  either.
+- Cost: a UDF mount of the fixture (28 files) takes 24 ms of simulated time against 7 ms through ISO9660, because UDF
+  needs a read per file.
+- **Gate:** `run_uvts.sh --red`: one disc written by `genisoimage` with both file systems, then with the ISO9660 removed
+  or hidden, the UDF directory reversed, and a VOB in two pieces. After the directory walk, every sector read must be the
+  one the ISO9660 mount reads.
+- **Library sweep** (`tools/udf_vts_sweep.py`, 2026-12-27): the firmware's UDF file list against each image's own ISO9660
+  directory, 1,582 images with both. 1,578 agree to the block. The four that do not are the discs' doing: one has junk
+  UDF entries (100 GB files, a copy-protection trick), one names its files differently in the two, one gives
+  its IFOs one block less, and one has no UDF at all. The sweep found two faults in the first version, both fixed and in the fixture:
+  a VOB of exactly 1 GiB (two pressed discs), whose length spills into the type bits, read as empty; and an empty file raised the fault.
+- No commercial or library image is UDF-only (0 of the library census), so the rig test is a converted disc.
+
+**A bound lost in the port (2026-12-27, found by reading the parsers against hostile input).** `dvd_vr.cpp` checks a chapter cell's
+length as a 64-bit product; the C did it in 32, so a damaged table whose entry count times stride passes 2^32 was
+accepted and read outside the index. The bound is a division now. `tools/vr_fixture.py --variant wrapmark`,
+`run_vr_fw.sh --red` R20. The gate's HIL ran on `a3fc52c9`, without it; the final build (`bc3dfb7c`) has it, with the same RTL and the same fit (36,460 ALMs, `clock_check` 0 fail, 0 warn). No undamaged disc takes that path.
+
+**HIL of jobs 2 and 3 on stock Main (2026-12-27, `DVD_fwspike_20261227_0506.rbf`, functional only: see the fit above).** Two recorder images
+(6 and 5 recordings, 480- and 240-line) through one key script (Next ×4, Prev, a D-pad seek) on stock Main, then on the
+custom Main, which does the parsing itself: every recording count, total, popup, raster and seek the same, with sound. The
+UDF-only movie disc boots through its First Play to its animated menus and plays from them, on both Mains. Control:
+v0.12.0 on stock Main streams both images as raw bytes, with a clock that means nothing.
+
+**Job 4: the exact running time of a plain `.mpg`/`.VOB`** (§7a item 2; `dvd/fw/rd_flat.h`).
+
+- **The spec** is `main/support/dvd/dvd_flat.cpp`: the earliest PTS at the head and the latest at the tail give the running
+  time, three samples inside must agree with it to a quarter, and the rate goes out as a one-entry track table of
+  kind 3. The other tables of item 2 have no stock-Main form: a VCD's track stops come from a drive's TOC or a `.cue`,
+  and a single `.bin` carries neither.
+- **When:** at the mount, once the image is known to be a flat stream and byte 0 is a pack header. Main went by the
+  file's name, which the core does not have.
+- **Reads:** each end stops after six stamps, a sample at its first, and a packet's payload is stepped over by its length.
+  A mount reads 55 to 120 sectors where Main reads 700 KB, for the same number on every file tried.
+- **Whose table:** Main's, always. `toc_store` refuses the firmware's words once a download is good for this mount
+  (`dl_own`), and a later download replaces the firmware's table. The probe also stops at the first sector read
+  after Main's table arrives, so a mount on the custom Main pays one or two reads.
+- **Not timed**, as with Main: no video PTS at an end, a clock that restarts, a rate outside 100–12,000 blocks per
+  10 s. The clock then measures as it plays, as it always did.
+
+**Job 4 result (2026-12-27, sim).** The firmware gives the Main's rate exactly on ten made streams and 14 real files (SVCD
+rips, MPEG-1 and PAL VOBs, a 55-minute VOB, and four VOBs that cannot be timed). Cost at the mount: about 9 ms
+of CPU for 25 reads. The first version looked at every byte and took 27 ms. +2.4 KB of cold code, one flip-flop of logic.
+**Gate:** `run_flat.sh --red`. When Main's own probe goes (it is the oracle until then), the custom Main mounts such a file with
+fewer reads than today.
+
+**Oracles:** `tools/vr_fixture.py`'s images and `expected.bin`; `dvd_udf.cpp`/`dvd_vr.cpp` compiled for the host beside the
+firmware C over the same images; the real D1–D3 images. **Gate:** on the custom Main no change against v0.12.0,
+and a new stock-Main arm on the rig.
 
 ## 5. Firmware structure and responsiveness
 
@@ -2156,16 +2418,20 @@ never what needs Linux, the drive or HPS hardware. In order of how much each add
    data.
 3. **The full `.BUP` fallback for images:** re-open from the `.BUP` when an IFO fails its checks,
    as libdvdnav does. It replaces the fabric header gate. Main keeps mirroring sectors for drive
-   read errors.
+   read errors. **Done with phase 3's job 8:** libdvdnav re-opens on a bad header only, and so does `rd_sel.h`.
 4. **Image format detection:** `dvd_vcd_detect.cpp`, the CD-i label and sampled-MPEG probe. The
-   drive side stays in Main.
+   drive side stays in Main. **Nothing to move (2026-12-27):** what `dvd_vcd_detect.cpp` probes is a drive. For an image
+   the byte-0 probe (job 9), UDF and the flat probe already decide.
 5. **Save-state contents:** `dvd_vmsnap.cpp`'s snapshot becomes a firmware RAM dump, and Main
-   only does the file I/O. ⏳ Check in the spike whether stock Main's own save-state mechanism
-   can carry a DDR3-resident state.
-6. **IR remap:** ⏳ only if stock Main passes the media-key codes through to the core. Check
-   first.
+   only does the file I/O. **Rejected (2026-12-27):** stock Main's own save states (`process_ss`, a DDR3 region
+   it polls) are armed by a loaded ROM file, an arcade XML or an Apple II disk, never by an image
+   mounted on a slot, so a disc would have no file. With our Main, the snapshot already streams from the VM's state.
+6. **IR remap: rejected (2026-12-27).** Stock Main sends codes of 256 and up to its joystick handler and has no scancode for
+   most media keys (`ir_remote.md` §1), so the core never sees them.
 7. **Support-bundle navigation dumps:** the firmware dumps its own state, and Main writes the
    file.
+
+7 is done as far as it goes: `vm_snap` and the telemetry reply already carry the state, and the bundle has them.
 
 **Stays in Main (rejected moves):**
 - drive access, SG_IO, tray and eject, drive busy, CD-DA from a drive (`dvd_phys`, `dvd_detect`);
@@ -2179,6 +2445,46 @@ never what needs Linux, the drive or HPS hardware. In order of how much each add
 **Gate for each move:** the feature A/B'd on custom Main against v0.12.0 (no regression), plus a
 new stock-Main arm proving it now works there. Keep the `main/tests` arms until the Main code is
 deleted. `tools/check_vr_oracles.py` and `tools/lin_toc_ref.py` become the firmware's oracles.
+
+### 7b. The merge gate: what must be true before this branch is merged
+
+| Check | State |
+|---|---|
+| A timing-clean fit of the final tree, headroom floor met (≤ 90 % ALMs, ≥ 20 M10K free) | ✅ (§4p: 87 %, 22 free) |
+| Every bench gate and its `--red` arm on the final tree, the four that timed out under load included | ✅ 2026-12-27: 139 gates in the sweep, plus `run_field_order --red` and `run_field_parity` (its `--red` only replays a historical build), and every `tools/check_*.py`. Nine gates had a stale arm and were fixed (tests, not the core), one of them blind: `vm_ab --mutate` set a global that Python 3.14's forkserver workers never see |
+| `hil_suite` quick and full tiers against v0.12.0 | ✅ 2026-12-27, on the final tree: 17 checks, build FAIL 0. Mad Dog's two capture checks read NODATA in one run of each build and PASS in the others: the aligner swaps cells 1 and 22, whose pictures match, so a "REGRESSION" there needs a rerun |
+| `fw_bench` latency, interleaved with v0.12.0: mount | ✅ (§4e) |
+| `fw_bench` latency, interleaved: chapter skip, time seek | ✅ (§4e) |
+| `fw_bench` latency, interleaved: menu entry, button jump | ✅ (§4e) |
+| Save states: `sstate_stress.py`, and a state saved by v0.12.0 loaded here | ✅ 2026-12-27: Toy Story 2 (40 ops, 9 loads) and Scooby-Doo 2 (30 ops, 12 loads), 0 fails; states cross both ways, every register equal |
+| `nav_offline --library` against libdvdnav | ✅ 2026-12-27: 1,597 images, **0 differences**: 1,535 agree (541 of them only boot, their script finds nothing to press), 31 use random numbers, 22 libdvdnav cannot navigate, 3 stop at the search cap or without a landing. The other 6 have no table the tool can read: 4 without ISO9660, one bad test image, and Vantage Point (an incomplete rip whose menu table points past the image; it plays the same on both builds, `ifo_nogood` set on both) |
+| `nav_offline --library --ab`, the C against the microcode | ⏳ running: 543 images, 0 differences |
+| `nav_diff` on the rig | ✅ 2026-12-27: 30 button landings on 13 discs, all libdvdnav's. Not compared: Toy Story 2 (a button there plays trailers, no menu to land on; the path is v0.12.0's) and Simpsons Christmas 2 (no confirmed menu in 300 s) |
+| Stock Main: recorder disc, UDF-only disc | ✅ (§4q) |
+| Stock Main: a flat file's total | ✅ two SVCD `.mpg` files: 3:32 and 4:07 from the first frame, as on the custom Main; v0.12.0 there starts at 3:41 and 4:16 and drifts down |
+| Release smoke's format matrix (`.claude/skills/release-smoke`) | ✅ 2026-12-27: `tools/smoke_matrix.py`, 20 entries against v0.12.0, all pass. One Progressive film run had 2 lates and 1 drop; v0.12.0 does the same (see "Lates at the midpoint" below) |
+
+`nav_trace` moves into RAM only after this (§4o).
+
+**Lates at the midpoint (2026-12-27): v0.12.0 has them too.** THE_OFFICE on Progressive showed
+2 lates and 1 drop on a start whose pictures fell due exactly halfway between two refreshes
+(`disp_lag_ms` alternating −8.36/+8.18). There a one-tick wobble moves a pickup by a whole
+refresh, so some pictures get one refresh less to decode, and a slow one is late. The phase is set
+at the start of play, about 1 start in 400 lands there, and seeking does not change it (1,350
+seeks, no hit). Pause does: it freezes the STC and not the raster, so each pause/resume gives a
+new phase in about 2 s. Windows of ~6,550 refreshes at the midpoint:
+
+| Build | Sign flips between samples | Lates | Drops |
+|---|---|---|---|
+| firmware (a3fc52c9) | 260 | 3 | 1 |
+| v0.12.0 | 241 | 3 | 1 |
+| v0.12.0 | 305 | 2 | 1 |
+| v0.12.0 | 36 (barely touching it) | 0 | 0 |
+
+An earlier firmware window, reached by relaunching, had 5 lates and 2 drops in 7,868 refreshes.
+With one to three windows a side this shows the same behaviour, not an exact rate.
+`disp_sched.sv` and `resample_addrgen.v` are unchanged since v0.12.0. A hysteresis on the due
+compare would remove it in both; that is a separate change.
 
 ## 8. Verification method
 

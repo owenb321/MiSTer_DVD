@@ -64,7 +64,7 @@ if [ "${1:-}" = "--red" ]; then
   wire_case "engine tied off in the decoder"      dec 's/\.drc_mode    (drc_mode),/.drc_mode    (2'"'"'d0),/' "audio_engine: .drc_mode(2'd0)"
   wire_case "dts_top not given the mode"          eng 's/\.codec(eng_codec), \.drc_mode,/.codec(eng_codec), .drc_mode(2'"'"'d0),/' "audio_engine dts_top: .drc_mode(2'd0)"
   wire_case "dts_vec not given the mode"          top 's/\.coef_q, \.drc_mode);/.coef_q, .drc_mode(2'"'"'d0));/' "dts_top dts_vec: .drc_mode(2'd0)"
-  wire_case "DYNF flag left off telemetry"        emu 's/3'"'"'d0, drc_capped_w, dts_dynf_w, dts_active_w,/3'"'"'d0, drc_capped_w, 1'"'"'b0, dts_active_w,/' "emu dvd_telem: .dts_flags"
+  wire_case "DYNF flag left off telemetry"        emu 's/drc_capped_w, dts_dynf_w, dts_active_w,/drc_capped_w, 1'"'"'b0, dts_active_w,/' "emu dvd_telem: .dts_flags"
   wire_case "cap flag never set"                  dec 's/if (eng_drc_capped) dbg_drc_capped <= 1'"'"'b1;//' "dbg_drc_capped is not set"
   wire_case "DYNF count not exported"             eng 's/\.dynf_frames(n_dynf),/.dynf_frames(),/' "dts_top: .dynf_frames()"
   wire_case "the decoder missing from the qsf"    qsf '/dvd\/dvd_audio_decode\.sv/d' "does not name dvd/dvd_audio_decode.sv"

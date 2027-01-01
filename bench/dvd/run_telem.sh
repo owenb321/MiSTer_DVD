@@ -72,8 +72,14 @@ mutate dvd/dec_duty.sv "else if (~picbuf_busy & getbits_valid & ~&c_pic)" \
 expect_red_iv "M5 starved-cycles-count-as-decode" "$mut_tmp/dd5.sv" bench/dvd/dec_duty_tb.sv
 mutate dvd/dec_duty.sv "if (c_pic > {5'd0, thr})" "if (c_pic >= {5'd0, thr})" "$mut_tmp/dd6.sv"
 expect_red_iv "M6 exactly-one-period-counts-as-over" "$mut_tmp/dd6.sv" bench/dvd/dec_duty_tb.sv
-mutate dvd/dvd_telem.sv "5'd22:   dout_r <= q22;" "5'd22:   dout_r <= q23;" "$mut_tmp/tl7.sv"
+mutate dvd/dvd_telem.sv "assign src[22] = dec_pic_max;" "assign src[22] = dec_pic_n;" "$mut_tmp/tl7.sv"
 expect_red_iv "M7 word22-swapped" "$mut_tmp/tl7.sv" bench/dvd/dvd_telem_tb.sv
+# the reply is the sampler's own RAM: it must stop while a transaction is open
+mutate dvd/dvd_telem.sv "if (!active && sph == 2'd2 && s1 == s2)" "if (sph == 2'd2 && s1 == s2)" "$mut_tmp/tl9.sv.0" && \
+mutate "$mut_tmp/tl9.sv.0" "always @(posedge clk) if (!active) begin" "always @(posedge clk) begin" "$mut_tmp/tl9.sv"
+expect_red_iv "M9 sampler-runs-on" "$mut_tmp/tl9.sv" bench/dvd/dvd_telem_tb.sv
+mutate dvd/dvd_telem.sv "sph == 2'd2 && s1 == s2)" "sph == 2'd2)" "$mut_tmp/tl10.sv"
+expect_red_iv "M10 no-agreement" "$mut_tmp/tl10.sv" bench/dvd/dvd_telem_tb.sv
 mutate dvd/emu.sv ".dec_pic_n    (core_pic_n)," ".dec_pic_n    (core_pic_over)," "$mut_tmp/emu8.sv"
 if python3 tools/check_decode_duty_wiring.py --emu "$mut_tmp/emu8.sv" >/dev/null 2>&1; then
     echo "  FAIL mutation M8 emu-pic-swap survived the wiring check"; fail=1

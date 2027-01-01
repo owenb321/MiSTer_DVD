@@ -95,8 +95,15 @@ module dvd_iso_reader #(
     input      [31:0] rw_wdata,
     output reg        rw_ack,
     output reg [31:0] rw_rdata,
-    output            fw_open,      // a firmware job is open (benches gate the CPU clock on it)
+    output            fw_open,      // a firmware job is open, or a map run wanted (benches gate the CPU clock on it)
     output reg        fw_bad,       // sticky: a job protocol violation (telemetry word 26 [5])
+    // the firmware's track table (docs/firmware_model.md 4q; dvd/toc_store.sv takes 0..3):
+    // one strobe per window write, its data on rw_wdata in the same cycle
+    output            toc_w,
+    output     [2:0]  toc_wk,       // 0 start, 1 entry, 2 total, 3 commit; 4: recordings left out
+    // the mapped linear stream's display aspect (aspect_ratio_information to force on the
+    // video ES, 0 = leave), in step with stream_data
+    output reg [1:0]  lin_asp,
 
     // Control
     input             start,        // pulse: begin from a freshly mounted image
@@ -643,7 +650,17 @@ module dvd_iso_reader #(
 // =========================================================================
 // Total size in 2048-byte sectors (rounded up)
 // =========================================================================
-wire [31:0] total_blocks = file_size[42:11] + (file_size[10:0] != 11'd0);
+//
+// A MAPPED LINEAR STREAM (docs/firmware_model.md 4q, dvd/fw/rd_vr.h): a DVD-VR disc's recordings,
+// laid end to end. strm_blk, the seeks and the playhead count that virtual stream's sectors.
+// Where they are on the disc comes from the firmware one run at a time: ext_mem[0] is
+// {offset, the stream's length} and blocks below map_end are at offset + strm_blk. At map_end,
+// and after a seek, map_ok drops, no read is issued, and the firmware sees map_need.
+reg         map_on, map_ok;
+reg  [31:0] map_end;
+reg  [1:0]  map_asp;                 // the run's aspect: into lin_asp when its first byte leaves
+reg         asp_pend;
+wire [31:0] total_blocks;
 
 // =========================================================================
 // 16 KB circular stream cache (identical scheme to mpg_streamer -> M10K)
@@ -712,16 +729,12 @@ reg        ptt_res_tt;           // the loaded title was named by a jump (rd_vts
                                  // by dvd/fw/rd_pgc.h's unusable-winner fallthrough)
 
 // =========================================================================
-// Extent table (2048-sector ranges). The playing title: [eff_base..eff_base+eff_cnt).
-// Up to 64 title VOB entries (DVD: <=9 title VOBs per VTS).
+// Extent table (2048-sector ranges). The playing title: [0..eff_cnt).
+// It holds the playing title set's VOBs only (DVD: <= 9 per set). Every set's are in the
+// firmware's table in DDR3, 891 of them, the spec's maximum (docs/firmware_model.md 4q,
+// dvd/fw/xdata.h); choosing a set copies its entries here (rd_sel.h, sl_begin).
 // =========================================================================
-// DVD-Video allows up to 99 VTS; a many-VTS game disc (Atmosfear = 75 VTS, each
-// a short clip) needs the group + extent tables to hold them ALL. At 32/64 the
-// reader only enumerated the first 32 VTS -> a JumpTT to a higher VTS number
-// wasn't found and fell back to the largest-VTS (best_vts) = the
-// wrong title. 100 covers the spec max. Extent indices are [6:0] (<=127) so they
-// already cover 100; the group table is the firmware's.
-localparam MAXEXT = 100;
+localparam MAXEXT = 16;                // entries 0..14; the count is a 4-bit field
 // Phase-0 ALM reclaim (2026-07-06): the extent table is now a SYNC-READ M10K
 // ({start[31:0], blocks[31:0]} = 64b) instead of two 64×32 async register files.
 // The old `all_start[strm_idx]`/`all_blocks[strm_idx]` combinational taps in the
@@ -730,8 +743,9 @@ localparam MAXEXT = 100;
 // to 1 M10K; the FSM uses the registered `ext_start_q`/`ext_blocks_q` and detours
 // through S_EXT_LOAD (a 1-cycle wait) after any strm_idx change so the read is
 // fresh before use. sd reads are ~ms apart, so the extra idle cycle is free.
-reg [63:0] ext_mem [0:MAXEXT-1];       // {start[63:32], blocks[31:0]}
+(* ramstyle = "MLAB, no_rw_check" *) reg [63:0] ext_mem [0:MAXEXT-1];       // {start[63:32], blocks[31:0]}
 reg [31:0] ext_start_q, ext_blocks_q;  // registered read of ext_mem[strm_idx]
+assign      total_blocks = map_on ? ext_blocks_q : file_size[42:11] + (file_size[10:0] != 11'd0);
 // ONE registered write port (area pass 2026-09-10). The FSM used to write
 // ext_mem at several sites (three constant-address `ext_mem[0] <=` and the
 // directory scan's `ext_mem[all_n] <=`); after those were consolidated Quartus
@@ -742,14 +756,13 @@ reg [31:0] ext_start_q, ext_blocks_q;  // registered read of ext_mem[strm_idx]
 // later, and the flat-init path waits one extra state (S_LAT) before
 // S_EXT_LOAD refreshes the read.
 reg        ext_w_en;
-reg [6:0]  ext_w_addr;
+reg [3:0]  ext_w_addr;
 reg [63:0] ext_w_data;
 always @(posedge clk) if (ext_w_en) ext_mem[ext_w_addr] <= ext_w_data;
 // The per-VTS table (extents, VTSI and .BUP LBA, menu VOB) and the title selection are the
 // firmware's since phase 3 job 8 (docs/firmware_model.md §4k, dvd/fw/rd_sel.h): it writes the
 // playing title's extents here, and the two VTS numbers emu shows the VM.
-reg [6:0]  eff_base;         // the playing title set's first extent in ext_mem
-reg [6:0]  eff_cnt;          // ...and how many
+reg [3:0]  eff_cnt;          // the playing title set's VOBs: ext_mem[0..eff_cnt-1]
 reg [7:0]  best_vtsn;        // VTS number of the largest-VTS group
 reg [7:0]  best_mnu_vts;     // VTS number of the largest menu VOB (0 = none)
 // IFO (VMGI / TT_SRPT) navigation + selection
@@ -765,7 +778,7 @@ reg        fp_none;
 // VTS_xx_0.IFO (VTSI_MAT -> VTS_PGCIT -> PGC) and stream the PGC's CELLS in
 // program order instead of the VTS title VOBs linearly. All IFO fields are
 // BIG-ENDIAN. Cell first_sector/last_sector are 2048-sector RBNs relative to
-// VTSTT_VOBS (= the title VOB start = all_start[eff_base]); we map them through
+// VTSTT_VOBS (= the title VOB start = ext_mem[0]'s start); we map them through
 // the extent table into absolute sd 2048-sectors. Any malformed/absent PGC falls
 // back to the existing linear whole-VTS streaming (cell_mode=0). Deferred
 // (hooks noted below): program_map (chapters), palette@164 (subpicture),
@@ -1296,7 +1309,14 @@ reg  [7:0] fw_seq;                    // its number (wraps)
 reg  [7:0] fw_wseq;                   // the number the firmware claimed
 reg  [2:0] rw_ph;                     // parse_buf window word read: bytes addressed so far
 wire       fw_own   = fw_on && (fw_wseq == fw_seq);
-assign     fw_open  = fw_on;
+// the map is written between jobs too: the pump asks while it streams
+wire       map_need;
+wire       map_wr   = map_on && !fw_on && rw_addr[12:6] == 7'h40 &&      // 11'h405..7, 40C..E
+                      rw_addr[4] && rw_addr[5:2] != 4'h4 && rw_addr[5:2] != 4'hF;
+wire       map_go;                    // the firmware's run is taken (below strm_blk)
+assign     toc_w    = rw_stb && !rw_ack && rw_we && fw_own && rw_addr[13] &&
+                      rw_addr[12:5] == 8'h83 && rw_addr[4:2] <= 3'd4;     // 11'h418..11'h41C
+assign     toc_wk   = rw_addr[4:2];
 // an owned register write this cycle (the cell block decodes its own labels from it)
 wire       fw_cwr   = rw_stb && !rw_ack && rw_we && rw_addr[13] && fw_own;
 reg [7:0]  pgc_still_time;            // PGC still_time @163 (arms the PGC-end still)
@@ -1615,11 +1635,16 @@ reg        iso_error;
 
 reg [11:0] p;           // byte offset of the current record within the sector
 
-reg [6:0]  strm_idx;    // current extent (absolute)
-wire       walk_oob_w = (strm_idx >= eff_base + eff_cnt);   // walked past the title's extents
-reg [6:0]  strm_left;   // extents remaining
+reg [3:0]  strm_idx;    // current extent (absolute)
+wire       walk_oob_w = (strm_idx >= eff_cnt);   // walked past the title's extents
+reg [3:0]  strm_left;   // extents remaining
 reg [31:0] strm_blk;    // 2048-sector offset within the current extent
 reg        strm_done;
+assign     map_need = map_on && !map_ok && !asp_pend && !fw_on && !strm_done && !start;
+// the run is taken only for the block it was looked up for: a seek may have moved it since
+assign     fw_open  = fw_on | map_need;    // a map run is work for the CPU too
+assign     map_go   = rw_stb && !rw_ack && rw_we && rw_addr[13] && map_wr &&
+                      rw_addr[5:2] == 4'hE && !map_ok && rw_wdata == strm_blk;
 
 // =========================================================================
 // Raw MODE2/2352 deblocker (VCD/SVCD .bin). The stream cache write port is
@@ -1719,7 +1744,7 @@ always @(posedge clk) begin
     cur_cell_start <= cs_rd;
 end
 
-// Extent table: synchronous read port (M10K), tracking the streaming cursor strm_idx
+// Extent table: synchronous read port, tracking the streaming cursor strm_idx
 // (1-cycle latency; S_EXT_LOAD covers it).
 always @(posedge clk) begin
     ext_start_q  <= ext_mem[strm_idx][63:32];
@@ -2130,6 +2155,10 @@ always @(posedge clk or negedge rst_n) begin
         rw_ack       <= 1'b0;
         rw_rdata     <= 32'd0;
         fw_bad       <= 1'b0;
+        map_on       <= 1'b0;
+        map_ok       <= 1'b0;
+        map_end      <= 32'd0;
+        map_asp      <= 2'd0;
         // ⚠ The CD/raw siblings belong here too, and their ABSENCE was a real
         // defect (2026-09-12): they were cleared ONLY by `start`, which issue
         // #48 gates on a non-zero img_size -- and an EJECT arrives as a
@@ -2141,8 +2170,7 @@ always @(posedge clk or negedge rst_n) begin
         raw_mode     <= 1'b0;
         cdda_mode    <= 1'b0;
         wav_bad      <= 1'b0;
-        eff_base     <= 7'd0;
-        eff_cnt      <= 7'd0;
+        eff_cnt      <= 4'd0;
         fi_cap_v     <= 1'b0;
         vmgi_found   <= 1'b0;
         fp_none      <= 1'b0;
@@ -2369,7 +2397,7 @@ always @(posedge clk or negedge rst_n) begin
                 rw_rdata <= 32'd0;
                 if (!rw_we) begin
                     case (rw_addr[12:2])
-                    11'h000: rw_rdata <= {fw_on, fw_on && (state != S_FW), 14'd0,
+                    11'h000: rw_rdata <= {fw_on, fw_on && (state != S_FW), map_need, 13'd0,
                                           fw_seq, fw_job};                  // JOB
                     11'h004: rw_rdata <= pb_sec;                            // PBSEC
                     // job 2's inputs (firmware_model.md §4e)
@@ -2386,11 +2414,12 @@ always @(posedge clk or negedge rst_n) begin
                     11'h007: rw_rdata <= file_size[31:0];                   // job 9's (§4l)
                     11'h00C: rw_rdata <= file_size[63:32];
                     11'h013: rw_rdata <= {16'd0, lu_lang_pref};
+                    11'h00E: rw_rdata <= strm_blk;                          // the map's (§4q)
                     default: ;
                     endcase
                 end else if (rw_addr[12:2] == 11'h001)
                     fw_wseq <= rw_wdata[7:0];                               // CLAIM
-                else if (fw_own) begin
+                else if (fw_own || map_wr) begin
                     case (rw_addr[12:2])
                     11'h002: if (state == S_FW) begin                       // READ
                                  sec_base  <= rw_wdata;
@@ -2429,7 +2458,7 @@ always @(posedge clk or negedge rst_n) begin
                                      nav_left  <= NAV_CAP[10:0];
                                      nav_mode  <= NAVM_PLAIN;
                                      snap_pend <= 1'b1;
-                                     strm_idx  <= eff_base;
+                                     strm_idx  <= 4'd0;
                                      seek_cum  <= 32'd0;
                                      state     <= S_LAT;
                                      lat_ret   <= S_NAV_SEEK;
@@ -2441,14 +2470,17 @@ always @(posedge clk or negedge rst_n) begin
                     // JOB_MOUNT's register writes (0x2000_3000 + 4k)
                     11'h400: begin iso_mode <= rw_wdata[0]; iso_error <= rw_wdata[1]; end
                     11'h401: vmgi_found <= 1'b1;
+                    11'h41D: map_on     <= 1'b1;                            // (§4q)
+                    11'h40C: map_end    <= rw_wdata;
+                    11'h40D: map_asp    <= rw_wdata[1:0];
+                    11'h40E: if (map_go) map_ok <= 1'b1;
                     11'h405: ext_w_data[63:32] <= rw_wdata;     // extent start
                     11'h406: ext_w_data[31:0]  <= rw_wdata;     // extent blocks
-                    11'h407: begin ext_w_addr <= rw_wdata[6:0]; ext_w_en <= 1'b1; end
+                    11'h407: begin ext_w_addr <= rw_wdata[3:0]; ext_w_en <= 1'b1; end
                     // the title pick and the header gate (§4k)
                     11'h402: menu_base_blk <= rw_wdata;
                     11'h403: menu_blocks   <= rw_wdata;
-                    11'h410: {play_vtsn, eff_base, eff_cnt} <=
-                                 {rw_wdata[23:16], rw_wdata[14:8], rw_wdata[6:0]};
+                    11'h410: {play_vtsn, eff_cnt} <= {rw_wdata[23:16], rw_wdata[3:0]};
                     // the byte-0 probe (§4l): a raw CD image, a WAV, a refused WAV
                     11'h408: begin raw_mode <= 1'b1; raw_pos <= rw_wdata[11:0]; end
                     11'h409: wav_dend <= rw_wdata;                          // stage
@@ -2459,6 +2491,7 @@ always @(posedge clk or negedge rst_n) begin
                     11'h411: best_vtsn    <= rw_wdata[7:0];
                     11'h414: best_mnu_vts <= rw_wdata[7:0];
                     11'h415: {vmgm_title_ok, vmgm_probed, nav_ready} <= rw_wdata[2:0];
+                    11'h417: fw_bad <= 1'b1;               // a firmware table was too small (§4q)
                     11'h416: begin
                                  if (rw_wdata[0]) ifo_bup_vmg <= 1'b1;
                                  if (rw_wdata[1]) ifo_bup_vts <= 1'b1;
@@ -2944,6 +2977,8 @@ always @(posedge clk or negedge rst_n) begin
             vmg_rmask  <= 8'h00;           // a new disc: its region mask is read afresh
             sd_rd      <= 1'b0;
             blk_inflight <= 1'b0;
+            map_on     <= 1'b0;
+            map_ok     <= 1'b0;
             wr_ptr     <= 0;
             iso_mode   <= 1'b0;
             iso_error  <= 1'b0;
@@ -2955,8 +2990,7 @@ always @(posedge clk or negedge rst_n) begin
             cdda_mode  <= 1'b0;
             cdda_fs    <= 2'd0;
             wav_bad    <= 1'b0;
-            eff_base   <= 7'd0;
-            eff_cnt    <= 7'd0;
+            eff_cnt    <= 4'd0;
             vmgi_found <= 1'b0;
             fp_none    <= 1'b0;
             ifo_bup_vmg     <= 1'b0;   // sticky per mount (telemetry word 14)
@@ -3093,8 +3127,9 @@ always @(posedge clk or negedge rst_n) begin
             if (!cell_mode) begin
                 // LINEAR transport seek (raw VCD/SVCD .bin or a flat PS file):
                 // whole-file single-extent stream, restart at the target block.
-                strm_idx  <= 7'd0;
-                strm_left <= 7'd1;
+                strm_idx  <= 4'd0;
+                strm_left <= 4'd1;
+                map_ok    <= 1'b0;          // a mapped stream asks where the landing is
                 if (raw_mode) begin
                     strm_blk     <= ls_blk;
                     raw_pos      <= ls_pos;
@@ -3155,7 +3190,7 @@ always @(posedge clk or negedge rst_n) begin
                     nav_left <= NAV_CAP[10:0];
                     nav_mode <= NAVM_PLAIN;
                     snap_pend <= 1'b1;         // this landing needs its branch verified
-                    strm_idx <= eff_base;       // extent-walk cursor (S_CELL_LOAD2 re-inits)
+                    strm_idx <= 4'd0;       // extent-walk cursor (S_CELL_LOAD2 re-inits)
                     seek_cum <= 32'd0;
                     state    <= S_LAT;    // 1-cycle ext_*_q refresh, then probe
                     lat_ret  <= S_NAV_SEEK;
@@ -3246,8 +3281,8 @@ always @(posedge clk or negedge rst_n) begin
             // Linear whole-VTS streaming setup (flat-file fallback + any PGC
             // parse failure). Streams the effective winner's extents back to back.
             S_FINAL2: begin
-                if (eff_cnt > 7'd0) begin
-                    strm_idx  <= eff_base;
+                if (eff_cnt > 4'd0) begin
+                    strm_idx  <= 4'd0;
                     strm_left <= eff_cnt;
                     strm_blk  <= 32'd0;
                     strm_done <= 1'b0;
@@ -3269,10 +3304,12 @@ always @(posedge clk or negedge rst_n) begin
             // cycle at mount; the three copies were three sources on each of
             // seven register muxes (area pass 2026-09-10).
             S_FLAT_INIT: begin
-                ext_w_en <= 1'b1; ext_w_addr <= 7'd0;
-                ext_w_data <= {32'd0, total_blocks};
-                eff_base  <= 7'd0; eff_cnt  <= 7'd1;
-                strm_idx  <= 7'd0; strm_left <= 7'd1;
+                if (!map_on) begin         // mapped: the firmware wrote extent 0
+                    ext_w_en <= 1'b1; ext_w_addr <= 4'd0;
+                    ext_w_data <= {32'd0, total_blocks};
+                end
+                eff_cnt   <= 4'd1;
+                strm_idx  <= 4'd0; strm_left <= 4'd1;
                 strm_blk  <= 32'd0; strm_done <= 1'b0;
                 wr_ptr    <= 0;
                 state     <= S_LAT;
@@ -3427,7 +3464,7 @@ always @(posedge clk or negedge rst_n) begin
                     nav_cand  <= cf_rd;         // this branch's first VOBU
                     nav_left  <= 11'd2;         // it IS a NAV pack; no walking needed
                     nav_mode  <= NAVM_LEARN;
-                    strm_idx  <= eff_base;
+                    strm_idx  <= 4'd0;
                     seek_cum  <= 32'd0;
                     state     <= S_LAT;
                     lat_ret   <= S_NAV_SEEK;
@@ -3446,7 +3483,7 @@ always @(posedge clk or negedge rst_n) begin
                     snap_pend   <= 1'b0;   // this landing is resolved either way
                     cell_seamless_r <= cc_seamless_play;
                     ilvu_armed  <= 1'b0;
-                    strm_idx    <= eff_base;
+                    strm_idx    <= 4'd0;
                     seek_cum    <= 32'd0;
                     seek_target <= rbn_override ? seek_rbn_l
                                  : trick_lv     ? lv_rd          // trick play, backwards
@@ -3627,7 +3664,7 @@ always @(posedge clk or negedge rst_n) begin
                     state      <= S_SECREAD;
                 end else begin
                     seek_cum <= ext_end_w;              // advance to the next extent
-                    strm_idx <= strm_idx + 7'd1;
+                    strm_idx <= strm_idx + 4'd1;
                     state    <= S_LAT;
                     lat_ret  <= S_NAV_SEEK;
                 end
@@ -3673,7 +3710,7 @@ always @(posedge clk or negedge rst_n) begin
                     nav_cand      <= snap_land;
                     nav_left      <= NAV_CAP[10:0];
                     nav_mode      <= NAVM_FILT;
-                    strm_idx      <= eff_base;
+                    strm_idx      <= 4'd0;
                     seek_cum      <= 32'd0;
                     state         <= S_LAT;
                     lat_ret       <= S_NAV_SEEK;
@@ -3740,7 +3777,7 @@ always @(posedge clk or negedge rst_n) begin
                     state    <= S_STREAM;       // strm_idx settled -> ext_*_q valid
                 end else begin
                     seek_cum <= ext_end_w;
-                    strm_idx <= strm_idx + 7'd1;
+                    strm_idx <= strm_idx + 4'd1;
                     state    <= S_LAT;   // reload ext_blocks_q for the next index
                     lat_ret  <= S_CELL_SEEK;
                 end
@@ -3797,7 +3834,7 @@ always @(posedge clk or negedge rst_n) begin
                         end
                         state <= S_CELL_LOAD;
                     end
-                end else if (!blk_inflight && !strm_done && cache_has_room) begin
+                end else if (!blk_inflight && !strm_done && cache_has_room && (!map_on || map_ok)) begin
                     // ext_start_q = ext_mem[strm_idx][start]; valid because every
                     // strm_idx change detours through S_EXT_LOAD before returning
                     // here. Menu domain bypasses the extent table (single VOB).
@@ -4131,7 +4168,7 @@ always @(posedge clk or negedge rst_n) begin
                                 if (!menu_dom &&
                                     play_blk + 32'd1 == ext_end_w) begin
                                     seek_cum <= ext_end_w;
-                                    strm_idx <= strm_idx + 7'd1;
+                                    strm_idx <= strm_idx + 4'd1;
                                     state    <= S_EXT_LOAD;   // refresh ext_*_q for new extent
                                 end
                             end
@@ -4141,14 +4178,16 @@ always @(posedge clk or negedge rst_n) begin
                             // case; the inequality is the floor under it.
                             if (strm_blk + 32'd1 >= ext_blocks_q) begin
                                 strm_blk <= 32'd0;
-                                if (strm_left == 7'd1) strm_done <= 1'b1;
+                                if (strm_left == 4'd1) strm_done <= 1'b1;
                                 else begin
-                                    strm_idx  <= strm_idx + 7'd1;
-                                    strm_left <= strm_left - 7'd1;
+                                    strm_idx  <= strm_idx + 4'd1;
+                                    strm_left <= strm_left - 4'd1;
                                     state     <= S_EXT_LOAD;  // refresh ext_*_q for new extent
                                 end
-                            end else
+                            end else begin
                                 strm_blk <= strm_blk + 32'd1;
+                                if (strm_blk + 32'd1 == map_end) map_ok <= 1'b0;   // the run is used up
+                            end
                         end
                     end
                 end
@@ -4401,6 +4440,17 @@ reg        hunt_active;     // dropping bytes, looking for the pack start code
 reg        pre_active;      // re-emitting the 00 00 01 BA preamble
 reg [1:0]  pre_idx;
 reg [23:0] hunt_shift;
+
+// The mapped stream's aspect: a run's takes effect when the cache has given out every byte
+// that came before it. No run is written while one waits (map_need), so one is enough.
+reg [ADDR_WIDTH-1:0] asp_at;
+always @(posedge clk or negedge rst_n) begin
+    if (!rst_n)                              begin lin_asp <= 2'd0; asp_pend <= 1'b0; asp_at <= 0; end
+    else if (start)                          begin lin_asp <= 2'd0; asp_pend <= 1'b0; end
+    else if (seek_jump)                      asp_pend <= 1'b0;      // the cache is flushed
+    else if (map_go)                         begin asp_pend <= (map_asp != lin_asp); asp_at <= wr_ptr; end
+    else if (asp_pend && rd_ptr == asp_at)   begin lin_asp <= map_asp; asp_pend <= 1'b0; end
+end
 
 always @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin

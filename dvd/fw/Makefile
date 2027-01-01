@@ -31,7 +31,7 @@ tcm.mif: $(TCM_IMAGE).hex $(ROOT)/tools/fw_mif.py
 xmem.mif: $(TCM_IMAGE).xhex $(ROOT)/tools/fw_mif.py
 	$(FW_MIF) $< $@ --xmem
 
-%.elf: start.S %.c mmio.h io.h xform.h scrub.h linrate.h dpad.h seek.h trick.h toc.h ab.h rd.h rd_mount.h rd_walk.h rd_look.h rd_pgc.h rd_vtsi.h rd_jump.h rd_sel.h rd_tmap.h vm.h vm_map.h hli.h xmem.h link.ld
+%.elf: start.S %.c mmio.h io.h xform.h scrub.h linrate.h dpad.h seek.h trick.h toc.h ab.h rd.h rd_mount.h rd_walk.h rd_look.h rd_pgc.h rd_vtsi.h rd_jump.h rd_sel.h rd_tmap.h coro.h rd_udf.h rd_uvts.h rd_vr.h rd_flat.h vm.h vm_map.h hli.h xmem.h xdata.h link.ld
 	$(CC) $(CFLAGS) -o $@ start.S $*.c $(LDFLAGS) -Wl,-Map,$*.map
 	$(OBJDUMP) -d $@ > $*.lst
 
@@ -39,12 +39,12 @@ xmem.mif: $(TCM_IMAGE).xhex $(ROOT)/tools/fw_mif.py
 # 1000, so a differential bench can run whole holds against dvd/scrub_ctrl.sv
 # (bench/dvd/fw_scrub_tb.sv), and trick play's by 100 (bench/dvd/fw_trick_tb.sv: at 1/1000
 # its 250 ms go would be 6,750 cycles, about one firmware pass, so go pulses would merge)
-player_b1000.elf: start.S player.c mmio.h io.h xform.h scrub.h linrate.h dpad.h seek.h trick.h toc.h ab.h rd.h rd_mount.h rd_walk.h rd_look.h rd_pgc.h rd_vtsi.h rd_jump.h rd_sel.h rd_tmap.h vm.h vm_map.h hli.h xmem.h link.ld
+player_b1000.elf: start.S player.c mmio.h io.h xform.h scrub.h linrate.h dpad.h seek.h trick.h toc.h ab.h rd.h rd_mount.h rd_walk.h rd_look.h rd_pgc.h rd_vtsi.h rd_jump.h rd_sel.h rd_tmap.h coro.h rd_udf.h rd_uvts.h rd_vr.h rd_flat.h vm.h vm_map.h hli.h xmem.h xdata.h link.ld
 	$(CC) $(CFLAGS) -DSCRUB_SCALE=1000u -DTRICK_SCALE=100u -DHLI_FALLBACK=270000u -DHLI_FLASH=160000u -o $@ start.S player.c $(LDFLAGS) -Wl,-Map,player_b1000.map
 	$(OBJDUMP) -d $@ > player_b1000.lst
 
 # the bench image: bench_pgc with its parser in XMEM (run_fw_cpu.sh [xmem])
-bench_pgc_x.elf: start.S bench_pgc.c mmio.h xmem.h link.ld
+bench_pgc_x.elf: start.S bench_pgc.c mmio.h xmem.h xdata.h link.ld
 	$(CC) $(CFLAGS) -DPGC_XMEM -o $@ start.S bench_pgc.c $(LDFLAGS) -Wl,-Map,bench_pgc_x.map
 	$(OBJDUMP) -d $@ > bench_pgc_x.lst
 

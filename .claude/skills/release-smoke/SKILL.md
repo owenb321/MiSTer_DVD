@@ -170,8 +170,14 @@ the summary into garbage. Drop a first row more than 30 s before the second.
 header), but `dvd_ctl.cpp` still prints it under the old name; it reads 256, 768, 65280 on
 healthy playback.
 
-A scorer that does all of this is the next thing to commit (`tools/smoke_matrix.py`); until
-then write it inline, and keep its rules equal to the list above.
+`tools/smoke_matrix.py` does all of this, the Progressive/Interlaced runs on `film_pacing`
+included (keep its rules equal to the list above; `selftest` runs its arms):
+
+```bash
+tools/smoke_matrix.py run --rbf $OUT/draft/zip/_Other/DVD_*.rbf --out $OUT/matrix/build
+tools/smoke_matrix.py run --rbf <control.rbf> --out $OUT/matrix/control
+tools/smoke_matrix.py compare $OUT/matrix/control $OUT/matrix/build
+```
 
 **Then the output modes**, on `film_pacing`: `tools/mister.py osd "Video Output=Progressive"`,
 `telem --watch 60`; repeat for `Interlaced`. Lates/drops must be ≤ the control's

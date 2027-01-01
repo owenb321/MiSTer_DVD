@@ -18,7 +18,8 @@
 #               directory below DVD_ISO_DIR. Its RED arm restores the pre-fix rule.
 # Without either source the corresponding arm SKIPS rather than silently passing.
 #
-# Slow: the real vld parses ~1.3 MB of ES per fixture, ~5 min wall each.
+# Slow: the real vld parses ~1.3 MB of ES per fixture, ~5 min wall each. So the green arms run in
+# the background (bg) while the RED ones go; `reap` prints them at the end and takes their verdicts.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ROOT"
@@ -27,6 +28,9 @@ ISO_DIR="${DVD_ISO_DIR:-$HOME/dvd-isos}"
 VOB="${DVD_PTS_VOB:-releases/SYNC_FILM_AC3_P72.VOB}"
 FIX=bench/dvd/test_vobs
 rc=0
+BG=$(mktemp -d); bgn=0
+bg()   { bgn=$((bgn+1)); ( "$@" 2>&1 | grep -v '^VCD' >"$BG/$bgn.log" && : >"$BG/$bgn.ok" ) & }
+reap() { local k; wait; for ((k=1; k<=bgn; k++)); do cat "$BG/$k.log"; [ -f "$BG/$k.ok" ] || { echo "  ^ arm FAILED"; rc=1; }; done; rm -rf "$BG"; bgn=0; }
 
 APOLLO=$(ls "$ISO_DIR"/APOLLO_13*.iso "$ISO_DIR"/APOLLO_13*.ISO 2>/dev/null | head -1 || true)
 if [ -n "$APOLLO" ]; then
@@ -53,8 +57,8 @@ iverilog -g2012 -D__IVERILOG__ -I rtl/mpeg2 -o bench/dvd/pts_assoc_sim \
     rtl/mpeg2/vld.v rtl/mpeg2/getbits.v dvd/pts_assoc.sv bench/dvd/pts_assoc_tb.sv
 for stem in pts_apollo pts_sync pts_thayer; do
   if [ -f "$FIX/$stem.hex" ]; then
-    echo "== pts_assoc_tb $stem =="
-    vvp bench/dvd/pts_assoc_sim +STEM="$FIX/$stem" | grep -v '^VCD' || rc=1
+    echo "== pts_assoc_tb $stem: running =="
+    bg vvp bench/dvd/pts_assoc_sim +STEM="$FIX/$stem"
   else
     echo "== pts_assoc_tb $stem: SKIPPED (no fixture) =="
   fi
@@ -102,7 +106,7 @@ if [ -f "$FIX/pts_apollo_s.hex" ]; then
   echo "== pts_chain_tb (GREEN) =="
   iverilog -g2012 -D__IVERILOG__ -I dvd/mem_override -I rtl/mpeg2 -o bench/dvd/pts_chain_sim \
       $CHAIN_SRC bench/dvd/pts_chain_tb.sv
-  vvp bench/dvd/pts_chain_sim +STEM="$FIX/pts_apollo_s" | grep -v '^VCD' || rc=1
+  bg vvp bench/dvd/pts_chain_sim +STEM="$FIX/pts_apollo_s"
 
   # RED: framestore_response accepting BOTH epochs = the pre-fix routing (every
   # in-flight read lands in the read fifo after the flush). Rebuilt from the
@@ -149,5 +153,6 @@ else
   echo "== pts_chain_tb: SKIPPED (no fixture) =="
 fi
 
+reap
 [ $rc -eq 0 ] && echo "== ALL GREEN ==" || echo "== FAILURES (rc=$rc) =="
 exit $rc
