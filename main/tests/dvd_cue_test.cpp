@@ -82,6 +82,8 @@ void dvd_vcd_set_tracks(const int *start, int n)
 static char g_root[] = "/nonexistent";
 const char *getRootDir(void) { return g_root; }
 static int g_lookup_on = 0;
+int  dvd_ra_active(void) { return 0; }
+void dvd_ra_job(void (*)(void), uint32_t) {}
 int user_io_status_get(const char *o, int = 0) { return g_lookup_on && !strcmp(o, "[86]"); }
 #include "dvd_cdinfo.cpp"
 #include "dvd_cdda.cpp"

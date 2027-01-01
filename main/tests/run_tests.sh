@@ -1665,6 +1665,16 @@ if [ "$RED" -eq 1 ]; then
         's/^\tif (g_child > 0)$/\tif (0)/' cdinfo-child-left
     red_case dvd_cdinfo.cpp dvd_cdinfo_test.cpp "FAIL one that names its tracks is not" \
         's/g_want = !named \&\& g_id\[0\];/g_want = g_id[0] != 0;/' cdinfo-asks-for-named
+    red_case dvd_cdinfo.cpp dvd_cdinfo_test.cpp "FAIL the poll thread sends the drive nothing" \
+        's/dvd_ra_job(cdtext_job, CDTEXT_AHEAD);/cdtext_job();/' cdinfo-on-the-poll-thread
+    red_case dvd_cdinfo.cpp dvd_cdinfo_test.cpp "FAIL no lookup before the disc has answered" \
+        's/else if (fd >= 0) { g_fd = fd; return; }/else if (fd >= 0) g_fd = fd;/' cdinfo-lookup-too-soon
+    red_case dvd_cdinfo.cpp dvd_cdinfo_test.cpp "FAIL the next disc is asked afresh" \
+        's/^\tg_cdt_done = g_cdt_asked = 0;.*/\t;/' cdinfo-stale-answer
+    red_case dvd_readahead.cpp dvd_readahead_test.cpp "FAIL it waits for the sectors asked for" \
+        's/(fill >= job_ahead || head >= total)/(1)/' ra-job-at-once
+    red_case dvd_readahead.cpp dvd_readahead_test.cpp "FAIL a stop drops it" \
+        's/^\tjob = 0;$/\t;/' ra-job-outlives-its-disc
     red_case dvd_cue.cpp dvd_cue_test.cpp "FAIL \[6t9\]" \
         's/gaps += t->pregap;/;/' cue-pregap
     red_case dvd_cue.cpp dvd_cue_test.cpp "FAIL \[6t10\]" \

@@ -34,6 +34,9 @@ An audio CD or `.cue` shows the track title, artist and album above the status l
 | Three rows, glyph bank 1 | `dvd/ov_draw.sv`, `tools/hud_font.py` |
 
 Found on the way:
+- **A disc without CD-Text takes the rig's drive up to 6.4 s to say so** (first real CD, 18
+  tracks). The first version asked from the poll thread at the mount with a 5 s limit: a 5 s
+  freeze and a possible drive reset for most CDs. It is the read-ahead worker's job now.
 - `fw_io`'s overlay window decoded 128 words; it is 256 now. `logo_draw` still takes `[8:2]`:
   the name rows alias onto words it ignores.
 - `ioctl_download` hid the idle logo for any index, so the names arriving would have blinked it.

@@ -35,7 +35,30 @@ const char *getRootDir(void) { return g_root.c_str(); }
 
 static int g_lookup_on = 0;
 int user_io_status_get(const char *o, int = 0) { return g_lookup_on && !strcmp(o, "[86]"); }
+// The drive: READ TOC format 5 answered from g_disc_text, and the read-ahead's worker:
+// the job is kept, to be run when a test says so.
+#include <stdarg.h>
+#include <sys/ioctl.h>
+#include <scsi/sg.h>
+static std::vector<uint8_t> g_disc_text;
+static int g_cmds = 0, g_cmd_ms = 0, g_ra_on = 1;
+static int fake_ioctl(int, unsigned long, void *p)
+{
+	struct sg_io_hdr *io = (struct sg_io_hdr *)p;
+	g_cmds++; g_cmd_ms = (int)io->timeout;
+	io->info = SG_INFO_OK; io->resid = 0;
+	size_t n = io->dxfer_len < g_disc_text.size() ? io->dxfer_len : g_disc_text.size();
+	memcpy(io->dxferp, g_disc_text.data(), n);
+	io->resid = (int)(io->dxfer_len - n);
+	return 0;
+}
+static void (*g_job)(void) = 0;
+static uint32_t g_ahead = 0;
+int  dvd_ra_active(void) { return g_ra_on; }
+void dvd_ra_job(void (*j)(void), uint32_t a) { g_job = j; g_ahead = a; }
+#define ioctl fake_ioctl
 #include "dvd_cdinfo.cpp"
+#undef ioctl
 
 // ---- a CD-Text writer, from the format: strings in track order per type -----------
 struct Packs {
@@ -258,6 +281,43 @@ int main()
 	unlink((g_root + "/Scripts/cd_lookup.py").c_str());
 	dvd_cdinfo_open(-1, &d, 0, num, 6); dvd_cdinfo_service();
 	check("no script: no lookup", g_child, -1);
+
+	// A real drive took 6.4 s to say a disc has no CD-Text: the poll thread may not ask.
+	printf("=== [8] CD-Text from the drive ===\n");
+	SCRIPT("sys.exit(1)\n"); unlink(args.c_str()); up_count = 0; g_cmds = 0;
+	Packs k;
+	k.text(0x80, 0, { "Disc Album", "One", "Two" });
+	g_disc_text = k.b;
+	g_disc_text[0] = (uint8_t)((k.b.size() - 2) >> 8); g_disc_text[1] = (uint8_t)(k.b.size() - 2);
+	g_disc_text[2] = g_disc_text[3] = 0;
+	dvd_cdinfo_open(5, &d, 0, num, 6);
+	dvd_cdinfo_service(); dvd_cdinfo_service();
+	check("the poll thread sends the drive nothing", g_cmds, 0);
+	check("the worker is handed the question", g_job != 0, 1);
+	check("...for when twice the limit is buffered (bytes)", (long long)g_ahead * 2048 >= 2LL * 15 * 176400 - 2048, 1);
+	check("no lookup before the disc has answered", g_child, -1);
+	if (g_job) g_job();
+	check("asked with a limit over the 6.4 s seen", g_cmds == 2 && g_cmd_ms > 7000, 1);
+	check("nothing is sent from the worker", up_count, 0);
+	dvd_cdinfo_service(); dvd_cdinfo_service();
+	check("the disc's text is sent, once", up_count == 1 && memmem(up.data(), up.size(), "Disc Album", 10), 1);
+	check("named: no lookup", g_child, -1);
+	g_disc_text.assign({ 0, 2, 0, 0 }); g_job = 0; g_cmds = 0;
+	dvd_cdinfo_open(5, &d, 0, num, 6); dvd_cdinfo_service();
+	if (g_job) g_job();
+	check("a disc with none: one command", g_cmds, 1);
+	dvd_cdinfo_service(); dvd_cdinfo_service();
+	check("...and then the lookup", g_child > 0, 1);
+	dvd_cdinfo_close(); g_job = 0;
+	dvd_cdinfo_open(5, &d, 0, num, 6); dvd_cdinfo_service();
+	if (g_job) g_job();
+	dvd_cdinfo_close(); up_count = 0;
+	g_job = 0; dvd_cdinfo_open(5, &d, 0, num, 6); dvd_cdinfo_service();
+	check("the next disc is asked afresh", g_job != 0 && g_child < 0, 1);
+	dvd_cdinfo_close(); g_ra_on = 0; g_cmds = 0;
+	dvd_cdinfo_open(5, &d, 0, num, 6); dvd_cdinfo_service(); dvd_cdinfo_service();
+	check("no read-ahead: no CD-Text, the lookup still", g_cmds == 0 && g_child > 0, 1);
+	dvd_cdinfo_close();
 	if (system(("rm -rf " + g_root).c_str())) {}
 
 	printf(fail ? "dvd_cdinfo_test: FAIL\n" : "dvd_cdinfo_test: PASS\n");

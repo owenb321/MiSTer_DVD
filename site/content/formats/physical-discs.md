@@ -148,7 +148,9 @@ The names come from the first of these that has any:
 1. **A file of your own** on the SD card, `games/DVD/cdinfo/<disc id>.txt`.
 2. **The `.cue` sheet**, for a ripped disc.
 3. **CD-Text**, which some CDs carry and most drives can read. Many albums have none, and
-   then nothing extra is shown.
+   then nothing extra is shown. The player asks the drive once some music is buffered, so
+   these names take 10 to 20 seconds to appear. Skipping far ahead in that moment can pause
+   the music for a few seconds, once per disc.
 4. **An online lookup**, if you turn it on (below).
 
 Accents are dropped (`Beyoncé` shows as `Beyonce`), and names in scripts the on-screen font
@@ -159,7 +161,8 @@ has no letters for, such as Japanese, are left out.
 **CD Lookup** on the [Playback page](../playback/settings.md#playback-page) is **Off** unless
 you turn it on. When it is On and nothing on the disc or the card names the tracks, the player
 asks [MusicBrainz](https://musicbrainz.org), a free public music database, once per disc
-inserted. The names appear a few seconds later. The answer is saved as the file above, so the
+inserted. The names appear a few seconds after the drive has
+answered for CD-Text. The answer is saved as the file above, so the
 same disc needs no network the next time.
 
 What is sent is the disc's table of contents (the number of tracks and where each one starts,

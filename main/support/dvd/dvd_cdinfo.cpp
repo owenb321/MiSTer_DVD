@@ -19,6 +19,7 @@
 #include <scsi/sg.h>
 
 #include "dvd_cdinfo.h"
+#include "dvd_readahead.h"
 #include "../../user_io.h"
 #include "../../file_io.h"   // getRootDir()
 
@@ -27,7 +28,11 @@
 #define LOOKUP_SCRIPT   "Scripts/cd_lookup.py"
 #define LOOKUP_LOG_PATH "/tmp/dvd_cdlookup.log"
 #define LOOKUP_OPT      "[86]"              // the OSD's CD Lookup (dvd/emu.sv)
-#define CDTEXT_TIMEOUT_MS 5000
+// A drive took 6.4 s to say a disc has none (1.3 s with the head near the lead-in), so this
+// is no command for the poll thread, nor one to cut short: the kernel resets a drive that
+// times out. It runs on the read-ahead's worker once twice the limit is buffered.
+#define CDTEXT_TIMEOUT_MS 15000
+#define CDTEXT_AHEAD      (30u * 75u * 2352u / 2048u)      // 30 s of CD audio, in ring sectors
 #define CDTEXT_MAX      (4 + 2048 * 18)     // 8 blocks of 256 packs: the format's most
 
 static void info_log(const char *fmt, ...)
@@ -503,6 +508,10 @@ static int     g_len = 0, g_pending = 0;
 static int     g_num[DVD_CDINFO_TRACKS], g_n = 0;
 static char    g_id[29];
 static dvd_cdinfo_toc g_disc;
+static int     g_cdt_fd = -1;                   // the drive, CD-Text still to be asked for
+static dvd_cdinfo_text g_cdt;               // the worker's answer, once g_cdt_done is 1
+static int     g_cdt_done = 0;              // atomic: 1 = none, 2 = some
+static int     g_cdt_asked = 0;
 static int     g_want = 0;                  // no track is named and the disc has an ID: ask, once
 static pid_t   g_child = -1;
 
@@ -536,7 +545,28 @@ void dvd_cdinfo_open(int fd, const dvd_cdinfo_toc *toc, const dvd_cdinfo_text *s
 
 	if (g_id[0] && read_file(g_id, &t))  { named = 1; queue_text(&t, "file"); }   // the user's: no lookup
 	else if (sheet && dvd_cdinfo_any(sheet)) { named = has_titles(sheet); queue_text(sheet, "cue sheet"); }
-	else if (fd >= 0 && read_cdtext(fd, &t)) { named = has_titles(&t); queue_text(&t, "CD-Text"); }
+	else if (fd >= 0) { g_cdt_fd = fd; return; }              // cdtext_service() goes on from here
+	g_want = !named && g_id[0];
+}
+
+// the read-ahead's thread
+static void cdtext_job(void)
+{
+	__atomic_store_n(&g_cdt_done, read_cdtext(g_cdt_fd, &g_cdt) ? 2 : 1, __ATOMIC_SEQ_CST);
+}
+
+static void cdtext_service(void)
+{
+	if (!g_cdt_asked)
+	{
+		g_cdt_asked = 1;
+		if (dvd_ra_active()) dvd_ra_job(cdtext_job, CDTEXT_AHEAD);
+		else { info_log("no read-ahead: CD-Text not asked for"); g_cdt_done = 1; }
+	}
+	int got = __atomic_load_n(&g_cdt_done, __ATOMIC_SEQ_CST), named = 0;
+	if (!got) return;
+	if (got == 2) { named = has_titles(&g_cdt); queue_text(&g_cdt, "CD-Text"); }
+	g_cdt_fd = -1;
 	g_want = !named && g_id[0];
 }
 
@@ -595,6 +625,8 @@ static void lookup_reap(void)
 
 void dvd_cdinfo_close(void)
 {
+	g_cdt_fd = -1;
+	g_cdt_done = g_cdt_asked = 0;        // the worker is gone: dvd_ra_stop() came first
 	g_pending = 0;
 	g_len = 0;
 	g_n = 0;
@@ -611,6 +643,7 @@ void dvd_cdinfo_close(void)
 
 void dvd_cdinfo_service(void)
 {
+	if (g_cdt_fd >= 0) cdtext_service();
 	if (g_child > 0) lookup_reap();
 	else if (g_want && user_io_status_get(LOOKUP_OPT)) lookup_start();   // turned on mid-disc counts
 	if (!g_pending) return;

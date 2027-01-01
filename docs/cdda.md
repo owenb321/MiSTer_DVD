@@ -138,7 +138,11 @@ cd_lookup.py (child) ──┴> dvd_cdinfo.cpp ─ioctl 249─> toc_store RAM 12
 - **Sources are never mixed:** the first that names anything wins whole, so a wrong name has one
   place to fix. The lookup runs only when no *track* is named, which a sheet whose file name
   stands in for the album still counts as.
-- **CD-Text:** READ TOC format 5, once, before the read-ahead starts, 5 s limit a command. Packs
+- **CD-Text:** READ TOC format 5, once, **on the read-ahead's worker** (`dvd_ra_job()`) when 30 s are
+  buffered, 15 s limit a command. The rig's drive takes 1.3 to 6.4 s to say a disc has none, by
+  where its head is: on the poll thread that freezes the core, and a limit it misses makes the
+  kernel reset the drive. So names from CD-Text come 10 to 20 s in, and a skip past the buffer
+  during those seconds waits for the drive, once per disc. Packs
   with a bad CRC drop the strings they touch and no others. English block preferred; only
   ISO-8859-1 and ASCII blocks are read (MS-JIS is logged).
 - **Disc ID:** MusicBrainz's, from the full TOC. On an enhanced CD it covers the audio session,

@@ -79,8 +79,8 @@ int dvd_cdinfo_encode(const dvd_cdinfo_text *t, const int *num, int n,
 
 // --- the live side --------------------------------------------------------------
 
-// A disc was opened. `fd` is the drive (CD-Text is read from it, once, here: before the
-// read-ahead starts, so nothing queues behind it) or -1; `sheet` is a .cue's own text
+// A disc was opened. `fd` is the drive (CD-Text is read from it once, later, by the
+// read-ahead's thread; it must stay open until dvd_ra_stop()) or -1; `sheet` is a .cue's own text
 // or NULL; `toc` may be NULL when the layout is not known.
 void dvd_cdinfo_open(int fd, const dvd_cdinfo_toc *toc, const dvd_cdinfo_text *sheet,
                      const int *num, int n);

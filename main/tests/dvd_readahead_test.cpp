@@ -71,6 +71,14 @@ static void reset_src(void)
 	fail_all = 0;
 }
 
+static volatile int job_runs, job_fill, job_cpu0, job_ms;
+static void fake_job(void)
+{
+	job_fill = (int)fill; job_cpu0 = sched_getcpu() == 0;
+	usleep(job_ms * 1000);
+	job_runs++;
+}
+
 // ------------------------------------------------------------------ harness
 static int errs = 0;
 static void check(const char *what, long got, long want)
@@ -343,6 +351,40 @@ int main(void)
 			check("...and it is the sector asked for", stamp_of(jw), lba);
 			dvd_ra_stop();
 		}
+	}
+
+	// [12] dvd_ra_job(): a slow drive command (CD-Text, 6.4 s) is the worker's, and only
+	//      once the ring can carry playback through it.
+	printf("[12] a slow job runs on the worker, over a filled ring\n");
+	reset_src();
+	{
+		static uint8_t jw[8 * 2048];
+		job_runs = 0; job_ms = 300; per_call_ms = 2;
+		dvd_ra_start(fake_src, 100000);
+		long t0 = now_ms();
+		dvd_ra_job(fake_job, 512);
+		check("handing it over does not wait", now_ms() - t0 < 50, 1);
+		while (!job_fill && now_ms() - t0 < 2000) usleep(1000);
+		check("it waits for the sectors asked for", job_fill >= 512, 1);
+		usleep(5000);
+		check("the drive counts as busy: no probe", dvd_ra_source_busy(), 1);
+		int miss = 0;
+		for (uint32_t l = 0; l < 400; l += 8) miss += serve(jw, l, 8, 1) < 0;
+		check("playback carries on from the ring", miss == 0 && !job_runs, 1);
+		while (!job_runs && now_ms() - t0 < 3000) usleep(1000);
+		check("...on the worker's core", job_cpu0, 1);
+		uint32_t f0 = base + fill;
+		usleep(100000);
+		check("reading goes on after it", base + fill > f0, 1);
+		check("it runs once", job_runs, 1);
+		dvd_ra_stop();
+		job_runs = 0; job_fill = 0;
+		dvd_ra_start(fake_src, 100000); dvd_ra_job(fake_job, 100000); dvd_ra_stop();
+		dvd_ra_start(fake_src, 64); usleep(50000);
+		check("a stop drops it: not run on the next disc", job_runs, 0);
+		dvd_ra_job(fake_job, 512); usleep(400000);
+		check("a source shorter than that: once it is all read", job_runs, 1);
+		dvd_ra_stop();
 	}
 
 	check("idle: every request may be serviced (stock behaviour)", dvd_readahead_ready(123, 1, (uint64_t)-1, 8), 1);
