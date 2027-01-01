@@ -2908,6 +2908,12 @@ PGC pre/post execution.
 
 ---
 
+## Firmware model (soft CPU for the player's control functions) — ✅ HW, merge gate closed, not merged (2026-12-28)
+
+All phases are done and pass against v0.12.0: 41,337 → 34,257 ALMs (99 % → 82 %). Plan, gate and measurements:
+[`firmware_model.md`](firmware_model.md) (§7b gate, §7d last round). Not started, from the survey in §7c: LPCM on the audio
+engine, small data buffers, the reader's remaining decisions.
+
 ## DVD-VR recorder discs — ✅ MERGED PR #213 (2026-12-22); ✅ HIL with images incl. joins, mode changes, captions, the D2 −RW in the drive, by ear (2026-12-21); ✅ VR timeline MERGED PR #215 (✅ HIL 2026-12-23)
 
 Discs from set-top recorders and camcorders in **VR mode** (DVD-RW / DVD-RAM, rarely −R)

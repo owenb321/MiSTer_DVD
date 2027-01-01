@@ -82,17 +82,18 @@ emu_red() {   # $1 = label, $2 = sed on emu.sv, $3 = the message the failure mus
 }
 
 # host_flags
-hf_red R1 's@^            else               drive_busy <= 1.b0;$@            else               ;@'  '\[H3\]'
+hf_red R1 's@if (tmr == 11.d0) drive_busy <= 1.b0;@if (tmr == 11'"'"'d0) ;@'  '\[H3\]'
 hf_red R2 's@active <= (io_din == CMD);@active <= 1'"'"'b1;@'                                    '\[H5\]'
-hf_red R3 's@drive_busy <= io_din\[0\];@drive_busy <= drive_busy | io_din[0];@;s@tmr        <= io_din\[0\] ? HOLD : 29.d0;@tmr        <= HOLD;@' '\[H4\]'
-hf_red R12 's@parameter \[28:0\] HOLD = 29.d324_000_000@parameter [28:0] HOLD = 29'"'"'d81_000_000@' '\[H8\]'
+hf_red R3 's@drive_busy <= io_din\[0\];@drive_busy <= drive_busy | io_din[0];@;s@tmr        <= io_din\[0\] ? HOLD : 11.d0;@tmr        <= HOLD;@' '\[H4\]'
+hf_red R12 's@parameter \[10:0\] HOLD = 11.d1200@parameter [10:0] HOLD = 11'"'"'d300@' '\[H8\]'
+hf_red R13 's@else if (tick)    tmr@else              tmr@'                                        '\[H2\]'
 hf_red R4 's@active     <= 1.b0;          // one data word per transaction@;@'                 '\[H6\]'
 # transport_hud
 hud_red R5 's@else if (busy_warn \&\& (pop_tmr == 27.d0 || pop_type == 4.d13 ||@else if (1'"'"'b0 \&\& (pop_tmr == 27'"'"'d0 || pop_type == 4'"'"'d13 ||@' 'T14xa'
 hud_red R6 's@                    pop_type == 4.d13);@                    1'"'"'b0);@'                 'T14xb'
 hud_red R7 's@                                   pop_type == 4.d4 || pop_type == 4.d5 ||$@                                   pop_type == 4'"'"'d4 ||@' 'T14xe'
 # emu.sv seam
-emu_red R8  's@\.busy_warn    (drive_busy_w),@.busy_warn    (1'"'"'b0),@'                       'busy_warn'
+emu_red R8  's@iso_mode_w, drive_busy_w, stopped_w@iso_mode_w, 1'"'"'b0, stopped_w@'                       'busy_warn'
 emu_red R9  's@end else if (!img_streaming || drive_busy_w) begin@end else if (!img_streaming) begin@' 'does not hold on drive_busy_w'
 emu_red R10 's@\.io_din     (ext_bus\[31:16\]),\n    .drive_busy@X@;s@    \.drive_busy (drive_busy_w)@    .drive_busy (dbg_unused)@' 'host_flags.drive_busy'
 # DVD.qsf: a module Quartus is not told about does not exist

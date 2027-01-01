@@ -37,19 +37,14 @@ vvp "$SCR/scrub_sim" | tail -12 || rc=1
 $IV -o "$SCR/hud_sim" dvd/transport_hud.sv bench/dvd/transport_hud_tb.sv || rc=1
 vvp "$SCR/hud_sim" | grep -E "arrows|direction only|TRANSPORT_HUD_TB" || rc=1
 
-# ...and the ONE emu connection the benches cannot see. transport_hud has no way
-# to know a D-pad gesture is not a scrub: emu decides, on one line, and a wrong
-# FACT on a port connection is invisible to every module-level test (the issue
-# #81 lesson, and tools/check_subp_map_wiring.py is the precedent for gating it
-# by reading the file). Feeding dpad_pend_n here -- the TAP COUNT, which is what
-# it used to be -- would draw four taps as the fastest scrub tier.
-echo "-- emu wiring"
-if grep -qE '\.scrub_tier +\(trick_active \? trick_tier : hold_freeze \? hud_tier_w : 2.d0\)' dvd/emu.sv; then
-  echo "  ok  emu feeds no tier on the D-pad arm"
+# ...and the status line's own choice: a D-pad gesture is not a scrub and has no speed tier.
+# Feeding it the TAP COUNT, as it once did, would draw four taps as the fastest scrub tier.
+# The choice is the firmware's (dvd/fw/player.c hud_arrows); run_fw_hud.sh scores the arrows.
+echo "-- firmware"
+if grep -qF 'if (dp.state != DP_IDLE) return 2u + (dp.pend_dir ? 0u : 8u);' dvd/fw/player.c; then
+  echo "  ok  the D-pad gesture draws two plain arrows"
 else
-  echo "  FAIL: dvd/emu.sv must feed .scrub_tier 2'd0 while a D-pad gesture is pending"
-  echo "        (a tap count would render as a speed); found:"
-  grep -n "\.scrub_tier" dvd/emu.sv | sed 's/^/        /'
+  echo "  FAIL: dvd/fw/player.c hud_arrows must draw a pending D-pad gesture without a tier"
   rc=1
 fi
 

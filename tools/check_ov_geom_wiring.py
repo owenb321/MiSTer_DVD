@@ -23,10 +23,16 @@ import os
 import re
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from check_fw_io_wiring import ov_geo, with_hud  # noqa: E402
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 EMU = os.path.join(ROOT, "dvd", "emu.sv")
 
-OVERLAYS = ("transport_hud", "seek_bar", "idle_logo")
+OVERLAYS = ("transport_hud", "seek bar (dvd/ov_draw.sv, sized through IN_OV_GEO)",
+            "the idle logo (dvd/logo_draw.sv, bounced in IN_OV_GEO by dvd/fw/logo.h)")
+
+LOGO_BOX = "aw = o->g & OVG_WH, ah = (o->g >> OVG_H_SH) & OVG_WH;"
 
 
 def strip_comments(text):
@@ -41,8 +47,9 @@ def norm(text):
 
 def main():
     raw = open(EMU, encoding="utf-8").read()
-    src = norm(strip_comments(raw))
+    src = norm(with_hud(strip_comments(raw)))
 
+    logoh = norm(re.sub(r"/\*.*?\*/", " ", open(os.path.join(ROOT, "dvd", "fw", "logo.h")).read(), flags=re.S))
     fails = []
 
     def want(label, pattern, why):
@@ -99,6 +106,10 @@ def main():
     for port, val in (("act_h_i", "ov_ah"), ("act_w_i", "ov_aw"),
                       ("h_pos", "ov_hx"), ("v_pos", "ov_vy")):
         n = len(re.findall(r"\.%s *\( *%s *\)" % (port, val), src))
+        if port in ("act_h_i", "act_w_i"):
+            n += (ov_geo(strip_comments(raw)) or {}).get(port[:5]) == val
+            # the logo's box is the same word (IN_OV_GEO), read by its own firmware
+            n += (ov_geo(strip_comments(raw)) or {}).get(port[:5]) == val and LOGO_BOX in logoh
         if n != len(OVERLAYS):
             fails.append(
                 "%s: %d of %d overlays take %s. transport_hud, seek_bar and idle_logo must "
@@ -108,7 +119,7 @@ def main():
 
     # ⚠ The old literals must be gone from the overlay modules themselves, or a module
     # could take the port and ignore it.
-    for mod, lit in (("transport_hud", "X0"), ("seek_bar", "X0")):
+    for mod, lit in (("transport_hud", "X0"),):      # the bench oracle since the port
         path = os.path.join(ROOT, "dvd", "%s.sv" % mod)
         body = norm(strip_comments(open(path, encoding="utf-8").read()))
         if re.search(r"localparam \[11:0\] %s += 12'd104;" % lit, body):
@@ -117,6 +128,11 @@ def main():
         if not re.search(r"localparam \[11:0\] HS2_MIN += 12'd544;", body):
             fails.append("%s.sv: HS2_MIN (the 544 knee) is missing -- the HUD and the seek "
                          "bar must share one rule or they will not line up" % mod)
+
+    ovh = re.sub(r"/\*.*?\*/", " ", open(os.path.join(ROOT, "dvd", "fw", "ov.h")).read(), flags=re.S)
+    if not re.search(r"bw = w >= 544u \? 512u : 256u, x0 = \(\(w - bw\) & 0xfffu\) >> 1", ovh):
+        fails.append("dvd/fw/ov.h: ov_geo does not centre a 512/256 box on the 544 knee -- the "
+                     "HUD and the seek bar must share one rule or they will not line up")
 
     if fails:
         print("check_ov_geom_wiring: FAIL")

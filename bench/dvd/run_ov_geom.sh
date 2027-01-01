@@ -217,11 +217,10 @@ emu_red "M8 act_w_eff tied to a constant 720" \
 emu_red "M9 act_h_eff back to the raster resolution" \
   "s|assign      act_h_eff = (vsz_eff == 14'd0 \|\| vsz_eff >= {2'b0, act_vres}) ? act_vres|assign      act_h_eff = (1'b1) ? act_vres|"
 
-# M10 — an overlay loses the width connection (Quartus would tie the port low = a 0-wide
-#       window). idle_logo is picked deliberately: it is the one a reader is most likely
+# M10 — the firmware's overlays lose the box's width (IN_OV_GEO). The idle logo is picked deliberately: it is the one a reader is most likely
 #       to think of as idle-only and therefore exempt.
-emu_red "M10 idle_logo loses .act_w_i" \
-  "s|    \.act_w_i        (ov_aw),||"
+emu_red "M10 the logo's box loses its width" \
+  "s|logo_base, ov_aw\[10:0\],|logo_base, 11'd0,     |"
 
 # M11 — the vertical fill transform dropped, so an interlaced SIF disc mid-debounce (line
 #       repeat ON, 240p verdict not yet latched) would anchor to 240 on a 480-line window.

@@ -22,6 +22,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from check_forced_subs_wiring import strip_comments, squash  # noqa: E402
+from check_fw_io_wiring import with_hud  # noqa: E402
 
 
 def instance_port(src, module, port):
@@ -70,7 +71,7 @@ def main():
     map_p = os.path.join(root, 'dvd', 'subp_stream_map.sv')
     wk_p = sys.argv[3] if len(sys.argv) > 3 else os.path.join(root, 'dvd', 'fw', 'rd_walk.h')
     vt_p = os.path.join(root, 'dvd', 'fw', 'rd_vtsi.h')
-    emu = strip_comments(open(emu_p, encoding='utf-8', errors='replace').read())
+    emu = with_hud(strip_comments(open(emu_p, encoding='utf-8', errors='replace').read()))
     rdr = strip_comments(open(rdr_p, encoding='utf-8', errors='replace').read())
     hud = strip_comments(open(hud_p, encoding='utf-8', errors='replace').read())
     smap = strip_comments(open(map_p, encoding='utf-8', errors='replace').read())

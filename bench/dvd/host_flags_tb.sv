@@ -22,12 +22,15 @@ module host_flags_tb;
     integer errors = 0;
 
     localparam HOLD = 200;
-    host_flags #(.HOLD(29'd200)) dut (
-        .clk(clk), .rst_n(rst_n), .io_enable(io_enable), .io_strobe(io_strobe),
+    localparam TD = 4;
+    reg tick = 0; integer td = 0;           // one tick in TD clocks: HOLD is in ticks
+    always @(posedge clk) begin td <= (td == TD - 1) ? 0 : td + 1; tick <= (td == 0); end
+    host_flags #(.HOLD(11'd200)) dut (
+        .clk(clk), .tick(tick), .rst_n(rst_n), .io_enable(io_enable), .io_strobe(io_strobe),
         .io_din(io_din), .drive_busy(busy));
     // the default parameters, as emu.sv instantiates it
     wire busy_dflt;
-    host_flags dflt (.clk(clk), .rst_n(rst_n), .io_enable(1'b0), .io_strobe(1'b0),
+    host_flags dflt (.clk(clk), .tick(1'b0), .rst_n(rst_n), .io_enable(1'b0), .io_strobe(1'b0),
         .io_din(16'd0), .drive_busy(busy_dflt));
 
     task strobe(input [15:0] w);
@@ -59,12 +62,12 @@ module host_flags_tb;
         xact(16'h007E, 16'h0001, 1, 0);
         check("[H1] 0x7E + bit 0: busy", busy, 1'b1);
 
-        repeat (HOLD - 60) @(posedge clk); #1;
+        repeat ((HOLD - 60)*TD) @(posedge clk); #1;
         xact(16'h007E, 16'h0001, 1, 0);
-        repeat (HOLD - 60) @(posedge clk); #1;
+        repeat ((HOLD - 60)*TD) @(posedge clk); #1;
         check("[H2] refreshed inside HOLD: still busy", busy, 1'b1);
 
-        repeat (HOLD + 10) @(posedge clk); #1;
+        repeat ((HOLD + 10)*TD) @(posedge clk); #1;
         check("[H3] no refresh for HOLD: decayed", busy, 1'b0);
 
         xact(16'h007E, 16'h0001, 1, 0);
@@ -81,7 +84,7 @@ module host_flags_tb;
         rst_n = 0; @(posedge clk); #1; rst_n = 1; @(posedge clk); #1;
         check("[H7] reset clears it", busy, 1'b0);
 
-        check("[H8] default HOLD >= 8 s at 27 MHz", dflt.HOLD >= 29'd216_000_000, 1'b1);
+        check("[H8] default HOLD >= 8 s of 10 ms ticks", dflt.HOLD >= 11'd800, 1'b1);
 
         if (errors) $fatal(1, "HOST_FLAGS_TB: %0d FAILED", errors);
         $display("HOST_FLAGS_TB: ALL TESTS PASSED");

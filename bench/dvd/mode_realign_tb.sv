@@ -50,8 +50,11 @@ module mode_realign_tb;
 
   integer realign = 1;                   // 1 = the fixed module, 0 = the pre-fix path
 
-  mode_realign #(.WDOG(WDOG), .BLANK_MAX(BLANK_MAX), .MOUNT_SETTLE(SETTLE)) dut (
-    .clk(clk), .rst_n(rst_n),
+  // the DUT counts ticks: one every 4 clocks here, so the clock figures above hold to +-4
+  reg tick = 0; integer td = 0;
+  always @(posedge clk) begin td <= (td == 3) ? 0 : td + 1; tick <= (td == 0); end
+  mode_realign #(.WDOG(WDOG/4), .BLANK_MAX(BLANK_MAX/4), .MOUNT_SETTLE(SETTLE)) dut (
+    .clk(clk), .rst_n(rst_n), .tick(tick),
     .mode_edge(mode_edge),
     .in_title(in_title), .dvd_mode(dvd_mode), .lin_mode(lin_mode),
     .still_active(still_active), .hold_freeze(hold_freeze),

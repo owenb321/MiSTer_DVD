@@ -134,14 +134,16 @@
 `default_nettype none
 
 module mode_realign #(
-    parameter [23:0] WDOG      = 24'd13_500_000, // ~0.5 s @ 27 MHz clk_sys
-    parameter [25:0] BLANK_MAX = 26'd40_500_000, // ~1.5 s: the blank's hard ceiling
+    parameter integer WDOG     = 50,             // ~0.5 s, in ticks
+    parameter integer BLANK_MAX = 150,           // ~1.5 s: the blank's hard ceiling
     parameter [15:0] MOUNT_SETTLE = 16'hFFFF     // ~2.4 ms: video_live's stale HIGH
                                                  // after a mount (THE MOUNT WINDOW)
 ) (
     input  wire        clk,              // clk_sys (27 MHz)
     input  wire        rst_n,            // core reset_n — NOT pipe_rst_n: the arm has to
                                          // survive the very load_flush it causes
+
+    input  wire        tick,             // emu's 10 ms tick, one cycle
 
     input  wire        mode_edge,        // 1-cyc: a live raster-regime change (il_switch)
 
@@ -187,7 +189,8 @@ localparam [1:0] S_IDLE = 2'd0,   // nothing pending
                  S_ACK  = 2'd2;   // a seek is in flight
 
 reg  [1:0]  state;
-reg  [23:0] tmr;                  // watchdog countdown (frozen while hold_freeze)
+localparam integer TW = $clog2(WDOG + 1), BW = $clog2(BLANK_MAX + 1);
+reg  [TW-1:0] tmr;                // watchdog countdown, ticks (frozen while hold_freeze)
 reg  [31:0] tgt_rbn;              // the base, latched ONCE on the issuing cycle
 reg         issue_p;              // 1-cyc: our seek
 reg         dsi_fresh;            // dsi_nv_pck_lbn belongs to a parsed DSI, not to a flush
@@ -225,7 +228,7 @@ end
 always @(posedge clk) begin
     if (~rst_n) begin
         state       <= S_IDLE;
-        tmr         <= 24'd0;
+        tmr         <= {TW{1'b0}};
         tgt_rbn     <= 32'd0;
         issue_p     <= 1'b0;
         mode_switch <= 1'b0;
@@ -243,7 +246,7 @@ always @(posedge clk) begin
             // tgt_rbn would belong to the PREVIOUS disc. Cancel silently — emitting the
             // fallback here would add a second flush on top of the mount's.
             state <= S_IDLE;
-            tmr   <= 24'd0;
+            tmr   <= {TW{1'b0}};
         end else begin
             case (state)
             S_IDLE:
@@ -252,7 +255,7 @@ always @(posedge clk) begin
                 if (mode_edge && ~mount_win) begin   // inside the mount window: the
                     if (possible) begin               // mount's own trio covers it
                         state <= S_ARM;
-                        tmr   <= WDOG;
+                        tmr   <= WDOG[TW-1:0];
                     end else
                         mode_switch <= 1'b1;         // fallback: today's in-place trio
                 end
@@ -263,25 +266,25 @@ always @(posedge clk) begin
                 else if (can_issue) begin
                     tgt_rbn <= base;                         // latched ONCE
                     issue_p <= 1'b1;
-                    tmr     <= WDOG;
+                    tmr     <= WDOG[TW-1:0];
                     state   <= S_ACK;
                 end else if (~hold_freeze) begin
                     // A held scrub is not a timeout: its release issues a seek that
                     // satisfies this arm, so freeze the budget instead of spending it.
-                    if (tmr == 24'd0) begin
+                    if (~|tmr) begin
                         mode_switch <= 1'b1;
                         state       <= S_IDLE;
-                    end else
-                        tmr <= tmr - 24'd1;
+                    end else if (tick)
+                        tmr <= tmr - 1'd1;
                 end
 
             S_ACK:
                 if (ack_done)             state <= S_IDLE;
-                else if (tmr == 24'd0) begin
+                else if (~|tmr) begin
                     mode_switch <= 1'b1;                     // the seek never landed
                     state       <= S_IDLE;
-                end else
-                    tmr <= tmr - 24'd1;
+                end else if (tick)
+                    tmr <= tmr - 1'd1;
 
             default: state <= S_IDLE;
             endcase
@@ -295,33 +298,33 @@ end
 // (re-align or in-place fallback), and it outlives the arm by ~an order of magnitude (the
 // seek lands in ms; the decoder re-locks in ~a second).
 reg         blank_r;
-reg  [25:0] blank_tmr;
+reg  [BW-1:0] blank_tmr;     // ticks
 reg         vl_dropped;      // video_live has gone LOW since the blank started
 
 always @(posedge clk) begin
     if (~rst_n) begin
         blank_r    <= 1'b0;
-        blank_tmr  <= 26'd0;
+        blank_tmr  <= {BW{1'b0}};
         vl_dropped <= 1'b0;
     end else if (start_streaming) begin
         // A mount cuts to black and cold-starts on its own (flush trio + the decoder soft
         // reset), so it needs no help from here — and holding a blank across it would just
         // delay the new disc's first frame.
         blank_r    <= 1'b0;
-        blank_tmr  <= 26'd0;
+        blank_tmr  <= {BW{1'b0}};
         vl_dropped <= 1'b0;
     end else if (mode_edge && blank_en) begin
         // Re-triggers if another edge arrives mid-blank: the raster changed again, so the
         // window restarts. (The SEEK arm coalesces; the blank must not, or a second toggle
         // would uncover the transient it caused.)
         blank_r    <= 1'b1;
-        blank_tmr  <= BLANK_MAX;
+        blank_tmr  <= BLANK_MAX[BW-1:0];
         vl_dropped <= 1'b0;
     end else if (blank_r) begin
         if (~video_live)              vl_dropped <= 1'b1;
         if (vl_dropped && video_live) blank_r    <= 1'b0;   // first new-mode frame on screen
-        else if (blank_tmr == 26'd0)  blank_r    <= 1'b0;   // menu path + the safety ceiling
-        else                          blank_tmr  <= blank_tmr - 26'd1;
+        else if (~|blank_tmr)         blank_r    <= 1'b0;   // menu path + the safety ceiling
+        else if (tick)                blank_tmr  <= blank_tmr - 1'd1;
     end
 end
 

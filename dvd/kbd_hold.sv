@@ -22,12 +22,13 @@
 // ============================================================================
 `default_nettype none
 module kbd_hold #(
-    parameter integer BRIDGE   = 5_400_000,     // 200 ms at 27 MHz
-    parameter integer T_HOLD   = 10_800_000,    // 400 ms
-    parameter integer MAX_DOWN = 1_620_000_000  // 60 s with no event
+    parameter [12:0] BRIDGE   = 13'd21,         // 200 ms, in ticks (N ticks last N-1..N)
+    parameter  [6:0] T_HOLD   = 7'd40,          // 400 ms
+    parameter [12:0] MAX_DOWN = 13'd6000        // 60 s with no event
 ) (
     input  wire clk,
     input  wire rst_n,
+    input  wire tick,        // emu's 10 ms tick, one cycle
     input  wire press,       // pulse: key down
     input  wire release_,    // pulse: key up
     output reg  tap,         // pulse: a run shorter than T_HOLD ended
@@ -35,26 +36,26 @@ module kbd_hold #(
 );
     localparam [1:0] S_IDLE = 2'd0, S_DOWN = 2'd1, S_GAP = 2'd2;
     reg [1:0]  st;
-    reg [31:0] run_t;        // since the run's first press
-    reg [31:0] ev_t;         // since the last event (press: down time; release: gap)
+    reg [6:0]  run_t;        // ticks (saturating) since the run's first press
+    reg [12:0] ev_t;         // ticks since the last event (press: down time; release: gap)
 
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            st <= S_IDLE; run_t <= 32'd0; ev_t <= 32'd0; tap <= 1'b0; held <= 1'b0;
+            st <= S_IDLE; run_t <= 7'd0; ev_t <= 13'd0; tap <= 1'b0; held <= 1'b0;
         end else begin
             tap <= 1'b0;
-            if (st != S_IDLE && run_t != 32'hFFFFFFFF) run_t <= run_t + 32'd1;
-            if (st != S_IDLE && ev_t  != 32'hFFFFFFFF) ev_t  <= ev_t  + 32'd1;
+            if (tick && st != S_IDLE && ~&run_t) run_t <= run_t + 7'd1;
+            if (tick && st != S_IDLE && ~&ev_t)  ev_t  <= ev_t  + 13'd1;
             if (st != S_IDLE && run_t >= T_HOLD) held <= 1'b1;
             case (st)
-                S_IDLE: if (press) begin st <= S_DOWN; run_t <= 32'd0; ev_t <= 32'd0; end
+                S_IDLE: if (press) begin st <= S_DOWN; run_t <= 7'd0; ev_t <= 13'd0; end
                 S_DOWN: begin
-                    if (release_)               begin st <= S_GAP; ev_t <= 32'd0; end
-                    else if (press)             ev_t <= 32'd0;
+                    if (release_)               begin st <= S_GAP; ev_t <= 13'd0; end
+                    else if (press)             ev_t <= 13'd0;
                     else if (ev_t >= MAX_DOWN)  begin st <= S_IDLE; held <= 1'b0; end
                 end
                 S_GAP: begin
-                    if (press)                  begin st <= S_DOWN; ev_t <= 32'd0; end
+                    if (press)                  begin st <= S_DOWN; ev_t <= 13'd0; end
                     else if (ev_t >= BRIDGE) begin
                         st   <= S_IDLE;
                         tap  <= !held && (run_t < T_HOLD);

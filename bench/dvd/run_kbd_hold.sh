@@ -7,6 +7,7 @@
 #   M2 a hold also taps at its end (a 10 s jump after trick play) -> [2]
 #   M3 a lost release holds for ever                            -> [5]
 #   M4 nothing is ever held                                     -> [2]
+#   M5 the hold counts clocks, not ticks                        -> [1]
 #
 #   ./bench/dvd/run_kbd_hold.sh [--red]
 set -uo pipefail
@@ -16,6 +17,7 @@ rc=0
 iverilog -g2012 -o "$OUT/base.vvp" dvd/kbd_hold.sv bench/dvd/kbd_hold_tb.sv || exit 1
 log=$(vvp -n "$OUT/base.vvp" 2>&1)
 if grep -q '^PASS' <<<"$log"; then echo "PASS kbd_hold_tb"; else echo "FAIL kbd_hold_tb"; grep FAIL <<<"$log"; rc=1; fi
+python3 tools/check_tick10_wiring.py ${1:+--red} || rc=1
 if [ "${1:-}" = "--red" ]; then
   mut() {   # mut <id> <scenario> <old> <new>
     python3 - "$OUT/$1.sv" "$3" "$4" <<'PY' || { echo "[$1] FAIL: the mutation did not apply"; rc=1; return; }
@@ -31,6 +33,7 @@ PY
   mut M1 3 "else if (ev_t >= BRIDGE) begin" "else begin"
   mut M2 2 "tap  <= !held && (run_t < T_HOLD);" "tap  <= 1'b1;"
   mut M3 5 "else if (ev_t >= MAX_DOWN)  begin st <= S_IDLE; held <= 1'b0; end" "else if (1'b0)  begin st <= S_IDLE; held <= 1'b0; end"
+  mut M5 1 "if (tick && st != S_IDLE && ~&run_t)" "if (st != S_IDLE && ~&run_t)"
   mut M4 2 "if (st != S_IDLE && run_t >= T_HOLD) held <= 1'b1;" "if (1'b0) held <= 1'b1;"
 fi
 [ $rc = 0 ] && echo "run_kbd_hold: PASS" || echo "run_kbd_hold: FAIL"

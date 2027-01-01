@@ -21,6 +21,7 @@
 #                (adds +XHEX=<image>.xhex, the FW_HEX image's XMEM half, for fw_xmem_bm.svh)
 #   fw_par <cmd...>              run in the background, at most FW_JOBS at once
 #   fw_par_wait                  wait for all of them
+#   fw_ov_xspan <lst>            the overlays' code is contiguous in XMEM
 
 if [ -z "${FW_SIM:-}" ]; then
     if command -v verilator >/dev/null 2>&1; then FW_SIM=verilator; else FW_SIM=iverilog; fi
@@ -53,6 +54,21 @@ fw_sim_build() {
 fw_sim_run() { local d=$1 t=$2 x=(); shift 2
     [ -s "$d/xhex" ] && x=("+XHEX=$(cat "$d/xhex")")
     timeout "$t" "$d/sim" "${x[@]}" "$@" >"$d/sim.log" 2>&1; }
+
+# the overlays' code (ov_*, hud_*: link.ld .xtext.ov) is in the XMEM window and contiguous, so a
+# turn's lines never alias each other in the I-cache. $1 = lst; silent when it is absent (no
+# toolchain here). The string tables are data and live elsewhere.
+fw_ov_xspan() {
+    [ -s "$1" ] || return 0
+    python3 - "$1" <<'P'
+import re, sys
+f = sorted((int(m[1], 16), m[2]) for m in (re.match(r'^([0-9a-f]{8}) <(\S+)>:', l) for l in open(sys.argv[1])) if m)
+ov = [i for i, (a, n) in enumerate(f) if re.match(r'(ov|hud)_', n) and not re.match(r'(hud_(lbl|asp|ab|evt|lv[tm])|ov_turn)$', n)
+      and a >= 0x40000000]
+bad = [n for a, n in f if re.match(r'(ov|hud)_(?!(trk|unwanted|fill|wanted)\b)', n) and a < 0x40000000]
+sys.exit(0 if len(ov) >= 20 and not bad and ov[-1] - ov[0] == len(ov) - 1 else 1)
+P
+}
 
 fw_par() {
     while [ "$(jobs -rp | wc -l)" -ge "$FW_JOBS" ]; do wait -n; done

@@ -48,11 +48,11 @@
 `default_nettype none
 
 module aspect_ctl #(
-    parameter CLK_HZ    = 27_000_000,
-    parameter SETTLE_MS = 250
+    parameter [5:0] SETTLE = 6'd25               // the quiet window: 250 ms, in ticks
 ) (
     input  wire       clk,
     input  wire       rst_n,
+    input  wire       tick,           // emu's 10 ms tick, one cycle
 
     input  wire       aspct_edge,     // B15 press
     input  wire       analog_live,    // the analog raster is engaged
@@ -66,13 +66,11 @@ module aspect_ctl #(
     output reg  [1:0] evt_val         // the value it is MOVING TO, valid at evt
 );
 
-    localparam integer SETTLE_TICKS = (CLK_HZ / 1000) * SETTLE_MS;
-
     reg [1:0] ar_t, aa_t;             // targets: move on every press
     reg [1:0] ar_p, aa_p;             // published: follow once settled
     reg       ar_own, aa_own;         // 1 = the button owns this control
     reg [1:0] osd_ar_q, osd_aa_q;
-    reg [31:0] settle;
+    reg [5:0] settle;
 
     // The button owns the value only while ar_own/aa_own; otherwise the OSD's
     // own bits pass straight through, so a fresh core (or a user who just
@@ -92,7 +90,7 @@ module aspect_ctl #(
             ar_p <= 2'd0; aa_p <= 2'd0;
             ar_own <= 1'b0; aa_own <= 1'b0;
             osd_ar_q <= 2'd0; osd_aa_q <= 2'd0;
-            settle <= 32'd0;
+            settle <= 6'd0;
             evt <= 1'b0; evt_analog <= 1'b0; evt_val <= 2'd0;
         end else begin
             evt      <= 1'b0;
@@ -106,7 +104,7 @@ module aspect_ctl #(
             if (aspct_edge) begin
                 evt        <= 1'b1;
                 evt_analog <= analog_live;
-                settle     <= SETTLE_TICKS[31:0];
+                settle     <= SETTLE;
                 if (analog_live) begin
                     // ⚠ Taking ownership and publishing are SEPARATE. aa_own
                     // gates the output immediately, so aa_p must already hold
@@ -130,10 +128,10 @@ module aspect_ctl #(
                                       : ((osd_ar >= 2'd2) ? 2'd0 : osd_ar + 2'd1);
                     ar_own  <= 1'b1;
                 end
-            end else if (settle != 32'd0) begin
-                settle <= settle - 32'd1;
+            end else if (tick && settle != 6'd0) begin
+                settle <= settle - 6'd1;
                 // publish exactly once, on the last tick of the quiet window
-                if (settle == 32'd1) begin
+                if (settle == 6'd1) begin
                     ar_p <= ar_t;
                     aa_p <= aa_t;
                 end

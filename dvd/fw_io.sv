@@ -34,6 +34,9 @@
 //   0x2000_7FFF                       share rw_we / rw_addr / rw_wdata, as does
 //   0x2000_8000 ..     RW window 3 (RW_EN=1): the same, to nav_pci's hw_* port (§4n)
 //   0x2000_BFFF
+//   0x2000_C000 ..     the overlay window (RW_EN=1), WRITE ONLY: word k -> dvd/ov_draw.sv's
+//   0x2000_C1FF                       address k (k < 128), one cycle, never waits. A read is
+//                                     an IO_ERR, as is a partial write.
 //
 // ★ Stamped events, so the firmware can ORDER what happened inside one loop pass: an
 // event is "taken" when its pulse arrives with its bit clear (or in the clearing cycle),
@@ -104,7 +107,9 @@ module fw_io #(
     // the HLI window (nav_pci), likewise
     output                      hw_stb,
     input                       hw_ack,
-    input             [31:0]    hw_rdata
+    input             [31:0]    hw_rdata,
+    // the overlay window: ov_we for one cycle, address rw_addr[8:2], data rw_wdata
+    output                      ov_we
 );
     reg [31:0] cycles = 0;
     always @(posedge clk) cycles <= cycles + 32'd1;
@@ -128,14 +133,16 @@ module fw_io #(
     wire           a_rw   = a_win && io_addr[15:14] == 2'd0;
     wire           a_vw   = a_win && io_addr[15:14] == 2'd1;
     wire           a_hw   = a_win && io_addr[15:14] == 2'd2;
+    wire           a_ov   = (RW_EN != 0) && io_addr[31:9] == 23'h100060 && io_we && io_sel == 4'hF;
     wire           a_ok   = a_in & ~io_we | a_out & io_we | (a_cyc | a_err | a_cst) & ~io_we
                           | a_ev | a_pul & io_we | a_cs
-                          | a_eo | (a_es | a_ed) & ~io_we | a_win;
+                          | a_eo | (a_es | a_ed) & ~io_we | a_win | a_ov;
     wire           acc    = io_stb & ~io_ack;
     assign rw_stb   = acc & a_rw;
     assign vw_stb   = acc & a_vw;
     assign hw_stb   = acc & a_hw;
     wire           w_ack  = a_hw ? hw_ack : a_vw ? vw_ack : rw_ack;
+    assign ov_we    = acc & a_ov;
     assign rw_we    = io_we;
     assign rw_addr  = io_addr[13:2];
     assign rw_wdata = io_wdata;

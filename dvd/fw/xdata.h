@@ -19,4 +19,7 @@ typedef struct { uint32_t lba, blocks; } xt_ext_t;
 typedef struct { uint32_t ifo, bup, mnu, mblk; } xt_row_t;   /* VTSI, its .BUP, the menu VOB */
 
 static FW_XDATA xt_ext_t xd_ext[MAXEXT];      /* every title VOB, in directory order (rd_mount.h) */
+/* the loaded PGC's cells' first sectors (written by rd_walk.h, read for ov.h's notches), at a
+ * fixed address (link.ld): the benches read and write it there */
+static __attribute__((section(".xdata.cf"))) uint32_t xd_cfirst[256];
 static FW_XDATA xt_row_t xd_row[100];         /* the title sets, by the name's two digits (rd_sel.h) */

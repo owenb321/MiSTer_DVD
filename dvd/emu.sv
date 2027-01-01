@@ -354,6 +354,7 @@ wire        fw_vw_stb, fw_vw_ack;
 wire [31:0] fw_vw_rdata;
 // The HLI window (4n), 0x2000_8000: nav_pci_inst's hw_* port, sharing the same three
 wire        fw_hw_stb, fw_hw_ack;
+wire        fw_ov_we;                 // the overlay window (dvd/ov_draw.sv): address and data shared
 wire [31:0] fw_hw_rdata;
 wire        hli_ovr;          // sticky: an HLI commit the firmware had not taken was overwritten
 wire        rd_toc_w;         // a DVD-VR image's track table, one word a strobe (its data: fw_rw_wdata)
@@ -400,7 +401,7 @@ wire fields_eff = interlaced_eff & ~p240_eff;
 // to it. transport_hud / seek_bar / idle_logo each used to derive `pal_mode ? 576 : 480`
 // privately; on the 240p raster that is 2x too tall and puts the status line, the seek bar
 // and the logo's bounce box off the bottom of the screen.
-// ⚠ idle_logo is NOT an idle-only consumer any more: logo_vis is
+// ⚠ idle_logo is NOT an idle-only consumer any more: logo_base is
 // `saver_on_w || stopped_w || (!media_seen && ...)`, so the SCREENSAVER and STOP both show
 // the logo over a mounted, playing title -- i.e. over a SIF disc in 240p. Two ordinary,
 // reachable states, not just the boot screen.
@@ -811,7 +812,7 @@ parameter CONF_STR = {
     // has 75 VTS). Bits [31:28] are left DEAD one release so stale per-core
     // saved status can't re-arm a title override (the O[14] retirement pattern).
     // Subtitle: DVD subpicture overlay (dvd/spu_decode.sv + dvd/subpic_blend.sv),
-    // authored IFO palette (dvd/pgc_palette.sv). Phase-10: on/off + track are now
+    // authored IFO palette (dvd/fw/pal.h). Phase-10: on/off + track are now
     // the gamepad Subtitle (B8) cycle button (off -> track 0..N-1 -> off), bounded
     // by the IFO subpicture-stream count. Bits O[15] and O[26:24] are freed.
     // Player Language: one setting drives the DVD player's three language
@@ -1338,6 +1339,17 @@ hps_io #(.CONF_STR(CONF_STR), .BLKSZ(4)) hps_io_inst (
     .TIMESTAMP      (hps_timestamp)
 );
 
+// THE 10 ms TICK. Everything in this file that waits a tenth of a second or more counts this,
+// not clk_sys: a dozen 24..30-bit counters did (docs/firmware_model.md 7d "The slow timers").
+// A wait of N ticks lasts N-1..N of them; a shift of the phase between two timers means nothing
+// at these lengths. Free-running, power-up init only.
+reg [18:0] tick_div = 19'd0;
+reg        tick10   = 1'b0;
+always @(posedge clk_sys) begin
+    tick10   <= (tick_div == 19'd269_999);
+    tick_div <= (tick_div == 19'd269_999) ? 19'd0 : tick_div + 19'd1;
+end
+
 // =========================================================================
 // TELEMETRY BRIDGE (core -> HPS, dvd/dvd_telem.sv)
 // -------------------------------------------------------------------------
@@ -1374,11 +1386,12 @@ assign ext_bus[15:0] = trc_drive ? trc_dout : snap_drive ? snap_dout : telem_dou
 // reply bus). drive_busy: the optical drive holds a disc but is too busy to answer --
 // on a CD-i disc put in while the core runs, udev's blkid fails reads on it for
 // ~60-90 s (docs/vcd_svcd.md §3b). It shows "DRIVE BUSY" (transport_hud) and pauses
-// the UNSUPPORTED IMAGE watchdog below. Decays to 0 ~3 s after the Main's last
+// the UNSUPPORTED IMAGE watchdog below. Decays to 0 ~12 s after the Main's last
 // refresh, and stock Main never sends it.
 wire drive_busy_w;
 host_flags host_flags_inst (
     .clk        (clk_sys),
+    .tick       (tick10),
     .rst_n      (reset_n),
     .io_enable  (ext_bus[34]),
     .io_strobe  (ext_bus[33]),
@@ -1664,13 +1677,13 @@ end
 // One-shot per FPGA configuration (the counter saturates and nothing resets
 // it, so OSD-menu Reset can't re-fire it), and disc_ever has no reset term
 // (power-up init only) so a played-then-reset session never pops it either.
-localparam [24:0] OSD_T_FIRE = 25'd24_300_000;   // ~0.90 s @ 27 MHz
-localparam [24:0] OSD_T_END  = 25'd27_000_000;   // ~1.00 s (100 ms pulse)
+localparam [6:0] OSD_T_FIRE = 7'd90;             // 0.90 s, in tick10s
+localparam [6:0] OSD_T_END  = 7'd100;            // 1.00 s (100 ms pulse)
 
 reg        osd_btn      = 1'b0;
 reg        hps_rst_seen = 1'b0;   // status[0] observed high since power-up
 reg        disc_ever    = 1'b0;   // any nonzero-size mount since power-up
-reg [24:0] osd_wait     = 25'd0;
+reg [6:0]  osd_wait     = 7'd0;
 
 // ⚠ DVD-FORK FIX (issue #48): osd_btn must also be gated on ~status[0]. The
 // counter advances only while status[0] is low, but the button was a pure decode
@@ -1682,8 +1695,8 @@ reg [24:0] osd_wait     = 25'd0;
 always @(posedge clk_sys) begin
     if (img_mounted[0] && img_size != 64'd0) disc_ever <= 1'b1;
     if (status[0])                           hps_rst_seen <= 1'b1;
-    if (hps_rst_seen && !status[0] && osd_wait != OSD_T_END)
-        osd_wait <= osd_wait + 25'd1;
+    if (tick10 && hps_rst_seen && !status[0] && osd_wait != OSD_T_END)
+        osd_wait <= osd_wait + 7'd1;
     osd_btn <= (osd_wait >= OSD_T_FIRE) && (osd_wait != OSD_T_END)
                && !disc_ever && !status[0];
 end
@@ -1728,10 +1741,6 @@ wire       saver_on_w;       // screensaver owns the screen
 // Declared HERE for the same reason as stopped_w above: the transport block's
 // frame-step guard reads it ~250 lines before the instance.
 wire       hold_freeze;      // a held seek gesture owns the freeze, not pause_q
-// transport_hud's pause-scoped HUD visibility (seeded at the pause edge, toggled by
-// B9). Declared here because seek_bar is instanced BEFORE transport_hud drives it.
-wire       hud_pause_show_w;
-wire       hud_persist_w;     // ...and its PLAYBACK-scoped sibling (seek_bar follows it)
 // core -> Main requests (B19..B21). Declared here because the dvd_telem
 // instance reads them ~500 lines before the block that drives them, and
 // emu.sv has no `default_nettype none`.
@@ -1801,8 +1810,8 @@ wire       chap_edge_dir_w;          // 1 = Next, 0 = Prev
 // with no further press, ONE chap_pulse fires carrying the net direction/magnitude,
 // so a rapid multi-press jumps straight to the destination chapter.
 reg  signed [5:0] chap_net;          // pending net chapters (+next / -prev), saturating
-reg  [23:0] chap_timer;              // debounce countdown (clk_sys ticks; 0 = idle)
-localparam [23:0] CHAP_DEBOUNCE = 24'd13_500_000;  // ~500 ms @ 27 MHz clk_sys
+reg  [5:0]  chap_timer;              // debounce countdown (tick10s; 0 = idle)
+localparam [5:0] CHAP_DEBOUNCE = 6'd50;           // ~500 ms, in tick10s
 // |chap_net| as an unsigned magnitude (part-select of an expression isn't legal).
 wire [5:0] chap_net_abs = chap_net[5] ? (6'd0 - chap_net) : chap_net;
 wire       chap_at_start;            // 1 = <~5 s into the current chapter (from DSI
@@ -1969,22 +1978,22 @@ wire [7:0]  chap_proj_clamp = (chap_proj_raw < 10'sd1)                       ? 8
 // the burst firing and the reader resolving cur_pgm. Idle -> the real chapter.
 reg  [7:0]  chap_disp_hold;
 reg         chap_disp_act;
-reg  [24:0] chap_disp_tmr;
+reg  [6:0]  chap_disp_tmr;
 always @(posedge clk_sys or negedge reset_n) begin
     if (!reset_n) begin
         chap_disp_hold <= 8'd0;
         chap_disp_act  <= 1'b0;
-        chap_disp_tmr  <= 25'd0;
+        chap_disp_tmr  <= 7'd0;
     end else if (start_streaming) begin
         chap_disp_act  <= 1'b0;                       // fresh load clears the hold
-    end else if (chap_timer != 24'd0 && chap_net != 6'sd0 && burst_cur != 8'd0 && !toc_vr) begin
+    end else if (chap_timer != 6'd0 && chap_net != 6'sd0 && burst_cur != 8'd0 && !toc_vr) begin
         chap_disp_hold <= chap_proj_clamp;            // live preview during debounce
         chap_disp_act  <= 1'b1;
-        chap_disp_tmr  <= 25'd27_000_000;             // ~1 s @ 27 MHz settle timeout
+        chap_disp_tmr  <= 7'd100;                     // ~1 s settle timeout, in tick10s
     end else if (chap_disp_act) begin
         // burst fired (or cancelled): hold the target until the reader lands on it
-        if (burst_cur == chap_disp_hold || chap_disp_tmr == 25'd0) chap_disp_act <= 1'b0;
-        else chap_disp_tmr <= chap_disp_tmr - 25'd1;
+        if (burst_cur == chap_disp_hold || chap_disp_tmr == 7'd0) chap_disp_act <= 1'b0;
+        else if (tick10) chap_disp_tmr <= chap_disp_tmr - 7'd1;
     end
 end
 wire [7:0]  hud_cur_ch = chap_disp_act ? chap_disp_hold : burst_cur;
@@ -2066,9 +2075,9 @@ kbd_map kbd_map_inst (
 // NOT claim FF/REW (a .mpg, a VCD, a menu) the raw press pulse still jumps at once, as
 // before; there kbd_*_held reaches trick play too, which ignores it (`allowed` low).
 wire       kbd_ff_tap, kbd_ff_held, kbd_rew_tap, kbd_rew_held;
-kbd_hold kbd_hold_ff  (.clk(clk_sys), .rst_n(reset_n), .press(kbd_joy[13]), .release_(kbd_rel[0]),
+kbd_hold kbd_hold_ff  (.clk(clk_sys), .rst_n(reset_n), .tick(tick10), .press(kbd_joy[13]), .release_(kbd_rel[0]),
                        .tap(kbd_ff_tap),  .held(kbd_ff_held));
-kbd_hold kbd_hold_rew (.clk(clk_sys), .rst_n(reset_n), .press(kbd_joy[14]), .release_(kbd_rel[1]),
+kbd_hold kbd_hold_rew (.clk(clk_sys), .rst_n(reset_n), .tick(tick10), .press(kbd_joy[14]), .release_(kbd_rel[1]),
                        .tap(kbd_rew_tap), .held(kbd_rew_held));
 wire kbd_ff_jump  = trick_claim ? kbd_ff_tap  : kbd_joy[13];
 wire kbd_rew_jump = trick_claim ? kbd_rew_tap : kbd_joy[14];
@@ -2355,7 +2364,7 @@ always @(posedge clk_sys or negedge reset_n) begin
         chap_dir     <= 1'b0;
         chap_mag     <= 5'd1;
         chap_net     <= 6'sd0;
-        chap_timer   <= 24'd0;
+        chap_timer   <= 6'd0;
         angle_pulse  <= 1'b0;
         nav_up_p     <= 1'b0;
         nav_dn_p     <= 1'b0;
@@ -2528,7 +2537,7 @@ always @(posedge clk_sys or negedge reset_n) begin
         // through each one. (D-pad L/R = time scrub, handled by the scrub FSM below.)
         if (start_streaming) begin
             chap_net   <= 6'sd0;
-            chap_timer <= 24'd0;
+            chap_timer <= 6'd0;
         end else if ((cell_ready || toc_nav_on) && !menu_active && !in_title_menu &&
                      (chnext_edge || chprev_edge)) begin
             // register the press (next wins if both edges land the same cycle) and
@@ -2540,16 +2549,16 @@ always @(posedge clk_sys or negedge reset_n) begin
             end
             chap_timer <= CHAP_DEBOUNCE;
             pause_q    <= 1'b0;                       // chapter skip resumes playback
-        end else if (chap_timer != 24'd0) begin
-            chap_timer <= chap_timer - 24'd1;
-            if (chap_timer == 24'd1 && chap_net != 6'sd0) begin
+        end else if (tick10 && chap_timer != 6'd0) begin
+            chap_timer <= chap_timer - 6'd1;
+            if (chap_timer == 6'd1 && chap_net != 6'sd0) begin
                 // window closed with a pending move -> fire the burst.
                 chap_pulse <= 1'b1;
                 chap_dir   <= (chap_net > 6'sd0);
                 chap_mag   <= chap_net_abs[4:0];
                 chap_net   <= 6'sd0;
                 pause_q    <= 1'b0;
-            end else if (chap_timer == 24'd1) begin
+            end else if (chap_timer == 6'd1) begin
                 chap_net   <= 6'sd0;                  // net cancelled out (equal +/-)
             end
         end
@@ -2700,9 +2709,6 @@ wire [31:0] dsi_tbl_rdata;
 // hold_freeze is declared with stopped_w far above -- the transport block's
 // frame-step guard reads it ~250 lines before this instance.
 wire        dpad_pend, dpad_pend_dir, dpad_pend_evt, dpad_pend_fail;
-wire [1:0]  dpad_pend_n;
-wire [6:0]  dpad_pend_min;
-wire [2:0]  dpad_pend_sec;
 wire        dpad_jump_fire, dpad_jump_dir;
 wire [31:0] dpad_jump_base, dpad_jump_off;
 // TIME seek (Phase 8b reopened, issue #127): a fired D-pad gesture carries its
@@ -2721,18 +2727,16 @@ wire        ifo_bup_vmg_w, ifo_bup_vts_w, ifo_nogood_w;
 // ...and a HELD scrub's time (dvd/scrub_ctrl.sv): the preview, and on release in
 // a DVD title the time the reader seeks to (seek_rbn stays its fallback).
 wire        scrub_tm_req;           // pulses WITH scrub_seek_pulse
-wire [13:0] fw_pulse;               // fw_io_inst PULSE (NPULSE wide): {ab evt, ab fire, trick tailend, go, exit, enter,
+wire [15:0] fw_pulse;               // fw_io_inst PULSE (NPULSE wide): {sub step, aud step, ab evt, ab fire, trick tailend, go, exit, enter,
                                     //  toc fire_end, toc fire, dpad fail, evt, fire, jump ack, tm_req, seek}
 wire        fw_jump_ack = fw_pulse[2];
 wire [16:0] scrub_tgt_secs;
-wire        scrub_tgt_ok;           // a held scrub's time target exists (hold + linger)
 // A-B repeat shares scrub_ctrl's ONE jump port with the D-pad fixed-time seek.
 // Both are the player firmware now (dvd/fw/ab.h, dvd/fw/dpad.h) and share ONE set
 // of jump words (OUT_DPAD_BASE/OFF, OUT_DPAD [14] = direction): the firmware writes
 // A-B's loop-back when both fire in a pass, as this mux's A-B priority did (its jump
 // is AUTOMATIC, the D-pad's a press the user can repeat), and its direction 0.
 wire        ab_jump_fire;                // fw_pulse[12], PULSE_AB_FIRE
-wire [1:0]  ab_state_w;                  // OUT_DPAD [16:15]
 wire        ab_evt_w;                    // fw_pulse[13], PULSE_AB_EVT
 // Audio-CD track skip is the THIRD producer on this port (declared here so the
 // mux can see it; DRIVEN by toc_store's output stage, instantiated further down,
@@ -2755,8 +2759,6 @@ wire        bar_active_w;                          // Phase 11: seek-bar visible
 wire [31:0] bar_base_rbn_w, bar_tgt_rbn_w;         // Phase 11: bar fill + cursor
 wire [31:0] title_first_rbn_w, title_last_rbn_w;
 wire [31:0] title_start_rbn_w, title_end_rbn_w;   // PROGRAM ends (2f)
-wire [1:0]  hud_tier_w;                            // Phase 11: scrub speed tier
-wire        hud_dir_w;                             // Phase 11: scrub direction
 // LINEAR playback (raw VCD/SVCD .bin, flat .mpg/.VOB) -- i.e. everything the
 // DVD cell layer does not own. dvd/mode_realign.sv wants the same predicate, so
 // it is named once here rather than spelled out at each use.
@@ -2764,8 +2766,6 @@ wire        lin_mode_w = lin_seek_ok_w && !cell_ready;
 wire [23:0] lin_blk10_w;                           // blocks per 10 s of file
 wire        lin_blk10_ok_w;
 wire [16:0] lin_total_secs_w;                      // (cur/prev secs: inside the firmware)
-wire        lin_time_ok_w, lin_prev_ok_w;
-wire [31:0] lin_cur_bcd_w, lin_tot_bcd_w, lin_prev_bcd_w, seek_prev_time_w;
 // =========================================================================
 // AUDIO-CD TRACKS — dvd/toc_store.sv + dvd/fw/toc.h (was dvd/cdda_toc.sv)
 // =========================================================================
@@ -3042,17 +3042,12 @@ wire pause_aud = pause_q | hold_freeze | stopped_w;
 // sends it (TIMESTAMP stays 0). See docs/dvd_vm.md "DVD-game entropy".
 wire [32:0] hps_timestamp;
 reg  [31:0] entropy_ctr = 32'd0;
-reg  [24:0] sec_div     = 25'd0;
+reg  [6:0]  sec_div     = 7'd0;            // tick10s
 reg         sec_tick    = 1'b0;
 always @(posedge clk_sys) begin
     entropy_ctr <= entropy_ctr + 32'd1;
-    if (sec_div == 25'd26_999_999) begin   // clk_sys = 27 MHz -> 1 Hz
-        sec_div  <= 25'd0;
-        sec_tick <= 1'b1;
-    end else begin
-        sec_div  <= sec_div + 25'd1;
-        sec_tick <= 1'b0;
-    end
+    sec_tick    <= tick10 && (sec_div == 7'd99);          // 1 Hz
+    if (tick10) sec_div <= (sec_div == 7'd99) ? 7'd0 : sec_div + 7'd1;
 end
 wire vm_entropy_stir = |(joy_eff ^ joy_prev);      // any gamepad/key edge = user timing
 // Seed = mount-instant counter XOR the wall clock (both halves of it, so a
@@ -3252,7 +3247,7 @@ wire [3:0] audio_ntracks_w;
 wire [5:0] subp_ntracks_w;                   // 1..32 (spec max); a CLAIM, see below
 wire [2:0] attr_a_fmt_w;
 wire [15:0] attr_a_lang_w, attr_s_lang_w;
-wire       hud_aud_step_w, hud_sub_step_w;   // from transport_hud_inst
+wire       hud_aud_step_w, hud_sub_step_w;   // from the firmware (hud.h)
 wire       hud_hidden_w;                     // saver / stage-2 Stop (assigned below)
 wire       aud_step_w = hud_aud_step_w & ~hud_hidden_w;
 wire       sub_step_w = hud_sub_step_w & ~hud_hidden_w;
@@ -3459,16 +3454,16 @@ aud_stream_map aud_stream_map_inst (
 //   can't manufacture a stale-vs-new edge. User/SetSTN switches outside a load are
 //   untouched — including on linear .VOB/.mpg (map_valid=0 = identity map there).
 reg        aud_jw;
-reg [23:0] aud_jw_tmr;
+reg [5:0]  aud_jw_tmr;                       // tick10s: all ones = 0.63 s
 always @(posedge clk_sys or negedge reset_n) begin
     if (!reset_n) begin
-        aud_jw <= 1'b0; aud_jw_tmr <= 24'd0;
+        aud_jw <= 1'b0; aud_jw_tmr <= 6'd0;
     end else if (start_streaming | seek_ack | jump_ack) begin
-        aud_jw <= 1'b1; aud_jw_tmr <= 24'd0;
+        aud_jw <= 1'b1; aud_jw_tmr <= 6'd0;
     end else if (pgc_loaded | (&aud_jw_tmr)) begin
         aud_jw <= 1'b0;
     end else if (aud_jw) begin
-        aud_jw_tmr <= aud_jw_tmr + 24'd1;
+        if (tick10) aud_jw_tmr <= aud_jw_tmr + 6'd1;
     end
 end
 reg [2:0] aud_track_eff_q;
@@ -3808,6 +3803,7 @@ wire dmx_jn_go;          // one clk: release it (the next stream starts)
 wire lin_junction;       // one clk: the drained junction's flush -> flush_ctl
 mode_realign mode_realign_i (
     .clk             (clk_sys),
+    .tick             (tick10),
     .rst_n           (reset_n),         // NOT pipe_rst_n: the arm must survive its
                                         // own load_flush
     // DVD-FORK (native 240p): a p240 engage/disengage changes the raster under live
@@ -3991,12 +3987,12 @@ wire dmx_rlgn_go = dmx_rlgn_arm & pipe_rst_n;   // one cycle: the demux's first 
 // vbuf-write stall and the ring has no restoring force (drained once, parked at 0,
 // permanent skipping). The cap must stay engaged; only a BOUNDED, ring-closed
 // release is safe.
-reg [24:0] menu_aud_tmr;                       // ~0.7 s at 27 MHz
-wire       menu_aud_live = (menu_aud_tmr != 25'd0);
+reg [6:0]  menu_aud_tmr;                       // ~0.7 s, in tick10s
+wire       menu_aud_live = (menu_aud_tmr != 7'd0);
 always @(posedge clk_sys) begin
-    if (!reset_n)                   menu_aud_tmr <= 25'd0;
-    else if (rf_aud_valid)          menu_aud_tmr <= 25'd18_900_000;
-    else if (menu_aud_live)         menu_aud_tmr <= menu_aud_tmr - 25'd1;
+    if (!reset_n)                   menu_aud_tmr <= 7'd0;
+    else if (rf_aud_valid)          menu_aud_tmr <= 7'd70;
+    else if (tick10 && menu_aud_live) menu_aud_tmr <= menu_aud_tmr - 7'd1;
 end
 reg  aud_ring_low;                             // hysteresis: <6 frames low, >=12 ok
 always @(posedge clk_sys) begin
@@ -4245,7 +4241,7 @@ dvd_iso_reader dvd_iso_reader_inst (
     .stream_valid   (stream_valid),
     .busy           (reader_busy),        // FIFO backpressure + menu VBUF cap (below)
 
-    .pal_we         (pgc_pal_we),         // PGC palette stream -> pgc_palette
+    .pal_we         (pgc_pal_we),         // the raw palette stream: the benches' (the core's is OV_PAL)
     .pal_waddr      (pgc_pal_waddr),
     .pal_wdata      (pgc_pal_wdata),
     .pgc_ctl_we     (pgc_ctl_we),         // PGC subp/audio control stream (shared bus)
@@ -4469,10 +4465,10 @@ css_detect #(.LATCH_HITS(16), .LEAK_CLEAN(64)) css_det (
 // And the latch now SELF-RETRACTS on video_live: the message asserts "this image
 // never produces a picture", so a decoded frame disproves it by construction and
 // it must not outlive that. Belt-and-braces against any future timing surprise.
-localparam [29:0] IMG_WD   = 30'd540_000_000;      // ~20 s of ACTIVE streaming @ 27 MHz
-localparam [24:0] IMG_IDLE = 25'd13_500_000;       // ~0.5 s with no delivered data = stalled
-reg [29:0] img_wd_cnt;
-reg [24:0] img_idle_cnt;                           // saturating "time since last sector byte"
+localparam [10:0] IMG_WD   = 11'd2000;             // ~20 s of ACTIVE streaming, in tick10s
+localparam [5:0]  IMG_IDLE = 6'd50;                // ~0.5 s with no delivered data = stalled
+reg [10:0] img_wd_cnt;
+reg [5:0]  img_idle_cnt;                           // saturating "time since last sector byte"
 reg        img_unplayable;
 reg        media_seen;
 // The slot has been emptied and no new media has arrived. LATCHED, not acted on
@@ -4486,19 +4482,19 @@ reg        slot_empty;
 wire       img_streaming = (img_idle_cnt != IMG_IDLE);
 always @(posedge clk_sys or negedge reset_n) begin
     if (!reset_n) begin
-        img_wd_cnt <= 30'd0; img_idle_cnt <= IMG_IDLE;
+        img_wd_cnt <= 11'd0; img_idle_cnt <= IMG_IDLE;
         img_unplayable <= 1'b0; media_seen <= 1'b0; slot_empty <= 1'b0;
     end else begin
         // Delivery-activity detector (free-running, mount-independent): every
         // sector-buffer write re-arms it; it saturates at IMG_IDLE = "nothing has
         // arrived for ~0.5 s" = the stream is stalled, not slow.
-        if (sd_buff_wr)                     img_idle_cnt <= 25'd0;
-        else if (img_idle_cnt != IMG_IDLE)  img_idle_cnt <= img_idle_cnt + 25'd1;
+        if (sd_buff_wr)                     img_idle_cnt <= 6'd0;
+        else if (tick10 && img_streaming)   img_idle_cnt <= img_idle_cnt + 6'd1;
 
         if (img_ejected) slot_empty <= 1'b1;        // remembered until it can act
 
         if (start_streaming) begin                    // fresh mount: re-arm
-            img_wd_cnt <= 30'd0; img_unplayable <= 1'b0; media_seen <= 1'b1;
+            img_wd_cnt <= 11'd0; img_unplayable <= 1'b0; media_seen <= 1'b1;
             slot_empty <= 1'b0;
         end else if (slot_empty && !img_streaming && !video_live_s2) begin
             // DVD-FORK FIX (issue #48): the slot has been emptied -- a disc
@@ -4518,7 +4514,7 @@ always @(posedge clk_sys or negedge reset_n) begin
             // (clearing it would flip VIDEO_ARX/ARY mid-title and make Main
             // re-init the scaler). "The new file did not load, the old one plays
             // on" is still the outcome there.
-            img_wd_cnt <= 30'd0; img_unplayable <= 1'b0; media_seen <= 1'b0;
+            img_wd_cnt <= 11'd0; img_unplayable <= 1'b0; media_seen <= 1'b0;
             slot_empty <= 1'b0;
         end else if (wav_bad_w) begin
             // RIFF/WAVE image of an unsupported shape (mono/24-bit/float/96k/
@@ -4528,7 +4524,7 @@ always @(posedge clk_sys or negedge reset_n) begin
             // never advance anyway (img_streaming gates it).
             img_unplayable <= 1'b1;
         end else if (!media_seen || video_live_s2 || iso_mode_w || cdda_mode_w) begin
-            img_wd_cnt <= 30'd0;   // idle, playing, a real ISO, or audio-only
+            img_wd_cnt <= 11'd0;   // idle, playing, a real ISO, or audio-only
             if (video_live_s2) img_unplayable <= 1'b0;   // a picture disproves the verdict
         end else if (!img_streaming || drive_busy_w) begin
             // Delivery stalled: hold the window rather than spend it. This is the
@@ -4539,8 +4535,8 @@ always @(posedge clk_sys or negedge reset_n) begin
             // IMAGE sat over a disc that then played (rig, 2026-12-12).
         end else if (img_wd_cnt == IMG_WD) begin
             img_unplayable <= 1'b1;
-        end else begin
-            img_wd_cnt <= img_wd_cnt + 30'd1;
+        end else if (tick10) begin
+            img_wd_cnt <= img_wd_cnt + 11'd1;
         end
     end
 end
@@ -4951,10 +4947,10 @@ audio_ring #(.BYTE_DEPTH(32768), .FRAME_DEPTH(128),
 // watchdog is unarmed (bypassed: drop-on-full, exactly the old behaviour) until
 // the first frame_pop proves the decode side is alive.
 wire        aud_ring_almost_full;
-reg  [24:0] aud_bp_wd = 25'd0;                 // ~1.24 s @ 27 MHz
-wire        aud_bp_armed = (aud_bp_wd != 25'd0);
+reg  [6:0]  aud_bp_wd = 7'd0;                  // ~1.25 s, in tick10s
+wire        aud_bp_armed = (aud_bp_wd != 7'd0);
 always @(posedge clk_sys) begin
-    if (~reset_n)            aud_bp_wd <= 25'd0;
+    if (~reset_n)            aud_bp_wd <= 7'd0;
     // (Re)arm on a pop (consumer draining) — or while the PASSTHROUGH wrapper is
     // deliberately HOLDING the front frame (A/V sync hold). A hold produces no
     // pop, so before this term the watchdog read every passthrough startup hold
@@ -5000,13 +4996,13 @@ always @(posedge clk_sys) begin
     // ⚠ the decode-side term above no longer excludes Passthru, because in
     // Passthru the decoder is a real consumer for LPCM/MP2 and its deliberate
     // holds must feed this watchdog exactly as the wrapper's do.
-                             aud_bp_wd <= 25'h1FFFFFF;
+                             aud_bp_wd <= 7'd125;
     // Freeze the drain watchdog while paused: the audio decoder is held (no
     // frame_pop), so without this the watchdog would expire after ~1.24 s,
     // release backpressure, and let the ring drop frames -> an audible gap /
     // A/V drift on resume from a long pause. Holding it armed keeps the demux
     // backpressured (everything is frozen anyway), so no audio is lost.
-    else if (aud_bp_armed && ~pause_aud) aud_bp_wd <= aud_bp_wd - 25'd1;
+    else if (tick10 && aud_bp_armed && ~pause_aud) aud_bp_wd <= aud_bp_wd - 7'd1;
 end
 
 // ---- FRAME-STEP SESSION: the display advances while paused ----------------
@@ -5326,7 +5322,7 @@ iec61937_wrap #(.FIFO_AW(8)) iec61937_wrap_inst (
 // inside the governor, so a reload behaves exactly like a cold start.
 // =========================================================================
 reg         av_vid_hold;
-reg  [24:0] av_vid_hold_tmr;                    // 2^25 / 27 MHz ~ 1.24 s fallback
+reg  [6:0]  av_vid_hold_tmr;                    // tick10s; all ones ~ 1.27 s fallback
 wire signed [34:0] play_vs_anchor =
     $signed({2'b0, dbg_aud_play_pts}) - $signed({2'b0, av_stc});
 // ⚠ STAYS on av_stc_anchored, deliberately. This is the video pickup-hold's release,
@@ -5378,9 +5374,9 @@ always @(posedge clk_sys) begin
         av_vid_hold     <= 1'b1;                // held from every load/reset (and a linear junction: it is one)
         av_vid_hold_tmr <= '0;
     end else if (av_vid_hold) begin
-        av_vid_hold_tmr <= av_vid_hold_tmr + 1'b1;
+        if (tick10) av_vid_hold_tmr <= av_vid_hold_tmr + 7'd1;
         if (aud_caught || (&av_vid_hold_tmr) ||
-            (!aud_seen && av_vid_hold_tmr[22]))        // ~155 ms and no audio has arrived at all
+            (!aud_seen && av_vid_hold_tmr[4]))         // ~155 ms and no audio has arrived at all
             av_vid_hold <= 1'b0;                        // sticky-off until next load
     end
 end
@@ -5706,18 +5702,19 @@ pts_cdc #(.W(35)) pts_cdc_delta (        // each re-anchor's delta + whether it 
 // in the plain movie as well as the rabbit branch -- and each one cost about a second of
 // audio. That is the measurement the cell_seamless gate above exists for; do not read the
 // old sentence as evidence that a title cannot re-anchor often.
-reg  [23:0] rephase_cool;                       // 2^24 / 27 MHz ~ 0.62 s
+reg  [5:0]  rephase_cool;                       // tick10s; ~0.62 s
 wire        rephase_req = av_anchor_delta_valid && av_anchor_delta_w[34];
 assign aud_anchor_disc = rephase_req;           // the decoder's orphaned-latch trigger (IN-BAND RE-TIME step 8)
 always @(posedge clk_sys or negedge reset_n)
     if (!reset_n) begin
-        rephase_cool <= 24'd0; aud_disc_rephase <= 1'b0;
+        rephase_cool <= 6'd0; aud_disc_rephase <= 1'b0;
     end else begin
         aud_disc_rephase <= 1'b0;
-        if (rephase_cool != 24'd0) rephase_cool <= rephase_cool - 24'd1;
-        else if (rephase_req) begin
+        if (rephase_cool != 6'd0) begin
+            if (tick10) rephase_cool <= rephase_cool - 6'd1;
+        end else if (rephase_req) begin
             aud_disc_rephase <= 1'b1;
-            rephase_cool     <= 24'hFFFFFF;
+            rephase_cool     <= 6'd63;
         end
     end
 pts_cdc #(.W(34)) pts_cdc_disp (         // telemetry word 11
@@ -6605,6 +6602,7 @@ wire ar_wide_auto_eff = (menus_on && menu_active) ? menu_ar_wide_w : ar_wide_aut
 // it instead of through status[] directly.
 aspect_ctl aspect_ctl_inst (
     .clk         (clk_sys),
+    .tick         (tick10),
     .rst_n       (reset_n),
     .aspct_edge  (aspct_edge),
     .analog_live (interlaced_eff),   // B15 cycles Analog Aspect on the interlaced raster only (see above)
@@ -7111,23 +7109,11 @@ wire [3:0] hl_ci, hl_a;                 // hl_compose: the highlight's, for this
 wire       hl_use;                      // hl_compose: the highlight owns this pixel
 wire [3:0] sp_sel_col = hl_use ? hl_ci : sp_spu_col;
 wire [7:0] pal_r, pal_g, pal_b;
-pgc_palette pgc_palette_inst (
-    .clk     (clk_sys),
-    // NOT pipe_rst_n: the PGC palette is title-level state that must SURVIVE a
-    // cell seek. pipe_rst_n pulses on seek_ack (load_flush), which would reset the
-    // palette to its grayscale default — and the reader only streams the palette
-    // during the initial PGC parse, never after a seek, so post-seek subtitles
-    // showed the default (white). Use the hard reset; the reader overwrites all 16
-    // entries on each new title's PGC parse. (This was the MiB white-subtitle bug.)
-    .rst_n   (reset_n),
-    .pal_we  (pgc_pal_we),
-    .pal_waddr (pgc_pal_waddr),
-    .pal_wdata (pgc_pal_wdata),
-    .idx     (sp_sel_col),
-    .rgb_r   (pal_r),
-    .rgb_g   (pal_g),
-    .rgb_b   (pal_b)
-);
+// The 16 entries live in dvd/ov_draw.sv, written in RGB by the firmware as it walks the PGC
+// (dvd/fw/pal.h; dvd/pgc_palette.sv converted them here and is the bench oracle). ★ They are
+// title-level state that must SURVIVE a cell seek: nothing but a mount (the grey ramp) or a
+// PGC load writes them. They were once reset by load_flush, and post-seek subtitles went
+// white (the MiB white-subtitle bug): the palette only comes with a PGC.
 
 
 // =========================================================================
@@ -7378,6 +7364,7 @@ wire ss_load_edge = status[56] & ~ss_load_q;
 vm_snap vm_snap_inst (
     .clk          (clk_sys),
     .rst_n        (reset_n),
+    .tick         (tick10),
     .io_enable    (ext_bus[34]),
     .io_strobe    (ext_bus[33]),
     .io_din       (ext_bus[31:16]),
@@ -7491,7 +7478,7 @@ hl_compose hl_compose_inst (
 );
 
 // =========================================================================
-// Phase 11 — TRANSPORT HUD (dvd/transport_hud.sv): release-visible playback
+// Phase 11 — TRANSPORT HUD (dvd/ov_draw.sv, dvd/fw/hud.h): release-visible playback
 // status (transport icon, timecode, CH n/N) rendered as a text plane + glyph
 // ROM, composited through the SAME subpic_blend instance below (priority mux
 // in the register stage — no second blend, no new DSP). The HUD pixel output
@@ -7655,6 +7642,18 @@ always @(posedge clk_sys or negedge reset_n)
     else if (load_flush || dsi_commit) dsi_busy <= 1'b0;
     else if (ps_dsi_valid && ps_dsi_frame_start) dsi_busy <= 1'b1;
 
+// The popup's LEVELS, in hud.h's hud_lvt order (IN_HUD_LV [5:0]): unsupported audio, unplayable
+// image, CSS, a disc of nothing but protected recordings, drive busy, stage-1 stop. |hud_lv is
+// OVG_WARN, which wakes the overlays.
+wire [5:0] hud_lv      = {aud_unsupported, img_unplayable, css_scrambled,
+                          prot_n != 7'd0 && iso_mode_w, drive_busy_w, stopped_w & stop_kept_w};
+wire       hud_chap_ev = (chnext_edge | chprev_edge) && (cell_ready || toc_nav_on) && !menu_active;
+wire [5:0] hud_sub_cnt = sp_tbl_ok ? ({1'b0, subp_last_decl} + 6'd1) : subp_ntracks_w;
+
+wire        logo_base;                        // the idle logo may show (its section, below)
+reg         logo_tt = 1'b0;                   // flips at each refresh while it may
+wire [31:0] logo_hdr, logo_hdr_col;           // boot.rom's header as received (dvd/logo_draw.sv)
+
 fw_cpu_sys #(.FW_HEX("dvd/fw/player.hex")) fw_cpu_inst (
     .clk      (clk_sys),
     .reset    (fw_rst | xm_cpu_hold),     // held until the XMEM image is in DDR3
@@ -7675,7 +7674,7 @@ fw_cpu_sys #(.FW_HEX("dvd/fw/player.hex")) fw_cpu_inst (
     .x_data   (xm_data)
 );
 
-fw_io #(.NIN(29), .NOUT(22), .NEV(15), .NPULSE(14), .NCAP(2), .NEVS(4), .NDAT(3), .RW_EN(1)) fw_io_inst (
+fw_io #(.NIN(36), .NOUT(22), .NEV(32), .NPULSE(16), .NCAP(2), .NEVS(4), .NDAT(3), .RW_EN(1)) fw_io_inst (
     .clk      (clk_sys),
     .rst      (fw_rst),
     .io_addr  (fw_io_addr),
@@ -7685,12 +7684,26 @@ fw_io #(.NIN(29), .NOUT(22), .NEV(15), .NPULSE(14), .NCAP(2), .NEVS(4), .NDAT(3)
     .io_stb   (fw_io_stb),
     .io_ack   (fw_io_ack),
     .io_rdata (fw_io_rdata),
-    // IN[28..0] (io.h, highest slot first)
-    .in_flat  ({dsi_nv_pck_lbn,                                  // 28 IN_TRK_CUR
+    // IN[35..0] (io.h, highest slot first)
+    .in_flat  ({logo_hdr_col,                                    // 35 IN_LOGO_COL
+                logo_hdr,                                        // 34 IN_LOGO
+                5'd0, hud_sub_cnt, sp_sel, attr_s_lang_w,        // 33 IN_HUD_SUB
+                1'b0, angle_count, cur_angle,                    // 32 IN_HUD_AUD
+                audio_ntracks_w, aud_log, attr_a_lang_w,
+                4'd0, pgc_playback_time_w[27:8],                 // 31 IN_HUD_TOT
+                vm_link_fail_pgcn,
+                8'd0, rdr_play_vtsn,                             // 30 IN_HUD_NUM
+                hud_dbg ? cur_vts : burst_nr,
+                hud_dbg ? cur_pgcn_rd[7:0] : hud_cur_ch,
+                9'd0, prot_n, 2'd0, dpad_hold, lin_mode_w,       // 29 IN_HUD_LV
+                toc_vr, toc_nav_on && (toc_kind_w != 2'd1),
+                sub_on_eff, aspct_evt_analog_w, aspct_evt_val_w,
+                hud_lv,
+                dsi_nv_pck_lbn,                                  // 28 IN_TRK_CUR
                 trick_nav_w,                                     // 27 IN_TRK_NAV
                 28'd0, trick_edge_w, trick_allowed,              // 26 IN_TRICK
                 trick_held_rew, trick_held_ff,
-                32'd0,                                           // 25 unused (cdda_toc's reserve, returned)
+                24'd0, hud_nr_ch,                                // 25 IN_OV
                 lin_blk_w,                                       // 24 IN_TOC_LIN
                 15'd0, toc_rdata_w[48:32],                       // 23 IN_TOC_HI
                 toc_rdata_w[31:0],                               // 22 IN_TOC_LO
@@ -7707,7 +7720,7 @@ fw_io #(.NIN(29), .NOUT(22), .NEV(15), .NPULSE(14), .NCAP(2), .NEVS(4), .NDAT(3)
                 10'd0, bar_active_w, cdda_fs_w, cdda_mode_w,     // 12 IN_LIN_CTL
                 raw_mode_w, lin_mode_w, toc_blk10_w,
                 16'd0, scrub_title_secs,                         // 11 IN_T_SECS
-                whole_eltm_w,                                    // 10 IN_LIVE_BCD
+                cell_ready ? whole_eltm_w : dsi_c_eltm,          // 10 IN_LIVE_BCD
                 scrub_title_end_rbn,                             //  9 IN_T_END
                 scrub_title_start_rbn,                           //  8 IN_T_START
                 scrub_title_last_rbn,                            //  7 IN_T_LAST
@@ -7718,14 +7731,23 @@ fw_io #(.NIN(29), .NOUT(22), .NEV(15), .NPULSE(14), .NCAP(2), .NEVS(4), .NDAT(3)
                 smap_cell_n, smap_pm_n, 7'd0,                    //  3 IN_CHAP
                 chap_disp_act & ~toc_nav_on, hud_cur_ch,
                 bar_tgt_rbn_w,                                   //  2 IN_PREV_RBN (raw)
-                32'd0,                                           //  1 unused (IN_TOT_BLK, formed in firmware)
+                cdda_mode_w, !step_paused, hud_dbg, |hud_lv,     //  1 IN_OV_GEO: OVG_CDDA, SEED, DBG, WARN,
+                cdda_mode_w | toc_nav_on, trick_active,          //    OVG_NOTICK, OVG_TRICK,
+                pause_q, menus_on && menu_active,                //    OVG_PAUSE, OVG_MENU,
+                logo_tt, ov_ah[10:0],                            //    OVG_TICK, the box's height,
+                logo_base, ov_aw[10:0],                          //    OVG_LOGO, its width
                 31'd0, xm_xok}),                                 //  0 IN_SYS: [0] the XMEM image verified
     .out_flat (fw_out_flat),
-    // EV_TRK_BRK, EV_AB_CXL, EV_AB, EV_TOC_SKIP, EV_DN, EV_UP, EV_LF, EV_RT, EV_CANCEL, EV_DSI,
+    // EV_NUDGE, EV_LOAD, EV_PERSIST, EV_DISP, EV_ABPOP, EV_ASP, EV_SKPOP, EV_VTS, EV_TTL, EV_PROT, EV_CHAP, EV_ANG, EV_SUB,
+    // EV_AUD, EV_LINK, EV_PGC, EV_SHOW, EV_TRK_BRK, EV_AB_CXL, EV_AB, EV_TOC_SKIP, EV_DN, EV_UP, EV_LF, EV_RT, EV_CANCEL, EV_DSI,
     // EV_JUMP, EV_SEC, EV_FLUSH, EV_MOUNT, EV_PTS (the last four stamped). ⚠ rst is
     // reset_n's, and a flush restarts only lin_rate's measurement WINDOW: on pipe_rst_n the
     // estimate would be wiped by the very seek it enabled.
-    .ev_pulse ({trick_brk_ev, ab_cxl_ev, ab_edge, toc_skip_ev, dpad_dn_ev, dpad_up_ev, dpad_lf_ev, dpad_rt_ev, dpad_cancel_ev, dsi_commit,
+    .ev_pulse ({angle_edge && !media_seen,
+                start_streaming, cdda_rise, display_edge, ab_evt_w, aspct_evt_w, dpad_pend_evt, vts_evt_r,
+                toc_rec_chg && toc_vr, prot_evt_r, hud_chap_ev, angle_edge && (angle_count != 4'd0),
+                sub_edge, audio_edge, vm_link_fail,
+                pgc_loaded, hud_user_evt, trick_brk_ev, ab_cxl_ev, ab_edge, toc_skip_ev, dpad_dn_ev, dpad_up_ev, dpad_lf_ev, dpad_rt_ev, dpad_cancel_ev, dsi_commit,
                 jmp_fire, sec_tick, load_flush, start_streaming, ps_vid_pts_valid}),
     .ev_dat   ({lin_pos_blk, 31'd0, ps_vid_pts}),                // EV_DAT 2, 1, 0
     .pulse_out(fw_pulse),                                        // PULSE_*
@@ -7745,22 +7767,18 @@ fw_io #(.NIN(29), .NOUT(22), .NEV(15), .NPULSE(14), .NCAP(2), .NEVS(4), .NDAT(3)
     // the HLI window (0x2000_8000..0x2000_BFFF) -> nav_pci_inst; shared likewise
     .hw_stb   (fw_hw_stb),
     .hw_ack   (fw_hw_ack),
-    .hw_rdata (fw_hw_rdata)
+    .hw_rdata (fw_hw_rdata),
+    // the overlay window (0x2000_C000..0x2000_C1FF, write only) -> ov_draw_inst
+    .ov_we    (fw_ov_we)
 );
-// OUT[3..0] (io.h OUT_BCD3..0): packed {4'd0, h, m10, m1, s10, s1, 8'h00}
-assign lin_cur_bcd_w    = fw_out_flat[31:0];
-assign lin_tot_bcd_w    = fw_out_flat[63:32];
-assign lin_prev_bcd_w   = fw_out_flat[95:64];
-assign seek_prev_time_w = fw_out_flat[127:96];
+// OUT[3..0] (io.h OUT_SEC3..0), the four clocks, have no reader in the core: the status line
+// that showed them is the firmware's own. The benches read them; synthesis drops the words.
 // OUT[7..4] and PULSE: the scrub
 assign scrub_seek_rbn   = fw_out_flat[159:128];                  // OUT_SEEK_RBN
 assign bar_base_rbn_w   = fw_out_flat[191:160];                  // OUT_BAR_BASE
 assign bar_tgt_rbn_w    = fw_out_flat[223:192];                  // OUT_BAR_TGT
 assign scrub_tgt_secs   = fw_out_flat[240:224];                  // OUT_SCRUB [16:0]
-assign scrub_tgt_ok     = fw_out_flat[241];                      //           [17]
 assign bar_active_w     = fw_out_flat[242];                      //           [18]
-assign hud_dir_w        = fw_out_flat[243];                      //           [19]
-assign hud_tier_w       = fw_out_flat[245:244];                  //           [21:20]
 assign scrub_seek_pulse = fw_pulse[0];                           // PULSE_SEEK
 assign scrub_tm_req     = fw_pulse[1];                           // PULSE_SEEK_TM
 // OUT[9..8]: lin_rate. blk10 is the blocks-per-10 s step dpad_seek needs to seek a
@@ -7769,15 +7787,10 @@ assign scrub_tm_req     = fw_pulse[1];                           // PULSE_SEEK_T
 // or flat file the Main's exact rate (toc_blk10_w), else the PTS measurement.
 assign lin_blk10_w      = fw_out_flat[279:256];                  // OUT_LIN [23:0]
 assign lin_blk10_ok_w   = fw_out_flat[280];                      //         [24]
-assign lin_time_ok_w    = fw_out_flat[281];                      //         [25]
-assign lin_prev_ok_w    = fw_out_flat[282];                      //         [26]
 assign lin_total_secs_w = fw_out_flat[304:288];                  // OUT_LIN_TOT [16:0]
 // OUT[13..10] and PULSE[5:3]: the D-pad seek, as the wires dpad_seek drove
 assign dpad_pend        = fw_out_flat[320];                      // OUT_DPAD [0]
 assign dpad_pend_dir    = fw_out_flat[321];                      //          [1]
-assign dpad_pend_n      = fw_out_flat[323:322];                  //          [3:2]
-assign dpad_pend_min    = fw_out_flat[330:324];                  //          [10:4]
-assign dpad_pend_sec    = fw_out_flat[333:331];                  //          [13:11]
 assign dpad_jump_dir    = fw_out_flat[334];                      //          [14]
 assign dpad_jump_base   = fw_out_flat[383:352];                  // OUT_DPAD_BASE
 assign dpad_jump_off    = fw_out_flat[415:384];                  // OUT_DPAD_OFF
@@ -7811,7 +7824,8 @@ assign trick_go         = fw_pulse[10];                          // PULSE_TRK_GO
 wire   trick_tail_end   = fw_pulse[11];                          // PULSE_TRK_TAILEND
 assign ab_jump_fire     = fw_pulse[12];                          // PULSE_AB_FIRE
 assign ab_evt_w         = fw_pulse[13];                          // PULSE_AB_EVT
-assign ab_state_w       = fw_out_flat[336:335];                  // OUT_DPAD [16:15]
+assign hud_aud_step_w   = fw_pulse[14];                          // PULSE_AUD_STEP
+assign hud_sub_step_w   = fw_pulse[15];                          // PULSE_SUB_STEP
 // ★ trick_active and trick_tail are flops the firmware's strobes set and clear, so they
 // change in the cycle of the seek strobe, as trick_ctrl's registers did (an OUT bit would
 // change a few cycles before it): the reader sees trick_en and the seek together, and
@@ -7838,8 +7852,6 @@ assign trick_owns       = trick_active | trick_need_rel;
 // LINEAR-MODE RATE + CLOCK: was dvd/lin_rate.sv, now the player firmware's
 // dvd/fw/linrate.h (the fw_io instance above; the module is the bench oracle).
 
-wire [31:0] hud_time_live = lin_time_ok_w ? lin_cur_bcd_w
-                          : (cell_ready ? whole_eltm_w : dsi_c_eltm);
 // A D-pad gesture is answered by seek_time in EITHER mode (its delta arm needs
 // no map, and nothing else can answer before the gesture resolves to a target);
 // everything else comes from whichever module owns the position->time map.
@@ -7875,13 +7887,6 @@ always @(posedge clk_sys or negedge reset_n) begin
         end
     end
 end
-wire        hud_prev_ok   = (dpad_hold || scrub_tgt_ok) ? 1'b1
-                          : dpad_pend ? seek_prev_ok_w
-                          : lin_mode_w ? lin_prev_ok_w  : seek_prev_ok_w;
-wire [31:0] hud_prev_time = (dpad_hold || dpad_pend) ? seek_prev_time_w
-                          : scrub_tgt_ok ? lin_prev_bcd_w   // slot 2 = the scrub's time
-                          : lin_mode_w ? lin_prev_bcd_w : seek_prev_time_w;
-
 // Overscan (docs/overscan.md): the HUD, seek bar and idle logo are boxed into the shrunk
 // picture by translating their coordinates (they compare positions only; a negative one
 // wraps past every box). With Overscan off these are exactly the old nets.
@@ -7889,196 +7894,66 @@ wire [11:0] ov_hx = ovs_ok_h ? (ov_h_gen - ovs_padl) : ov_h_gen;
 wire [11:0] ov_vy = ovs_ok_v ? (core_v_pos - ovs_top) : core_v_pos;
 wire [11:0] ov_aw = ovs_ok_h ? ovs_hcon : act_w_eff;
 wire [11:0] ov_ah = ovs_ok_v ? ovs_hpic : act_h_eff;
-transport_hud #(.HUD_QX_ADJ(5)) transport_hud_inst (
-    .clk          (clk_sys),
-    .rst_n        (reset_n),
-    .h_pos        (ov_hx),
-    .v_pos        (ov_vy),
-    .pal_mode     (ov_pal),
-    .act_h_i      (ov_ah),
-    .act_w_i      (ov_aw),
-    .menu_active  (menus_on && menu_active),
-    .dbg_mode     (hud_dbg),                // O[2]: show reader PGCN/VTS, always visible
-    .pause_q      (pause_q),                  // the STATE: drives the ❚❚ icon
-    // How the pause STARTED -- a seed, not a hold. B1 brings the line up, frame step
-    // leaves the picture clean, and B9 toggles from there in either mode.
-    .pause_seed   (!step_paused),
-    .pause_show_o (hud_pause_show_w),         // shared with seek_bar: ONE latch
-    // Trick play keeps the status line up for the whole gesture (the seek bar itself is
-    // the scrub's and does not show: seek_bar takes bar_active_w alone).
-    .bar_active   (bar_active_w | trick_active),
-    // The status-line transport icon is shared: a HELD FF/REW scrub renders
-    // its accelerating tier, and an open D-pad coalesce window renders the tap
-    // COUNT in the same "x n" field. hold_freeze itself is untouched -- it still
-    // pauses the governor/audio below, which a D-pad tap deliberately does not.
-    .scrub_held   (hold_freeze | dpad_pend | trick_active),
-    .scrub_dir    (trick_active ? ~trick_rev : hold_freeze ? hud_dir_w  : dpad_pend_dir),
-    // ⚠ A D-PAD GESTURE HAS NO SPEED TIER, so it feeds 0 = two plain direction
-    // arrows. It used to feed dpad_pend_n, the TAP COUNT, into a field the HUD
-    // then printed as "xN" -- which was already a category error (a count is not
-    // a rate) and becomes a visible falsehood now that the field draws a speed as
-    // an arrow count: four taps would have rendered as the fastest scrub tier.
-    // Nothing is lost -- the popup line shows the gesture's real magnitude
-    // ("SEEK FWD 12:30"), which is strictly more than the tap count ever said.
-    // Trick play: its tier, 16x..480x as two to five arrows.
-    .scrub_tier   (trick_active ? trick_tier : hold_freeze ? hud_tier_w : 2'd0),
-    .display_edge (display_edge),
-    .stop_on      (stopped_w & stop_kept_w),   // stage 1 only; stage 2 is bare logo
-    .aspct_evt    (aspct_evt_w),
-    .aspct_analog (aspct_evt_analog_w),
-    .aspct_val    (aspct_evt_val_w),
-    .ab_evt       (ab_evt_w),
-    .ab_state     (ab_state_w),
-    .load_evt     (start_streaming),
-    .show_evt     (hud_user_evt),
-    // WAV/CD-DA has no picture, so the status line starts SHOWN. A one-shot
-    // SEED, not a level: a level cannot be switched off, which is exactly why
-    // Display had nothing to toggle during a pause.
-    .persist_set  (cdda_rise),
-    .persist_o    (hud_persist_w),
-    // "TR n/N" on a CD or a VCD span; "TT n/N" on a DVD-VR disc, counting its
-    // recordings (its chapter marks are skip stops, not counted), with
-    // "TITLE n/N" popping up as each new recording begins.
-    .trk_mode     (toc_nav_on && (toc_kind_w != 2'd1)),
-    .ttl_mode     (toc_vr),
-    .ttl_evt      (toc_rec_chg && toc_vr),
-    // Three LIVE sources, in the order they can be trusted: a linear file's
-    // clock is derived from its measured rate (lin_time_ok_w implies
-    // !cell_ready, so the DVD arms are untouched); a DVD title's is the reader's
-    // per-cell prefix sum plus the DSI cell-relative time; a bare cell-less
-    // stream falls back to the DSI time alone, which in linear modes was 0.
-    // While a seek gesture is open the PREVIEW outranks all three, so the number
-    // moves with the bar's cursor instead of freezing at the position you left.
-    .cur_time     (hud_prev_ok ? hud_prev_time : hud_time_live),
-    .total_time   (lin_time_ok_w ? lin_tot_bcd_w : pgc_playback_time_w),
-    // DIAGNOSTIC (hud_dbg = O[2]): repurpose the "CH n/N" field as {PGCN, VTS} of the
-    // reader's currently-loaded PGC, so the boot path and the how-to-play flow are
-    // readable on-screen -- e.g. how-to-play looping on Title 33 shows "CH 01/07"
-    // (VTS7 PGCN1) vs reaching the VMGM segment menu "CH 03/xx" (PGCN3); a boot
-    // question-detour shows a question VTS (01/05/06). Normal (O[2] off) = the real CH.
-    // On an audio CD these carry the TRACK, which the HUD labels "TR n/N"
-    // (trk_mode) -- a CD has no chapters.
-    .cur_pgm      (hud_dbg      ? cur_pgcn_rd
-                   : hud_cur_ch),                     // track on a CD
-    .nr_pgm       (hud_dbg      ? cur_vts
-                   : burst_nr),
-    // popups: B7/B8 popups show the EFFECTIVE selection (aud_log / sp_sel /
-    // sub_on_eff -- the same selectors that drive the reader's attr_* language
-    // readout), because the first press is a query and must answer truthfully
-    // even when a menu's SetSTN owns the track. Raw presses in; the "change"
-    // half comes back out as aud_step_o / sub_step_o (show-first, see above).
-    // angle only inside a real multi-angle block; chapter matches the skip guard.
-    .aud_evt      (audio_edge),
-    .sub_evt      (sub_edge),
-    .aud_step_o   (hud_aud_step_w),
-    .sub_step_o   (hud_sub_step_w),
-    .angle_evt    (angle_edge && (angle_count != 4'd0)),
-    .chap_evt     ((chnext_edge | chprev_edge) && (cell_ready || toc_nav_on) && !menu_active),
-    .css_warn     (css_scrambled),   // persistent "CSS ENCRYPTED" popup
-    .img_warn     (img_unplayable),  // persistent "UNSUPPORTED IMAGE" popup
-    .busy_warn    (drive_busy_w),    // "DRIVE BUSY" while the Main says so (host_flags)
-    .aud_warn     (aud_unsupported), // persistent "AUDIO UNSUPPORTED" popup
-    .prot_evt     (prot_evt_r),      // "PROTECTED nn": a recorder disc's CPRM recordings...
-    .prot_hold    (prot_n != 7'd0 && iso_mode_w),   // ...and that is all it holds
-    .prot_no      (prot_n),
-    .vts_evt      (vts_evt_r),       // one-shot "TITLE VTS nn" (menus-off only)
-    .link_evt     (vm_link_fail),    // failed menu link (menu-exempt popup)
-    .link_pgcn    (vm_link_fail_pgcn),
-    .vts_no       (rdr_play_vtsn),
-    // O[45] D-Pad Seek: "SEEK FWD 30S" / "SEEK BACK 60S" while the coalesce
-    // window is open, so the tap COUNT is readable before the jump commits.
-    .seek_evt     (dpad_pend_evt),
-    .seek_fwd     (dpad_pend_dir),
-    .seek_min     (dpad_pend_min),
-    .seek_sec     (dpad_pend_sec),
-    .aud_no       ({1'b0, aud_log} + 4'd1),
-    .aud_cnt      (audio_ntracks_w),
-    .aud_lang     (attr_a_lang_w),
-    .sub_enabled  (sub_on_eff),
-    .sub_no       ({1'b0, sp_sel} + 6'd1),
-    // N = the highest DECLARED stream + 1 when there is a PGC table (the IFO count
-    // is a claim -- see subp_declared), else the stream count
-    .sub_cnt      (sp_tbl_ok ? ({1'b0, subp_last_decl} + 6'd1) : subp_ntracks_w),
-    .sub_lang     (attr_s_lang_w),
-    .ang_no       (cur_angle),
-    .ang_cnt      (angle_count),
-    .hud_on       (hud_on_w),
-    .hud_r        (hud_r_w),
-    .hud_g        (hud_g_w),
-    .hud_b        (hud_b_w),
-    .hud_alpha    (hud_alpha_w)
-);
+// Phase 11 — STATUS LINE + POPUPS: dvd/ov_draw.sv draws them (below), the player firmware
+// (dvd/fw/hud.h, docs/firmware_model.md 7d) decides them. dvd/transport_hud.sv did both and is
+// the bench oracle (bench/dvd/run_fw_hud.sh); its header and hud.h's carry the rules. What the
+// firmware does not already own reaches it as IN_HUD_*, the OVG_* bits and the popup events:
+//   - the clock (hud_clock): a gesture's preview outranks the linear clock, which outranks
+//     IN_LIVE_BCD. The previews and the linear clock are the firmware's own; dpad_hold (above)
+//     is HLV_HOLD;
+//   - the popups show the EFFECTIVE selection (aud_log / sp_sel / sub_on_eff, the selectors that
+//     drive the reader's attr_* languages): the first press is a query and must answer truthfully
+//     even when a menu's SetSTN owns the track. Raw presses in; the "change" half comes back as
+//     PULSE_AUD_STEP / PULSE_SUB_STEP (show-first);
+//   - the subtitle count is the highest DECLARED stream + 1 when there is a PGC table (the IFO
+//     count is a claim, see subp_declared), else the stream count;
+//   - n/N under hud_dbg (O[2]) is the reader's {PGCN, VTS}, so the boot path is readable on
+//     screen; on an audio CD or a VCD span it is the track (TR), on a DVD-VR disc the recording
+//     (TT), with TITLE n/N popping up as each begins;
+//   - stop: stage 1 only (stage 2 is the bare logo).
 
-// Phase 11 — SEEK BAR (dvd/seek_bar.sv): the visual feedback for the Phase-8a
-// seek-on-release scrub. While D-pad L/R is held the video is paused, so this
-// bar (fill = playhead at hold start, amber cursor = accumulating target) is
-// the only indication of where the release lands; it rides scrub_ctrl's
-// bar_* outputs (+~1.5 s linger) against the reader's title RBN span. Serial
-// divider off-hotspot; 2-stage registered (x,y)-pure render like the HUD.
+// Phase 11 — SEEK BAR: dvd/ov_draw.sv draws it, the player firmware (dvd/fw/ov.h,
+// docs/firmware_model.md 7c) decides it: the columns of the fill and the cursor, the chapter
+// notches, when it is up. dvd/seek_bar.sv did both and is the bench oracle
+// (bench/dvd/run_fw_ov.sh). What it shows, with the inputs it takes:
+//   - a held scrub (OUT_BAR_*, the firmware's own): the fill is the playhead at the hold's
+//     start, the amber cursor the accumulating target;
+//   - the live playhead (IN_CUR_RBN) with the chapter notches, on a pause and for 2.5 s after
+//     hud_user_evt (EV_SHOW); the pause's latch is the SAME one the status line follows
+//     (hud.h pshow), so the two cannot disagree about one pause;
+//   - for the whole session of a WAV / CD-DA (no picture: the bar is the playback screen, shown
+//     and hidden WITH the status line) and of a trick-play gesture (maintainer, 2026-11-24:
+//     "why is there no progress bar when scrubbing?");
+//   - on a track table the CURRENT TRACK's span (user decision 2026-09-10), and never the
+//     notches or the chapter cursor (OVG_NOTICK): a DVD played earlier would otherwise leave
+//     ITS notches on this bar (docs/cdda.md "No notches");
+//   - a chapter burst's projected chapter as the cursor (IN_CHAP), while "CH n/N" counts.
+// Its box follows the overscan picture (ov_aw / ov_ah), as the HUD's does.
 wire        bar_on_w;
 wire [7:0]  bar_r_w, bar_g_w, bar_b_w;
 wire [3:0]  bar_alpha_w;
-seek_bar #(.BAR_QX_ADJ(4)) seek_bar_inst (
+ov_draw #(.BAR_QX_ADJ(4), .HUD_QX_ADJ(5)) ov_draw_inst (
     .clk        (clk_sys),
     .rst_n      (reset_n),
     .h_pos      (ov_hx),
     .v_pos      (ov_vy),
-    .pal_mode   (ov_pal),
-    .act_h_i    (ov_ah),
-    .act_w_i    (ov_aw),
-    .bar_active (bar_active_w),
-    .base_rbn   (bar_base_rbn_w),
-    .tgt_rbn    (bar_tgt_rbn_w),
-    .first_rbn  (toc_nav_on ? cdda_cur_start_w : title_first_rbn_w),
-    .last_rbn   (toc_nav_on ? cdda_trk_last    : title_last_rbn_w),
-    // progress popup (stretch): pops on pause/landed seek/chapter with the
-    // LIVE playhead + chapter notches, suppressed in menus like the HUD
-    // the SAME pause-scoped latch transport_hud toggles, so the bar and the status
-    // line cannot disagree about one pause (seek_bar has no display_edge of its own)
-    .pause_vis  (hud_pause_show_w),
-    .show_evt   (hud_user_evt),
-    // WAV/CD-DA: no picture, so the bar is the playback screen and stays up
-    // for the session. A WAV uses the whole file (the reader publishes it as
-    // the title span, and cur_rbn is already lin_blk). An audio CD with a
-    // track table spans the CURRENT TRACK instead (user decision 2026-09-10,
-    // reversing the earlier whole-disc bar) -- matching its track-relative
-    // clock, and matching the per-track FF/REW clamp above.
-    // Trick play: the LIVE playhead for the whole gesture (bar_active stays the
-    // scrub's alone, so there is no stale base/cursor: fill = cur_rbn, the demux's
-    // NAV pack, which is each trick picture's own VOBU). Maintainer, 2026-11-24:
-    // "why is there no progress bar when scrubbing?"
-    .force_show ((cdda_mode_w && hud_persist_w) | trick_active), // shown/hidden WITH the status line
-    .menu_active(menus_on && menu_active),
-    .cur_rbn    (cell_ready ? dsi_nv_pck_lbn : lin_blk_w),
-    .pgc_loaded (pgc_loaded),
-    .nr_pgm     (hud_nr_ch),                                    // notch count
-    .pm_we      (vm_pm_we),
-    .pm_waddr   (vm_pm_waddr),
-    .pm_wdata   (vm_pm_wdata),
-    .cellf_we   (cellf_we_w),
-    .cellf_idx  (cellf_idx_w),
-    .cellf_rbn  (cellf_rbn_w),
-    // Audio CD: no notches (a one-track bar has nowhere to put them) and no
-    // chapter-skip cursor. See ticks_off in seek_bar.sv for why this is a gate.
-    // a table-driven linear source has no DVD tick list: a DVD played earlier
-    // would otherwise leave ITS notches on this bar (docs/cdda.md "No notches")
-    .ticks_off  (cdda_mode_w | toc_nav_on),
-    // chapter-skip preview: the same projected target the HUD's "CH n/N" field
-    // counts through during a multi-press burst, so the bar's amber cursor
-    // shows WHERE that chapter starts (tick_col[n-1]) while the number moves --
-    // the scrub's "where will I land" feedback, on B2/B3 skips.
-    .chap_prev  (chap_disp_act),
-    .chap_pgm   (hud_cur_ch),
+    .we         (fw_ov_we),
+    .waddr      (fw_rw_addr[8:2]),
+    .wdata      (fw_rw_wdata),
+    .pal_idx    (sp_sel_col),
+    .pal_rgb    ({pal_r, pal_g, pal_b}),
     .bar_on     (bar_on_w),
-    .bar_r      (bar_r_w),
-    .bar_g      (bar_g_w),
-    .bar_b      (bar_b_w),
-    .bar_alpha  (bar_alpha_w)
+    .bar_rgb    ({bar_r_w, bar_g_w, bar_b_w}),
+    .bar_alpha  (bar_alpha_w),
+    .hud_on     (hud_on_w),
+    .hud_rgb    ({hud_r_w, hud_g_w, hud_b_w}),
+    .hud_alpha  (hud_alpha_w)
 );
 
 // ---------------------------------------------------------------------------
 // IDLE LOGO (launch-feedback, 2026-08-26): bouncing logo while no disc is
-// mounted -- see dvd/idle_logo.sv + docs/idle_screen.md. Priority-muxed into
+// mounted -- see dvd/logo_draw.sv (the bitmap and the pixels), dvd/fw/logo.h (the motion and
+// the colours) + docs/idle_screen.md. Priority-muxed into
 // the SAME register stage below (no new blend); alpha is a constant 15 there
 // (opaque passthrough). User bitmap = /media/fat/games/DVD/boot.rom (ioctl
 // index 0, the framework's zero-CONF_STR boot.rom convention -- the ioctl_*
@@ -8089,20 +7964,12 @@ seek_bar #(.BAR_QX_ADJ(4)) seek_bar_inst (
 // video_live_s2/img_streaming catch the OSD-Reset-while-mounted case
 // (reset_n clears media_seen but the HPS does not re-pulse img_mounted);
 // img_unplayable yields to the UNSUPPORTED IMAGE popup; ioctl_download
-// hides a half-rewritten bank; logo_boot_dly kills the flash of the
-// DEFAULT logo between core load and Main's boot.rom push (also re-armed
-// by any later download). ⚠ HW round 3: do NOT gate on OSD_STATUS -- the
+// hides a half-rewritten bank; the firmware's LG_DLY (~1.2 s from the reset, dvd/fw/logo.h)
+// kills the flash of the DEFAULT logo between core load and Main's boot.rom push. ⚠ HW round 3: do NOT gate on OSD_STATUS -- the
 // framework OSD covers only part of the screen and the logo bouncing
 // BEHIND the file browser is the intended (and README-promised) look; the
 // original OSD gate made the logo vanish the moment the startup popup
 // opened.
-
-reg [24:0] logo_boot_dly;   // ~1.2 s @ 27 MHz
-always @(posedge clk_sys or negedge reset_n) begin
-    if (!reset_n)                  logo_boot_dly <= 25'h1FFFFFF;
-    else if (ioctl_download)       logo_boot_dly <= 25'h1FFFFFF;
-    else if (logo_boot_dly != 25'd0) logo_boot_dly <= logo_boot_dly - 25'd1;
-end
 
 // DVD-remote screensaver AND Stop: both sit OUTSIDE the !media_seen group on
 // purpose. A paused or stopped title still has live video and a mounted image,
@@ -8125,36 +7992,36 @@ end
 // so a stale mode can never strand the display on its own.
 wire cd_screen = cdda_mode_w && media_seen;
 wire logo_hold = saver_on_w || stopped_w;
-wire logo_vis = (logo_hold || cd_screen ||
+assign logo_base = (logo_hold || cd_screen ||
                  (!media_seen && !video_live_s2 && !img_streaming)) &&
-                !img_unplayable && !ioctl_download &&
-                (logo_boot_dly == 25'd0);
+                !img_unplayable && !ioctl_download;
+// The firmware's refresh tick (IN_OV_GEO's OVG_TICK): it flips at each refresh, but only while
+// the logo may show, so a hidden logo costs the CPU nothing.
+always @(posedge clk_sys)
+    if (!reset_n) logo_tt <= 1'b0;             // as the firmware starts from
+    else if (av_refresh_tick && logo_base) logo_tt <= ~logo_tt;
 
 
 wire       logo_on_w;
 wire [7:0] logo_r_w, logo_g_w, logo_b_w;
-idle_logo #(.LOGO_QX_LEAD(12'd12)) idle_logo_inst (
+logo_draw #(.LOGO_QX_LEAD(12'd12)) logo_draw_inst (
     .clk            (clk_sys),
     .rst_n          (reset_n),
     .h_pos          (ov_hx),
     .v_pos          (ov_vy),
-    .pal_mode       (ov_pal),
-    .act_h_i        (ov_ah),
-    .act_w_i        (ov_aw),
-    .il_mode        (il_eff),
-    .frame_tick     (av_refresh_tick),
-    .vis            (logo_vis),
-    .entropy        (entropy_ctr),
-    .nudge          (angle_edge && !media_seen),
+    .vis            (logo_base),
+    .we             (fw_ov_we),
+    .waddr          (fw_rw_addr[8:2]),
+    .wdata          (fw_rw_wdata),
     .ioctl_download (ioctl_download),
     .ioctl_wr       (ioctl_wr),
     .ioctl_addr     (ioctl_addr),
     .ioctl_dout     (ioctl_dout),
     .ioctl_index    (ioctl_index),
+    .hdr            (logo_hdr),
+    .hdr_col        (logo_hdr_col),
     .logo_on        (logo_on_w),
-    .logo_r         (logo_r_w),
-    .logo_g         (logo_g_w),
-    .logo_b         (logo_b_w)
+    .logo_rgb       ({logo_r_w, logo_g_w, logo_b_w})
 );
 
 

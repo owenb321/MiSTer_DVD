@@ -144,7 +144,7 @@ mut M5 "$E" "$TMP/M5.sv" "aud_step_w = hud_aud_step_w & ~hud_hidden_w;" "aud_ste
     && red_emu "M5 step under a blanked HUD" "$TMP/M5.sv" A4
 mut M6 "$E" "$TMP/M6.sv" "assign hud_hidden_w = saver_on_w | stop_full;" "assign hud_hidden_w = saver_on_w;" \
     && red_emu "M6 stage-2 Stop no longer masks the step" "$TMP/M6.sv" A5
-mut M7 "$E" "$TMP/M7.sv" ".aud_no       ({1'b0, aud_log} + 4'd1)," ".aud_no       ({1'b0, aud_cur} + 4'd1)," \
+mut M7 "$E" "$TMP/M7.sv" "audio_ntracks_w, aud_log, attr_a_lang_w," "audio_ntracks_w, aud_cur, attr_a_lang_w," \
     && red_emu "M7 popup shows aud_cur, not the effective track" "$TMP/M7.sv" A7
 mut M8 "$E" "$TMP/M8.sv" ".attr_a_sel     (aud_log)," ".attr_a_sel     (aud_cur)," \
     && red_emu "M8 language read for aud_cur" "$TMP/M8.sv" A7

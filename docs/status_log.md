@@ -20,8 +20,20 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
 
 ---
 
-## Firmware model: plan, phases 0–5 coded, phase 6 started, HIL under way (2026-12-23/26; local branches)
+## Firmware model: ✅ HW, merge gate closed, not merged (2026-12-23/28; local branch)
 
+- **The slow timers count one 10 ms tick, and `vm_snap` lost its staged load header (2026-12-28; `firmware_model.md` §7d).**
+  `nav_trace` and `dvd_telem` stay in logic: §7d says why the shared-memory idea did not hold up. Gates: `check_tick10_wiring.py --red`,
+  `run_vm_snap.sh --red`. The track table stays too (§7d).
+  **Fit of all four entries here:** 36,528 → 34,257 ALMs (82 %), 528 M10K, timing clean. ✅ HIL: the merge checks these touch, against v0.12.0 (§7d).
+- **The idle logo and the palette are firmware (2026-12-28; `firmware_model.md` §7d):** `dvd/fw/logo.h` moves the logo and
+  `dvd/logo_draw.sv` draws it; `dvd/fw/pal.h` converts the PGC palette. `dvd/idle_logo.sv` and `dvd/pgc_palette.sv` are bench oracles.
+  A custom logo's `--speed` now works (the RTL never used it). The overscan table stays in logic. Gate: `run_fw_logo.sh --red`.
+  ✅ HW.
+- **The status line and popups are firmware (2026-12-28; `firmware_model.md` §7d):** `dvd/fw/hud.h` decides, `dvd/ov_draw.sv`
+  draws, `dvd/transport_hud.sv` is the bench oracle. Gate: `run_fw_hud.sh --red`. ✅ HW.
+- **The seek bar is firmware (2026-12-28; `firmware_model.md` §7d):** `dvd/fw/ov.h` decides, `dvd/ov_draw.sv` draws, and
+  `dvd/seek_bar.sv` is the bench oracle. It fixes the notch of any chapter in a cell past 128. ✅ HW.
 - **The merge gate found a real regression behind a dead flag (2026-12-27):** the firmware fault flag was a constant 1 in
   hardware (Quartus ignores a power-up value in the port list), so nothing could be read from it. Repaired, it rose on
   Atmosfear: a menu's button packet was dropped when two came ~1.1 ms apart, which v0.12.0 never did. The stream now

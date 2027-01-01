@@ -131,8 +131,8 @@ emu_red "M6 mode_realign loses the p240 edge" \
   "s|\.mode_edge       (il_switch \| p240_switch),|.mode_edge       (il_switch),|"
 
 # M7 — an overlay keeps deriving its own height.
-emu_red "M7 seek_bar loses act_h_eff" \
-  "s|    \.act_h_i    (ov_ah),||"
+emu_red "M7 the overlays lose act_h_eff" \
+  "s|logo_tt, ov_ah\[10:0\],|logo_tt, act_vres[10:0],|"
 
 # M8 — the HORIZONTAL fill wrongly removed too (it must stay: a CRT needs full width).
 emu_red "M8 horizontal fill switched off at 240p" \

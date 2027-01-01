@@ -6,7 +6,7 @@ connections itself, so it cannot see a wrong wire here.
   dvd_iso_reader .toc_w/.toc_wk  -> toc_store .fw_w (kinds 0..3 only) / .fw_wk, data = the window's
   dvd_iso_reader .lin_asp        -> seq_aspect .force_asp
   ps_demux .vid_byte -> seq_aspect -> trick_es_filter, on the demux's handshake, pipe reset
-  kind 4 -> prot_n / prot_evt_r  -> transport_hud .prot_evt/.prot_hold/.prot_no
+  kind 4 -> prot_n / prot_evt_r  -> the status line's prot_evt/prot_hold/prot_no (with_hud)
   DVD.qsf names dvd/seq_aspect.sv
 
 --red: every seam broken in a copy; each must be reported. Exit 0 = as designed.
@@ -18,10 +18,11 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, 'tools'))
 from check_prov_scan_wiring import strip_comments, connections  # noqa: E402
+from check_fw_io_wiring import with_hud  # noqa: E402
 
 
 def check(raw, qsf):
-    src, bad = strip_comments(raw), []
+    src, bad = with_hud(strip_comments(raw)), []
     c = {m: {k: re.sub(r'\s+', '', v) for k, v in (connections(src, m) or {}).items()}
          for m in ('dvd_iso_reader', 'toc_store', 'seq_aspect', 'trick_es_filter', 'ps_demux', 'transport_hud')}
 
@@ -58,7 +59,7 @@ MUT = [
     ('.force_asp (rd_lin_asp)', ".force_asp (2'd0)"),
     ('.take      (ps_vid_valid & ps_vid_ready)', '.take      (ps_vid_valid)'),
     ('.in_byte   (sa_byte)', '.in_byte   (ps_vid_byte)'),
-    ('(prot_n != 7\'d0 && iso_mode_w)', '(prot_n != 7\'d0)'),
+    ('prot_n != 7\'d0 && iso_mode_w,', 'prot_n != 7\'d0,'),
     ("rd_toc_wk == 3'd4", "rd_toc_wk == 3'd3"),
 ]
 

@@ -703,7 +703,7 @@ its **first NAV pack** (`dsi_commit`; the first picture is the fallback trigger)
 **one** `rst_seek_pulse` (§10a). `emu.sv` ORs
 it into the scrub's seek in front of `mode_realign` (`seek_any_pulse`) and qualifies it as
 a time seek on its own pulse — the D-pad's path exactly, but not a HUD user event. It is
-abandoned if a menu landed, another PGC loads first, a disc is mounted, or ~3 s pass.
+abandoned if a menu landed, another PGC loads first, a disc is mounted, another load begins, or ~3 s pass.
 
 **Why this way.**
 - **Time, not a sector.** A sector for the picture on screen would need the display side

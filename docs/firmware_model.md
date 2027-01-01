@@ -10,14 +10,15 @@ Phase 4 did the same to the DVD VM (§4m) and the menu buttons (§4n), and phase
 | Jobs | What left the reader | State |
 |---|---|---|
 | 1–3 | the mount walk, the PGC walker, the PGC lookup | fit and HIL done |
-| 4–9 | the title chain, a jump's hops, the PGC chain, the time-map seek, the title sets and header gate, the byte-0 probe | fit done (§4p); HIL ⏳ |
-| phase 4, 1 | the DVD VM's sequencer (`nav_seq`) | fit done (§4p); HIL ⏳ |
-| phase 4, 2 | the menu buttons' decisions (`nav_pci`, §4n) | fit done (§4p); HIL ⏳ |
-| phase 5 | telemetry's and the snapshot's register copies (§4o) | fit done (§4p); HIL ⏳ |
-| phase 6, 1 | (new) writable DDR3 for the CPU, and all 891 title VOBs in it (§4q) | fit done (§4p); mounts on the rig, rest of HIL ⏳ |
+| 4–9 | the title chain, a jump's hops, the PGC chain, the time-map seek, the title sets and header gate, the byte-0 probe | fit (§4p) and HIL (§7b) done |
+| phase 4, 1 | the DVD VM's sequencer (`nav_seq`) | fit (§4p) and HIL (§7b) done |
+| phase 4, 2 | the menu buttons' decisions (`nav_pci`, §4n) | fit (§4p) and HIL (§7b) done |
+| phase 5 | telemetry's and the snapshot's register copies (§4o) | fit (§4p) and HIL (§7b) done |
+| phase 6, 1 | (new) writable DDR3 for the CPU, and all 891 title VOBs in it (§4q) | fit (§4p) and HIL (§7b) done |
 | phase 6, 2 | (new) DVD-VR images read by the core itself: UDF, the VR index, a mapped linear stream (§4q) | HIL on stock Main done; timing-clean fit done (§4p) |
 | phase 6, 3 | (new) DVD-Video images with no ISO9660 file system (§4q) | HIL on stock Main done; timing-clean fit done (§4p) |
 | phase 6, 4 | (new) a plain `.mpg`/`.VOB`'s exact running time, worked out by the core (§4q) | fit and HIL done (§7b) |
+| §7d | the overlays' decisions (seek bar, status line, logo, palette); slow timers on one tick | ✅ fit (82 % ALMs) and HIL |
 
 With job 9, no parsing is left in the reader's RTL: what remains is the pump. The maintainer approved phase 3 on
 2026-12-25 after phase 2's numbers (40,925 ALMs, 548 M10K). The plan was written 2026-12-23 at the
@@ -565,7 +566,7 @@ firmware, fed by the RTL D-pad's pend fields and the same map streams as the fir
 `seek_map`. The stimulus adds random PGC loads (some writes of the two streams in one cycle),
 chapter bursts (chapters past the map, entry cells past the count, chapter 0), a chapter
 question under a D-pad gesture, and a playhead and title that move between and during
-gestures, near 0 and near the title. `[prev]` checks `OUT_SEEK_PREV` and `OUT_BCD3` against the
+gestures, near 0 and near the title. `[prev]` checks `OUT_SEEK_PREV` and `OUT_SEC3` (then `OUT_BCD3`) against the
 RTL's values held within LAG; `[seam]` also checks the preview at each fire. Green: 18 map loads,
 14 chapter answers (9 failed lookups), 159 D-pad answers (9 capped, 8 floored). ⚠ Press
 spacing in the bench is now 5,500–9,000 cycles, longer than the pass **budget**. It had been
@@ -1308,6 +1309,10 @@ HIL on .149:
   same median (249–254 ms on both) but 5 firmware reps over 370 ms against none. The extra is one step, the last
   PGC to the first stream PTS (166 ms instead of 10), a read stall of the share: over the three discs' mounts it
   exceeds 150 ms in 18 of 88 base reps and 17 of 88 firmware reps, so it is not the build's.
+- **Again on the final build (2026-12-27), because the stream hold (§4n) touches menus.** Castle, I, Robot and Thayer's Quest,
+  12 reps a side: level, except I, Robot's first Menu at 197 against 218 ms median. A fresh 32 a side, order swapped each round:
+  208 against 214, p95 235 against 239, max 244 against 266. Inside the gate: v0.12.0's own three sets differ by 34 ms in
+  max. A small real cost is likely all the same: `parse` is ~9 ms up in the mean over the 44 reps, ~1 ms for each of the chain's hops.
 - **`hil_suite` quick tier** against the job 1 build: 14 checks, 0 regressions (Dragon's Lair
   2 and 20th, Mad Dog ×2, Thayer's Quest, Time Traveler, The Weakest Link; no picture-dead
   gaps on either arm).
@@ -2450,7 +2455,7 @@ deleted. `tools/check_vr_oracles.py` and `tools/lin_toc_ref.py` become the firmw
 
 | Check | State |
 |---|---|
-| A timing-clean fit of the final tree, headroom floor met (≤ 90 % ALMs, ≥ 20 M10K free) | ✅ (§4p: 87 %, 22 free) |
+| A timing-clean fit of the final tree, headroom floor met (≤ 90 % ALMs, ≥ 20 M10K free) | ✅ (§7d: 82 %, 25 free) |
 | Every bench gate and its `--red` arm on the final tree, the four that timed out under load included | ✅ 2026-12-27: 139 gates in the sweep, plus `run_field_order --red` and `run_field_parity` (its `--red` only replays a historical build), and every `tools/check_*.py`. Nine gates had a stale arm and were fixed (tests, not the core), one of them blind: `vm_ab --mutate` set a global that Python 3.14's forkserver workers never see |
 | `hil_suite` quick and full tiers against v0.12.0 | ✅ 2026-12-27, on the final tree: 17 checks, build FAIL 0. Mad Dog's two capture checks read NODATA in one run of each build and PASS in the others: the aligner swaps cells 1 and 22, whose pictures match, so a "REGRESSION" there needs a rerun |
 | `fw_bench` latency, interleaved with v0.12.0: mount | ✅ (§4e) |
@@ -2458,13 +2463,17 @@ deleted. `tools/check_vr_oracles.py` and `tools/lin_toc_ref.py` become the firmw
 | `fw_bench` latency, interleaved: menu entry, button jump | ✅ (§4e) |
 | Save states: `sstate_stress.py`, and a state saved by v0.12.0 loaded here | ✅ 2026-12-27: Toy Story 2 (40 ops, 9 loads) and Scooby-Doo 2 (30 ops, 12 loads), 0 fails; states cross both ways, every register equal |
 | `nav_offline --library` against libdvdnav | ✅ 2026-12-27: 1,597 images, **0 differences**: 1,535 agree (541 of them only boot, their script finds nothing to press), 31 use random numbers, 22 libdvdnav cannot navigate, 3 stop at the search cap or without a landing. The other 6 have no table the tool can read: 4 without ISO9660, one bad test image, and Vantage Point (an incomplete rip whose menu table points past the image; it plays the same on both builds, `ifo_nogood` set on both) |
-| `nav_offline --library --ab`, the C against the microcode | ⏳ running: 543 images, 0 differences |
+| `nav_offline --library --ab`, the C against the microcode | ✅ 1,597 images, 0 differences (2026-12-28; 1,591 compared, 6 the tool cannot read: a truncated rip, a bad test image, four without ISO 9660) |
 | `nav_diff` on the rig | ✅ 2026-12-27: 30 button landings on 13 discs, all libdvdnav's. Not compared: Toy Story 2 (a button there plays trailers, no menu to land on; the path is v0.12.0's) and Simpsons Christmas 2 (no confirmed menu in 300 s) |
 | Stock Main: recorder disc, UDF-only disc | ✅ (§4q) |
 | Stock Main: a flat file's total | ✅ two SVCD `.mpg` files: 3:32 and 4:07 from the first frame, as on the custom Main; v0.12.0 there starts at 3:41 and 4:16 and drifts down |
 | Release smoke's format matrix (`.claude/skills/release-smoke`) | ✅ 2026-12-27: `tools/smoke_matrix.py`, 20 entries against v0.12.0, all pass. One Progressive film run had 2 lates and 1 drop; v0.12.0 does the same (see "Lates at the midpoint" below) |
 
-`nav_trace` moves into RAM only after this (§4o).
+The overlays and slow timers (§7d) came after these rows. The rig checks they touch were repeated on the 2026-12-28 build, all
+passing (§7d); `nav_offline`, `nav_diff` and the stock-Main rows were not, because no navigation decision changed
+(the reader's walk only gained two stores, the palette and the seek bar's cell starts).
+
+`nav_trace` stays in logic (§7d).
 
 **Lates at the midpoint (2026-12-27): v0.12.0 has them too.** THE_OFFICE on Progressive showed
 2 lates and 1 drop on a start whose pictures fell due exactly halfway between two refreshes
@@ -2485,6 +2494,192 @@ An earlier firmware window, reached by relaunching, had 5 lates and 2 drops in 7
 With one to three windows a side this shows the same behaviour, not an exact rate.
 `disp_sched.sv` and `resample_addrgen.v` are unchanged since v0.12.0. A hysteresis on the due
 compare would remove it in both; that is a separate change.
+
+### 7c. What else can shrink (survey 2026-12-27; built or decided, §7d)
+
+Where the final build's 36,528 ALMs are: `mpeg2video` 10,480, the MiSTer framework 6,496 (`sys_top` less `emu`), audio decode
+4,235, the reader 2,932, the CPU with its registers and DDR3 port 1,712, `mem_shim_burst` 1,462, `emu.sv`'s own glue 1,234,
+`seek_bar` 1,160. The decoder, framework, audio, cache and `hps_io` are about 23,500 (56 %) of real-time or stock logic.
+
+**The overlays are the find.** They stayed in logic as "renderers", but most of each one is event-rate work. `seek_bar`
+holds a 512-bit notch register with its read and write muxes and a serial divider; `transport_hud` a string formatter and
+the popup arbiter. Prototypes with firmware-written registers, fitted alone (virtual pins, which inflate a standalone fit:
+`seek_bar` is 1,317 alone against 1,160 in the core). "Saving" is the in-core size less the inflated prototype:
+
+| Block | In the core | Prototype, alone | Saving |
+|---|---|---|---|
+| `seek_bar` + `transport_hud` as one renderer | 1,628 | 220 | ~1,400 ALMs, 3 M10K |
+| `idle_logo` | 339 | 114 | ~225 |
+| `pgc_palette` (firmware converts; one MLAB table) | 178 | 50 | ~125 |
+| `ovs_geom` (firmware computes the table) | 141 | 114 | ~30 ALMs, 3 M10K |
+
+The prototypes are area sketches: not simulated, and the CPU-side write port is not in them.
+
+**Estimates, not measured:** `nav_trace` + `vm_snap` + `dvd_telem` (750) behind one RAM mailbox, 350 to 500 ALMs and 2 M10K;
+`emu.sv`'s event-rate timers (chapter debounce, popup and watchdog timers), 200 to 300; `toc_store`'s table in XDATA, ~100
+ALMs and 5 M10K. Riskier: LPCM as a fourth audio-engine program, 250 to 300 ALMs and up to 16 M10K; `fw_xmem`'s line
+buffer and the 188-bit `mvec` skid buffer in MLABs, 150 to 250 (the second is on `clk_dec`); the reader's remaining
+event-rate states (cell load, angle pick, seek scan, stills), 400 to 900, where the decision-against-real-time races are.
+
+**Limits:** 22 M10K are free against a floor of 20, so nothing here may cost block RAM. TCM is nearly full, so the new code goes to XMEM.
+
+### 7d. The overlays: decisions in firmware, drawing in logic (2026-12-28)
+
+**The split.** `dvd/ov_draw.sv` holds what a pixel needs: box compares, a 32 × 16 notch memory, the text plane, the font ROM
+and the two pipelines at their old depths. `dvd/fw/ov.h` decides everything else and writes it through a write-only window,
+`0x2000_C000 + 4k` (k < 128; the map is in `ov_draw.sv`'s header). A write takes one cycle and never waits; a read, or a
+partial write, is an `IO_ERR`. The old modules stay in the tree as bench oracles. The status line
+and popups use the same block, their decisions in `dvd/fw/hud.h`.
+
+**The seek bar** (`dvd/seek_bar.sv` retired from the core). Inputs: `IN_OV_GEO` (the box, and the menu / pause / force / no-notch
+levels that were its ports), `IN_OV` (the chapter count), `EV_SHOW` (`hud_user_evt`), `EV_PGC` (`pgc_loaded`). The rest the
+firmware already had: the scrub's base and target, the playhead, the track's bounds, the program map in `seek_map`. The cells'
+first sectors were write-only to it, so `rd_walk.h` now also stores each one in XDATA (`xd_cfirst`, fixed at `0x4001_0000`).
+
+What differs from `seek_bar`, deliberately:
+- **a cell past 128 is marked at its own start.** `seek_bar` read its cell table with a 7-bit index, so a program in cell 130
+  got cell 2's notch. The spec's maximum is 255 cells;
+- a new PGC's notches replace the old ones when all are ready (~30 ms for 100); `seek_bar` blanked them first;
+- updates are up to ~1.5 ms late, under a tenth of a video frame.
+
+**★ The pass budget shaped it.** Done in one go, a notch set made a 10,013-cycle pass against the 5,400 budget. So:
+- one small piece of work a turn (control, fill, cursor, or one notch step), and only in a pass still under `OV_BUSY`
+  (3,950 cycles; 3,700 since the text rows); after 8 refusals it goes anyway. Its events are sticky, so waiting loses nothing;
+- **no turn at all while hidden and unchanged** (`ov_wanted`). A turn's DDR3 code pushes the main loop's lines out of the
+  4 KiB I-cache, so an idle overlay still lengthened every pass;
+- the call from `main` passes nothing: `ov_run` re-reads its inputs. Values `main` keeps alive for a call cost `main` lines;
+- `rd_pass`'s open-job half moved out of line (`rd_job`, `FW_COLD`). It was ~90 instructions inlined among the ones every idle
+  pass runs. `fw_linrate`'s worst pass went 5,343 → 5,156 with the bar in, and its median 2,156 → 2,088.
+
+⚠ **For the next port:** `main` and its helpers span more than the cache, so growth in `main` moves the worst pass by hundreds
+of cycles. Before adding to it, look for event-only code still inlined there.
+
+**Bench image.** `player_ov.hex` scales the popup by 1,000 and the scrub by only 100. In `player_b1000` a scrub tick lands in
+every pass, which no real pass sees, and the overlays starve.
+
+**Gates.** `bench/dvd/run_fw_ov.sh --red` (six seeds beside `seek_bar`, every pixel compared, 12 mutants);
+`bench/dvd/reader_fwbox.sv` checks `xd_cfirst` against the reader's own cell strobe in every reader bench;
+`tools/check_fw_io_wiring.py` `[ov]` and `ov_geo()`, which the checkers that used to read `seek_bar`'s ports now share.
+
+**The status line and popups** (`dvd/transport_hud.sv` retired from the core). `hud.h` owns the visibility rules, the popup
+slot with its 2.5 s and its ranking, the text, and the show-first rule: `PULSE_AUD_STEP` / `PULSE_SUB_STEP` leave only when a
+press finds its own popup up. Eleven new events (`EV_LINK` .. `EV_AB`, plus Display and persist) and five input words
+(`IN_HUD_LV`, `_NUM`, `_TOT`, `_AUD`, `_SUB`) replace its 40 ports. The playhead's clock mux (`IN_LIVE_BCD` against the
+firmware's own seconds) and the scrub and trick-play arrows moved into C with it.
+
+- **`OUT_SEC0..3` are plain seconds.** They were BCD for the logic's formatter, and `main` converted four times a second or per
+  scrub tick. Now `secs_bcd` runs in the turn that prints. Nothing in the core reads those words; the benches do.
+- **A round of turns, by table.** Control, geometry, slot, hide, popup (label, values, emit), bar fill, cursor, status line
+  (icon, clock, chapter, length, emit), flags. A turn with nothing to do is left out, a notch step goes between any two, and an
+  event restarts the round. A chain of tests as the dispatcher cost ~500 cycles a turn; the `ov_turn` table does not.
+- **A row is formatted in RAM and written in one turn,** so a string is never seen half changed.
+- **Warnings are levels, popups are events.** Of two popup events in one turn the higher-ranked wins, whatever their order;
+  `transport_hud` compared only events of the same cycle. The window is under 3 ms.
+- Updates reach the screen in under 2.8 ms (worst of eight seeds), a sixth of a frame. `transport_hud` refreshed every 1.2 ms.
+
+⚠ **A bench's time scale can hide a whole arm.** `player_ov` first ran the popup at 67,500 cycles, shorter than the bench's own
+settling bound, so no popup's text was ever compared, and every arm was green. Only the mutants for it (a language code outside
+A–Z, a warning that ignores its order) showed that. The popup is 350,000 cycles there now: an interval under test must
+outlast the lag allowed before the comparison.
+
+**Gate:** `bench/dvd/run_fw_hud.sh --red` (eight seeds beside `transport_hud`: visibility, every text cell, the step pulses, every
+pixel of both rows; 12 mutants; floors on every popup type). The checkers that read `transport_hud`'s ports now read the same
+facts out of `IN_HUD_*` through `check_fw_io_wiring.with_hud()`.
+
+**The idle logo and the palette** (`dvd/idle_logo.sv`, `dvd/pgc_palette.sv` retired from the core).
+
+- `dvd/logo_draw.sv` keeps the bitmap, the `boot.rom` receiver and the three pixel stages. It hands the header over as it came
+  (`IN_LOGO`, `IN_LOGO_COL`); `dvd/fw/logo.h` judges it, moves the logo, bounces it and picks its colours, once a refresh.
+- The refresh reaches the firmware as a level, `OVG_TICK`, that flips while the logo may show. A hidden logo costs the CPU nothing.
+  `logo_base` also blanks the pixels directly, so a mount hides the logo in the same cycle.
+- It is **two turns** (where it goes, then colours and registers). As one it made a 5,458-cycle pass; worst is now ~4,900.
+- `dvd/fw/pal.h` converts each palette entry once, as the PGC walk loads it, and `ov_draw` holds the 16 results in one MLAB.
+  A mount writes the grey ramp. Nothing else clears it: subtitles after a seek went white once, when a flush did.
+
+What differs from `idle_logo`, deliberately:
+- **★ a file's speeds are used.** `idle_logo` decoded `tools/idle_logo.py --speed`'s byte and never read it, so the option only
+  stopped the re-roll at the walls. The manual always described what happens now;
+- the logo stands still while hidden, instead of moving unseen;
+- a second download with a bad header gives the default logo; `idle_logo` kept the previous one. Main sends one file, at core load;
+- the 1.2 s before the first show counts from the reset alone, not again from a download.
+
+**Gate:** `bench/dvd/run_fw_logo.sh --red` (four seeds beside `idle_logo`, every pixel; `pal_rgb` compiled for the host against
+`pgc_palette` on 57,600 entries; 13 mutants; floors on walls, corners, presses, files). `reader_fwbox.sv` checks each palette entry
+the firmware writes in every reader bench. `check_fw_io_wiring.py` `[logo]` has the emu.sv side.
+
+**Left in logic: the overscan table** (`dvd/ovs_geom.sv`). It would save ~30 ALMs. Every video-mode change would then show at least
+one frame drawn with the old geometry until the firmware caught up, and the table is combinational today.
+
+**The slow timers** (2026-12-28, logic, no firmware). §7c counted `emu.sv`'s event-rate timers as firmware work. Read closely, their
+area was width: a dozen counters of 24 to 30 bits stepping at 27 MHz to time tenths of a second. They count one shared 10 ms
+tick now (`tick10`), 5 to 13 bits each, and cost the CPU nothing: the start-up OSD pulse, the chapter debounce and its display
+hold, the one-second tick, the track-switch window, the menu audio and ring watchdogs, the image watchdog, the start-up video
+hold, the re-phase cooldown; and inside `kbd_hold` (two), `host_flags`, `aspect_ctl`, `mode_realign` and `vm_snap`.
+- A wait of N ticks lasts N-1 to N of them. The old values were round figures, so no wait changed by more than 10 ms, except the
+  start-up video hold's ceiling (1.24 → 1.27 s).
+- Left alone: timers in the decoder's clock (`pal_detect`), and those in `dvd_iso_reader`, `dvd_vm`, `spu_decode` and `cc_line21`,
+  where a new port would touch many benches for ~10 ALMs each.
+- **Gate:** `tools/check_tick10_wiring.py --red` (every user is on the tick; `emu.sv` has no bench) and the modules' own benches,
+  which run several clocks per tick, so a counter that ignored the tick fails.
+
+**Trace, save state, telemetry behind one memory: not built.** §7c's 350 to 500 ALMs assumed their area was three copies of one
+mailbox. It is not:
+- `nav_trace` (319) is event detectors, payload latches and an 80-bit timestamped entry. As firmware it would log the time the CPU
+  got to an event, and it is the instrument the firmware's latency is measured with (§4o). It stays;
+- `dvd_telem` (179) is a 32-way input selector for signals that exist only as wires; its reply is in a RAM already. Moving it
+  would build the same selector in front of the CPU;
+- `vm_snap` (253) did hold copies. A load's format, length, sum and target were staged in 96 flops and the target copied again.
+  They are judged as the words arrive. One rule changed: **another load, even one that is refused, abandons the previous
+  load's pending exact landing** (up to ~3 s after it). Wire format unchanged. Gate: `run_vm_snap.sh --red`, S40 to S42 new.
+
+**The track table in DDR3: not built.** After the fit below it would buy 5 M10K (25 free, floor 20) and ~100 ALMs (0.2 %).
+`toc_store`'s RAM exists because Main sends a table faster than a firmware pass can take it, up to 8 KB in one download. Moving
+it means a byte FIFO that holds `ioctl_wait` when full. That line stalls Main itself, so a CPU held in reset or stuck would
+hang the whole machine, not just the core. A safe version needs a timeout and a refused-table path, which spends part of
+the saving. If M10K ever runs short, this is a known 5.
+
+**The fit (2026-12-28, `DVD_fwspike_20261228_0909`, SEED 7, `clock_check` PASS):**
+
+| | v0.12.0 | Before §7d (build 2137) | After |
+|---|---|---|---|
+| ALMs needed (of 41,910) | 41,337 (99 %) | 36,528 (87 %) | **34,257 (82 %)** |
+| M10K (of 553) | 528 | 531 | 528 |
+| DSP (of 112) | 86 | 84 | 80 |
+| `clk_mem` worst corner | | | 103.4 MHz (needs 90) |
+
+By entity, in ALMs:
+
+| Change | Before | After |
+|---|---|---|
+| seek bar, status line, logo, palette | 2,145 | `ov_draw` 165 + `logo_draw` 89 |
+| `fw_io` (the new inputs and events) | 587 | 725 |
+| `emu.sv`'s own glue (timers, retired wiring) | 1,234 | 903 |
+| `kbd_hold` ×2, `mode_realign`, `aspect_ctl`, `host_flags` | 277 | 127 |
+| `vm_snap` | 253 | 240 |
+
+**On the rig, against v0.12.0 (2026-12-28):** the same key walk on both builds, a shot per state (Progressive, Interlaced with 8 %
+overscan, PAL, a menu, subtitles on, Stop): bar, notches, clock, every popup, subtitle and highlight colours, and the logo
+match. ⚠ A 480i screenshot can pair two fields from different frames: the moving logo then combs by ~5 px. Both builds do it
+(1 shot in 10, 2 in 10), so judge a moving overlay on several shots.
+
+The merge checks these changes touch, repeated on that build (2026-12-28): `hil_suite` quick tier 14 of 14, no regression; firmware
+fault 0; `sstate_stress.py` 21 loads on two discs, 0 fails; trick play held and tapped lands within 3 s of v0.12.0 at every step,
+the disc's start included; the smoke matrix as before (`test_pal.vob` and `test_mpeg1.vob` last 60 s and need `--seconds 20`:
+at the default they have ended before the second shot, on either build); the two recorder images, the UDF-only image and the
+SVCD `.cue`, 0 lates and 0 drops each.
+
+**Menu latency on that build** (12 reps a side, interleaved with v0.12.0 plus the bench events; median / max, ms, base then build):
+
+| first picture after | Castle in the Sky | I, Robot | Thayer's Quest |
+|---|---|---|---|
+| mount | 220 / 244, 221 / 255 | 443 / 600, 449 / 553 | 252 / 521, 262 / 481 |
+| the first Menu | 200 / 207, 186 / 218 | 218 / 247, 211 / 261 | |
+| Menu again | 97 / 134, 96 / 142 | 98 / 164, 100 / 155 | |
+| a button jump | 17 / 112, 23 / 76 | 23 / 40, 16 / 27 | 4 jumps, 18-131 / 145, 9-105 / 125 |
+
+A highlight move and a button's action stay inside the 1 ms resolution. Inside the gate everywhere. The one row that looked
+worse, Thayer's mount `parse` (max 248 against 306), is the disc's own spread: over all 48 mounts a side in the three
+interleaved sets the median is 211 against 216 and the max 354 against 367, and a permutation test finds no shift (p ≥ 0.13).
 
 ## 8. Verification method
 

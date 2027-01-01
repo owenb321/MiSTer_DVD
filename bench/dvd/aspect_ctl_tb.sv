@@ -11,19 +11,20 @@
 `default_nettype none
 
 module aspect_ctl_tb;
-    localparam CLK_HZ = 100_000;      // 10 us/tick -> SETTLE_MS is 25000 ticks
-    localparam SETTLE_MS = 250;
+    localparam SETTLE = 25, TD = 100;   // ticks, clocks a tick
+    reg tick = 0; integer td = 0;
 
     reg clk = 0, rst_n = 0;
     always #5 clk = ~clk;
+    always @(posedge clk) begin td <= (td == TD - 1) ? 0 : td + 1; tick <= (td == 0); end
 
     reg       aspct_edge = 0, analog_live = 0;
     reg [1:0] osd_ar = 2'd0, osd_aa = 2'd0;
     wire [1:0] ar_sel, aa_sel, evt_val;
     wire      evt, evt_analog;
 
-    aspect_ctl #(.CLK_HZ(CLK_HZ), .SETTLE_MS(SETTLE_MS)) dut (
-        .clk(clk), .rst_n(rst_n),
+    aspect_ctl #(.SETTLE(SETTLE)) dut (
+        .clk(clk), .tick(tick), .rst_n(rst_n),
         .aspct_edge(aspct_edge), .analog_live(analog_live),
         .osd_ar(osd_ar), .osd_aa(osd_aa),
         .ar_sel(ar_sel), .aa_sel(aa_sel),
@@ -42,7 +43,7 @@ module aspect_ctl_tb;
     end
 
     task press; begin @(negedge clk); aspct_edge=1; @(negedge clk); aspct_edge=0; @(posedge clk); end endtask
-    task settle_wait; begin repeat (SETTLE_MS * (CLK_HZ/1000) + 200) @(posedge clk); end endtask
+    task settle_wait; begin repeat (SETTLE * TD + 200) @(posedge clk); end endtask
     task zero; begin ar_changes=0; aa_changes=0; evts=0; end endtask
 
     task chki(input [70*8-1:0] lbl, input integer got, input integer want);

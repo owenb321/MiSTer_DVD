@@ -63,7 +63,7 @@ module fw_trick_tb;
 
     // ---- the firmware (emu.sv's wiring, io.h's slots) ----
     wire [31:0] io_addr, io_wdata, io_rdata;  wire [3:0] io_sel;  wire io_we, io_stb, io_ack;
-    wire [22*32-1:0] out_flat;  wire [13:0] pulse;  wire io_err;
+    wire [22*32-1:0] out_flat;  wire [15:0] pulse;  wire io_err;
     // emu.sv's lines (dvd/emu.sv, "TRICK PLAY" and beside the fw_io instance)
     wire        f_active;
     wire        ok_ff  = allowed & held_ff  & ~held_rew;
@@ -87,14 +87,14 @@ module fw_trick_tb;
     // answered at once with 0, so JOB reads "no job" and rd_pass does nothing.
     wire io_rw_stb;
     wire io_vw_stb, io_hw_stb;
-    fw_io #(.NIN(29), .NOUT(22), .NEV(15), .NPULSE(14), .NCAP(2), .NEVS(4), .NDAT(3), .RW_EN(1)) io (
+    fw_io #(.NIN(36), .NOUT(22), .NEV(32), .NPULSE(16), .NCAP(2), .NEVS(4), .NDAT(3), .RW_EN(1)) io (
         .rw_stb(io_rw_stb), .rw_we(), .rw_addr(), .rw_wdata(), .rw_ack(io_rw_stb), .rw_rdata(32'd0),
         .vw_stb(io_vw_stb), .vw_ack(io_vw_stb), .vw_rdata(32'h8000_0000),   // the VM: claimed, idle
         .hw_stb(io_hw_stb), .hw_ack(io_hw_stb), .hw_rdata(32'h8000_0000),   // the HLI window: the same
         .clk(clk), .rst(rst),
         .io_addr(io_addr), .io_wdata(io_wdata), .io_sel(io_sel), .io_we(io_we),
-        .io_stb(io_stb), .io_ack(io_ack), .io_rdata(io_rdata), .in_flat(in_flat),
-        .out_flat(out_flat), .ev_pulse({brk_ev, 14'd0}), .pulse_out(pulse),
+        .io_stb(io_stb), .io_ack(io_ack), .io_rdata(io_rdata), .in_flat({{7{32'd0}} /* 35..29: the status line's and the logo's */, in_flat}),
+        .out_flat(out_flat), .ev_pulse({17'd0 /* the overlays' */, brk_ev, 14'd0}), .pulse_out(pulse),
         .ev_dat(96'd0), .cap_in(2'b00), .io_err(io_err));
     wire [31:0] f_word = out_flat[20*32 +: 32], f_rbn = out_flat[21*32 +: 32];
     wire  [1:0] f_tier = f_word[1:0];
@@ -222,7 +222,7 @@ module fw_trick_tb;
             f_seam = 1;
         end
         if (io_err !== 1'b0 && !f_ioerr) begin f_ioerr = 1; $display("fw_trick_tb: [ioerr] unmapped access"); end
-        if (io.ev_ovr !== 15'd0) $fatal(1, "fw_trick_tb: bench invalid -- event overrun %b", io.ev_ovr);
+        if (io.ev_ovr !== 32'd0) $fatal(1, "fw_trick_tb: bench invalid -- event overrun %b", io.ev_ovr);
     end
 
     // ---- [levels]: the firmware's value is one the RTL held in the last LAG cycles ----

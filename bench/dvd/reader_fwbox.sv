@@ -65,20 +65,21 @@ module reader_fwbox #(
         .io_ack(io_ack), .io_rdata(io_rdata), .irq(32'd0),
         .x_stb(x_stb), .x_addr(x_addr), .x_ack(x_ack), .x_data(x_data),
         .x_we(x_we), .x_wdata(x_wdata), .x_sel(x_sel));
-    wire hw_stb;
-    fw_io #(.NIN(29), .NOUT(22), .NEV(15), .NPULSE(14), .NCAP(2), .NEVS(4), .NDAT(3),
+    wire hw_stb, ov_we;
+    fw_io #(.NIN(36), .NOUT(22), .NEV(32), .NPULSE(16), .NCAP(2), .NEVS(4), .NDAT(3),
             .RW_EN(1)) io (
         .clk(clk), .rst(rst),
         .io_addr(io_addr), .io_wdata(io_wdata), .io_sel(io_sel), .io_we(io_we),
         .io_stb(io_stb), .io_ack(io_ack), .io_rdata(io_rdata),
-        .in_flat({{8{32'd0}}, toc_hdr, {19{32'd0}}, 32'd1}),   // IN_SYS [0] SYS_XOK = 1, IN_TOC_HDR, the rest idle
-        .out_flat(), .ev_pulse(15'd0), .pulse_out(), .cap_in(2'd0), .ev_dat(96'd0),
+        .in_flat({{15{32'd0}}, toc_hdr, {19{32'd0}}, 32'd1}),   // IN_SYS [0] SYS_XOK = 1, IN_TOC_HDR, the rest idle
+        .out_flat(), .ev_pulse(32'd0), .pulse_out(), .cap_in(2'd0), .ev_dat(96'd0),
         .io_err(io_err),
         .rw_stb(rw_stb), .rw_we(rw_we), .rw_addr(rw_addr), .rw_wdata(rw_wdata),
         .rw_ack(rw_ack), .rw_rdata(rw_rdata),
         .vw_stb(vw_stb), .vw_ack(vw_ack), .vw_rdata(vw_rdata),
         // the HLI window (nav_pci.sv, 4n): no nav_pci beside a reader bench -- claimed, idle
-        .hw_stb(hw_stb), .hw_ack(hw_stb), .hw_rdata(32'h8000_0000));
+        .hw_stb(hw_stb), .hw_ack(hw_stb), .hw_rdata(32'h8000_0000),
+        .ov_we(ov_we));
 
 `ifdef RFW_DEBUG
     // +define+RFW_DEBUG: every window access (non-parse_buf), and IO accesses that err
@@ -112,6 +113,45 @@ module reader_fwbox #(
     initial prof_fd = $fopen("rfw_prof.txt", "w");
     always @(posedge bclk) if (run && fw_open === 1'b1) $fdisplay(prof_fd, "%h", cpu.cpu.lastStagePc);
 `endif
+    // xd_cfirst (dvd/fw/xdata.h, XDATA's first 256 words): the seek bar's notches read a
+    // cell's first sector there. rd_walk.h stores it beside W_CF_RBN, so at the cell strobe
+    // (W_CF_GO) the table must already hold the value the reader was given.
+    reg [31:0] cf_rbn_l;
+    always @(posedge bclk) if (rw_stb && rw_ack && rw_we && rw_addr[13]) begin
+        if (rw_addr[12:2] == 11'h430) cf_rbn_l <= rw_wdata;
+        if (rw_addr[12:2] == 11'h436 && xm_img[16384 + rw_wdata[7:0]] !== cf_rbn_l)
+            $fatal(1, "reader_fwbox: xd_cfirst[%0d] = %h, the reader's cell starts at %h",
+                   rw_wdata[7:0], xm_img[16384 + rw_wdata[7:0]], cf_rbn_l);
+    end
+
+    // The palette (dvd/fw/pal.h pal_put): each raw entry given to the reader must be followed
+    // by the same entry, converted, on the overlay window. pal_rgb is dvd/pgc_palette.sv's
+    // conversion; run_fw_logo.sh [pal] holds the C to that module.
+    function automatic [7:0] pal_clip(input integer v);
+        pal_clip = v < 0 ? 8'd0 : (v >>> 8) > 255 ? 8'd255 : v[15:8];
+    endfunction
+    function automatic [23:0] pal_rgb(input [31:0] e);
+        integer y, v, u;
+        begin
+            y = e[23:16] < 16 ? 0 : 298 * (e[23:16] - 16); v = e[15:8] - 128; u = e[7:0] - 128;
+            pal_rgb = {pal_clip(y + 409 * v), pal_clip(y - 100 * u - 208 * v), pal_clip(y + 516 * u)};
+        end
+    endfunction
+    reg [31:0] pal_d;  reg [3:0] pal_i;  reg pal_due = 1'b0;
+    always @(posedge clk) begin
+        if (rw_stb && rw_ack && rw_we && rw_addr[13] && rw_addr[12:2] == 11'h425) pal_d <= rw_wdata;
+        if (rw_stb && rw_ack && rw_we && rw_addr[13] && rw_addr[12:2] == 11'h426) begin
+            if (pal_due) $fatal(1, "reader_fwbox: palette entry %0d never converted", pal_i);
+            pal_i <= rw_wdata[3:0]; pal_due <= 1'b1;
+        end
+        if (ov_we === 1'b1 && rw_addr[8:6] == 3'b111 && pal_due) begin
+            pal_due <= 1'b0;
+            if (rw_addr[5:2] !== pal_i || rw_wdata[23:0] !== pal_rgb(pal_d))
+                $fatal(1, "reader_fwbox: palette entry %0d = %h, expected entry %0d = %h (of %h)",
+                       rw_addr[5:2], rw_wdata[23:0], pal_i, pal_rgb(pal_d), pal_d);
+        end
+    end
+
     always @(posedge bclk) begin
         if (io_err === 1'b1) $fatal(1, "reader_fwbox: the firmware raised IO_ERR");
 `ifndef RFW_FAULT_OK             // a bench that provokes the fault scores it itself

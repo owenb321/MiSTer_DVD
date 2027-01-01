@@ -112,11 +112,9 @@ def check(path, player=PLAYER_C):
     if not re.search(r'in->live_secs\s*=\s*live_dec\(\s*FW_IN\(\s*IN_LIVE_BCD\s*\)\s*\)', pc) or \
             not re.search(r'live_secs\s*=\s*sk_bcd_secs\(\s*raw\s*\)', pc):
         bad.append("player.c's scrub live base is not the decoded DVD playhead (live_dec(FW_IN(IN_LIVE_BCD)))")
-    # ...and the third clock slot shows its time target while valid, chosen inside the
-    # firmware (the BCD converter is firmware too, and so is lin_rate, whose preview the
-    # slot shows otherwise: bench/dvd/fw_linrate_tb.sv)
-    if not re.search(r'put_bcd\(\s*2\s*,\s*tok\s*\?\s*ts\s*:', pc):
-        bad.append("player.c no longer converts the scrub's time target in slot 2 (put_bcd(2, tok ? ts : ...))")
+    # ...and OUT_SEC2 carries its time target while valid, else the linear preview
+    if not re.search(r'ov\.tsec\s*=\s*tok\s*\?\s*ts\s*:\s*lin\.prev_secs', pc):
+        bad.append("player.c no longer hands the status line the scrub's time target (ov.tsec = tok ? ts : ...)")
 
     # (the reset also assigns it: look for the latch among every assignment)
     if 'seek_prev_secs_w' not in [x.strip() for x in re.findall(r'dpad_tm_s\s*<=\s*([^;]*);', src)]:
@@ -152,14 +150,15 @@ def check(path, player=PLAYER_C):
         bad.append('player.c writes OUT_SEEK_PREV before the D-pad strobe (or not at all): the '
                    'time-seek latch would take the next answer, not the fired one')
 
-    m = re.search(r'wire\s+\[31:0\]\s+hud_prev_time\s*=\s*([^;]*);', src)
-    if not m or not re.match(r'\(\s*dpad_hold\s*\|\|\s*dpad_pend\s*\)\s*\?\s*seek_prev_time_w', m.group(1).strip()):
-        bad.append('hud_prev_time does not hold seek_time\'s answer while dpad_hold')
-    if not re.search(r':\s*scrub_tgt_ok\s*\?\s*lin_prev_bcd_w', m.group(1) if m else ''):
-        bad.append("hud_prev_time does not show the scrub's time target (slot 2) while scrub_tgt_ok")
-    m = re.search(r'wire\s+hud_prev_ok\s*=\s*([^;]*);', src)
-    if not m or not m.group(1).strip().startswith('(dpad_hold || scrub_tgt_ok)'):
-        bad.append('hud_prev_ok does not keep the preview up while dpad_hold / scrub_tgt_ok')
+    # which clock the status line shows (hud_clock): the D-pad's answer is held (HLV_HOLD =
+    # dpad_hold, check_fw_io_wiring) until the seek lands, then the scrub's time target
+    hc = re.search(r'uint32_t\s+hud_clock\(uint32_t lv\)\s*\{(.*?)\n\}', pc, flags=re.S)
+    hc = re.sub(r'\s+', '', hc.group(1)) if hc else ''
+    if 'hold=lv&HLV_HOLD' not in hc or 's=!(hold||pend)&&(tok||linear)?ov.tsec:sk.secs;' not in hc:
+        bad.append("hud_clock does not hold the seek preview's answer while dpad_hold, or the scrub's "
+                   'time target while it is valid')
+    if 'if(hold||tok?1u:' not in hc:
+        bad.append('hud_clock does not keep the preview up while dpad_hold / the scrub target is valid')
     return bad
 
 
@@ -202,8 +201,6 @@ def red():
          'dpad_tm_v     <= seek_prev_ok_w;'),
         ('R7 a held scrub seeks by time in a linear file', 'wire        scrub_tm_title    = cell_ready;',
          "wire        scrub_tm_title    = 1'b1;"),
-        ('R5 HUD does not hold the answer', 'wire [31:0] hud_prev_time = (dpad_hold || dpad_pend) ? seek_prev_time_w',
-         'wire [31:0] hud_prev_time = (dpad_pend) ? seek_prev_time_w'),
     ]
     for label, a, b in muts:
         if emu.count(a) != 1:
@@ -215,7 +212,7 @@ def red():
                   emu.replace('.seek_tm_req    ((scrub_seek_pulse & (dpad_tm_v | scrub_tm_req)) | rst_seek_pulse),',
                               ".seek_tm_req    (1'b0), // was ((scrub_seek_pulse & (dpad_tm_v | scrub_tm_req)) | rst_seek_pulse)")))
     pc = open(PLAYER_C).read()
-    a = 'put_bcd(2, tok ? ts : lin.prev_secs);'
+    a = 'ov.tsec = tok ? ts : lin.prev_secs;'
     if pc.count(a) != 1:
         print('  BROKEN R8: anchor found %d times in player.c' % pc.count(a))
         rc = 1
@@ -225,7 +222,8 @@ def red():
         if pc.count(x) != 1:
             print('  BROKEN %s: anchor found %d times in player.c' % (lb, pc.count(x)))
             rc = 1
-    pm = [('R8 the scrub time never reaches the HUD', pc.replace(a, 'put_bcd(2, lin.prev_secs);')),
+    pm = [('R8 the scrub time never reaches the HUD', pc.replace(a, 'ov.tsec = lin.prev_secs;')),
+          ('R5 HUD does not hold the answer', pc.replace('hold = lv & HLV_HOLD,', 'hold = 0,')),
           ('R4 the preview written before the strobe',
            pc.replace(a4, '        seek_pass(FW_IN(IN_CHAP), 0);\n' + a4)),
           ('R16 the preview written outside seek_pass, before the strobe',

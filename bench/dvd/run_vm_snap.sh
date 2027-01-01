@@ -73,9 +73,8 @@ PYEOF
     }
     mut "S1 command decoded on its low byte"     "absent" \
         "active <= (io_din == CMD);" "active <= (io_din[7:0] == CMD[7:0]);"
-    # S2 re-fires every cycle the request bit is held, so it also restarts the stream
-    # over and over: no snapshot completes, so the words are missing with it
-    mut "S2 request fires mid-transaction"       "req words" \
+    # (the VM takes the re-fired request once more after the transaction, so the words are whole)
+    mut "S2 request fires mid-transaction"       "req" \
         "if (!io_enable && req_l && !rbusy) begin" "if (req_l && !rbusy) begin"
     mut "S3 len one short"                       "busy req words" \
         "len  <= {1'b0, wa};" "len  <= {1'b0, wa} - 8'd1;"
@@ -91,14 +90,14 @@ PYEOF
     mut "S8 a busy buffer streamed"              "busy" \
         "left   <= busy ? 8'd0 : len;" "left   <= len;"
     mut "S9 position latched live, not at done"  "pos" \
-        "5'd5, 5'd6, 5'd7, 5'd8, 5'd9," "5'd5: dout_r <= nv_pck_lbn[31:16]; 5'd6: dout_r <= nv_pck_lbn[15:0]; 5'd7, 5'd8, 5'd9,"
+        "8'd5, 8'd6, 8'd7, 8'd8, 8'd9," "8'd5: dout_r <= nv_pck_lbn[31:16]; 8'd6: dout_r <= nv_pck_lbn[15:0]; 8'd7, 8'd8, 8'd9,"
     mut "S9b a NAV pack inside the copy"         "pos" \
         "else if (pos_commit || pos_clr) cp_w <= 5'd5;" "else if (1'b0) cp_w <= 5'd5;"
     mut "S9c busy drops before the copy is done" "pos" \
         "p_armed <= hl_armed_in;" "p_armed <= hl_armed_in; busy <= 1'b0; seq <= seq + 16'd1;" \
         "cp <= 1'b0; busy <= 1'b0; seq <= seq + 16'd1;" "cp <= 1'b0; busy <= 1'b0;"
     mut "S9d the position read one word late"    "pos" \
-        "raddr <= {2'b11, wcnt + 5'd1};" "raddr <= {2'b11, wcnt};"
+        "raddr <= {2'b11, bcnt[4:0] + 5'd1};" "raddr <= {2'b11, bcnt[4:0]};"
     mut "S10 words past len not zero"            "busy" \
         "end else dout_r <= 16'd0;
                 endcase" "end else dout_r <= q;
@@ -108,9 +107,9 @@ PYEOF
     # really applied, so the restore count [load] checks (and the landing count [land]
     # checks, one restore behind) moves with it. Those extra arms are this mutation's own consequence.
     mut "S11 the checksum is never checked"      "land load refuse" \
-        "else if (h_acc != h_sum)        verdict <= 3'd5;" "else if (1'b0)                  verdict <= 3'd5;"
+        "else if (h_acc != 16'd0)        verdict <= 3'd5;" "else if (1'b0)                  verdict <= 3'd5;"
     mut "S12 a refused format still restores"    "land load refuse" \
-        "else if (h_fmt != snap_fmt)     verdict <= 3'd3;" "else if (h_fmt != snap_fmt)     begin verdict <= 3'd3; rbusy <= 1'b1; restore_req <= 1'b1; end"
+        "else if (!h_fok)                verdict <= 3'd3;" "else if (!h_fok)                begin verdict <= 3'd3; rbusy <= 1'b1; restore_req <= 1'b1; end"
     mut "S13 a load overwrites a pending blob"   "pending" \
         "if (bcnt >= 8'd8 && h_cnt < WORDS && !rbusy && !busy) begin" "if (bcnt >= 8'd8 && h_cnt < WORDS && !busy) begin"
     mut "S14 the VM reads the host's address"    "load" \
@@ -118,7 +117,7 @@ PYEOF
     mut "S15 applied restores not counted"       "load" \
         "rbusy <= 1'b0; verdict <= 3'd2; rcount <= rcount + 5'd1;" "rbusy <= 1'b0; verdict <= 3'd2; rcount <= rcount;"
     # ---- the exact landing (§10) ----
-    # S16/S19 also fail [keep]: keep_sel follows the landing (an HLI ends it only once the
+    # S16/S19/S41 also fail [keep]: keep_sel follows the landing (an HLI ends it only once the
     # seek has fired), so an early seek or a refused load moves it with them
     mut "S16 the seek fires before the NAV pack" "keep land" \
         "else if (pos_commit || (video_live && !live_d)) begin" "else begin"
@@ -128,10 +127,16 @@ PYEOF
         "RS_LOAD: if (pgc_loaded) rs <= menu_active ? RS_IDLE : RS_LIVE;" "RS_LOAD: if (pgc_loaded) rs <= RS_LIVE;"
     mut "S18 another load does not abandon it"   "land" \
         "default: if (pgc_loaded) rs <= RS_IDLE;    // something else loaded first" "default: if (1'b0) rs <= RS_IDLE;"
+    mut "S40 a new load leaves the last landing's seek armed" "land" \
+        "if (mount || ld_new || (rs" "if (mount || (rs"
+    mut "S41 the give-up counts clocks, not ticks" "keep land" \
+        "if (tick && rs != RS_IDLE)" "if (rs != RS_IDLE)"
+    mut "S42 the landing is never given up"      "land" \
+        "if (tick && rs != RS_IDLE)" "if (1'b0)"
     # S19: every LOAD carries the target word, so with it outside the sum every load
     # is refused, and every restore arm fails with it ([menusoff]'s "back on" load too)
     mut "S19 the target not under the checksum"  "keep land load menusoff pending refuse" \
-        "8'd5: begin h_tm   <= io_din; h_acc <= h_acc + io_din; end" "8'd5: h_tm <= io_din;"
+        "8'd5: begin if (h_take) l_tm <= io_din;         h_acc <= h_acc + io_din; end" "8'd5: if (h_take) l_tm <= io_din;"
     mut "S20 the cell clock latched, not the PGC's" "pos" \
         "5'd13, 5'd14: cp_src = eltm;" "5'd13, 5'd14: cp_src = c_eltm;"
 
@@ -142,12 +147,12 @@ PYEOF
         "if (ui_load) ld_n <= ld_n + 2'd1;" "if (ui_load) sv_n <= sv_n + 2'd1;"
     # [ui] runs with enable on, so a constant 1 only shows once Disc Menus goes off
     mut "S24 vm_en not reported"                 "menusoff" \
-        "5'd2: dout_r <= {busy_s, vm_en, slot_l, ld_n, sv_n, len_s};" "5'd2: dout_r <= {busy_s, 1'b1, slot_l, ld_n, sv_n, len_s};"
+        "8'd2: dout_r <= {busy_s, vm_en, slot_l, ld_n, sv_n, len[6:0]};" "8'd2: dout_r <= {busy_s, 1'b1, slot_l, ld_n, sv_n, len[6:0]};"
     mut "S25 a load with Disc Menus off accepted" "menusoff" \
         "else if (!vm_en)                verdict <= 3'd7;   // Disc Menus off: never taken" "else if (1'b0)                  verdict <= 3'd7;"
 
     mut "S38 the autosave flag read live"         "ui" \
-        "5'd4: dout_r <= {verdict, rcount, 4'd0, auto_l, p_armed, p_fresh, p_video};" "5'd4: dout_r <= {verdict, rcount, 4'd0, ui_auto, p_armed, p_fresh, p_video};"
+        "8'd4: dout_r <= {verdict, rcount, 4'd0, auto_l, p_armed, p_fresh, p_video};" "8'd4: dout_r <= {verdict, rcount, 4'd0, ui_auto, p_armed, p_fresh, p_video};"
     mut "S39 the autosave flag never latched"     "ui" \
         "begin slot_l <= ui_slot; auto_l <= ui_auto; end" "begin slot_l <= ui_slot; auto_l <= 1'b0; end"
 
@@ -155,7 +160,7 @@ PYEOF
     mut "S36 hl_armed never latched"             "armed" \
         "p_armed <= hl_armed_in;" "p_armed <= 1'b0;"
     mut "S37 hl_armed read live, not at done"    "armed" \
-        "5'd4: dout_r <= {verdict, rcount, 4'd0, auto_l, p_armed, p_fresh, p_video};" "5'd4: dout_r <= {verdict, rcount, 4'd0, auto_l, hl_armed_in, p_fresh, p_video};"
+        "8'd4: dout_r <= {verdict, rcount, 4'd0, auto_l, p_armed, p_fresh, p_video};" "8'd4: dout_r <= {verdict, rcount, 4'd0, auto_l, hl_armed_in, p_fresh, p_video};"
 
     # ---- the restored highlight (keep_sel -> nav_pci; Mad Dog's route menu) ----
     mut "S31 keep_sel never set"                 "keep" \

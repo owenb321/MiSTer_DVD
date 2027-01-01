@@ -37,14 +37,32 @@
 #define FW_EV_STAMP(k) (*(volatile uint32_t *)(0x30000380u + 4u * (k)))  /* k < FW_NEVS */
 #define FW_EV_DAT(k)   (*(volatile uint32_t *)(0x300003C0u + 4u * (k)))  /* k < FW_NDAT */
 
+/* dvd/ov_draw.sv's and dvd/logo_draw.sv's window; write only (the maps: ov.h, logo.h) */
+#define FW_OV(a)     (*(volatile uint32_t *)(0x2000C000u + 4u * (a)))
+#define OV_PAL       0x70u        /* 16 palette entries, R G B */
+
 /* ---- IN slots ---- */
-/* IN 1: unused (was lin_rate's total_blk; IN 0 was its lin_blk. The firmware forms both
- * now from IN_TOC_LIN, IN_T_LAST and the track bounds: player.c read_lin_in. EV_DAT 2 is
- * still the track-relative lin_blk, latched in hardware at a PTS) */
+/* IN 0 and 1 were lin_rate's lin_blk and total_blk. The firmware forms both now from
+ * IN_TOC_LIN, IN_T_LAST and the track bounds: player.c read_lin_in. EV_DAT 2 is still
+ * the track-relative lin_blk, latched in hardware at a PTS) */
 #define IN_SYS       0   /* [0] SYS_XOK: the XMEM image (cold code in DDR3, xmem.h) passed
                           *     its checksum; never call into the window while it is low */
 #define SYS_XOK      0x01u
 #define fw_xok()     (FW_IN(IN_SYS) & SYS_XOK)
+#define IN_OV_GEO    1   /* overlays: [10:0] the box's width, [22:12] its height (act_w_eff,
+                          *           act_h_eff or the overscan picture), then OVG_* */
+#define OVG_WH       0x7ffu
+#define OVG_H_SH     12
+#define OVG_LOGO     (1u << 11)   /* logo_base: the idle logo may show */
+#define OVG_TICK     (1u << 23)   /* flips at every refresh (av_refresh_tick) while it may */
+#define OVG_MENU     (1u << 24)   /* menus on and a menu up: no bar, no status line */
+#define OVG_PAUSE    (1u << 25)   /* pause_q, the state */
+#define OVG_TRICK    (1u << 26)   /* trick_active: the bar and the line stay up */
+#define OVG_NOTICK   (1u << 27)   /* CD-DA or a track table: no notches, no chapter cursor */
+#define OVG_WARN     (1u << 28)   /* any of IN_HUD_LV [5:0]: a popup that is a level */
+#define OVG_DBG      (1u << 29)   /* hud_dbg, O[2]: the line always up, {PGCN, VTS} in it */
+#define OVG_SEED     (1u << 30)   /* !step_paused: this pause brings the line up */
+#define OVG_CDDA     (1u << 31)   /* a source with no picture: the bar follows the line */
 #define IN_PREV_RBN  2   /* lin_rate: the seek-preview target, RAW (bar_tgt_rbn); the
                           *           firmware makes it track-relative under TOC_H_NAV */
 #define IN_CHAP      3   /* seek: [7:0] chap_pgm (hud_cur_ch) [8] chap_prev (a chapter
@@ -60,9 +78,9 @@
 #define IN_T_LAST    7   /*        title_last_rbn  (envelope high) */
 #define IN_T_START   8   /*        title_start_rbn (first program's first sector) */
 #define IN_T_END     9   /*        title_end_rbn   (last program's last sector) */
-#define IN_LIVE_BCD  10  /*        whole_eltm_w, the DVD playhead as packed BCD (decoded
-                          *        in the firmware; lin_rate's own clock replaces it while
-                          *        time_ok, as seek_time's live_time mux did) */
+#define IN_LIVE_BCD  10  /*        the DVD playhead as packed BCD: whole_eltm_w, or the DSI's
+                          *        own cell time while no PGC is loaded (a bare .VOB);
+                          *        lin_rate's own clock replaces it while time_ok */
 #define IN_T_SECS    11  /*        title_secs [15:0] */
 #define IN_LIN_CTL   12  /* lin_rate: [15:0] host_blk10 [16] en [17] raw_mode [18] cdda_mode
                           *           [20:19] cdda_fs [21] prev_req (bar_active) */
@@ -92,7 +110,7 @@
 #define TOC_H_MAG_SH 17
 #define TOC_H_NAV    (1u << 22)   /* toc_nav_w: valid && kind != flat (skips, span, bounds) */
 #define TOC_HI_FLAG  (1u << 16)
-/* IN 25: unused (cdda_toc's reserve, returned; tied to 0 in emu.sv) */
+#define IN_OV        25  /* overlays: [7:0] the chapter count (hud_nr_ch), read at EV_PGC */
 #define IN_TRICK     26  /* trick: [0] held_ff [1] held_rew (pad | keyboard holds) [2] allowed
                           *        [3] the reader's trick_edge (a level, held at the edge) */
 #define IN_TRK_NAV   27  /*        the reader's trick_nav: its latest armed VOBU (the edge
@@ -100,7 +118,32 @@
 #define IN_TRK_CUR   28  /*        dsi_nv_pck_lbn: the NAV pack the HUD clock shows (the
                           *        entry and release exit's target; NOT IN_CUR_RBN, which
                           *        is the linear block once cell_ready falls) */
-#define FW_NIN       29
+/* the status line and popups (hud.h) */
+#define IN_HUD_LV    29  /* hud: the popup levels, in hud_lvt's order: [0] stage-1 stop [1] drive
+                          *      busy [2] only protected recordings [3] CSS [4] unplayable image
+                          *      [5] unsupported audio; then HLV_* */
+#define HLV_ASP_SH   6            /* [7:6] the Aspect button's value, [8] which control */
+#define HLV_ASP_AN   (1u << 8)
+#define HLV_SUB      (1u << 9)    /* sub_on_eff */
+#define HLV_TR       (1u << 10)   /* the count is tracks */
+#define HLV_TT       (1u << 11)   /* ... or a VR disc's titles */
+#define HLV_LINEAR   (1u << 12)   /* lin_mode_w */
+#define HLV_HOLD     (1u << 13)   /* dpad_hold: a fired D-pad seek's own answer */
+#define HLV_PROT_SH  16           /* [22:16] prot_n */
+#define IN_HUD_NUM   30  /*      [7:0] n [15:8] N (chapter, track, title; PGCN and VTS under
+                          *      hud_dbg) [23:16] rdr_play_vtsn */
+#define IN_HUD_TOT   31  /*      [27:8] pgc_playback_time_w [7:0] the failed link's PGCN */
+#define IN_HUD_AUD   32  /*      [15:0] language [18:16] track, 0-based [22:19] count
+                          *      [26:23] angle [30:27] angles */
+#define IN_HUD_SUB   33  /*      [15:0] language [20:16] track, 0-based [26:21] count */
+#define IN_LOGO      34  /* logo: the last boot.rom's header as dvd/logo_draw.sv stored it: [7:0]
+                          *       width [15:8] height [16] format 1, then LGH_*, [27:20] the
+                          *       16-byte units after it, less one */
+#define LGH_FIX      (1u << 17)   /* a fixed colour */
+#define LGH_1X       (1u << 18)   /* drawn at 1x */
+#define LGH_GOOD     (1u << 19 | 1u << 28)   /* magic and format; whole units, not past the bitmap */
+#define IN_LOGO_COL  35  /*       [23:0] its colour [31:24] its speeds */
+#define FW_NIN       36
 
 #define TRK_F_FF     0x1u
 #define TRK_F_REW    0x2u
@@ -123,10 +166,12 @@
 #define LIN_C_PREV_REQ (1u << 21)
 
 /* ---- OUT slots ---- */
-#define OUT_BCD0     0   /* {4'd0, h, m10, m1, s10, s1, 8'h00} of lin_rate's cur_secs */
-#define OUT_BCD1     1   /* ... of total_secs */
-#define OUT_BCD2     2   /* ... of prev_secs, or the held scrub's target while tgt_ok */
-#define OUT_BCD3     3   /* ... of the seek preview (seek.h's prev_secs) */
+/* 0..3: the clocks in seconds, for the benches and a register dump: nothing in the core reads
+ * them (the status line's digits are made in hud.h's turns) */
+#define OUT_SEC0     0   /* lin_rate's cur_secs */
+#define OUT_SEC1     1   /* ... total_secs */
+#define OUT_SEC2     2   /* ... prev_secs, or the held scrub's target while tgt_ok */
+#define OUT_SEC3     3   /* the seek preview (seek.h's secs) */
 #define OUT_SEEK_RBN 4   /* scrub: the seek target, written before PULSE_SEEK */
 #define OUT_BAR_BASE 5   /*        bar_base_rbn */
 #define OUT_BAR_TGT  6   /*        bar_tgt_rbn */
@@ -204,7 +249,9 @@
 #define PULSE_TRK_TAILEND 0x800u /*      TAIL_MAX passed with no seek_ack: end the tail */
 #define PULSE_AB_FIRE   0x1000u /* ab_jump_fire: A-B's loop-back, on the D-pad's jump words */
 #define PULSE_AB_EVT    0x2000u /* ab_evt_w: A-B's state changed (the HUD popup) */
-#define FW_NPULSE     14
+#define PULSE_AUD_STEP  0x4000u /* hud_aud_step_w: a press made while its own popup was up */
+#define PULSE_SUB_STEP  0x8000u /* hud_sub_step_w */
+#define FW_NPULSE     16
 
 /* ---- CAP bits (fw_io NCAP): the held scrub's want, edges stamped ---- */
 #define CAP_FWD       0x1u   /* in_title && Fast Fwd && !Rewind */
@@ -233,6 +280,27 @@
                                * a clean allowed hold for even one cycle (released, the other
                                * button, `allowed` falling): trick_ctrl exited on any such
                                * cycle, and a pass is longer than one */
-#define FW_NEV        15
+#define EV_SHOW       0x8000u  /* hud_user_evt: a pause, seek, chapter or track change (bar up) */
+#define EV_PGC        0x10000u /* pgc_loaded: a PGC's maps are complete (the bar's notches) */
+/* the popup slot's, in transport_hud's ranking (hud.h's hud_evt) */
+#define EV_LINK       0x20000u  /* vm_link_fail */
+#define EV_AUD        0x40000u  /* audio_edge: the raw press */
+#define EV_SUB        0x80000u  /* sub_edge */
+#define EV_ANG        0x100000u /* the Angle press, inside an angle block */
+#define EV_CHAP       0x200000u /* a chapter / track press that can act */
+#define EV_PROT       0x400000u /* prot_evt_r */
+#define EV_TTL        0x800000u /* a VR disc's new recording */
+#define EV_VTS        0x1000000u /* vts_evt_r */
+#define EV_SKPOP      0x2000000u /* dpad_pend_evt, the firmware's own strobe come back */
+#define EV_ASP        0x4000000u /* aspct_evt_w */
+#define EV_ABPOP      0x8000000u /* ab_evt_w, likewise */
+#define EV_POPS       0xffe0000u
+#define EV_DISP       0x10000000u /* display_edge */
+#define EV_PERSIST    0x20000000u /* cdda_rise: a source with no picture starts with the line up */
+#define EV_LOAD       0x40000000u /* start_streaming again: EV_MOUNT is the clock's to clear */
+#define EV_NUDGE      0x80000000u /* Angle with no disc in: a notch on the logo's course */
+#define EV_OVCTL      (EV_SHOW | EV_DISP | EV_PERSIST | EV_LOAD | EV_NUDGE)
+#define EV_OV_SH      15          /* every event from here up is the overlays' */
+#define FW_NEV        32
 #define FW_NEVS       4
 #define FW_NDAT       3

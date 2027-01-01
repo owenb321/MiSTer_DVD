@@ -34,6 +34,10 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from check_fw_io_wiring import with_hud  # noqa: E402
+
+
 def strip_comments(src):
     """Blank out // and /* */ comments, preserving offsets and newlines."""
     out = []
@@ -196,7 +200,7 @@ def main():
 
     # A6 -- the HUD gets the RAW presses (every press shows / refreshes the popup)
     # and hands the step pulses back.
-    hud = connections(src, 'transport_hud')
+    hud = connections(with_hud(strip_comments(open(path, encoding='utf-8').read())), 'transport_hud')      # rebuilt from fw_io's words
     if hud is None:
         bad('A6', 'no transport_hud instance found')
     else:

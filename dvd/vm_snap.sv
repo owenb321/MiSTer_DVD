@@ -25,7 +25,7 @@
 // io_din at strobe 1 is the host's control word)
 //   word 0  MAGIC 0x5E03 -- bit 15 clear: a core without this module never drives the
 //           bus for 0x7D and hps_io answers 0, so 0 = ABSENT
-//   word 1  seq      completed snapshots (wrapping), latched at the command
+//   word 1  seq      completed snapshots (wrapping)
 //   word 2  {busy, vm_en, slot[2:0], load_n[1:0], save_n[1:0], len[6:0]}  busy =
 //           requested, not yet complete; len = words in the last completed snapshot
 //           (0 = none yet). The OSD's Save State rows (save states step 4,
@@ -105,10 +105,11 @@ module vm_snap #(
     parameter [15:0] CMD   = 16'h007D,   // free: Main 0x00-0x44, 0x61-63, 0xF0-F9; 0x7A/0x7B dvd_telem, 0x7C nav_trace
     parameter [15:0] MAGIC = 16'h5E03,
     parameter [7:0]  WORDS = 8'd96,      // = USNAP_WORDS (check_vm_snap_wiring.py pins it)
-    parameter [26:0] SEEK_WD = 27'd81_000_000   // ~3 s at clk_sys: give the landing up
+    parameter [8:0] SEEK_WD = 9'd300      // ~3 s, in ticks: give the landing up
 ) (
     input         clk,                   // clk_sys
     input         rst_n,                 // core reset only
+    input         tick,                  // emu's 10 ms tick, one cycle
 
     // --- EXT_BUS side (from hps_io) -------------------------------------
     input         io_enable,
@@ -163,7 +164,7 @@ module vm_snap #(
     output reg    keep_sel               // the restored SPRM8 beats the HLI's forced select
 );
 
-    localparam [4:0] HDR = 5'd19;
+    localparam [7:0] HDR = 8'd19;        // header words; the payload follows
 
     // ---- the buffer: one write port (the VM's snapshot, or the host's load -- never
     //      both: the VM writes only at rest, a load only lands while it is not
@@ -194,9 +195,14 @@ module vm_snap #(
     // ---- the snapshot's bookkeeping and its position ----------------------------
     reg         busy, req_l, fresh;
     reg         load_l;                  // this transaction carries a blob
-    reg  [15:0] h_fmt, h_len, h_sum, h_acc, h_tm, h_rbnh, h_rbnl;
-    reg  [15:0] l_tm;                    // the applied load's target: 0xFFFF = none
+    // A load is judged as its words arrive. The format, the length, the sum and the target were
+    // staged in 96 flops, and the target copied again when the load was applied (until 2026-12-28).
+    reg         h_fok, h_lok;            // the format / the length word is right
+    reg  [15:0] h_acc;                   // the sum over the words less the one it carries: 0 = good
+    reg  [15:0] l_tm;                    // the target, once the load is applied: 0xFFFF = none
     reg  [31:0] l_rbn;
+    wire        h_take = !rbusy && !busy;    // a load may touch the buffer and the target
+    reg         ld_new;                  // one has begun: the last landing's seek is off
     reg  [7:0]  h_cnt;
     reg  [2:0]  verdict;
     reg  [4:0]  rcount;
@@ -237,7 +243,6 @@ module vm_snap #(
         if (!rst_n) begin
             snap_req <= 1'b0; busy <= 1'b0; wa <= 7'd0; seq <= 16'd0; len <= 8'd0;
             restore_req <= 1'b0; rbusy <= 1'b0; verdict <= 3'd0; rcount <= 5'd0;
-            l_tm <= 16'hFFFF; l_rbn <= 32'd0;
             fresh <= 1'b0; p_fresh <= 1'b0; p_video <= 1'b0; p_armed <= 1'b0;
             cp <= 1'b0; cp_w <= 5'd5;
             sv_n <= 2'd0; ld_n <= 2'd0; slot_l <= 3'd0; auto_l <= 1'b0;
@@ -258,12 +263,11 @@ module vm_snap #(
             if (!io_enable && load_l) begin
                 if (rbusy || busy)              verdict <= 3'd6;   // a restore or snapshot pending
                 else if (!vm_en)                verdict <= 3'd7;   // Disc Menus off: never taken
-                else if (h_fmt != snap_fmt)     verdict <= 3'd3;
-                else if (h_len != {8'd0, WORDS} || h_cnt != WORDS) verdict <= 3'd4;
-                else if (h_acc != h_sum)        verdict <= 3'd5;
+                else if (!h_fok)                verdict <= 3'd3;
+                else if (!h_lok || h_cnt != WORDS) verdict <= 3'd4;
+                else if (h_acc != 16'd0)        verdict <= 3'd5;
                 else begin
                     verdict <= 3'd1; rbusy <= 1'b1; restore_req <= 1'b1;
-                    l_tm <= h_tm; l_rbn <= {h_rbnh, h_rbnl};
                 end
                 if (!rbusy && !busy) len <= 8'd0;   // the buffer no longer holds a snapshot
             end
@@ -291,21 +295,21 @@ module vm_snap #(
     // ---- the landing's time seek (§10) ----------------------------------------------
     localparam [1:0] RS_IDLE = 2'd0, RS_LOAD = 2'd1, RS_LIVE = 2'd2;
     reg  [1:0]  rs;
-    reg  [26:0] rs_tmr;
+    reg  [8:0]  rs_tmr;
     reg         live_d;
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            rs <= RS_IDLE; rs_tmr <= 27'd0; live_d <= 1'b0;
+            rs <= RS_IDLE; rs_tmr <= 9'd0; live_d <= 1'b0;
             rst_seek_pulse <= 1'b0;
         end else begin
             rst_seek_pulse <= 1'b0;
             live_d <= video_live;
-            if (rs != RS_IDLE) rs_tmr <= rs_tmr + 27'd1;
-            if (mount || (rs != RS_IDLE && rs_tmr == SEEK_WD))
-                rs <= RS_IDLE;                         // a new disc, or never landed
+            if (tick && rs != RS_IDLE) rs_tmr <= rs_tmr + 9'd1;
+            if (mount || ld_new || (rs != RS_IDLE && rs_tmr == SEEK_WD))
+                rs <= RS_IDLE;                         // a new disc, another load, or never landed
             else case (rs)
             RS_IDLE: if (rst_done && rbusy && l_tm != 16'hFFFF) begin
-                         rs <= RS_LOAD; rs_tmr <= 27'd0;
+                         rs <= RS_LOAD; rs_tmr <= 9'd0;
                      end
             RS_LOAD: if (pgc_loaded) rs <= menu_active ? RS_IDLE : RS_LIVE;
             default: if (pgc_loaded) rs <= RS_IDLE;    // something else loaded first
@@ -346,42 +350,40 @@ module vm_snap #(
     end
 
     // ---- readout ---------------------------------------------------------------
-    reg  [4:0]  wcnt;                    // header word index, saturates at HDR
-    reg  [7:0]  bcnt;                    // strobes in this transaction (a load's word index)
+    reg  [7:0]  bcnt;                    // strobes in this transaction, saturating: the word index
     reg         active;
     reg  [15:0] dout_r;
     reg  [7:0]  left;                    // payload words still to send
-    reg  [15:0] seq_s;
-    reg  [6:0]  len_s;                   // len <= 127 (wa is 7 bits): word 2 has 7
+    // latched at the command. seq and len are read live: they only move while busy, and a
+    // host that is told busy asks again.
     reg         busy_s;
     // 0 while a restore has the read port
     wire [15:0] pos_q = rbusy ? 16'd0 : q;
 
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            wcnt <= 5'd0; active <= 1'b0; dout_r <= 16'd0; left <= 8'd0; raddr <= 7'd0;
-            seq_s <= 16'd0; len_s <= 7'd0; busy_s <= 1'b0; req_l <= 1'b0;
+            active <= 1'b0; dout_r <= 16'd0; left <= 8'd0; raddr <= 7'd0; busy_s <= 1'b0; req_l <= 1'b0;
             load_l <= 1'b0; h_we <= 1'b0; h_wa <= 7'd0; h_wd <= 16'd0;
-            h_fmt <= 16'd0; h_len <= 16'd0; h_sum <= 16'd0; h_acc <= 16'd0; h_cnt <= 8'd0;
-            h_tm <= 16'hFFFF; h_rbnh <= 16'd0; h_rbnl <= 16'd0;
+            h_fok <= 1'b0; h_lok <= 1'b0; h_acc <= 16'd0; h_cnt <= 8'd0;
+            l_tm <= 16'hFFFF; l_rbn <= 32'd0; ld_new <= 1'b0;
             bcnt <= 8'd0;
         end else if (!io_enable) begin
-            wcnt <= 5'd0; active <= 1'b0; dout_r <= 16'd0; left <= 8'd0; req_l <= 1'b0;
-            load_l <= 1'b0; h_we <= 1'b0; bcnt <= 8'd0;
+            active <= 1'b0; dout_r <= 16'd0; left <= 8'd0; req_l <= 1'b0;
+            load_l <= 1'b0; h_we <= 1'b0; bcnt <= 8'd0; ld_new <= 1'b0;
         end else if (!io_strobe) begin
-            h_we <= 1'b0;                    // one write per strobe
+            h_we <= 1'b0; ld_new <= 1'b0;    // one write per strobe
         end else begin
-            h_we <= 1'b0;
+            h_we <= 1'b0; ld_new <= 1'b0;
             if (bcnt != 8'hFF) bcnt <= bcnt + 8'd1;
             // a load's words: strobe 2 fmt, 3 len, 4 sum, then the blob (k = strobe - 5)
             if (active && load_l) begin
                 case (bcnt)
-                    8'd2: h_fmt <= io_din;
-                    8'd3: h_len <= io_din;
-                    8'd4: h_sum <= io_din;
-                    8'd5: begin h_tm   <= io_din; h_acc <= h_acc + io_din; end
-                    8'd6: begin h_rbnh <= io_din; h_acc <= h_acc + io_din; end
-                    8'd7: begin h_rbnl <= io_din; h_acc <= h_acc + io_din; end
+                    8'd2: h_fok <= (io_din == snap_fmt);
+                    8'd3: h_lok <= (io_din == {8'd0, WORDS});
+                    8'd4: h_acc <= 16'd0 - io_din;
+                    8'd5: begin if (h_take) l_tm <= io_din;         h_acc <= h_acc + io_din; end
+                    8'd6: begin if (h_take) l_rbn[31:16] <= io_din; h_acc <= h_acc + io_din; end
+                    8'd7: begin if (h_take) l_rbn[15:0]  <= io_din; h_acc <= h_acc + io_din; end
                     default:
                         if (bcnt >= 8'd8 && h_cnt < WORDS && !rbusy && !busy) begin
                             h_we  <= 1'b1;
@@ -392,29 +394,27 @@ module vm_snap #(
                         end
                 endcase
             end
-            if (wcnt != HDR) wcnt <= wcnt + 5'd1;
-            if (wcnt >= 5'd4 && wcnt < 5'd18) raddr <= {2'b11, wcnt + 5'd1};   // read-ahead: the position
-            if (wcnt == 5'd0) begin
+            if (bcnt >= 8'd4 && bcnt < HDR - 8'd1) raddr <= {2'b11, bcnt[4:0] + 5'd1};   // read-ahead: the position
+            if (bcnt == 8'd0) begin
                 active <= (io_din == CMD);
                 if (io_din == CMD) begin
-                    seq_s  <= seq;
-                    len_s  <= len[6:0];
                     busy_s <= busy;
                     left   <= busy ? 8'd0 : len;   // never stream a buffer being written
                     dout_r <= MAGIC;
                 end
             end else if (active) begin
-                case (wcnt)
-                    5'd1: begin
-                        dout_r <= seq_s; req_l <= io_din[0]; load_l <= io_din[1];
-                        h_acc <= 16'd0; h_cnt <= 8'd0; h_tm <= 16'hFFFF;
+                case (bcnt)
+                    8'd1: begin
+                        dout_r <= seq; req_l <= io_din[0]; load_l <= io_din[1];
+                        h_fok <= 1'b0; h_lok <= 1'b0; h_cnt <= 8'd0;
+                        if (io_din[1] && h_take) begin l_tm <= 16'hFFFF; ld_new <= 1'b1; end
                     end
-                    5'd2: dout_r <= {busy_s, vm_en, slot_l, ld_n, sv_n, len_s};
-                    5'd3: dout_r <= snap_fmt;
-                    5'd4: dout_r <= {verdict, rcount, 4'd0, auto_l, p_armed, p_fresh, p_video};
-                    5'd18: begin dout_r <= pos_q; raddr <= 7'd0; end   // read-ahead: the payload
-                    5'd5, 5'd6, 5'd7, 5'd8, 5'd9, 5'd10, 5'd11, 5'd12, 5'd13, 5'd14, 5'd15,
-                    5'd16, 5'd17: dout_r <= pos_q;
+                    8'd2: dout_r <= {busy_s, vm_en, slot_l, ld_n, sv_n, len[6:0]};
+                    8'd3: dout_r <= snap_fmt;
+                    8'd4: dout_r <= {verdict, rcount, 4'd0, auto_l, p_armed, p_fresh, p_video};
+                    8'd18: begin dout_r <= pos_q; raddr <= 7'd0; end   // read-ahead: the payload
+                    8'd5, 8'd6, 8'd7, 8'd8, 8'd9, 8'd10, 8'd11, 8'd12, 8'd13, 8'd14, 8'd15,
+                    8'd16, 8'd17: dout_r <= pos_q;
                     default:
                         if (left != 8'd0) begin
                             dout_r <= q;

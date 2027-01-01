@@ -43,7 +43,8 @@
 #define W_NAVB    0x22u   /* {sel[10:8], byte}: next/prev/goup_pgcn hi/lo, byte by byte */
 #define W_STILL   0x23u   /* pgc_still_time */
 #define W_PAL_D   0x25u   /* pal_wdata (staged) */
-#define W_PAL_A   0x26u   /* pal_waddr + pal_we */
+#define W_PAL_A   0x26u   /* pal_waddr + pal_we. Only the benches read these two: the core's
+                           * palette is OV_PAL, in RGB (pal_put) */
 #define W_CMDNR   0x27u   /* {cell, post, pre} */
 #define W_CMD     0x28u   /* {waddr[19:8], data}: cmd_we */
 #define W_FX      0x29u   /* {waddr[15:8], bit}: fx_we */
@@ -70,6 +71,13 @@
 #define R_MISC    0x0Bu   /* {dom[31:30], use_jcell[24], jpgn[23:16]} */
 
 #define DOM_FP    0u
+
+FW_XMEM static void pal_put(uint32_t i, uint32_t e)
+{
+    RD_W(W_PAL_D) = e;
+    RD_W(W_PAL_A) = i;
+    FW_OV(OV_PAL + i) = pal_rgb(e);
+}
 
 /* ---- the RTL's arithmetic ------------------------------------------------ */
 
@@ -221,6 +229,7 @@ FW_XHOT static void wk_cell11(walk_t *k)
     k->run_secs = nrun;
     k->first = first;
     RD_W(W_CF_RBN) = first;
+    xd_cfirst[wi & 0xFFu] = first;             /* the seek bar's notches (ov.h) */
     RD_W(W_CF_ST) = start;
     RD_W(W_CF_SECS) = secs;
     RD_W(W_RUNSECS) = nrun;
@@ -287,8 +296,7 @@ static inline __attribute__((always_inline)) int wk_byte(rd_t *r, uint32_t ph, u
         if (i < 6u) RD_W(W_NAVB) = i << 8 | v;      /* next/prev/goup, a byte at a time */
         else if (i == 7u) RD_W(W_STILL) = v;
         else if (i >= 8u && i <= 71u && (i & 3u) == 3u && k->dom != DOM_FP) {
-            RD_W(W_PAL_D) = k->rb.w[i >> 2];
-            RD_W(W_PAL_A) = ((i >> 2) - 2u) & 15u;
+            pal_put((i >> 2) - 2u, k->rb.w[i >> 2]);
         } else if (i == 73u) k->cmd_off = k->rb.w[18] >> 16;
         else if (i == 75u) k->pmap_off = k->rb.w[18] & 0xFFFFu;
         else if (i == 77u) {
@@ -448,7 +456,7 @@ FW_XMEM static int wk_hdr_rec(rd_t *r)
         RD_W(W_NAVB) = a | b[j ^ 3u];
     RD_W(W_STILL) = b[7 ^ 3];
     if (k->dom != DOM_FP)
-        for (j = 2; j < 18u; j++) { RD_W(W_PAL_D) = k->rb.w[j]; RD_W(W_PAL_A) = j - 2u; }
+        for (j = 2; j < 18u; j++) pal_put(j - 2u, k->rb.w[j]);
     k->cmd_off = k->rb.h[37];                       /* @228 */
     k->pmap_off = k->rb.h[36];                      /* @230 */
     k->cpb = k->rb.h[39];                          /* @232 */

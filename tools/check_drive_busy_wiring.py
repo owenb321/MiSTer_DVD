@@ -11,7 +11,7 @@ are read out of the file here:
 
   1. host_flags_inst listens on the bus hps_io drives (ext_bus[34]/[33]/[31:16]),
      at clk_sys, under reset_n, and drives drive_busy_w;
-  2. transport_hud_inst.busy_warn is drive_busy_w;
+  2. the status line's busy_warn is drive_busy_w (IN_HUD_LV [1]: with_hud);
   3. the IMG watchdog's HOLD branch -- the `else if` that leaves img_wd_cnt alone
      on a stalled stream -- also holds while drive_busy_w is up;
   and DVD.qsf names dvd/host_flags.sv (a module Quartus is not told about is
@@ -28,6 +28,7 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, 'tools'))
 from check_saver_overlay_wiring import strip_comments, connections  # noqa: E402
+from check_fw_io_wiring import with_hud  # noqa: E402
 
 
 def find_inst(src, inst):
@@ -50,7 +51,7 @@ def find_inst(src, inst):
 def main():
     emu = sys.argv[1] if len(sys.argv) > 1 else os.path.join(ROOT, 'dvd', 'emu.sv')
     qsf = sys.argv[2] if len(sys.argv) > 2 else os.path.join(ROOT, 'DVD.qsf')
-    src = strip_comments(open(emu).read())
+    src = with_hud(strip_comments(open(emu).read()))
     errs = []
 
     body = find_inst(src, 'host_flags_inst')

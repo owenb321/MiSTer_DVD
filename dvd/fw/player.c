@@ -21,6 +21,7 @@
 #include "rd.h"
 #include "vm.h"
 #include "hli.h"
+#include "ov.h"
 
 static scrub_t scr;                    /* .bss: all zero = scrub_ctrl's reset state */
 static lin_t lin;                      /* ... and lin_rate's */
@@ -30,6 +31,7 @@ static trick_t tk;                     /* ... and trick_ctrl's */
 static ab_t ab;                        /* ... and ab_repeat's */
 static hli_t hl;                       /* the menus' buttons (hli.h): unclaimed */
 static rd_t rd;                        /* the reader's parse jobs (rd.h): no job open */
+static ov_t ov;                        /* the overlays (ov.h): hidden, as ov_draw resets */
 static uint32_t tk_outw;               /* OUT_TRICK as last written (OUT resets to 0) */
 static toc_t tc;                       /* ... and cdda_toc's walk (toc.h) */
 static uint32_t sk_out;                /* OUT_SEEK_PREV as last written */
@@ -117,18 +119,6 @@ __attribute__((noinline)) static void dpad_pass(uint32_t ev, uint32_t now, uint3
     dp_fire(&dp, off);
 }
 
-/* The clock words: a conversion costs ~400 cycles (four iterative divides), so it runs
- * only when its seconds change, which is at most once a second (once a tick for the
- * scrub's slot). OUT resets to 0 = secs_bcd(0), so the zeroed cache starts in step. */
-_Static_assert(OUT_BCD3 == OUT_BCD0 + 3, "put_bcd indexes the clock words");
-static uint32_t bcd_last[4];
-static void put_bcd(uint32_t k, uint32_t secs)
-{
-    if (secs == bcd_last[k]) return;
-    bcd_last[k] = secs;
-    FW_OUT(OUT_BCD0 + k) = secs_bcd(secs);
-}
-
 static void read_lin_in(lin_in_t *in)
 {
     uint32_t c = FW_IN(IN_LIN_CTL);
@@ -197,7 +187,7 @@ FW_COLD static void seek_pass(uint32_t chap, uint32_t pend)
     sk_pass(&sk, pend, dp.pend_dir, dp.pend_min, dp.pend_sec, chap, lv, tsec);
     uint32_t so = sk.secs | sk.ok << SEEK_O_OK;
     if (so != sk_out) { FW_OUT(OUT_SEEK_PREV) = so; sk_out = so; }
-    put_bcd(3, sk.secs);
+    FW_OUT(OUT_SEC3) = sk.secs;
 }
 
 static void read_scrub_in(scrub_in_t *in)
@@ -215,6 +205,47 @@ static void read_scrub_in(scrub_in_t *in)
     in->title_secs = FW_IN(IN_T_SECS);
     in->jump_base  = FW_IN(IN_JUMP_BASE);
     in->jump_off   = FW_IN(IN_JUMP_OFF);
+}
+
+/* the bar's span on a track table (ov.h) */
+static uint32_t ov_trk(uint32_t *s, uint32_t *e)
+{
+    return toc_bounds(&tc, FW_IN(IN_TOC_HDR), s, e);
+}
+
+/* the status line's sources (hud.h). The seconds are turned into digits here, in the row's own
+ * turn: the four divides cost ~400 cycles, which main could not spare in a scrub's pass. While
+ * a gesture is open its target outranks the clock, so the number moves with the bar's cursor. */
+FW_XOV static uint32_t hud_clock(uint32_t lv)
+{
+    uint32_t hold = lv & HLV_HOLD, linear = lv & HLV_LINEAR, s = lin.cur_secs;
+    uint32_t tok = scr_tgt_ok(&scr), pend = dp.state != DP_IDLE;
+    if (hold || tok ? 1u : !pend && linear ? lin.prev_ok : sk.ok)
+        s = !(hold || pend) && (tok || linear) ? ov.tsec : sk.secs;
+    else if (!lin.time_ok) return FW_IN(IN_LIVE_BCD);
+    return secs_bcd(s);
+}
+FW_XOV static uint32_t hud_total(void)
+{
+    return lin.time_ok ? secs_bcd(lin.total_secs) : FW_IN(IN_HUD_TOT);
+}
+/* A held scrub or trick play draws its speed as 2..5 arrows; an open D-pad window has no
+ * speed, only a direction: two. (Never "xN": these are not multiples of real time.) */
+FW_XOV static uint32_t hud_arrows(void)
+{
+    if (tk.active) return tk.tier + 2u + (tk.rev ? 8u : 0u);
+    if (scr.want) return scr_tier_of(&scr, FW_CYCLES) + 2u + (scr.dir ? 0u : 8u);
+    if (dp.state != DP_IDLE) return 2u + (dp.pend_dir ? 0u : 8u);
+    return 0;
+}
+FW_XOV static uint32_t hud_seek(void) { return dp.pend_min | dp.pend_sec << 8 | dp.pend_dir << 12; }
+FW_XOV static uint32_t hud_abst(void) { return ab.state; }
+
+FW_XOV static void ov_run(void)
+{
+    ov.skip = 0;
+    ov_turn[ov.step](&ov);
+    ov_next(&ov);
 }
 
 int main(void)
@@ -266,13 +297,14 @@ int main(void)
         uint32_t ts = scr_tgt_secs(&scr, &in);
         uint32_t tier = scr.want ? scr_tier_of(&scr, now) : 0u;
         FW_OUT(OUT_BAR_BASE) = scr.bar_base;
-        FW_OUT(OUT_BAR_TGT)  = scr.want ? scr_target(&scr, &in) : scr.released_tgt;
+        FW_OUT(OUT_BAR_TGT)  = ov.tgt = scr.want ? scr_target(&scr, &in) : scr.released_tgt;
         FW_OUT(OUT_SCRUB)    = ts | tok << SCRUB_O_TOK | ba << SCRUB_O_BAR | scr.dir << SCRUB_O_DIR
                              | tier << SCRUB_O_TIER;
 
-        put_bcd(0, lin.cur_secs);
-        put_bcd(1, lin.total_secs);
-        put_bcd(2, tok ? ts : lin.prev_secs);       /* the held scrub's target */
+        /* the clocks, in seconds: the status line's turn makes the digits (hud_clock) */
+        FW_OUT(OUT_SEC0) = lin.cur_secs;
+        FW_OUT(OUT_SEC1) = lin.total_secs;
+        FW_OUT(OUT_SEC2) = ov.tsec = tok ? ts : lin.prev_secs;     /* the held scrub's target */
 
         uint32_t fl = FW_IN(IN_SCR_FLAGS);
         dpad_pass(ev, now, fl, scr.want, b10, b10ok);
@@ -339,7 +371,10 @@ int main(void)
          * dpad_jump_fire, so a fired gesture's answer must still be up at the strobe
          * (docs/firmware_model.md 4b, the [seam] lesson). */
         uint32_t chap = FW_IN(IN_CHAP), pend = dp.state != DP_IDLE;
-        if (pend || (chap & CHAP_PREV) || sk.sel_l != SK_NONE)   /* else a no-op */
+        /* ...and not in the pass after one that had no room for the overlays (ov.skip odd):
+         * both would not fit, and the preview changes once a second */
+        if ((pend || (chap & CHAP_PREV) || sk.sel_l != SK_NONE)   /* else a no-op */
+            && !(ov.skip & 1u))
             seek_pass(chap, pend);
 
         /* The reader's parse jobs (rd.h, docs/firmware_model.md 4d): last, so a job's
@@ -353,5 +388,9 @@ int main(void)
         if (vm_on) vm_pass();
         rd_pass(&rd);
         if (vm_on) vm_pass();
+        /* The overlays (ov.h): last, and only if this pass has room. */
+        if (vm_on && ov_wanted(&ov, ev, FW_IN(IN_OV_GEO), ba)
+            && (FW_CYCLES - now < OV_BUSY || ++ov.skip >= OV_SKIPS))
+            ov_run();
     }
 }

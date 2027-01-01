@@ -17,7 +17,7 @@ these values and cannot see a wrong wire, and emu.sv has no bench, so:
                words the firmware re-bases itself (read_lin_in, under IN_TOC_HDR's
                TOC_H_NAV = toc_nav_w: check_fw_io_wiring.py)
     scrub_ctrl .title_*_rbn   cdda_trk_span, itself keyed on toc_nav_on
-    seek_bar   .first/last_rbn toc_nav_on; .ticks_off includes toc_nav_on
+    IN_OV_GEO  OVG_NOTICK includes toc_nav_on (the bar's notches; its span is the firmware's)
     transport_hud .trk_mode   toc_nav_on && kind != DVD-VR  ("TR": CD and VCD)
                .ttl_mode      toc_vr (= toc_nav_on && kind == DVD-VR: "TT n/N")
                .ttl_evt       toc_rec_chg && toc_vr  ("TITLE n/N" on a new recording)
@@ -44,7 +44,7 @@ from check_prov_scan_wiring import strip_comments, connections, tokens  # noqa: 
 
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from check_fw_io_wiring import scrub_wire  # noqa: E402
+from check_fw_io_wiring import ov_geo, scrub_wire, with_hud  # noqa: E402
 
 
 def assign_expr(src, name):
@@ -54,7 +54,7 @@ def assign_expr(src, name):
 
 
 def check(path):
-    src = strip_comments(open(path).read())
+    src = with_hud(strip_comments(open(path).read()))
     fails = []
 
     def bad(what, why):
@@ -73,13 +73,13 @@ def check(path):
                 bad(what, 'carries %r, must not use %s' % (expr, f))
 
     insts = {k: connections(src, k) for k in
-             ('toc_store', 'fw_io', 'seek_bar', 'transport_hud')}
+             ('toc_store', 'fw_io', 'transport_hud')}
     for k, v in insts.items():
         if v is None:
             bad(k, 'no instantiation found')
     if fails:
         return fails
-    ct, lr, sb, th = (insts[k] for k in ('toc_store', 'fw_io', 'seek_bar', 'transport_hud'))
+    ct, lr, th = (insts[k] for k in ('toc_store', 'fw_io', 'transport_hud'))
 
     need('toc_nav_on', assign_expr(src, 'toc_nav_on'), ['toc_nav_w'])
     need('toc_skip_ev', assign_expr(src, 'toc_skip_ev'), ['chap_pulse', 'toc_nav_on'], ['cdda_mode_w'])
@@ -96,9 +96,9 @@ def check(path):
     need('cdda_trk_span', assign_expr(src, 'cdda_trk_span'), ['toc_nav_on'])
     for p in ('title_first_rbn', 'title_last_rbn'):     # hold-to-seek is firmware (phase 2)
         need('scrub_' + p, scrub_wire(src, p), ['cdda_trk_span'])
-    for p in ('first_rbn', 'last_rbn'):
-        need('seek_bar.' + p, sb.get(p), ['toc_nav_on', 'cdda_cur_start_w' if p == 'first_rbn' else 'cdda_trk_last'])
-    need('seek_bar.ticks_off', sb.get('ticks_off'), ['toc_nav_on', 'cdda_mode_w'])
+    # the bar's span is the firmware's own (toc_bounds under TOC_H_NAV, run_fw_ov.sh); its
+    # notches and chapter cursor go off with the table
+    need('seek bar OVG_NOTICK', (ov_geo(src) or {}).get('notick'), ['toc_nav_on', 'cdda_mode_w'])
 
     need('transport_hud.trk_mode', th.get('trk_mode'), ['toc_nav_on', 'toc_kind_w'])
     if not re.search(r"toc_kind_w\s*!=\s*2'd1", th.get('trk_mode') or ''):
@@ -124,7 +124,7 @@ def check(path):
     need('toc_rec_chg', chg, ['toc_nav_on', 'toc_kind_w', 'cdda_ntracks_w', 'cdda_curtrk_w', 'toc_rec_q'])
     if chg and not re.search(r"cdda_ntracks_w\s*>=\s*8'd2", chg):
         bad('toc_rec_chg', 'must be limited to discs with 2+ titles: %r' % chg)
-    if not re.search(r"chap_timer != 24'd0 && chap_net != 6'sd0 && burst_cur != 8'd0 && !toc_vr", src):
+    if not re.search(r"chap_timer != 6'd0 && chap_net != 6'sd0 && burst_cur != 8'd0 && !toc_vr", src):
         bad('burst preview', 'not switched off on a DVD-VR disc (it counts stops, the HUD titles)')
     if re.search(r'\bcdda_tracks_on\b', src):
         bad('cdda_tracks_on', 'still referenced: the CD-only gate the v2 table replaced')
@@ -143,18 +143,18 @@ MUTANTS = [
     ('clock not re-based on a VR recording', 'lin_rate lin_pos_blk',
      r'wire \[31:0\] lin_pos_blk  = toc_nav_on \?', 'wire [31:0] lin_pos_blk  = cdda_mode_w ?'),
     ('VR labelled TR', 'transport_hud.trk_mode',
-     r"\.trk_mode\s*\(toc_nav_on && \(toc_kind_w != 2'd1\)\)", '.trk_mode     (toc_nav_on)'),
+     r"toc_vr, toc_nav_on && \(toc_kind_w != 2'd1\),", 'toc_vr, toc_nav_on,'),
     ('scrub clamp ignores VR recordings', 'cdda_trk_span',
      r'wire\s+cdda_trk_span = toc_nav_on', 'wire        cdda_trk_span = cdda_mode_w'),
-    ('bar spans the whole disc', 'seek_bar.first_rbn',
-     r'\.first_rbn\s*\(toc_nav_on \?', '.first_rbn  (cdda_mode_w ?'),
+    ('DVD notches on a track table', 'seek bar OVG_NOTICK',
+     r'cdda_mode_w \| toc_nav_on, trick_active,', 'cdda_mode_w, trick_active,'),
     ('presses not admitted', 'chapter debounce gate',
      r'else if \(\(cell_ready \|\| toc_nav_on\) && !menu_active && !in_title_menu',
      'else if ((cell_ready) && !menu_active && !in_title_menu'),
     ('no TT label', 'transport_hud.ttl_mode',
-     r'\.ttl_mode\s*\(toc_vr\)', ".ttl_mode     (1'b0)"),
+     r"toc_vr, toc_nav_on && \(toc_kind_w", "1'b0, toc_nav_on && (toc_kind_w"),
     ('no TITLE popup', 'transport_hud.ttl_evt',
-     r'\.ttl_evt\s*\(toc_rec_chg && toc_vr\)', ".ttl_evt      (1'b0)"),
+     r'toc_rec_chg && toc_vr, prot_evt_r', "1'b0, prot_evt_r"),
     ('a new title does not show the HUD', 'hud_user_evt',
      r'\| toc_rec_chg\n', '\n'),
     ('a one-title disc announces itself', 'toc_rec_chg',

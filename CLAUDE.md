@@ -169,12 +169,11 @@ feature should be designed:
   `!=` on X so a third of its pixels passed vacuously. The rules earned are in §4 and
   apply to every bench in this tree.
 
-Also: fabric headroom — ⚠ **the device is effectively full: 41,329 / 41,910 ALMs "needed"
-(99 %), 524 / 553 M10K, 86 / 112 DSP** (`dev-dvdvr2`, SEED 9, 2026-12-21; `main` was
-already 98 %). "Needed" includes packing slack, so compare per-entity ALMs across fits,
-and plan a logic reclaim before any feature that adds fabric. ★ **Headroom floor** (maintainer,
-2026-12-23): ≤ 90 % ALMs needed and ≥ 20 M10K free. It binds once the firmware-model refactor
-(`docs/firmware_model.md`) brings the fit under it; after that, a feature that crosses it needs a reclaim first. What a DDR3 line pump
+Also: fabric headroom: **34,257 / 41,910 ALMs "needed" (82 %), 528 / 553 M10K, 80 / 112 DSP**
+(firmware model, SEED 7, 2026-12-28; v0.12.0 was 99 %). M10K is now the tight one. "Needed" includes
+packing slack, so compare per-entity ALMs across fits. ★ **Headroom floor** (maintainer, 2026-12-23):
+≤ 90 % ALMs needed and ≥ 20 M10K free; a feature that crosses it needs a reclaim first. The player's
+control functions are C on a soft CPU (`dvd/fw/`, `docs/firmware_model.md`): put new decisions there. What a DDR3 line pump
 costs (~190 ALM + 6 M10K), and the retime trick that took a build from two failed seed
 sweeps to a first-fit pass.
 
