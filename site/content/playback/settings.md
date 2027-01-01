@@ -30,12 +30,31 @@ again. A custom `boot.rom` logo survives the reset.
 
 | Setting | Options | What it does |
 |---|---|---|
-| **Aspect Ratio** | **Auto** / 4:3 / 16:9 | Auto reads the MPEG-2 sequence header, which is what the disc says it is. Override only if a disc is authored wrongly. |
+| **Aspect Ratio** | **Auto** / 4:3 / 16:9 / Zoom | Auto reads the MPEG-2 sequence header, which is what the disc says it is. Override with 4:3 or 16:9 only if a disc is authored wrongly. **Zoom** makes a widescreen film stored in a 4:3 picture fill a 16:9 display; see [Zoom](#zoom). |
 | **Video Output** | **Auto** / Interlaced / Progressive | The core's one output-mode choice: authored interlaced fields (CRTs, true-video content) or progressive (HDMI, film) — see [Video Output](../video/interlaced.md). Auto follows `MiSTer.ini`. |
 | **Deinterlace** | **Weave** / Bob / Blend | How the two fields of a true-interlaced picture (video-sourced 29.97i/25i, laserdisc-style FMV) are shown. **Weave** shows both at once: full detail, but combing on motion. **Bob** shows one field at a time with the missing lines filled in: smooth motion, half the vertical detail. **Blend** mixes each line with its neighbours, turning the comb into a soft ghost at the cost of some sharpness. The choices follow `Video Output`: **Progressive** offers all three; **Interlaced** offers Weave and Bob, and there they only change how HDMI shows the 480i/576i signal (a CRT always gets the real fields). Film and progressive content are never touched. See [Deinterlace](../video/interlaced.md#deinterlace). |
 | **Video Standard** | **Auto** / NTSC / PAL | Auto detects from the stream's vertical size (480 = NTSC, 576 = PAL). |
 | **Film 24p Out** | **Auto** / Off / On | 23.976 Hz output for film content — see [Film (24p)](../video/film-24p.md). |
 | **Standard Convert** | **Off** / To NTSC | Plays a PAL disc as NTSC by slowing it about 4 %, for a display that can't show 50 Hz (often an NTSC CRT). It also lowers the pitch slightly and turns passthrough off; works on HDMI and on a CRT. See [Standard Convert](../video/film-24p.md#standard-convert). |
+
+### Zoom
+
+Many older DVDs store a widescreen film inside a 4:3 picture, with its black bars as part of
+the picture. On a 16:9 display that leaves black on all four sides. With `Aspect Ratio` on
+**Zoom**, the core cuts the top and bottom eighth off such a picture, and what is left fills
+the screen. A film wider than 16:9 keeps thin bars above and below.
+
+- It works over **HDMI with `Video Output` on Progressive**, or on Auto when Auto picks
+  Progressive. It does nothing on the interlaced output, with Direct Video, with
+  [Overscan](../video/analog-crt.md#overscan-if-your-set-hides-the-pictures-edges) on, or while `Analog Aspect` is set to
+  Letterbox or Crop there.
+- It can stay on. A disc that is already 16:9 plays as on Auto, and menus are shown whole.
+- A subtitle in the bottom bar is moved up onto the picture. One in the top bar is cut off.
+- On a 4:3 program that really fills the 4:3 picture, Zoom cuts off heads and feet. Use Auto.
+- On games and other discs that put buttons over the film, Zoom turns itself off, so that no
+  button is hidden. It comes back 20 seconds after the last button.
+- The display may re-sync for a moment when Zoom turns on or off, as with any change of
+  `Aspect Ratio`.
 
 !!! note "Deinterlace replaces `480i Deint` (v0.8.0)"
     **Deinterlace** replaces the `480i Deint` setting and adds Bob and Blend for the

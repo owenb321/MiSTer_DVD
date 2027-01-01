@@ -138,7 +138,8 @@ def main():
          'the scaled content height: overscan\'s, else the legacy ratio\'s')
     has('map_band', "wire [11:0] ovm_band_leg = (disp_vscale_ratio == 2'd1) ? 12'd480 : (disp_vscale_ratio == 2'd2) ? 12'd360 : pal_eff ? 12'd432 : 12'd360;",
         'the scaled content height')
-    port('sub_ratio', 'sub_anchor_i', 'en', "((std_conv_an | ovs_ok_v) & ~sp_map_en) | zoom_on",
+    port('sub_ratio', 'sub_anchor_i', 'en', 'sub_move', 'the one enable')
+    has('sub_ratio', "wire sub_move = ((std_conv_an | ovs_ok_v) & ~sp_map_en) | zoom_on;",
          'only raw (dialogue) subtitles are moved; a mapped context already follows the scale')
     port('sub_ratio', 'sub_anchor_i', 'rcp', "zoom_on ? 16'd65535 : ovs_ok_v ? (ovs_lb_plain ? ovs_rcp_pic : ovs_rcp_con) : sub_rcp_leg",
          'without Overscan or Zoom the scale is Standard Convert\'s')

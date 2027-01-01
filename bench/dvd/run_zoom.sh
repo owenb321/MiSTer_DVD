@@ -50,6 +50,6 @@ if [ "${1:-}" = "--red" ]; then
     red "W6 scaler told 4:3"          wire $E "s/zoom_on ? 1'b1 :/zoom_on ? 1'b0 :/" aspect
     red "W7 DE not cut"               wire $E "s/core_pixel_en & ~zoom_cut;/core_pixel_en;/" de
     red "W8 HUD on the full picture"  wire $E "s/zoom_on ? zoom_hpic : //" hud
-    red "W9 subtitles not moved"      wire $E "s/ & ~sp_map_en) | zoom_on),/ \& ~sp_map_en)),/" sub
+    red "W9 subtitles not moved"      wire $E "s/ & ~sp_map_en) | zoom_on;/ \& ~sp_map_en);/" sub
 fi
 if [ $fail = 0 ]; then echo "PASS run_zoom"; else echo "FAIL run_zoom"; exit 1; fi

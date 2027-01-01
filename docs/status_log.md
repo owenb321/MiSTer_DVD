@@ -20,6 +20,18 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
 
 ---
 
+## Widescreen Zoom (branch, 2027-01-01; gates green, ⏳ fit, ⏳ HW)
+
+`Aspect Ratio = Zoom` cuts the top and bottom eighth of a 4:3 picture so that a letterboxed
+film fills a 16:9 display over HDMI. Design, conditions and limits: `docs/wide_zoom.md`.
+
+The Aspect button cycles four values now, and the popup has `ASPECT ZOOM`. Four wiring
+checkers pinned expressions Zoom extends (`vga_de_q`, `ov_vy`, `ov_ah`, `sub_anchor_i`); they
+carry the new ones.
+
+⏳ On the rig: a letterboxed 4:3 disc with Zoom off and on, subtitles, HUD, menus, a 16:9 disc
+unchanged, a game's buttons.
+
 ## Audio CD names on screen (✅ MERGED PR #227, ✅ HW-CONFIRMED 2027-01-01)
 
 An audio CD or `.cue` shows the track title, artist and album above the status line. Design:
