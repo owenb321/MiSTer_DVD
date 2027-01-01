@@ -13,6 +13,8 @@
  *   - a row with nothing to say is left out, and the others sit on the bar;
  *   - a line over 32 characters holds, then moves one character at a time to its end, holds,
  *     and starts again. One offset for all three, so they move together.
+ * The functions start on cache lines (FW_LINE): without it they moved the overlays' code against
+ * the main loop and took a DVD's worst HUD pass over the budget (run_fw_hud.sh [pass]).
  */
 #ifndef CDTEXT_H
 #define CDTEXT_H
@@ -47,7 +49,7 @@ static FW_XDATA ct_t ct;
 static FW_XDATA uint8_t xd_txt[TXT_MAXB];
 
 /* a few entries of the copy (six bytes each: toc_store) */
-FW_XOV static void ov_txtc(ov_t *o)
+FW_XOV FW_LINE static void ov_txtc(ov_t *o)
 {
     uint32_t tag = tc.echo << TOC_O_ECHO | tc.err << TOC_O_ERR, i = ct.i, k = ct.k, p = i * 6u;
     for (uint32_t e = i + TXT_CHUNK; i < e; i++) {
@@ -74,7 +76,7 @@ FW_XOV static void ov_txtc(ov_t *o)
 }
 
 /* the track's three strings, the empty ones left out */
-FW_XOV static void ov_txts(uint32_t tr, uint32_t now)
+FW_XOV FW_LINE static void ov_txts(uint32_t tr, uint32_t now)
 {
     uint32_t r = 3u, m = 32u;
     ct.tr = tr; ct.so = 0; ct.t0 = now; ct.dirty = 7u; ct.acc = 3u;
@@ -97,7 +99,7 @@ FW_XOV static void ov_txts(uint32_t tr, uint32_t now)
 }
 
 /* what there is to show, and whether it moved */
-FW_XOV static void ov_txt(ov_t *o)
+FW_XOV FW_LINE static void ov_txt(ov_t *o)
 {
     uint32_t hdr = FW_IN(IN_TOC_HDR), id = ((hdr >> TOC_H_TXG_SH) & 7u) | TX_ON, now = FW_CYCLES;
     o->tvis = 0;
@@ -118,7 +120,7 @@ FW_XOV static void ov_txt(ov_t *o)
 }
 
 /* one row on screen */
-FW_XOV static void ov_txtr(ov_t *o)
+FW_XOV FW_LINE static void ov_txtr(ov_t *o)
 {
     uint32_t r = ct.dirty & 1u ? 0 : ct.dirty & 2u ? 1u : 2u, l = ct.l[r], at = ct.so;
     uint32_t acc = r == ct.acc ? G_ACC : 0u;
