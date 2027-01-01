@@ -1,6 +1,6 @@
 # The DVD VM as microcode (`dvd/dvd_vm.sv` + `dvd/nav/vm.uasm`)
 
-> **★ Superseded in the core on 2026-12-26 (`feature/fw-spike`): the program is now C on the player
+> **★ Superseded in the core on 2026-12-26 (MERGED PR #219): the program is now C on the player
 > CPU**, `dvd/fw/vm.h`, a port of `vm.uasm` handler for handler. The contract and the results are in
 > [`firmware_model.md`](firmware_model.md) §4m. What changed here: `nav_seq`, its ROM images and
 > `nav_isa.py --mutant` / `--mem-out` are gone. What still holds: the wrapper and its ports (§1), the

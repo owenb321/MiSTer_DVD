@@ -915,7 +915,7 @@ Video 480p work adds one: `clk_vid2x`, 54 MHz, phase-locked to the 27 MHz `clk_v
   was judged good on a CRT. 24-bit analog DACs (SuperStation One) gain nothing.
 - **Judging it:** by eye on a CRT behind an 18-bit I/O board, against the current dither. The RetroTINK
   samples at the dot rate, so `tools/dither_ab.py` cannot see modulation inside a pixel.
-- **Needs** the 54 MHz clock from `feature/dv-480p`. Extend `run_dac_dither.sh` and
+- Uses the 54 MHz clock PR #224 added. Extend `run_dac_dither.sh` and
   `check_dac_dither_wiring.py` with it.
 
 ### ✅ Analog Dither: an ordered dither ahead of the I/O board's 6-bit DAC (2026-10-06; ✅ HW-measured via RGB capture: staircase halved at 480i and 480p, Off = `main`; ✅ HW-CONFIRMED on a CRT (S-Video 480i), ✅ MERGED PR #161 — see `docs/single_raster_analog.md` §8)
@@ -2349,7 +2349,7 @@ Form-1/ISO track skipped), MPEG-1 system-stream demux (auto-detected per pack),
 earlier scope), and whole-file seek + pause (raw seeks snap to a sector = pack
 boundary; flat `.mpg`/`.VOB` seeks re-sync via a post-seek pack hunt, and now seek
 too). Not in v1: VCD menus/PBC, CD-DA tracks, 2336-byte images.
-**2026-12-28 (`feature/vcd-player`, local, on the firmware model):** menus, stills, entry points, audio streams and
+**2026-12-28 (✅ MERGED PR #223, on the firmware model):** menus, stills, entry points, audio streams and
 channels, subtitles: `docs/vcd_svcd.md` §3d, §3e. ✅ HW from images. Second round (12-29): `SEARCH.DAT` clock, Auto Pause, FF/REW at speed, ✅ HW from images. Left: CD-DA tracks of mixed discs; a physical disc; a real disc with subtitles.
 ✅ HW gate passed 2026-08-24 (user report: VCD/SVCD good on analog + HDMI, seeking
 works). Remaining sub-items (NTSC cadence, 16:9 SVCD, release-build DVD regression):
@@ -2930,7 +2930,7 @@ PGC pre/post execution.
 
 ---
 
-## Firmware model (soft CPU for the player's control functions) — ✅ HW, merge gate closed, not merged (2026-12-28)
+## Firmware model (soft CPU for the player's control functions) — ✅ HW, ✅ MERGED PR #216 to #222 (2026-12-31)
 
 All phases are done and pass against v0.12.0: 41,337 → 34,257 ALMs (99 % → 82 %). Plan, gate and measurements:
 [`firmware_model.md`](firmware_model.md) (§7b gate, §7d last round). Not started, from the survey in §7c: LPCM on the audio
