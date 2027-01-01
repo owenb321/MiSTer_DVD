@@ -901,25 +901,12 @@ BUP; VTS_06 both zeroed). Gates: `bench/dvd/run_bup.sh --red`, `main/tests/run_t
 VMGI boots identically. On a physical disc with the IFO's sectors faulted, the BUP serves
 them invisibly; with both copies faulted, the old behaviour plus `ifo_nogood`. Merged as PR #163.
 
-### ⏳ Analog PWM: 8-bit colour on the 6-bit I/O board DAC, inside each pixel (planned 2026-12-31, not started)
+### ❌ Analog PWM: built, tried on a CRT, dropped (2026-12-31)
 
-An upgrade to `Analog Dither` (`O[8]`), same option. The 2026-10-06 evaluation ruled PWM out for want
-of a clock faster than the dot clock (`docs/experiments.md` "PWM on the 6-bit analog DAC"). The Direct
-Video 480p work adds one: `clk_vid2x`, 54 MHz, phase-locked to the 27 MHz `clk_vid`.
-
-- **Plan:** run the DAC word on `clk_vid2x`, one edge. 480i/240p get 4 steps per pixel, so each pixel
-  averages to its 8-bit value by itself. The slowest pattern moves from 6.75 to 13.5 MHz, above an SD
-  set's video bandwidth. 480p gets 2 steps per pixel; the Latin-square dither carries the rest across
-  neighbouring pixels and lines.
-- **Delay sync by the same number of stages as the data**, or colour shifts against sync.
-- **Not in the plan:** both edges (108 M updates/s) would give 480p its 4 steps, but that rate is
-  unproven on the resistor-ladder DAC. Other cores' PWM builds have shown 50–60 MHz.
-- **Expected gain:** less leftover texture, not more levels: the dither already averages to 8 bits, and
-  was judged good on a CRT. 24-bit analog DACs (SuperStation One) gain nothing.
-- **Judging it:** by eye on a CRT behind an 18-bit I/O board, against the current dither. The RetroTINK
-  samples at the dot rate, so `tools/dither_ab.py` cannot see modulation inside a pixel.
-- Uses the 54 MHz clock PR #224 added. Extend `run_dac_dither.sh` and
-  `check_dac_dither_wiring.py` with it.
+Stepping `Analog Dither`'s pattern at 54 MHz inside each pixel works, but on a CRT behind the 18-bit I/O
+board (480i) the maintainer could not tell it from `On`. Not merged. What was built, why it made no
+difference, and the one case left untested (480p over RGB on a 31 kHz monitor):
+`docs/experiments.md` "PWM on the 6-bit analog DAC".
 
 ### ✅ Analog Dither: an ordered dither ahead of the I/O board's 6-bit DAC (2026-10-06; ✅ HW-measured via RGB capture: staircase halved at 480i and 480p, Off = `main`; ✅ HW-CONFIRMED on a CRT (S-Video 480i), ✅ MERGED PR #161 — see `docs/single_raster_analog.md` §8)
 

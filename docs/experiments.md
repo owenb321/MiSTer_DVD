@@ -324,9 +324,36 @@ clock, on the DAC word only:
 - **Little left to gain.** The maintainer judged the 27 MHz Latin-square dither an
   improvement on the CRT.
 
-**Status:** evaluated 2026-10-06. The as-is port was ruled out (weaker than `dac_dither`).
-**2026-12-31:** the Direct Video 480p work adds a 54 MHz clock locked to `CLK_VIDEO`, and the firmware
-model freed fabric, so the 54 MHz variant is now planned: `docs/roadmap.md` "Analog PWM".
+**Built and dropped (2026-12-31).** PR #224 added a 54 MHz clock locked to `CLK_VIDEO`, so the 54 MHz
+variant was built as a third value, `Analog Dither = Off / On / PWM`: the same Latin square stepped
+on `clk_vid2x`, 4 steps per 480i pixel and 2 per 480p pixel. Simulation, fit (SEED 7, +25 ALMs in the
+module, no M10K) and timing were clean.
+
+- **Result:** CRT at 480i through the FPGA's S-Video encoder (`vga_mode=svideo`), DE10-Nano with the
+  18-bit I/O board, paused dark ramp, switched live by the maintainer: `Off` shows bands, `On` does
+  not, and *"'on' and 'PWM' look exactly the same to me."*
+- **Likely why:** `On`'s slowest pattern is 6.75 MHz. An SD set's S-Video or composite input passes
+  about 4 to 5 MHz, so it is already filtered out, and moving it to 13.5 MHz changes nothing visible.
+  This was predictable from the numbers above, before building.
+- **Not measured:** the DAC pins themselves. PWM falls back to 27 MHz steps on a board with a
+  clocked DAC (`mcp_en`); this board is not one, inferred from its HDMI bitstream working before PR #203
+  removed the `mcp_en` guard.
+- **Untested, the one case where it could show:** 480p over RGB on a 31 kHz monitor, which may resolve
+  `On`'s pixel-sized pattern.
+- **Why not ship it anyway:** a choice most users cannot see, a moved status bit that resets every
+  saved `On`, and more logic in the analog path.
+
+**If it is ever revived,** two things the plan had missed:
+- A clocked 24-bit DAC (SuperStation One) samples on the inverted `clk_vid`, mid-period, exactly where
+  54 MHz data changes. So PWM must not run there, and the added latency must be an **even** number
+  of 54 MHz clocks, with the option Off too.
+- HS, VS, composite sync, DE, sync on green and the DAC blanking must be delayed with the word.
+
+The code is on a local branch that was never published (`dvd/dac_dither.sv` with a two-clock bench).
+
+**Rig note:** the DE10-Nano can be back-powered through the VGA port by an active composite adapter. The
+menu runs, then the ARM side hangs under load, taking the network and controllers with it. If that
+happens, check that the board's own supply is plugged in.
 
 ---
 
