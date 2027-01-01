@@ -1,3 +1,4 @@
+`include "bench/dvd/reader_fw_mods.svh"   // the CPU box behind reader_fw.svh
 // iso_reader_ifo_tb.sv - title-selection test for dvd/dvd_iso_reader.sv
 //
 // Builds a synthetic DVD-Video ISO with two title sets where the LARGEST VTS and
@@ -56,7 +57,9 @@ module iso_reader_ifo_tb;
             cap_n = cap_n + 1;
         end
 
+    `include "bench/dvd/reader_fw.svh"   // the player CPU: the reader's parse jobs (phase 3)
     dvd_iso_reader dut (
+        `READER_FW_PORTS
         .trick_en(1'b0), .trick_tier(2'd0), .trick_rev(1'b0), .trick_go(1'b0),   // trick play off (a new input floats Z)
         .cc_btns(1'b0),   // issue #176 hold off: a new input floats Z unless tied
         // new reader inputs tied off: a floating input is X, and X on
@@ -257,12 +260,11 @@ module iso_reader_ifo_tb;
         while (cap_n < 2048 && t < 2000000) begin @(posedge clk); t = t + 1; end
         repeat (300) @(posedge clk);   // ensure no extra bytes trickle out
 
-        $display("TEST1: iso_mode=%b iso_error=%b sel_valid=%b cap_n=%0d (expect 1 0 1 2048)",
-                 debug_iso_mode, dut.iso_error, dut.sel_valid, cap_n);
+        $display("TEST1: iso_mode=%b iso_error=%b play_vtsn=%0d cap_n=%0d (expect 1 0 1 2048)",
+                 debug_iso_mode, dut.iso_error, dut.play_vtsn, cap_n);
         if (debug_iso_mode !== 1'b1) begin errors=errors+1; $display("  ERR iso_mode not set"); end
         if (dut.iso_error !== 1'b0) begin errors=errors+1; $display("  ERR iso_error set"); end
-        if (dut.sel_valid !== 1'b1)   begin errors=errors+1; $display("  ERR manual selection not taken"); end
-        if (dut.target_vtsn !== 8'd1) begin errors=errors+1; $display("  ERR target VTSN != 1"); end
+        if (dut.play_vtsn !== 8'd1)   begin errors=errors+1; $display("  ERR manual selection not taken"); end
         if (cap_n !== 2048)           begin errors=errors+1; $display("  ERR wrong byte count (want VTS_01=2048)"); end
         for (i = 0; i < 2048 && i < cap_n; i = i + 1)
             expect_byte(i, cap[i], 8'hA1);   // VTS_01_1
@@ -283,10 +285,10 @@ module iso_reader_ifo_tb;
         while (cap_n < 6144 && t < 4000000) begin @(posedge clk); t = t + 1; end
         repeat (300) @(posedge clk);
 
-        $display("TEST2: iso_mode=%b sel_valid=%b cap_n=%0d (expect 1 0 6144)",
-                 debug_iso_mode, dut.sel_valid, cap_n);
+        $display("TEST2: iso_mode=%b play_vtsn=%0d cap_n=%0d (expect 1 3 6144)",
+                 debug_iso_mode, dut.play_vtsn, cap_n);
         if (debug_iso_mode !== 1'b1) begin errors=errors+1; $display("  ERR iso_mode not set"); end
-        if (dut.sel_valid !== 1'b0)  begin errors=errors+1; $display("  ERR Auto should leave sel_valid=0 (largest)"); end
+        if (dut.play_vtsn !== 8'd3)  begin errors=errors+1; $display("  ERR Auto should play the largest"); end
         if (cap_n !== 6144)          begin errors=errors+1; $display("  ERR wrong Auto byte count (want largest VTS_03=6144)"); end
         for (i = 0; i < 2048 && i < cap_n; i = i + 1)
             expect_byte(i, cap[i], 8'hC1);

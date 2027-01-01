@@ -1,3 +1,4 @@
+`include "bench/dvd/reader_fw_mods.svh"   // the CPU box behind reader_fw.svh
 // iso_reader_callss_return_tb.sv - coverage for the "choice -> clip -> CallSS
 // VMGM -> return to the same choice" loop (Tomb Raider return-to-choice idiom).
 // NOTE: this SIMPLIFIED model does NOT reproduce the real HW freeze (the RTL
@@ -74,7 +75,9 @@ module iso_reader_callss_return_tb;
     // SPRM7: the reader's part of the playing cell -> the VM (as emu.sv wires it)
     wire        ptt_upd_w;
     wire [10:0] ptt_cur_w;
+    `include "bench/dvd/reader_fw.svh"   // the player CPU: the reader's parse jobs (phase 3)
     dvd_iso_reader dut (
+        `READER_FW_PORTS
         .trick_en(1'b0), .trick_tier(2'd0), .trick_rev(1'b0), .trick_go(1'b0),   // trick play off (a new input floats Z)
         .cc_btns(1'b0),   // issue #176 hold off: a new input floats Z unless tied
         .ptt_upd(ptt_upd_w), .ptt_cur(ptt_cur_w),
@@ -170,9 +173,11 @@ module iso_reader_callss_return_tb;
         if (detail) begin
             if (dut.state != prev_rs) $display("  [%0t] rd_state %0d -> %0d", $time, prev_rs, dut.state);
             if (vm.state != prev_vs)  $display("  [%0t] vm_state %0d -> %0d", $time, prev_vs, vm.state);
-            if (dut.state == 6'd32)   // S_PGC_CELLCHK
-                $display("  [%0t] CELLCHK nr_cells=%0d cell_pb_off16=%0d pgc_sec=%0d pgc_off=%0d pit_sec=%0d srp_i=%0d nr_srp_l=%0d cmd_nr_pre=%0d",
-                         $time, dut.nr_cells, dut.cell_pb_off16, dut.pgc_sec, dut.pgc_off, dut.pit_sec, dut.srp_i, dut.nr_srp_l, dut.cmd_nr_pre);
+            // the firmware's W_HDR write (docs/firmware_model.md §4i)
+            if (dut.rw_stb && dut.rw_we && !dut.rw_ack && dut.fw_own &&
+                dut.rw_addr[13:2] == 12'hC81)
+                $display("  [%0t] HDR nr_cells=%0d pgc_off=%0d nr_srp_l=%0d",
+                         $time, dut.rw_wdata[15:8], dut.rw_wdata[26:16], dut.nr_srp_l);
         end
         prev_rs <= dut.state; prev_vs <= vm.state;
     end

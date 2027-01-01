@@ -1,3 +1,4 @@
+`include "bench/dvd/reader_fw_mods.svh"   // the CPU box behind reader_fw.svh
 // iso_reader_mount_tb.sv — issue #48: the reader must survive a mount that carries
 // no media, and a mount that arrives on top of a read already in flight.
 //
@@ -53,7 +54,9 @@ module iso_reader_mount_tb;
 
     always #5 clk = ~clk;
 
+    `include "bench/dvd/reader_fw.svh"   // the player CPU: the reader's parse jobs (phase 3)
     dvd_iso_reader dut (
+        `READER_FW_PORTS
         .trick_en(1'b0), .trick_tier(2'd0), .trick_rev(1'b0), .trick_go(1'b0),   // trick play off (a new input floats Z)
         .cc_btns(1'b0),   // issue #176 hold off: a new input floats Z unless tied
         // new reader inputs tied off: a floating input is X, and X on
@@ -148,7 +151,12 @@ module iso_reader_mount_tb;
         file_size = NSEC * 2048;
         start = 1; @(posedge clk); start = 0;
         reqs_mark = reqs;
-        repeat (30000) @(posedge clk);
+        // 15 served reads (where the old fixed 30000-cycle wait landed), not a
+        // cycle count: fixed cycle counts assumed the mount walk's length, which is the reader's business (it runs as firmware since docs/firmware_model.md §4d).
+        begin : wait2
+            integer tw; tw = 0;
+            while (reqs - reqs_mark < 15 && tw < 4000000) begin @(negedge clk); tw = tw + 1; end
+        end
         $display("    sd_rd requests served: %0d (expect > 0)", reqs - reqs_mark);
         if (reqs == reqs_mark) begin
             $display("FAIL [2]: an empty mount left the reader unable to start again");
@@ -159,8 +167,10 @@ module iso_reader_mount_tb;
         $display("=== [3] a mount landing on an in-flight read must not wedge ===");
         // Wait until a block is genuinely in flight (sd_ack high mid-transfer),
         // then re-mount on top of it.
-        @(posedge clk);
-        while (!(sd_ack && bc > 100)) @(posedge clk);
+        // Polled on NEGEDGE: sd_ack/bc are posedge registers, and a posedge poll
+        // races them, so the re-mount landed a cycle apart with process order.
+        @(negedge clk);
+        while (!(sd_ack && bc > 100)) @(negedge clk);
         start = 1; @(posedge clk); start = 0;
         reqs_mark = reqs;
         repeat (40000) @(posedge clk);

@@ -1,3 +1,4 @@
+`include "bench/dvd/reader_fw_mods.svh"   // the CPU box behind reader_fw.svh
 // iso_reader_atmos_tb.sv - real-data JumpTT resolution check for the Atmosfear
 // game disc (ATMOSFEAR_NTSC.ISO, 75 VTS). Reproduces the wrong-title bug in sim:
 // after the player-setup the disc's VM issues `JumpTT 66` (VTS 66 = the 49:00
@@ -16,7 +17,7 @@
 // every other sector reads as zero.
 //
 // Ground truth (tools/dvd_vm_ref.py + tools/bin/trace_nav on the real disc):
-//   all 75 VTS enumerate; JumpTT 66 -> title_set_nr 66 -> VTS 66 in gmem.
+//   all 75 VTS enumerate; JumpTT 66 -> title_set_nr 66 -> VTS 66 in the firmware's table.
 `timescale 1ns/1ps
 
 module iso_reader_atmos_tb;
@@ -46,7 +47,9 @@ module iso_reader_atmos_tb;
     wire        pgc_loaded, pgc_error;
     localparam DOM_TT = 2'd3, DOM_VMGM = 2'd1;
 
+    `include "bench/dvd/reader_fw.svh"   // the player CPU: the reader's parse jobs (phase 3)
     dvd_iso_reader dut (
+        `READER_FW_PORTS
         .trick_en(1'b0), .trick_tier(2'd0), .trick_rev(1'b0), .trick_go(1'b0),   // trick play off (a new input floats Z)
         .cc_btns(1'b0),   // issue #176 hold off: a new input floats Z unless tied
         // new reader inputs tied off: a floating input is X, and X on
@@ -126,70 +129,51 @@ module iso_reader_atmos_tb;
         endcase
     end
 
-    // latch the resolution decision the first time the reader enters S_PGC_BEGIN
-    // (state 17): target_vtsn + sel_valid are valid there and decide play_vtsn.
+    // latch the title pick: the firmware's W_TITLE write, {play_vtsn, first extent, extents}
+    // (docs/firmware_model.md §4k). A title set missing from its table would leave the
+    // mount's largest set (VTS 52) in that write.
     reg        captured = 0;
-    reg [7:0]  cap_target, cap_play;
-    reg        cap_sel;
-    reg        jump_started = 0;
-    always @(posedge clk) begin
-        if (jump_pulse) jump_started <= 0;
-        if (dut.state == 6'd17 && !captured) begin
-            captured   <= 1'b1;
-            cap_target <= dut.target_vtsn;
-            cap_sel    <= dut.sel_valid;
-            cap_play   <= dut.sel_valid ? dut.target_vtsn : dut.best_vtsn;
-        end
+    reg [7:0]  cap_play;
+    reg [13:0] cap_ext;
+    always @(posedge clk) if (dut.rw_stb && dut.rw_we && !dut.rw_ack && dut.fw_own &&
+                              dut.rw_addr[13:2] == 12'hC10 && !captured) begin
+        captured <= 1'b1;
+        cap_play <= dut.rw_wdata[23:16];
+        cap_ext  <= {dut.rw_wdata[14:8], dut.rw_wdata[6:0]};
     end
 
-    // probe: latch PGC13's parsed nr_cells at the cell-check state (23), where it
-    // is stable. 1 = correct 1-cell menu still; 0 = the shadow-wrap mis-read that
-    // sent PGC13 down the wrong (0-cell stub) path -> best_vts=52.
+    // probe: PGC13's parsed nr_cells, off the firmware's W_HDR write ({pgc_off, nr_cells,
+    // nr_pgm}, docs/firmware_model.md §4i). 1 = correct 1-cell menu still; 0 = the
+    // shadow-wrap mis-read that sent PGC13 down the wrong (0-cell stub) path -> best_vts=52.
     reg probe_on = 0;
     reg [7:0] pgc13_ncells = 8'hFF;
-    always @(posedge clk) if (probe_on && dut.state == 6'd23 && dut.cur_pgcn == 8'd13)
-        pgc13_ncells <= dut.nr_cells;
+    always @(posedge clk) if (probe_on && dut.rw_stb && dut.rw_we && !dut.rw_ack && dut.fw_own &&
+                              dut.rw_addr[13:2] == 12'hC81 && dut.cur_pgcn == 8'd13)
+        pgc13_ncells <= dut.rw_wdata[15:8];
 
     integer n_loaded = 0, n_error = 0;
+    integer l0 = 0;
     always @(posedge clk) begin
         if (pgc_loaded) n_loaded <= n_loaded + 1;
         if (pgc_error)  n_error  <= n_error + 1;
     end
 
     integer errors = 0;
-    integer t, i, found66, e0;
-
-    // GMEM field layout: {vts[8], base[7], cnt[7], ifo_lba[32], menu_lba[32], menu_blk[32],
-    // bup_lba[32]} width 150 (bup_lba added for the .BUP fallback, audit 8), so
-    // vts = bits [149:142].
-    task dump_gmem;
-        integer k;
-        reg [7:0] v;
-        begin
-            found66 = 0;
-            for (k = 0; k < dut.grp_count; k = k + 1) begin
-                v = dut.gmem[k][149:142];
-                if (v == 8'd66) found66 = 1;
-            end
-        end
-    endtask
+    integer t, i, e0;
 
     initial begin
         rst_n = 0; repeat (4) @(posedge clk); rst_n = 1; @(posedge clk);
         start = 1; @(posedge clk); start = 0;
 
-        // --- Phase 1: wait for mount (nav_ready). S_FINALIZE sets nav_ready=1. ---
+        // --- Phase 1: wait for mount (nav_ready). the firmware raises it. The bound is a hang guard. ---
         t = 0;
-        while (dut.nav_ready !== 1'b1 && t < 400000) begin @(posedge clk); t = t + 1; end
+        while (dut.nav_ready !== 1'b1 && t < 1200000) begin @(posedge clk); t = t + 1; end
         if (dut.nav_ready !== 1'b1) begin
             $display("ATMOS_TB: mount never reached nav_ready (t=%0d state=%0d)", t, dut.state);
             errors = errors + 1;
         end
-        dump_gmem;
-        $display("MOUNT: grp_count=%0d best_vtsn=%0d VTS66_in_gmem=%0d (iso_mode=%b iso_error=%b)",
-                 dut.grp_count, dut.best_vtsn, found66, dut.iso_mode, dut.iso_error);
-        if (dut.grp_count < 7'd66) begin errors=errors+1; $display("  ERR grp_count<66: VTS 66 not enumerated"); end
-        if (!found66)              begin errors=errors+1; $display("  ERR VTS 66 has no gmem entry"); end
+        $display("MOUNT: best_vtsn=%0d (iso_mode=%b iso_error=%b)",
+                 dut.best_vtsn, dut.iso_mode, dut.iso_error);
         if (dut.best_vtsn !== 8'd52) $display("  NOTE best_vtsn=%0d (expected 52)", dut.best_vtsn);
 
         // let the reader settle after mount
@@ -208,13 +192,14 @@ module iso_reader_atmos_tb;
         jump_domain = 2'd2 /*DOM_VTSM*/; jump_vts = 8'd1; jump_pgcn = 8'd13;
         jump_ttn = 7'd0; jump_entry = 4'd0; jump_cell = 8'd0; jump_pgn = 8'd0; jump_ptt = 10'd0;
         jump_pulse = 1; @(posedge clk); jump_pulse = 0;
-        // wait until it parses PGC13's header (nr_cells settles) or errors. The
-        // reader then loops in the cell-load states (no menu VOB served here);
-        // the decisive checks are: no pgc_error, cur_pgcn=13, and nr_cells=1 (a
-        // 1-cell menu still, NOT a mis-read 0-cell stub that took the wrong path).
-        // wait until PGC13's nr_cells is latched at the cell-check state, or error
-        t = 0;
-        while (n_error == e0 && pgc13_ncells == 8'hFF && t < 200000) begin
+        // Tied to progress, not to a cycle count: the phase ends on an error, or once a PGC
+        // has loaded and the reader is parked in S_DONE (no menu VOB is served here). The
+        // decisive checks are: no pgc_error, cur_pgcn=13, and nr_cells=1 (a 1-cell menu
+        // still, NOT a mis-read 0-cell stub that took the wrong path). The cycle bound is a
+        // hang guard.
+        t = 0; l0 = n_loaded;
+        while (n_error == e0 && t < 2000000 &&
+               !(n_loaded != l0 && dut.state == 6'd11)) begin
             @(posedge clk); t = t + 1;
         end
         probe_on = 0;
@@ -240,38 +225,40 @@ module iso_reader_atmos_tb;
         jump_entry = 4'd0; jump_cell = 8'd0; jump_pgn = 8'd0; jump_ptt = 10'd0;
         jump_pulse = 1; @(posedge clk); jump_pulse = 0;
         // wait for pgc_loaded (menu PGC parsed -> VM would run its PRE) or pgc_error
-        t = 0;
-        while (n_loaded == 0 && n_error == e0 && t < 200000) begin @(posedge clk); t = t + 1; end
+        // counted from this jump: n_loaded already holds the MENU phase's load
+        t = 0; l0 = n_loaded;
+        while (n_loaded == l0 && n_error == e0 && t < 2000000) begin @(posedge clk); t = t + 1; end
         $display("JUMPSS RESULT: n_loaded=%0d n_error(delta)=%0d state=%0d (t=%0d)",
-                 n_loaded, n_error - e0, dut.state, t);
+                 n_loaded - l0, n_error - e0, dut.state, t);
         if (n_error != e0) begin errors=errors+1;
             $display("  ERR JumpSS VMGM PGC2 pulsed pgc_error -> VM would fall back to auto-title=best_vts=%0d (THE BUG)", dut.best_vtsn); end
-        else if (n_loaded == 0) begin errors=errors+1;
+        else if (n_loaded == l0) begin errors=errors+1;
             $display("  ERR JumpSS VMGM PGC2 never loaded (state=%0d)", dut.state); end
         else $display("  OK JumpSS VMGM PGC2 loaded cleanly (VM would run its jump table -> JumpTT 66)");
         repeat (30) @(posedge clk);
 
         // --- Phase 2: drive JumpTT 66 directly (as the VM would) ---
-        $display("JUMP: issuing JumpTT 66 (state before=%0d sel_valid=%b)", dut.state, dut.sel_valid);
+        $display("JUMP: issuing JumpTT 66 (state before=%0d)", dut.state);
         @(posedge clk);
         jump_domain = DOM_TT; jump_ttn = 7'd66; jump_vts = 8'd0;
         jump_pgcn = 0; jump_entry = 0; jump_cell = 0; jump_pgn = 0; jump_ptt = 0;
         jump_pulse = 1; @(posedge clk); jump_pulse = 0;
 
-        // wait until the reader captures the resolution at S_PGC_BEGIN (or gives up)
+        // wait until the reader names the title it will play (or gives up)
         t = 0;
         while (!captured && dut.state != 6'd12 && t < 200000) begin
             @(posedge clk); t = t + 1;
         end
-        $display("JUMP RESULT: captured=%0d state=%0d cap_target=%0d cap_sel=%b cap_play=%0d (t=%0d)",
-                 captured, dut.state, cap_target, cap_sel, cap_play, t);
+        // ...and its VTSI read goes out (the trace comparison ends on it)
+        i = 0; while (dut.sd_rd !== 1'b1 && i < 20000) begin @(posedge clk); i = i + 1; end
+        while (dut.sd_rd !== 1'b0 && i < 20000) begin @(posedge clk); i = i + 1; end
+        $display("JUMP RESULT: captured=%0d state=%0d cap_play=%0d first extent %0d, %0d (t=%0d)",
+                 captured, dut.state, cap_play, cap_ext[13:7], cap_ext[6:0], t);
 
         if (!captured) begin errors=errors+1;
-            $display("  ERR reader never reached S_PGC_BEGIN after JumpTT 66 (state=%0d)", dut.state); end
-        if (captured && cap_target !== 8'd66) begin errors=errors+1;
-            $display("  ERR target_vtsn=%0d, expected 66 (S_TT_RES resolution)", cap_target); end
-        if (captured && cap_sel !== 1'b1) begin errors=errors+1;
-            $display("  ERR sel_valid=0: S_SELECT did NOT find VTS 66 in gmem -> falls back to best_vts=%0d", dut.best_vtsn); end
+            $display("  ERR no title picked after JumpTT 66 (state=%0d)", dut.state); end
+        if (captured && (cap_ext[6:0] === 7'd0 || cap_ext[13:7] < 7'd65)) begin errors=errors+1;
+            $display("  ERR extents %0d+%0d are not VTS 66's: at least 65 title VOBs precede it", cap_ext[13:7], cap_ext[6:0]); end
         if (captured && cap_play !== 8'd66) begin errors=errors+1;
             $display("  ERR play_vtsn=%0d, expected 66 (THE BUG: plays this instead of 66)", cap_play); end
 

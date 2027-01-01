@@ -4,6 +4,9 @@
 // everything else in the address space handed out on a simple I/O port:
 //
 //   0x0000_0000 .. TCM_BYTES-1   TCM: code, data, stack. Power-up contents = FW_HEX
+//   0x4000_0000 .. +64 KiB       XMEM: cold code and its read-only data in DDR3, served by
+//                                dvd/fw_xmem.sv on the x_* port (instruction refills and
+//                                data reads; a write there is acked and dropped)
 //   anything else                io_* (one access at a time; the core decodes it)
 //
 // The TCM is one single-port M10K group that both buses share, data first (see the
@@ -11,8 +14,8 @@
 // cycles (strobe, then ack with the data), as in the bench model bench/dvd/fw_cpu_tb.sv,
 // plus any cycles an instruction refill waits behind the data bus.
 //
-// Spike scope: the image is the RAM's power-up contents (D4-style, dts_decoder.md).
-// The DDR3 copy over ram2, the checksum and the reset hold are later phase 1 steps.
+// The x_* port carries one word read at a time, x_stb held until x_ack (fw_xmem's c_*
+// port). The two buses share it, data first, and the owner is held until its ack.
 //
 // FW_HEX (simulation only; synthesis reads dvd/fw/tcm.mif, see the TCM block) is
 // deliberately not called INIT_FILE: in Quartus 17 a parameter of that name leaks into
@@ -31,14 +34,20 @@ module fw_cpu_sys #(
     output            io_stb,         // held until io_ack
     input             io_ack,         // one cycle; io_rdata valid with it
     input      [31:0] io_rdata,
-    input      [31:0] irq             // externalInterruptArray (unused by the spike firmware)
+    input      [31:0] irq,            // externalInterruptArray (unused by the spike firmware)
+
+    output            x_stb,          // XMEM read, held until x_ack
+    output     [15:2] x_addr,         // byte offset in the window
+    input             x_ack,          // one cycle; x_data valid with it
+    input      [31:0] x_data
 );
     localparam AW = $clog2(TCM_BYTES / 4);
 
     wire        i_cyc, i_stb, i_we;  wire [29:0] i_adr;  wire [31:0] i_mosi;  wire [3:0] i_sel;
     wire        d_cyc, d_stb, d_we;  wire [29:0] d_adr;  wire [31:0] d_mosi;  wire [3:0] d_sel;
     wire [2:0]  i_cti, d_cti;        wire [1:0]  i_bte, d_bte;
-    reg         i_ack = 1'b0, d_tack = 1'b0;
+    reg         i_tack = 1'b0, d_tack = 1'b0;
+    wire        i_ack;
     wire [31:0] i_miso, d_tdata;
     wire        d_ack;
     wire [31:0] d_miso;
@@ -76,7 +85,7 @@ module fw_cpu_sys #(
     // synthesis translate_on
 
     wire       d_tcm = d_adr[29:AW] == 0;
-    wire       i_req = i_cyc & i_stb & ~i_ack & (i_adr[29:AW] == 0);
+    wire       i_req = i_cyc & i_stb & ~i_tack & (i_adr[29:AW] == 0);
     wire       d_req = d_cyc & d_stb & d_tcm & ~d_tack;
     wire       g_d   = d_req;                    // the grant, this cycle
     wire       g_i   = i_req & ~d_req;
@@ -92,23 +101,47 @@ module fw_cpu_sys #(
         end
         q <= tcm[t_a];
     end
-    assign i_miso  = q;
     assign d_tdata = q;
 
-    // an instruction fetch outside the TCM never acks: the CPU hangs visibly (the
+    // an instruction fetch outside the TCM and XMEM never acks: the CPU hangs visibly (the
     // bench's watchdog), rather than executing garbage
     always @(posedge clk) begin
-        i_ack  <= reset ? 1'b0 : g_i;
+        i_tack <= reset ? 1'b0 : g_i;
         d_tack <= reset ? 1'b0 : g_d;
     end
 
-    // ---- the I/O port: everything outside the TCM ----
+    // ---- XMEM: byte 0x4000_0000 = word 0x1000_0000, 64 KiB = 2^14 words ----
+    wire       i_x  = i_adr[29:14] == 16'h4000;
+    wire       d_x  = d_adr[29:14] == 16'h4000;
+    reg        x_busy = 1'b0, x_own_d = 1'b0, d_xw = 1'b0;
+    reg [13:0] x_a = 14'd0;
+    wire       x_iack = x_busy & ~x_own_d & x_ack;
+    wire       x_dack = x_busy &  x_own_d & x_ack;
+    always @(posedge clk) begin
+        d_xw <= 1'b0;
+        if (reset) x_busy <= 1'b0;
+        else if (x_busy) begin
+            if (x_ack) x_busy <= 1'b0;
+        end else if (d_cyc & d_stb & d_x & ~d_we & ~d_xw) begin
+            x_busy <= 1'b1; x_own_d <= 1'b1; x_a <= d_adr[13:0];
+        end else if (d_cyc & d_stb & d_x & d_we & ~d_xw) begin
+            d_xw <= 1'b1;                        // a write to the image: acked, dropped
+        end else if (i_cyc & i_stb & i_x & ~x_iack) begin
+            x_busy <= 1'b1; x_own_d <= 1'b0; x_a <= i_adr[13:0];
+        end
+    end
+    assign x_stb  = x_busy;
+    assign x_addr = x_a;
+    assign i_ack  = i_tack | x_iack;
+    assign i_miso = x_iack ? x_data : q;
+
+    // ---- the I/O port: everything outside the TCM and XMEM ----
     assign io_addr  = {d_adr, 2'b00};
     assign io_wdata = d_mosi;
     assign io_sel   = d_sel;
     assign io_we    = d_we;
-    assign io_stb   = d_cyc & d_stb & ~d_tcm;
+    assign io_stb   = d_cyc & d_stb & ~d_tcm & ~d_x;
 
-    assign d_ack  = d_tack | io_ack;
-    assign d_miso = d_tack ? d_tdata : io_rdata;
+    assign d_ack  = d_tack | io_ack | x_dack | d_xw;
+    assign d_miso = d_tack ? d_tdata : x_dack ? x_data : io_rdata;
 endmodule

@@ -28,15 +28,22 @@
 # (the AC-3/MP2 audio chain) list their extras explicitly, copied from the runner
 # that owns them (run_wav.sh).
 #
+# ★ Since phase 3 of the firmware model (docs/firmware_model.md 4d) the reader's parse
+# states are firmware jobs, and every reader bench runs the player CPU beside the reader
+# (bench/dvd/reader_fw.svh). The CPU cannot be cycle-identical to the FSM it replaced, so
+# a comparison across that change uses --untimed: the verdicts must match exactly, the
+# traces must be equivalent as SEQUENCES of output states (tools/reader_trace_cmp.py: no
+# time stamps; a one-cycle RTL transition may arrive in partial steps, nothing else), and
+# a log difference is printed for review (bench logs print times) without failing.
+# Between two commits that both have the CPU, the exact comparison still applies.
+#
 # Options:  --out DIR       where to write (default .sim/reader_regress)
 #           --baseline DIR  compare against a previous --out; exit 1 on any diff
+#           --untimed       compare traces untimed and logs for information (above)
 #           --only REGEX    run only the arms whose label matches (awk ERE on the label)
 #           -j N            parallel arms (default: nproc)
 # Env:      RR_TIMEOUT      per-arm vvp timeout in seconds (default 1800)
-#           RR_IVX          extra iverilog args for EVERY arm. -DRR_NO_BUP turns
-#                           off the reader's IFO header gate (BUP_EN=0, via
-#                           reader_trace.sv), which proves the gate is the only
-#                           thing that moved: docs/dvd_nav.md "IFO header gate".
+#           RR_IVX          extra iverilog args for EVERY arm.
 set -uo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -48,6 +55,7 @@ ROOT="$PWD"
 
 OUT="$ROOT/.sim/reader_regress"
 BASE=""
+UNTIMED=0
 ONLY=""
 JOBS=$(nproc 2>/dev/null || echo 4)
 while [ $# -gt 0 ]; do
@@ -55,6 +63,7 @@ while [ $# -gt 0 ]; do
         --out)      OUT="$2"; shift 2 ;;
         --baseline) BASE="$2"; shift 2 ;;
         --only)     ONLY="$2"; shift 2 ;;
+        --untimed)  UNTIMED=1; shift ;;
         -j)         JOBS="$2"; shift 2 ;;
         *) echo "run_reader_regress: unknown option $1" >&2; exit 2 ;;
     esac
@@ -62,6 +71,9 @@ done
 mkdir -p "$OUT"
 OUT="$(cd "$OUT" && pwd)"
 
+# The player CPU beside the reader needs no sources here: each reader bench includes it
+# (bench/dvd/reader_fw.svh + reader_fw_mods.svh, repo-root paths), so a pre-phase-3
+# baseline tree and this one compile with the same command.
 AUDIO_CHAIN="dvd/dvd_audio_decode.sv dvd/lpcm_unpack.sv dvd/lpcm_hb.sv dvd/dts/cb_host_ram.sv $(ls dvd/ac3/*.sv | tr "\n" " ") dvd/dts/dts_seq.sv dvd/dts/dts_vec.sv dvd/dts/dts_top.sv dvd/audio_engine.sv"
 
 # label | bench | reader instance | extra iverilog args | vvp plusargs | extra sources
@@ -97,6 +109,7 @@ iso_reader_menudrain|iso_reader_menudrain_tb|dut|||
 iso_reader_montage|iso_reader_montage_tb|dut|||
 iso_reader_mount|iso_reader_mount_tb|dut|||
 iso_reader_pgc|iso_reader_pgc_tb|dut|||
+iso_reader_pgcmax|iso_reader_pgcmax_tb|dut|||
 iso_reader_predispatch|iso_reader_predispatch_tb|dut|||
 iso_reader_ptt|iso_reader_ptt_tb|dut|||
 iso_reader_raw|iso_reader_raw_tb|dut|||
@@ -181,6 +194,19 @@ for d in "$OUT"/*/; do
     [ -f "$d/verdict" ] || continue
     b="$BASE/$l"
     if [ ! -d "$b" ]; then echo "  NEW   $l (no baseline arm)"; rc=1; continue; fi
+    if [ "$UNTIMED" = 1 ]; then
+        if ! cmp -s "$d/verdict" "$b/verdict"; then
+            echo "  DIFF  $l/verdict: $(cat "$b/verdict") -> $(cat "$d/verdict")"; rc=1
+        fi
+        if ! out=$(python3 "$HERE/../../tools/reader_trace_cmp.py" "$b/trace.gz" "$d/trace.gz"); then
+            echo "  DIFF  $l/trace (untimed)"; printf '%s\n' "$out" | head -24 | sed 's/^/          /'; rc=1
+        fi
+        if ! cmp -s "$d/run.log" "$b/run.log"; then
+            echo "  LOG   $l/run.log (for review, not a failure):"
+            diff "$b/run.log" "$d/run.log" | head -6 | sed 's/^/          /'
+        fi
+        continue
+    fi
     for f in verdict run.log trace.gz; do
         if ! cmp -s "$d/$f" "$b/$f"; then
             echo "  DIFF  $l/$f"
@@ -193,5 +219,6 @@ for d in "$OUT"/*/; do
         fi
     done
 done
-if [ $rc -eq 0 ]; then echo "  IDENTICAL: every verdict, log and trace matches the baseline"; fi
+if [ $rc -eq 0 ] && [ "$UNTIMED" = 1 ]; then echo "  EQUIVALENT: every verdict matches and every trace is untimed-equivalent"
+elif [ $rc -eq 0 ]; then echo "  IDENTICAL: every verdict, log and trace matches the baseline"; fi
 exit $rc

@@ -1,3 +1,4 @@
+`include "bench/dvd/reader_fw_mods.svh"   // the CPU box behind reader_fw.svh
 // iso_reader_tpsw_boot_tb.sv - reader-side check of the TP_SW BOOT-chain menu PGCs.
 // The golden VM (tools/dvd_vm_ref.py runboot) takes the boot path FP -> JumpTT 1 ->
 // title -> CallSS_VMGM PGC 7 -> VMGM PGC7 -> LinkPGCN 2 -> VMGM PGC2 (the question
@@ -43,7 +44,9 @@ module iso_reader_tpsw_boot_tb;
     integer n_error = 0;
     always @(posedge clk) if (pgc_error) n_error = n_error + 1;
 
+    `include "bench/dvd/reader_fw.svh"   // the player CPU: the reader's parse jobs (phase 3)
     dvd_iso_reader dut (
+        `READER_FW_PORTS
         .trick_en(1'b0), .trick_tier(2'd0), .trick_rev(1'b0), .trick_go(1'b0),   // trick play off (a new input floats Z)
         .cc_btns(1'b0),   // issue #176 hold off: a new input floats Z unless tied
         // new reader inputs tied off: a floating input is X, and X on
@@ -105,6 +108,15 @@ module iso_reader_tpsw_boot_tb;
         endcase
     end
 
+    // The PGC's header fields are the firmware's (docs/firmware_model.md §4i): read them off
+    // its W_HDR write, {pgc_off, nr_cells, nr_pgm}. The header walk is over at the job's next
+    // cell write (0x430) or its GO (0x003): what S_PGC_CELLCHK used to mark.
+    wire        fww     = dut.rw_stb && dut.rw_we && !dut.rw_ack && dut.rw_addr[13] && dut.fw_own;
+    wire        chk_evt = fww && (dut.rw_addr[12:2] == 11'h430 || dut.rw_addr[12:2] == 11'h003);
+    reg  [7:0]  hdr_ncells = 8'hFF;
+    reg  [10:0] hdr_off    = 11'h7FF;
+    always @(posedge clk) if (fww && dut.rw_addr[12:2] == 11'h481)
+        {hdr_off, hdr_ncells} <= dut.rw_wdata[26:8];
     // probe latch
     reg        probe_on = 0;
     reg [7:0]  want_pgcn = 0;
@@ -112,9 +124,9 @@ module iso_reader_tpsw_boot_tb;
     reg [10:0] seen_off = 11'h7FF;
     reg        seen = 0;
     always @(posedge clk)
-        if (probe_on && dut.state == 6'd32 && dut.cur_pgcn == want_pgcn && !seen) begin
+        if (probe_on && chk_evt && dut.cur_pgcn == want_pgcn && !seen) begin
             seen <= 1'b1; seen_npre <= cmd_nr_pre;
-            seen_ncells <= dut.nr_cells; seen_off <= dut.pgc_off;
+            seen_ncells <= hdr_ncells; seen_off <= hdr_off;
         end
 
     integer errors = 0, t, e0;
@@ -148,7 +160,7 @@ module iso_reader_tpsw_boot_tb;
         start = 1; @(posedge clk); start = 0;
         t = 0;
         while (dut.nav_ready !== 1'b1 && t < 800000) begin @(posedge clk); t = t+1; end
-        $display("MOUNT: nav_ready=%b grp_count=%0d best_vtsn=%0d", dut.nav_ready, dut.grp_count, dut.best_vtsn);
+        $display("MOUNT: nav_ready=%b best_vtsn=%0d", dut.nav_ready, dut.best_vtsn);
         if (dut.nav_ready !== 1'b1) begin errors=errors+1; $display("  ERR no nav_ready"); end
         repeat (50) @(posedge clk);
 

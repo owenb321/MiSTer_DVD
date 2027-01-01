@@ -1,3 +1,4 @@
+`include "bench/dvd/reader_fw_mods.svh"   // the CPU box behind reader_fw.svh
 // iso_reader_tpsw_tb.sv - REAL-DATA reproduction of the Trivial Pursuit Star Wars
 // symptom-1 dead-end. HW DEBUG_OVERLAY row 24 read {deadend_vts, deadend_pgcn} =
 // {1, 1} (sticky, latched at BOOT): the VM dead-ended on a menu-domain PGCN 1 that
@@ -51,7 +52,9 @@ module iso_reader_tpsw_tb;
         if (pgc_loaded) n_loaded = n_loaded + 1;
     end
 
+    `include "bench/dvd/reader_fw.svh"   // the player CPU: the reader's parse jobs (phase 3)
     dvd_iso_reader dut (
+        `READER_FW_PORTS
         .trick_en(1'b0), .trick_tier(2'd0), .trick_rev(1'b0), .trick_go(1'b0),   // trick play off (a new input floats Z)
         .cc_btns(1'b0),   // issue #176 hold off: a new input floats Z unless tied
         // new reader inputs tied off: a floating input is X, and X on
@@ -119,17 +122,26 @@ module iso_reader_tpsw_tb;
         endcase
     end
 
-    // probe: latch PGC1's parsed command counts at the cell-check state (32).
+    // The PGC's header fields are the firmware's (docs/firmware_model.md §4i): read them off
+    // its W_HDR write, {pgc_off, nr_cells, nr_pgm}. The header walk is over at the job's next
+    // cell write (0x430) or its GO (0x003): what S_PGC_CELLCHK used to mark.
+    wire        fww     = dut.rw_stb && dut.rw_we && !dut.rw_ack && dut.rw_addr[13] && dut.fw_own;
+    wire        chk_evt = fww && (dut.rw_addr[12:2] == 11'h430 || dut.rw_addr[12:2] == 11'h003);
+    reg  [7:0]  hdr_ncells = 8'hFF;
+    reg  [10:0] hdr_off    = 11'h7FF;
+    always @(posedge clk) if (fww && dut.rw_addr[12:2] == 11'h481)
+        {hdr_off, hdr_ncells} <= dut.rw_wdata[26:8];
+    // probe: latch PGC1's parsed command counts at the end of its header walk.
     reg        probe_on = 0;
     reg [7:0]  seen_npre = 8'hFF, seen_ncells = 8'hFF, seen_pgcoff = 8'hFF;
     reg [10:0] seen_off = 11'h7FF;
     reg        seen = 0;
     always @(posedge clk)
-        if (probe_on && dut.state == 6'd32 && dut.cur_pgcn == 8'd1 && !seen) begin
+        if (probe_on && chk_evt && dut.cur_pgcn == 8'd1 && !seen) begin
             seen <= 1'b1;
             seen_npre   <= cmd_nr_pre;
-            seen_ncells <= dut.nr_cells;
-            seen_off    <= dut.pgc_off;
+            seen_ncells <= hdr_ncells;
+            seen_off    <= hdr_off;
         end
 
     integer errors = 0, t, e0;
@@ -141,8 +153,8 @@ module iso_reader_tpsw_tb;
         // vm_mode: mount walks VIDEO_TS then IDLES at S_DONE (nav_ready=1).
         t = 0;
         while (dut.nav_ready !== 1'b1 && t < 800000) begin @(posedge clk); t = t+1; end
-        $display("MOUNT: nav_ready=%b iso_mode=%b iso_error=%b grp_count=%0d best_vtsn=%0d state=%0d",
-                 dut.nav_ready, dut.iso_mode, dut.iso_error, dut.grp_count, dut.best_vtsn, dut.state);
+        $display("MOUNT: nav_ready=%b iso_mode=%b iso_error=%b best_vtsn=%0d state=%0d",
+                 dut.nav_ready, dut.iso_mode, dut.iso_error, dut.best_vtsn, dut.state);
         if (dut.nav_ready !== 1'b1) begin errors=errors+1; $display("  ERR mount never reached nav_ready"); end
         repeat (50) @(posedge clk);
 

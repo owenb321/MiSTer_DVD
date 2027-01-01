@@ -1,3 +1,4 @@
+`include "bench/dvd/reader_fw_mods.svh"   // the CPU box behind reader_fw.svh
 // iso_reader_menudrain_tb.sv - a NATURAL MENU verdict must execute on a
 // DELIVERED stream (docs/dvd_menu_refinements.md, the T2 Mission-Profiles
 // first-slide defect).
@@ -141,7 +142,9 @@ module iso_reader_menudrain_tb;
     // SPRM7: the reader's part of the playing cell -> the VM (as emu.sv wires it)
     wire        ptt_upd_w;
     wire [10:0] ptt_cur_w;
+    `include "bench/dvd/reader_fw.svh"   // the player CPU: the reader's parse jobs (phase 3)
     dvd_iso_reader #(.DRAIN_WD(DRAIN_WD_TB)) dut (
+        `READER_FW_PORTS
         .trick_en(1'b0), .trick_tier(2'd0), .trick_rev(1'b0), .trick_go(1'b0),   // trick play off (a new input floats Z)
         .cc_btns(1'b0),   // issue #176 hold off: a new input floats Z unless tied
         .ptt_upd(ptt_upd_w), .ptt_cur(ptt_cur_w),
@@ -353,8 +356,12 @@ module iso_reader_menudrain_tb;
     reg throttle = 1'b0;
     reg slow = 1'b0;
     integer tcnt = 0;
+    // tcnt advances only while the reader offers a byte: the window's phase is
+    // a function of the stream's own history, not of how many cycles the boot
+    // took (a free-running count moved the Menu key's landing by a few title
+    // bytes when the PGC walk moved to firmware; docs/firmware_model.md §4e).
     always @(posedge clk) begin
-        tcnt <= tcnt + 1;
+        if (vid_valid) tcnt <= tcnt + 1;
         if (slow)          vid_ready <= (tcnt % 512) < 64;
         else if (throttle) vid_ready <= (tcnt[1:0] == 2'd0);
         else               vid_ready <= 1'b1;
@@ -615,7 +622,7 @@ module iso_reader_menudrain_tb;
         press_menu;                               // menu -> title (LinkRSM)
         t = 0;
         while (got[TAG_TT] <= tt0 + 200 && t < bound) begin
-            @(posedge clk); t = t + 1;
+            @(negedge clk); t = t + 1;              // NEGEDGE: got[] races a posedge poll
         end
         if (t >= bound) fail("could not resume the title");
         press_menu;                               // title -> VTSM Root
@@ -642,7 +649,8 @@ module iso_reader_menudrain_tb;
         integer t; integer last;
     begin
         t = 0;
-        while (got[TAG_TT] < 200 && t < bound) begin @(posedge clk); t = t + 1; end
+        // NEGEDGE: got[] is a blocking count in a posedge block (a posedge poll races it)
+        while (got[TAG_TT] < 200 && t < bound) begin @(negedge clk); t = t + 1; end
         if (t >= bound) fail("the title never streamed");
     end
     endtask
@@ -768,7 +776,7 @@ module iso_reader_menudrain_tb;
         c1_before = got[TAG_C1];
         t = 0;                              // let it get properly under way
         while (got[TAG_C1] < c1_before + 4000 && t < 2000000) begin
-            @(posedge clk); t = t + 1;
+            @(negedge clk); t = t + 1;              // NEGEDGE: got[] races a posedge poll
         end
         press_btn(64'h2004000000000002);    // LinkPGCN 2 = a USER jump
         t = 0;

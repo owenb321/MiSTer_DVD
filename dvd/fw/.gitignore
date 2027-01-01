@@ -6,3 +6,7 @@
 *.lst
 *.host
 test_xform
+*.xbin
+# the XMEM images of builds with no .xtext (all zero but the balancing word)
+selftest.xhex
+bench_pgc.xhex

@@ -6,7 +6,8 @@ wire). docs/dts_decoder.md D4 (P2) and P3.
 Claims:
   [ram2]   sys_top's ram2 is emu's second master (DDRAM2_*), on the core's clock; ddr_svc
            no longer drives it (its outputs go to svc_* nets, its inputs read idle)
-  [copy]   emu instantiates dts_cb_mem on clk_sys, its DDR3 port on DDRAM2_*, reading the
+  [copy]   emu instantiates dts_cb_mem on clk_sys, its DDR3 port on DDRAM2_* (directly or as
+           ram2_arb's master A), reading the
            ring's out_byte; the three hosts carry the generated codebook images (the
            ring's CB_INIT, dvd_audio_decode's LPCM_INIT / MP2_INIT, which reach
            lpcm_unpack's and cb_host_ram's CB_INIT: mp2_decode's old FIFO, kept when
@@ -116,7 +117,12 @@ def main():
                  ('ddr_read', 'DDRAM2_RD'), ('ddr_write', 'DDRAM2_WE'), ('ddr_wdata', 'DDRAM2_DIN'),
                  ('ddr_be', 'DDRAM2_BE'), ('ddr_busy', 'DDRAM2_BUSY'), ('ddr_rdata', 'DDRAM2_DOUT'),
                  ('ddr_rvalid', 'DDRAM2_DOUT_READY')]:
-        ok(conn(cb, p) == n, f'dts_cb_mem.{p} is {n}')
+        # direct, or through ram2_arb's master A (the firmware's XMEM is master B since
+        # docs/firmware_model.md 4c; tools/check_fw_xmem_wiring.py owns the arbiter)
+        arb = instance(emu, 'ram2_arb', 'ram2_arb_inst')
+        via = arb and conn(cb, p) is not None and conn(cb, p) == conn(arb, 'a_' + p[4:]) \
+              and conn(arb, p) == n
+        ok(conn(cb, p) == n or bool(via), f'dts_cb_mem.{p} reaches {n}' + (' (ram2_arb master A)' if via else ''))
     ok(conn(cb, 'hosts_ready') == 'aud_rst_n', 'the copy advances on aud_rst_n')
     ring = instance(emu, 'audio_ring', 'audio_ring_inst')
     ok(conn(cb, 'cp_ring_q') == conn(ring, 'out_byte'), "the copier reads the ring's out_byte")

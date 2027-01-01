@@ -26,6 +26,10 @@
 //   0x3000_0380 + 4k   EV_STAMP[k] (R) the CYCLES value when event k (k < NEVS) was taken
 //   0x3000_03C0 + 4k   EV_DAT[k] (R)  word k (k < NDAT) of ev_dat, latched when event 0
 //                                     was taken
+//   0x2000_0000 ..     RW window (RW_EN=1): passed through to the reader's rw_* port
+//   0x2000_3FFF                       (docs/firmware_model.md §4d), acked when the reader
+//                                     acks, so it may take several cycles. Word writes only
+//                                     (a partial write is an IO_ERR and is not passed on).
 //
 // ★ Stamped events, so the firmware can ORDER what happened inside one loop pass: an
 // event is "taken" when its pulse arrives with its bit clear (or in the clearing cycle),
@@ -61,7 +65,8 @@ module fw_io #(
     parameter NPULSE = 1,
     parameter NCAP   = 1,
     parameter NEVS   = 0,         // events 0..NEVS-1 carry a stamp
-    parameter NDAT   = 0          // ev_dat words latched with event 0
+    parameter NDAT   = 0,         // ev_dat words latched with event 0
+    parameter RW_EN  = 0          // 1: the reader window at 0x2000_0000 (else unmapped)
 ) (
     input                       clk,
     input                       rst,          // active high, synchronous
@@ -80,7 +85,14 @@ module fw_io #(
     output reg  [NPULSE-1:0]    pulse_out,
     input         [NCAP-1:0]    cap_in,
     input  [(NDAT>0?NDAT:1)*32-1:0] ev_dat,
-    output reg                  io_err
+    output reg                  io_err,
+    // the reader window (RW_EN=1): rw_stb is held until rw_ack
+    output                      rw_stb,
+    output                      rw_we,
+    output            [13:2]    rw_addr,
+    output            [31:0]    rw_wdata,
+    input                       rw_ack,
+    input             [31:0]    rw_rdata
 );
     reg [31:0] cycles = 0;
     always @(posedge clk) cycles <= cycles + 32'd1;
@@ -97,10 +109,17 @@ module fw_io #(
     wire           a_eo   = io_addr == 32'h3000_030C;
     wire           a_es   = io_addr[31:6] == 26'hC0_000E && io_addr[5:2] < NEVS;   // 0x380
     wire           a_ed   = io_addr[31:6] == 26'hC0_000F && io_addr[5:2] < NDAT;   // 0x3C0
+    // The reader window: a word write or any read in 0x2000_0000..0x2000_3FFF.
+    wire           a_rw   = (RW_EN != 0) && io_addr[31:14] == 18'h0_8000
+                            && (~io_we | io_sel == 4'hF);
     wire           a_ok   = a_in & ~io_we | a_out & io_we | (a_cyc | a_err | a_cst) & ~io_we
                           | a_ev | a_pul & io_we | a_cs
-                          | a_eo | (a_es | a_ed) & ~io_we;
+                          | a_eo | (a_es | a_ed) & ~io_we | a_rw;
     wire           acc    = io_stb & ~io_ack;
+    assign rw_stb   = acc & a_rw;
+    assign rw_we    = io_we;
+    assign rw_addr  = io_addr[13:2];
+    assign rw_wdata = io_wdata;
     wire [NEV-1:0] clr    = (acc & io_we & a_ev) ? io_wdata[NEV-1:0] : {NEV{1'b0}};
 
     wire [NEV-1:0] ev_take = ev_pulse & (~ev | clr);
@@ -141,14 +160,16 @@ module fw_io #(
         end else begin
             ev     <= (ev & ~clr) | ev_pulse;
             ev_ovr <= (ev_ovr & ~eoclr) | (ev_pulse & ev & ~clr);
-            io_ack <= acc;
+            io_ack <= acc & (~a_rw | rw_ack);        // the window waits for the reader
             pulse_out <= (acc & io_we & a_pul) ? io_wdata[NPULSE-1:0] : {NPULSE{1'b0}};
             if (cap_take) begin
                 cap_val <= cap_in; cap_stamp <= cycles; cap_pend <= 1'b1;
             end else if (cap_clr) cap_pend <= 1'b0;
             if (cap_diff & cap_pend & ~cap_clr) cap_ovr <= 1'b1;
             else if (cap_oclr) cap_ovr <= 1'b0;
-            if (acc) begin
+            if (acc & a_rw) begin
+                if (rw_ack) io_rdata <= rw_rdata;
+            end else if (acc) begin
                 io_rdata <= 32'd0;
                 if (!a_ok) io_err <= 1'b1;
                 if (io_we) begin

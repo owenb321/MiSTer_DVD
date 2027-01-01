@@ -10,7 +10,7 @@
 #        VMGI and Disc Menus on (iso_reader_bup_tb, iso_reader_vm_tb,
 #        iso_reader_fpnone_tb, iso_reader_vmgm_tb, iso_reader_lu_tb)
 #        + tools/check_title_key_wiring.py --red (the emu.sv / Main seam)
-# RED  : mutated copies of the reader. Each must fail exactly its own arms.
+# RED  : mutated copies of the firmware (dvd/fw/rd_sel.h, rd_look.h, rd_jump.h) or the reader. Each must fail exactly its own arms.
 #   T1  no-ok-latch     : a found entry never sets title_ok     -> A D2 F H
 #   T2  miss-is-ok      : an exhausted scan sets title_ok       -> B D
 #   T3a err-noput       : no PGCI_UT raises pgc_error            -> C
@@ -19,14 +19,14 @@
 #   T3d nr0-final2      : an empty PGCIT takes the linear-title
 #                         fallback (dom is TT during the probe)  -> C3
 #   T4  vatr-in-probe   : the probe writes the menu aspect       -> A B C2 C3 D D2 F H
-#   T5  nav-early       : nav_ready rises at S_FINALIZE          -> A B C C2 C3 D D2 F G H
-#                         (G: its jump lands mid-probe and is lost)
+#   T5  nav-early       : nav_ready rises before the probe        -> A B C C2 C3 D D2 F H
+#                         (not G: a jump that lands mid-probe waits for it, §4k)
 #   T6  no-lu-walk      : the probe takes LU[0], not the en unit -> D D2
 #   T7  probe-always    : the probe runs with Disc Menus off     -> E
 #   T8  malformed-not-ok: a malformed start hides the entry      -> H
 #   T9  dom-vmgm        : the probe sets dom = VMGM              -> A B C C2 C3 D D2 F H
 #   T10 bup-skip        : the probe's VMGI read is not gated     -> F
-#   T11 no-finish       : S_DONE never raises nav_ready          -> A B C C2 C3 D D2 F G H I
+#   T11 no-finish       : the probe's end leaves nav_ready low   -> A B C C2 C3 D D2 F G H I
 #   T12 probed-never    : vmgm_probed never set                  -> A B C C2 C3 D D2 F H
 #   T13 jump-fallback   : a command jump's miss takes SRP[1]     -> G
 #   T14 dvdvideo-menus  : dvd_video only with Disc Menus on      -> E
@@ -40,6 +40,7 @@ RD="dvd/dvd_iso_reader.sv"
 TB="bench/dvd/iso_reader_titleprobe_tb.sv"
 OUT=".sim/title_probe"; mkdir -p "$OUT"
 fail=0
+source bench/dvd/par_arms.sh
 
 # run <name> <pass-string> <tb> <rtl...>
 run() {
@@ -56,13 +57,14 @@ run() {
 }
 
 echo "== GREEN =="
-run probe  "ISO_READER_TITLEPROBE_TB: ALL TESTS PASSED" $TB $RD
+par run probe  "ISO_READER_TITLEPROBE_TB: ALL TESTS PASSED" $TB $RD
+par run bup    "ISO_READER_BUP_TB: ALL TESTS PASSED"    bench/dvd/iso_reader_bup_tb.sv $RD
+par run vm     "ISO_READER_VM_TB: ALL TESTS PASSED"     bench/dvd/iso_reader_vm_tb.sv $RD
+par run fpnone "ISO_READER_FPNONE_TB: ALL TESTS PASSED" bench/dvd/iso_reader_fpnone_tb.sv $RD
+par run vmgm   "ISO_READER_VMGM_TB: ALL TESTS PASSED"   bench/dvd/iso_reader_vmgm_tb.sv $RD
+par run lu     "ISO_READER_LU_TB: ALL TESTS PASSED"     bench/dvd/iso_reader_lu_tb.sv $RD
+join
 grep -E 'PASS$' "$OUT/probe.log" | sed 's/^/    /'
-run bup    "ISO_READER_BUP_TB: ALL TESTS PASSED"    bench/dvd/iso_reader_bup_tb.sv $RD
-run vm     "ISO_READER_VM_TB: ALL TESTS PASSED"     bench/dvd/iso_reader_vm_tb.sv $RD
-run fpnone "ISO_READER_FPNONE_TB: ALL TESTS PASSED" bench/dvd/iso_reader_fpnone_tb.sv $RD
-run vmgm   "ISO_READER_VMGM_TB: ALL TESTS PASSED"   bench/dvd/iso_reader_vmgm_tb.sv $RD
-run lu     "ISO_READER_LU_TB: ALL TESTS PASSED"     bench/dvd/iso_reader_lu_tb.sv $RD
 # emu.sv has no bench: the reader -> key gate -> telemetry -> Main seam is read out
 # of the files
 if python3 tools/check_title_key_wiring.py --red > "$OUT/wiring.log" 2>&1; then
@@ -94,44 +96,68 @@ if [ $RED -eq 1 ]; then
             echo "  FAIL $name: failed [$got], expected [$want]"; fail=1
         fi
     }
+    # mutatefw <name> <expected arms> <a dvd/fw file> <sed expression>: a decision that
+    # moved to the firmware (phase 3 job 3, dvd/fw/rd_look.h), built by bench/dvd/fw_mut.sh
+    mutatefw() {
+        local name=$1 want=$2 file=$3 expr=$4 out defs
+        if ! out=$(bench/dvd/fw_mut.sh "$OUT/$name.fw" "$file" "$expr"); then
+            echo "  FAIL $name: firmware mutant not built (stale anchor or build error)"; fail=1; return
+        fi
+        mapfile -t defs <<< "$out"
+        if ! iverilog -g2012 "${defs[@]}" -y dvd -Y .sv -o "$OUT/$name" "$RD" "$TB" 2>"$OUT/$name.build"; then
+            echo "  FAIL $name (build)"; sed 's/^/      /' "$OUT/$name.build" | head; fail=1; return
+        fi
+        timeout 900 vvp -n "$OUT/$name" > "$OUT/$name.log" 2>&1
+        local got
+        got=$(grep -oE "^FAIL [A-I][23]?[: ]" "$OUT/$name.log" | awk '{print $2}' | sed 's/:$//' \
+              | sort -u | tr '\n' ' ' | sed 's/ $//')
+        if [ "$got" = "$want" ]; then
+            echo "  ok   $name -> fails [$got]"
+        else
+            echo "  FAIL $name: failed [$got], expected [$want]"; fail=1
+        fi
+    }
     ALLVM="A B C C2 C3 D D2 F H"
-    mutate T1_no_ok_latch "A D2 F H" \
-        's/vmgm_title_ok <= 1.b1;\n(\s*)state         <= S_DONE;/vmgm_title_ok <= 1\x27b0;\n$1state         <= S_DONE;/'
-    mutate T2_miss_is_ok "B D" \
-        's/state <= S_DONE;               \/\/ no Title entry/begin vmgm_title_ok <= 1\x27b1; state <= S_DONE; end/'
-    mutate T3a_err_noput "C" \
-        's/if \(!probe\) pgc_error <= 1.b1;     \/\/ probe: no PGCI_UT/pgc_error <= 1\x27b1;     \/\//'
-    mutate T3b_err_badut "C2" \
-        's/if \(!probe\) pgc_error <= 1.b1;     \/\/ probe: bad UT/pgc_error <= 1\x27b1;     \/\//'
-    mutate T3c_err_nr0 "C3" \
-        's/(if \(dom != DOM_TT \|\| probe\) begin[^\n]*\n\s*)if \(!probe\) pgc_error <= 1.b1;/${1}pgc_error <= 1\x27b1;/'
-    mutate T3d_nr0_final2 "C3" \
-        's/if \(dom != DOM_TT \|\| probe\) begin/if (dom != DOM_TT) begin/'
-    mutate T4_vatr_in_probe "A B C2 C3 D D2 F H" \
-        's/end else if \(probe\) begin(\n\s*\/\/ Title-entry probe: straight to the PGCI_UT)/end else if (1\x27b0) begin$1/'
-    mutate T5_nav_early "A B C C2 C3 D D2 F G H" \
-        's/nav_ready <= !\(vm_mode && vmgi_found\);/nav_ready <= 1\x27b1;/'
-    mutate T6_no_lu_walk "D D2" \
-        's/end else if \(ut_nr_lus == 16.d1\) begin/end else if (ut_nr_lus == 16\x27d1 || probe) begin/'
-    mutate T7_probe_always "E" \
-        's/if \(vm_mode && vmgi_found\) begin(\n\s*probe)/if (vmgi_found) begin$1/'
-    mutate T8_malformed_not_ok "H" \
-        's/if \(srp_entry_id\[7\] && srp_entry_id\[3:0\] == want_entry\) begin(\n\s*vmgm_title_ok)/if (srp_entry_id[7] \&\& srp_entry_id[3:0] == want_entry \&\& srp_pgc_start[31:21] == 11\x27d0) begin$1/'
-    mutate T9_dom_vmgm "$ALLVM" \
-        's/(\n(\s*)probe       <= 1.b1;)/$1\n$2dom         <= DOM_VMGM;/'
-    mutate T10_bup_skip "F" \
-        's/hdr_chk     <= HC_VMG;         \/\/ VMGI sector 0: header gate/hdr_chk     <= HC_NONE;/'
-    mutate T11_no_finish "A B C C2 C3 D D2 F G H I" \
-        's/(vmgm_probed <= 1.b1;\n)\s*nav_ready   <= 1.b1;\n/$1/'
-    mutate T12_probed_never "$ALLVM" \
-        's/vmgm_probed <= 1.b1;/vmgm_probed <= 1\x27b0;/'
+    # an "error" from the probe: it still finishes (nav_ready rises), with pgc_error
+    ERR='{ r->s.probe = 0; RD_W(0x15u) = 3u; lk_go(r, GO_DONE_ERR); }'
+    par mutatefw T1_no_ok_latch "A D2 F H" rd_sel.h \
+        's/if (title) RD_W(W_NAV) = NAV_TITLE;//; s/= title | NAV_PROBED/= (title \& 0u) | NAV_PROBED/'
+    par mutatefw T2_miss_is_ok "B D" rd_look.h \
+        's/sl_probed(r, 0);                       \/\* no Title entry \*\//sl_probed(r, NAV_TITLE);/'
+    par mutatefw T3a_err_noput "C" rd_jump.h \
+        "s/p > PTR_MAX) lk_miss(r);/p > PTR_MAX) $ERR/"
+    par mutatefw T3b_err_badut "C2" rd_look.h \
+        "/if (nlu == 0 ||/,/return;/s/lk_miss(r);/$ERR/"
+    par mutatefw T3c_err_nr0 "C3" rd_look.h \
+        "/if (l->dom != DOM_TT || LK_PROBE(l))/,/else/s/lk_miss(r);/$ERR/"
+    par mutatefw T3d_nr0_final2 "C3" rd_look.h \
+        's/if (l->dom != DOM_TT || LK_PROBE(l))/if (l->dom != DOM_TT)/'
+    par mutatefw T4_vatr_in_probe "A B C2 C3 D D2 F H" rd_jump.h \
+        's/if (!r->s.probe) {/if (1) {/'
+    par mutatefw T5_nav_early "A B C C2 C3 D D2 F H" rd_sel.h \
+        's/{ s->probe = 1; sl_open/{ s->probe = 1; RD_W(W_NAV) = NAV_READY; sl_open/'
+    par mutatefw T6_no_lu_walk "D D2" rd_look.h \
+        's/if (nlu == 1u) { lk_pit_at(r, lu0); return; }/if (nlu == 1u || LK_PROBE(\&r->l)) { lk_pit_at(r, lu0); return; }/'
+    par mutatefw T7_probe_always "E" rd_sel.h \
+        's/if (vm \&\& s->vmgi != 0) {/if (s->vmgi != 0) {/'
+    par mutatefw T8_malformed_not_ok "H" rd_look.h \
+        's/if ((e \& 0x80u) \&\& (e \& 15u) == LK_ENTRY(l)) { sl_probed/if ((e \& 0x80u) \&\& (e \& 15u) == LK_ENTRY(l) \&\& (st >> 21) == 0) { sl_probed/'
+    par mutatefw T9_dom_vmgm "$ALLVM" rd_sel.h \
+        's/{ s->probe = 1; sl_open/{ s->probe = 1; RD_W(W_FPNONE) = 0; sl_open/'
+    par mutatefw T10_bup_skip "F" rd_sel.h \
+        's/int ok = sl_magic(s->kind);/int ok = s->probe || sl_magic(s->kind);/'
+    par mutatefw T11_no_finish "A B C C2 C3 D D2 F G H I" rd_sel.h \
+        's/title | NAV_PROBED | NAV_READY/title | NAV_PROBED/'
+    par mutatefw T12_probed_never "$ALLVM" rd_sel.h \
+        's/title | NAV_PROBED | NAV_READY/title | NAV_READY/'
     # the OSD's Save State page (2026-10-30): dvd_video is VIDEO_TS.IFO, per mount
-    mutate T14_dvdvideo_menus "E" \
+    par mutate T14_dvdvideo_menus "E" \
         's/assign dvd_video = vmgi_found;/assign dvd_video = vmgi_found \&\& vm_mode;/'
-    mutate T15_dvdvideo_stuck "I" \
+    par mutate T15_dvdvideo_stuck "I" \
         's/assign dvd_video = vmgi_found;/assign dvd_video = 1\x27b1;/'
-    mutate T13_jump_fallback "G" \
-        's/(scan_mode  <= 1.b0;            \/\/ no entry match -> SRP\[0\]\n\s*scan_title <= 1.b0;\n\s*)srp_i      <= 16.d0;/${1}srp_i      <= 16\x27d1;/'
+    par mutatefw T13_jump_fallback "G" rd_look.h \
+        's/else { l->scan = 0; l->scan_title = 0; l->srp_i = 0; }/else { l->scan = 0; l->scan_title = 0; l->srp_i = 1; }/'
+    join
 fi
 
 if [ $fail -eq 0 ]; then

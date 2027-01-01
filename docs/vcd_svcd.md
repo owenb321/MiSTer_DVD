@@ -48,11 +48,11 @@ came from — a `.bin` file and a live drive present the same byte stream.
 
 ### 2a. Raw-2352 detect + in-fabric deblock — `dvd/dvd_iso_reader.sv`
 
-`S_INIT` probes **file byte 0 first** (block-aligned, free): the 12-byte sync + mode-2
-signature (`raw2352` rbuf tap) or a `RIFF….CDXA` tag (extracted `.DAT`; its 44-byte
+The mount job (`dvd/fw/rd_mount.h` since 2026-12-26, `firmware_model.md` §4l) probes **file byte 0 first** (block-aligned, free): the 12-byte sync + mode-2
+signature or a `RIFF….CDXA` tag (extracted `.DAT`; its 44-byte
 header is skipped by pre-loading `raw_pos` so the header reads as the tail of a phantom
 sector). Not raw → the unchanged LBA-16 `CD001` probe. A DVD ISO has zeros at LBA 0 —
-no false fire. New state `S_CHK_RAW` (6'd58; 5 slots remain).
+no false fire.
 
 Raw mode streams the whole file linearly (flat-fallback extent setup) through an
 in-line deblocker:

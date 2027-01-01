@@ -83,7 +83,9 @@ outlive it.
 `docs/dts_decoder.md` "P2 + P3 result"). The traffic is a 64 KB copy at configuration,
 then one-word reads at ~0.5 MB/s while DTS plays, so the port is nearly idle and could be
 SHARED. But the next master must add an arbiter, not just a connection. The recipe below
-is what was applied.
+is what was applied. **Shared since 2026-12-25:** `dvd/ram2_arb.sv` puts the player
+firmware's cold code (`dvd/fw_xmem.sv`, `docs/firmware_model.md` 4c) beside the codebooks as
+master B: a 53 KB copy at configuration, then 4-beat line refills on cold-code misses.
 
 This is the most valuable thing the attempt found, and it has nothing to do with
 deinterlacing.

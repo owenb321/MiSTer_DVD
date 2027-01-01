@@ -1,6 +1,7 @@
+`include "bench/dvd/reader_fw_mods.svh"   // the CPU box behind reader_fw.svh
 // ============================================================================
 // bench/dvd/iso_reader_tmap_tb.sv -- TIME seek through the VTS time map
-// (Phase 8b reopened, issue #127; dvd/dvd_iso_reader.sv S_TMAP)
+// (Phase 8b reopened, issue #127; dvd/fw/rd_tmap.h, JOB_TMAP)
 // ============================================================================
 // The iso_reader_scrub_tb disc (4 cells x 10 sectors, every sector filled with a
 // byte == its own RBN, so the delivered stream names the landing sector exactly)
@@ -76,7 +77,9 @@ module iso_reader_tmap_tb;
     reg ack_seen = 0;
     always @(posedge clk) if (seek_ack) ack_seen <= 1'b1;
 
+    `include "bench/dvd/reader_fw.svh"   // the player CPU: the reader's parse jobs (phase 3)
     dvd_iso_reader #(.NAV_CAP(1)) dut (
+        `READER_FW_PORTS
         .trick_en(1'b0), .trick_tier(2'd0), .trick_rev(1'b0), .trick_go(1'b0),   // trick play off (a new input floats Z)
         .cc_btns(1'b0),   // issue #176 hold off: a new input floats Z unless tied
         // new reader inputs tied off: a floating input is X, and X on
@@ -297,6 +300,7 @@ module iso_reader_tmap_tb;
     integer errors = 0;
     integer k;
     integer reads_at;
+    integer gi, gn, gbad;
 
     task mount;
         begin
@@ -404,6 +408,54 @@ module iso_reader_tmap_tb;
         do_seek(1'b0, 17'd3, 32'd25);  wait_bytes(1024);
         if (cap[0] !== 8'd25) begin errors = errors + 1; $display("  FAIL: F plain scrub landed on %0d, want 25", cap[0]); end
         else $display("  ok: F plain sector scrub -> RBN 25");
+
+`ifdef TMAP_RACE   // run_tmap_seek.sh: ~50 s, and the baseline reader has no window
+        // ---- G: a newer seek lands while the lookup runs ----------------------
+        // The lookup is a firmware job since docs/firmware_model.md §4j. A seek that
+        // latches while it is open must win wherever it falls: its sector must not be
+        // overwritten by the old lookup's result, and the old job must be dead once
+        // the new seek has run (gn counts the points where the job was still open).
+        // Points 24..29 hold the CPU's result write back and release it 0..5 cycles after
+        // the new seek's pulse, so the write meets the latch and the seek_jump cycle.
+        build_iso;
+        tment[0] = 32'd3;  tment[1] = 32'd5;  tment[2] = 32'd20;
+        tment[3] = 32'd22; tment[4] = 32'd30; tment[5] = 32'd34; tment[6] = 32'd38;
+        put_tmap(32'd2, 8'd1, 16'd7); mount; gn = 0; gbad = 0;
+        for (gi = 0; gi < 30; gi = gi + 1) begin
+            ack_seen = 1'b0;
+            @(posedge clk); seek_rbn_pulse <= 1'b1; seek_rbn <= 32'd7;
+                            seek_tm_req <= 1'b1; seek_tm_secs <= 17'd3;
+            @(posedge clk); seek_rbn_pulse <= 1'b0; seek_tm_req <= 1'b0;
+            while (!ack_seen) @(posedge clk);
+            if (gi < 24) repeat (gi * 131) @(posedge clk);
+            else begin                       // the last 6: around the result's own write
+                @(negedge clk);
+                while (dut.fw_on && !(dut.rw_stb && dut.rw_we && dut.rw_addr[13:2] == 12'hC90))
+                    @(negedge clk);
+                force dut.rw_stb = 1'b0;
+                fork begin
+                    @(posedge seek_rbn_pulse);
+                    repeat (gi - 24) @(posedge clk);
+                    @(negedge clk); release dut.rw_stb;
+                end join_none
+            end
+            if (dut.fw_on) gn = gn + 1;
+            do_seek(1'b0, 17'd0, 32'd25);
+            wait_bytes(1024);
+            if (cap_n < 1024 || cap[0] !== 8'd25 || cap[1023] !== 8'd25) begin
+                gbad = gbad + 1;
+                if (gbad == 1) $display("  FAIL: G a seek %0d into the lookup landed on %0d, want 25", gi, cap[0]);
+            end
+            if (dut.fw_on !== 1'b0) begin
+                gbad = gbad + 1;
+                if (gbad == 1) $display("  FAIL: G point %0d: the old lookup is still open", gi);
+            end
+        end
+        if (gn < 8) begin errors = errors + 1; $display("  FAIL: G0 only %0d points hit an open job", gn); end
+        if (dut.fw_bad !== 1'b0) begin errors = errors + 1; $display("  FAIL: G1 fw_bad"); end
+        if (gbad != 0) errors = errors + 1;
+        else $display("  ok: G a newer seek wins at 30 points (%0d with the job open)", gn);
+`endif
 
         if (errors == 0) $display("ISO_READER_TMAP_TB: ALL TESTS PASSED");
         else begin $display("ISO_READER_TMAP_TB: FAILED with %0d errors", errors); $fatal(1); end

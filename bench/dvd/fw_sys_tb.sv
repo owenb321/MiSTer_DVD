@@ -5,6 +5,7 @@
 // run_fw_cpu.sh's [sys] arm compares its T/D with the host build's.
 //
 // -Pfw_sys_tb.FW_HEX="<image>"   +TRACE=<file>   +IFO=<words>   +IOWAIT=<n>
+// +XHEX=<image.xhex> +XLAT=<n>: the XMEM window (fw_xmem_bm.svh; run_fw_cpu.sh [xmem])
 `timescale 1ns/1ps
 module fw_sys_tb;
     parameter FW_HEX = "dvd/fw/selftest.hex";
@@ -14,10 +15,12 @@ module fw_sys_tb;
     wire [31:0] io_addr, io_wdata;  wire [3:0] io_sel;  wire io_we, io_stb;
     reg         io_ack = 0;  reg [31:0] io_rdata = 0;
 
+    `include "fw_xmem_bm.svh"
     fw_cpu_sys #(.TCM_BYTES(16384), .FW_HEX(FW_HEX)) dut (
         .clk(clk), .reset(reset),
         .io_addr(io_addr), .io_wdata(io_wdata), .io_sel(io_sel), .io_we(io_we),
-        .io_stb(io_stb), .io_ack(io_ack), .io_rdata(io_rdata), .irq(32'h0));
+        .io_stb(io_stb), .io_ack(io_ack), .io_rdata(io_rdata), .irq(32'h0),
+        .x_stb(x_stb), .x_addr(x_addr), .x_ack(x_ack), .x_data(x_data));
 
     localparam IFO_WORDS = 16384;
     reg [31:0] ifo [0:IFO_WORDS-1];
@@ -49,7 +52,7 @@ module fw_sys_tb;
                     8'h00: $fwrite(f, "T %08x\n", io_wdata);
                     8'h04: begin
                         $fwrite(f, "D %08x\n", io_wdata); $fclose(f);
-                        $display("fw_sys_tb: DONE %08x after %0d cycles", io_wdata, cyc);
+                        $display("fw_sys_tb: DONE %08x after %0d cycles, %0d XMEM line misses", io_wdata, cyc, xm_miss);
                         $finish;
                     end
                     8'h08: $fwrite(f, "M %0d %0d\n", io_wdata, cyc);

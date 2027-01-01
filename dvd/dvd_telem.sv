@@ -63,9 +63,12 @@
 //     word 26 dts_flags      -- [0] codebooks copied, [1] their checksum matched (tables_ok:
 //                               DTS decodes), [2] the engine runs DTS, [3] a DTS frame set
 //                               DYNF (not applied), [4] a Night DRC gain was capped (both
-//                               sticky until the audio reset; issue #189), [5] the player
-//                               firmware touched an address outside fw_io's map (sticky
-//                               until the reset; docs/firmware_model.md), [6] seek_map lost a
+//                               sticky until the audio reset; issue #189), [5] a player
+//                               firmware fault (emu.sv fw_fault): it touched an address
+//                               outside fw_io's map (sticky until the reset), its XMEM image
+//                               failed the checksum, ram2_arb's owner FIFO overflowed
+//                               (docs/firmware_model.md 4c), or the reader saw a job
+//                               protocol violation (fw_bad, 4d), [6] seek_map lost a
 //                               program-map write (sticky; never, by the bench), [7] the track
 //                               table dropped a skip or refused a table (sticky, the firmware's
 //                               toc.h; never on a well-formed disc), [12:8] last refusal

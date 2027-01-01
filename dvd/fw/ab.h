@@ -43,8 +43,10 @@ typedef struct {
 #define FW_COLD __attribute__((noinline, cold))
 #endif
 
-/* A press (event-only, so cold: docs/firmware_model.md 4b, "The I-cache") */
-FW_COLD static void ab_press(ab_t *a, uint32_t fresh, uint32_t cur)
+/* A press (event-only, so cold: docs/firmware_model.md 4b, "The I-cache"). The XMEM pilot
+ * (4c): it runs from DDR3, so a press with the image unverified (fw_xok() low) does nothing
+ * -- A-B stays off, and telemetry word 26 [5] says why. */
+FW_XMEM static void ab_press(ab_t *a, uint32_t fresh, uint32_t cur)
 {
     switch (a->state) {
     case AB_OFF:
@@ -82,7 +84,7 @@ __attribute__((noinline)) static void ab_armed(ab_t *a, uint32_t cur)
 static inline void ab_pass(ab_t *a, uint32_t cxl, uint32_t press, uint32_t fresh)
 {
     if (cxl) { a->state = AB_OFF; a->lockout = 0; return; }
-    if (press) { ab_press(a, fresh, FW_IN(IN_TRK_CUR)); return; }
+    if (press) { if (fw_xok()) ab_press(a, fresh, FW_IN(IN_TRK_CUR)); return; }
     if (a->state == AB_ARMED && fresh) ab_armed(a, FW_IN(IN_TRK_CUR));
 }
 

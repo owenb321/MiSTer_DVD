@@ -20,7 +20,7 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
 
 ---
 
-## Firmware model: plan, phase 0, phase 1, phase 2 under way (2026-12-23/24; local branches)
+## Firmware model: plan, phases 0–2, phase 3 under way (2026-12-23/26; local branches)
 
 - **What:** a plan to move the control plane (the reader's parse states, the VM, `nav_pci`'s
   decisions, the transport math, telemetry) onto an RV32IM soft CPU running C, with the decoders
@@ -198,9 +198,84 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
   is ~5.3 KB against the 4 KiB I-cache.
 - **Phase 2 is complete** (all eight transport blocks of §3 are firmware). Net against v0.12.0:
   41,337 → 40,925 ALMs (−412) with the CPU and `fw_io` (~1,530) paid; 528 → 548 M10K.
-- **Next concrete step:** §7's stop rule: the phase-2 numbers and the projection for phases
-  3–5 go to the maintainer before phase 3 (the reader's parse states) starts. ⚠ 5 M10K free
-  against the ≥ 20 floor, and phase 3–4 code will not fit the 16 KB TCM.
+- **Stop rule passed (maintainer, 2026-12-25): phase 3 starts with the DDR3 code path.**
+  On-chip-first's own condition is met (§4a: ~30 KB of phase 3–4 code vs 5 free M10K).
+- **Phase 3 step 1, XMEM (§4c), built:** `dvd/ram2_arb.sv` (DTS + firmware on `ram2`),
+  `dvd/fw_xmem.sv` (the cold image out of `spu_decode`'s spubuf power-up contents into DDR3
+  at byte `0x30810000`, checksum to `0xF1A5C0DE`, host scrubbed, the CPU held until copied,
+  window reads from a streaming line), the CPU's window at `0x4000_0000`, `.xtext` /
+  `xmem.mif` in the toolchain, the emu wiring, and the pilot (A-B's `ab_press` runs from DDR3
+  behind `fw_xok()`). Gates: `run_fw_xmem.sh --red` (6 modes + the real spu_decode host, 14
+  mutations), `run_ram2_arb.sh --red`, `run_fw_cpu.sh` [xmem], `run_fw_ab.sh` [xmem],
+  `check_fw_xmem_wiring.py --red` (16). Telemetry word 26 [5] now means "firmware fault":
+  `fw_io_err`, the image's sum failed, or the arbiter's owner FIFO overflowed. Found on the
+  way: the host read has two edges of latency (the first copier shifted every byte), and a
+  core reset must not clear in-flight `ram2` state (it lost a DTS read's owner in the bench).
+  Measured: the spec-maximum PGC parse is ~6 % faster from DDR3 (220k vs 235k cycles; the
+  single-port TCM's fetch contention outweighs 45 cold misses).
+- **XMEM fit and HIL done (2026-12-26):** timing-clean, 41,024 ALMs (+99), 548 M10K (+0);
+  on .149 A-B runs from DDR3 identically to the control, T2's DTS plays (−33 dBFS,
+  `dts_sum` unchanged), word 26 [5] = 0 (§4c).
+- **Phase 3 job 1, the mount walk (2026-12-25, sim):** the contract is `firmware_model.md`
+  §4d: a job/claim/read/go protocol over a 16 KiB window (parse_buf as unaligned words), with
+  every write dropped unless the job is owned and any protocol slip raising `fw_bad`, which
+  joins word 26 [5]. `S_CHK_VD0/VD1`, `S_WALK_ROOT/VTS` and the group close are now
+  `dvd/fw/rd_mount.h` (XMEM). Every reader bench runs the player image beside the reader.
+  All 53 `run_reader_regress.sh` arms are verdict-equal and untimed trace-equivalent to
+  `d0599750` (new `--untimed`, `tools/reader_trace_cmp.py --selftest`). Nine bench timing
+  assumptions were fixed in both trees, and none was a reader difference (§4d "Job 1
+  result"). Gates: `check_fw_reader_wiring.py --red` (11 mutations). Fit SEED 13,
+  timing-clean: 40,908 ALMs (−116 vs the XMEM fit; `dvd_iso_reader` 4,870, `fw_io` 611 with the
+  window), 548 M10K (+0). HIL A/B against the XMEM build, seven mounts (T2, The Matrix,
+  Terminator 3, a DVD-VR image, an SVCD `.cue`, a flat `.vob`, a `.wav`): the same mode,
+  flags and raster on every one, 0 lates or drops, `fw_io_err` (word 26 [5]) 0, DTS image intact.
+  ⚠ `MAXEXT` = 100 title VOBs is below the spec maximum (891). It is unchanged by the port.
+  Decided 2026-12-26: plan for the spec maximum, not a priority (after the phase 3 jobs).
+- **Phase 3 job 2, the PGC walker (2026-12-26, sim):** `S_WALK_RD`/`S_WALK_CAP`, the cell
+  block's capture and their arithmetic (BCD prefix sum, still heuristic, frame round-up,
+  FIXED commands) are now `dvd/fw/rd_walk.h`: three jobs (`JOB_PGCHDR`, `JOB_CELLS`,
+  `JOB_PTT`) on job 1's window, 29 write labels. All 53 arms equivalent to `d0599750`, plus a
+  54th, `iso_reader_pgcmax` (255 cells, 511 commands, tables across five sector ends) against
+  the RTL walker. The dead walker logic is pruned. A spec-maximum PGC walks in 25.7 ms (first
+  port 54.5 ms; the RTL ~0.8 ms), a small PGC's header in 0.19 ms (`firmware_model.md` §4e
+  "Job 2 result": shifts, whole records, the I-cache, the slice).
+  Gates: `check_fw_reader_wiring.py --red` (18 mutations).
+  Fit SEED 7 (SEED 13 marginal), timing-clean, `clock_check` PASS; `dvd_iso_reader` 4,409 ALMs
+  (−461). HIL on .149: seven mounts identical to job 1; `fw_bench` same-day A/B (job 1
+  control, a fresh v0.12.0 set) on Castle, I, Robot and AVP: every `parse` row inside
+  v0.12.0's spread; `hil_suite` quick tier vs job 1: 14 checks, 0 regressions. ★ v0.12.0
+  against itself fails the one-frame gate on `pic1` (20–140 ms between sets): the floor must
+  be pooled before the merge gate (`firmware_model.md` §4e "Job 2 fit and HIL").
+- **Phase 3 job 3, the PGC lookup (2026-12-26, sim):** `S_UT_HDR`/`S_LU_EVAL`,
+  `S_PGCIT_HDR`'s decision, the SRP read and eval, and `S_PGC_HDR`'s `dur_scan` arm are now
+  `dvd/fw/rd_look.h`: three jobs (`JOB_UT`, `JOB_PGCIT`, `JOB_SRP`), six GO codes, ten labels
+  (`firmware_model.md` §4f). All 54 arms untimed-equivalent to `d0599750`. The first run found
+  a READ costing a whole main-loop pass (an 84-SRP menu scan: 418k cycles against the FSM's
+  185k). `rd_pass` now waits for a sector inside the slice (266k), an amendment to §4d/§5.
+  Three benches had fixed-cycle windows (cluedo, atmos, zerocell), and they are now tied to
+  progress in both trees. ⏳ Lead: counted properly, atmos's JumpSS VMGM PGC2 pulses
+  `pgc_error` on the FSM too (pre-existing). Gates: `check_fw_reader_wiring.py --red`
+  (24 mutations); `run_auto_ptt`, `run_sprm67`, `run_title_probe` `--red` with firmware
+  mutations (`bench/dvd/fw_mut.sh`). Fit SEED 7, timing-clean, `clock_check` PASS; 39,054
+  ALMs, `dvd_iso_reader` 4,336 (−73). HIL on .149 vs job 2: seven mounts identical;
+  `fw_bench` PASS on Thayer's and on Castle's 10-rep repeat; the only flags are time-seek
+  `pic1` in both directions (the known slow mode); `hil_suite` 14 checks, 0 regressions
+  (`firmware_model.md` §4f "Job 3 HIL").
+- **Pooled noise floor (2026-12-26):** `fw_bench compare --floor A --floor B` measures the
+  spread across every base set.
+- **Phase 3 jobs 4–9 (2026-12-26, sim):** the title chain (`rd_vtsi.h`), a jump's IFO hops
+  (`rd_jump.h`), the PGC chain (`rd_pgc.h`), the time-map seek (`rd_tmap.h`), the title sets
+  with the IFO header gate (`rd_sel.h`), and the byte-0 raw-CD/WAV probe (`rd_mount.h`). **No parsing is
+  left in the reader's RTL.** Contracts and results: `firmware_model.md` §4g–§4l. Three bugs came out on the way:
+  - A mount that landed on a firmware `READ` left `pb_skip` set, so the next disc was judged on the old
+    disc's first sector (`iso_reader_remount_tb`; fixed in job 5).
+  - Unrelated code growth moved the mount walk's two halves onto the same I-cache lines, and a disc
+    with 75 title sets took 454k cycles to walk instead of 260k. Each loop's functions are now linked as
+    one contiguous run (`xmem.h`, `link.ld`).
+  - A WAV chunk of size `0xFFFFFFF8` hung the old chunk walk, and a streaming WAV over 4 GB played
+    almost nothing (§4l; `wav_probe_tb` TEST 4d, 5f).
+  ⏳ One fit and one HIL round for all six.
+- **Next concrete step:** that fit and HIL (against the job 3 build), then phase 4 (`firmware_model.md` §7: the VM).
 
 ---
 

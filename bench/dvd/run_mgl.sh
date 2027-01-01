@@ -17,7 +17,7 @@
 #
 # Default: the GREEN suite; everything must pass.
 #
-# --red: there is no plusarg model for these -- the pre-fix behaviour is three
+# --red: runs the remount mutation (3. below). There is no plusarg model for the first two -- the pre-fix behaviour is three
 # reverted RTL lines, and modelling it in the bench would just restate the RTL. The
 # measured RED numbers are recorded in each bench's header, and reproducing them
 # means reverting those lines by hand. Both benches measure a property of what the
@@ -40,6 +40,25 @@ vvp bench/dvd/iso_reader_mount_sim
 echo
 echo "### 2. ps_demux: raw-ES verdict must be escapable"
 vvp bench/dvd/ps_demux_esrecover_sim
+
+echo
+echo "### 3. mount on top of a firmware READ: the new disc is judged, not the old one"
+iverilog -g2012 -y dvd -Y .sv -o bench/dvd/iso_reader_remount_sim \
+  dvd/dvd_iso_reader.sv bench/dvd/iso_reader_remount_tb.sv
+vvp bench/dvd/iso_reader_remount_sim | tee /dev/stderr | grep -q "ISO_READER_REMOUNT_TB: ALL TESTS PASSED"
+
+if [ "${1:-}" = "--red" ]; then
+  # `start` leaves the aborted read's pb_skip set: arm [B] must fail, [A] must not
+  mkdir -p .sim/mgl
+  sed '/a new mount aborts an open firmware job/,/fetch_cross/s/pb_skip      <= 1.b0;//' \
+    dvd/dvd_iso_reader.sv > .sim/mgl/remount.sv
+  if cmp -s dvd/dvd_iso_reader.sv .sim/mgl/remount.sv; then echo "RED: stale anchor"; exit 1; fi
+  iverilog -g2012 -y dvd -Y .sv -o .sim/mgl/remount .sim/mgl/remount.sv bench/dvd/iso_reader_remount_tb.sv
+  vvp .sim/mgl/remount > .sim/mgl/remount.log || true
+  got=$(grep -oE "FAIL \[[AB]\]" .sim/mgl/remount.log | sort -u | tr '\n' ' ')
+  [ "$got" = "FAIL [B] " ] || { echo "RED remount: got '$got', expected FAIL [B]"; exit 1; }
+  echo "### red: a stale pb_skip fails [B] as expected"
+fi
 
 echo
 echo "### run_mgl.sh: ALL GREEN"

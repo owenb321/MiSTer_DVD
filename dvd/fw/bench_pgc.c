@@ -13,6 +13,15 @@
  * the same bytes from argv[1].
  */
 #include "mmio.h"
+#include "xmem.h"
+/* -DPGC_XMEM (bench_pgc_x, run_fw_cpu.sh [xmem]): the parser runs from DDR3 */
+#ifdef PGC_XMEM
+#define PGC_FN FW_XMEM
+#define PGC_RO __attribute__((section(".xtext.ro")))   /* data reads through the window too */
+#else
+#define PGC_FN
+#define PGC_RO __attribute__((section(".rodata.fnv")))   /* gcc files const volatile as .sdata */
+#endif
 
 #define IFO_WIN 65536u
 
@@ -62,7 +71,7 @@ static struct pgc P;
 
 static uint32_t bcd(uint32_t b) { return (b >> 4) * 10 + (b & 15); }
 
-static void parse_pgc(uint32_t o)
+PGC_FN static void parse_pgc(uint32_t o)
 {
     P.bad = 0;
     P.nprog = rd8(o + 2);
@@ -106,10 +115,13 @@ static void parse_pgc(uint32_t o)
 }
 
 /* a fold of every field parsed: the three builds must agree on it */
-static uint32_t fold(void)
+static const volatile uint32_t fnv[2] PGC_RO = { 2166136261u, 16777619u };
+
+PGC_FN static uint32_t fold(void)
 {
-    uint32_t h = 2166136261u;
-#define F(v) (h = (h ^ (uint32_t)(v)) * 16777619u)
+    uint32_t h = fnv[0];
+    const uint32_t p = fnv[1];
+#define F(v) (h = (h ^ (uint32_t)(v)) * p)
     F(P.nprog); F(P.ncell); F(P.time_s); F(P.prohib); F(P.next); F(P.prev); F(P.goup);
     F(P.still); F(P.mode); F(P.bad);
     for (int i = 0; i < 8; i++)  F(P.audio[i]);

@@ -42,6 +42,7 @@ RD="dvd/dvd_iso_reader.sv"
 VM="dvd/dvd_vm.sv"
 OUT=".sim/chap_edge"; mkdir -p "$OUT"
 fail=0
+source bench/dvd/par_arms.sh
 
 # run <name> <pass-string> <tb> <rtl...>
 run() {
@@ -58,14 +59,15 @@ run() {
 }
 
 echo "== GREEN =="
-run chapedge "ISO_READER_CHAPEDGE_TB: ALL TESTS PASSED" bench/dvd/iso_reader_chapedge_tb.sv $RD
+par run chapedge "ISO_READER_CHAPEDGE_TB: ALL TESTS PASSED" bench/dvd/iso_reader_chapedge_tb.sv $RD
+par run vm       "ALL TESTS PASS (dvd_vm_tb)"               bench/dvd/dvd_vm_tb.sv $VM
+par run chapter  "ISO_READER_CHAPTER_TB: ALL TESTS PASSED"  bench/dvd/iso_reader_chapter_tb.sv $RD
+par run ptt      "ISO_READER_PTT_TB: ALL TESTS PASSED"      bench/dvd/iso_reader_ptt_tb.sv $RD
+par run linkptt  "ALL TESTS PASSED"                         bench/dvd/iso_reader_linkptt_tb.sv $RD
+par run autoptt  "ISO_READER_AUTOPTT_TB: ALL TESTS PASSED"  bench/dvd/iso_reader_autoptt_tb.sv $RD
+join
 grep -E 'PASS$' "$OUT/chapedge.log" | sed 's/^/    /'
-run vm       "ALL TESTS PASS (dvd_vm_tb)"               bench/dvd/dvd_vm_tb.sv $VM
 grep -E '^ *(ok|PASS).*S27' "$OUT/vm.log" | sed 's/^/    /'
-run chapter  "ISO_READER_CHAPTER_TB: ALL TESTS PASSED"  bench/dvd/iso_reader_chapter_tb.sv $RD
-run ptt      "ISO_READER_PTT_TB: ALL TESTS PASSED"      bench/dvd/iso_reader_ptt_tb.sv $RD
-run linkptt  "ALL TESTS PASSED"                         bench/dvd/iso_reader_linkptt_tb.sv $RD
-run autoptt  "ISO_READER_AUTOPTT_TB: ALL TESTS PASSED"  bench/dvd/iso_reader_autoptt_tb.sv $RD
 # emu.sv has no bench: the reader -> VM seam is read out of the file
 if python3 tools/check_chap_edge_wiring.py --red > "$OUT/wiring.log" 2>&1; then
     echo "  PASS check_chap_edge_wiring (+ its red self-test)"
@@ -78,12 +80,19 @@ if [ $RED -eq 1 ]; then
     # mutate <name> <rtl> <tb> <arm-regex> <expected arms> <sed-expr>
     mutate() {
         local name=$1 rtl=$2 tb=$3 rx=$4 want=$5 expr=$6
-        local src="$OUT/$name.sv"
-        sed "$expr" "$rtl" > "$src"
-        if cmp -s "$rtl" "$src"; then
-            echo "  FAIL $name: the sed matched nothing (mutation is stale)"; fail=1; return
+        local src="$OUT/$name.sv" out="" defs=()
+        if [ "${fw:-}" ]; then              # fw=<file in dvd/fw>: a firmware mutant
+            src="$RD"
+            out=$(bench/dvd/fw_mut.sh "$OUT/$name.fw" "$fw" "$expr") \
+                || { echo "  FAIL $name: firmware mutant not built"; fail=1; return; }
+            mapfile -t defs <<< "$out"
+        else
+            sed "$expr" "$rtl" > "$src"
+            if cmp -s "$rtl" "$src"; then
+                echo "  FAIL $name: the sed matched nothing (mutation is stale)"; fail=1; return
+            fi
         fi
-        if ! iverilog -g2012 -y dvd -Y .sv -o "$OUT/$name" "$src" "$tb" 2>"$OUT/$name.build"; then
+        if ! iverilog -g2012 ${defs[@]+"${defs[@]}"} -y dvd -Y .sv -o "$OUT/$name" "$src" "$tb" 2>"$OUT/$name.build"; then
             echo "  FAIL $name (build)"; sed 's/^/      /' "$OUT/$name.build" | head; fail=1; return
         fi
         timeout 900 vvp "$OUT/$name" > "$OUT/$name.log" 2>&1
@@ -98,25 +107,27 @@ if [ $RED -eq 1 ]; then
     }
     RTB=bench/dvd/iso_reader_chapedge_tb.sv
     RX='[A-L]'
-    mutate R1_no_gr_emit  $RD $RTB "$RX" "A D E J" \
+    par mutate R1_no_gr_emit  $RD $RTB "$RX" "A D E J" \
         "s/^                    if (chap_edge_go) begin/                    if (1'b0) begin/"
-    mutate R2_no_vm_gate  $RD $RTB "$RX" "B" \
+    par mutate R2_no_vm_gate  $RD $RTB "$RX" "B" \
         "s/wire       chap_edge_go  = vm_mode \&\&/wire       chap_edge_go  = 1'b1 \&\&/"
-    mutate R3_overshoot   $RD $RTB "$RX" "C" \
+    par mutate R3_overshoot   $RD $RTB "$RX" "C" \
         "s/chap_nx_edge  = chap_dir_l \&\& !(chap_best + 7'd1 < cmd_nr_pgm\[6:0\]);/chap_nx_edge  = chap_dir_l \&\& (chap_next_sum > {1'b0, chap_last});/"
-    mutate R4_no_self     $RD $RTB "$RX" "F" \
+    par mutate R4_no_self     $RD $RTB "$RX" "F" \
         "s/ \&\& (prev_pgcn != cur_pgcn)//"
-    mutate R5_no_prev0    $RD $RTB "$RX" "G" \
+    par mutate R5_no_prev0    $RD $RTB "$RX" "G" \
         "s/(prev_pgcn != 16'd0) \&\& (prev_pgcn != cur_pgcn)/(prev_pgcn != cur_pgcn)/"
-    mutate R6_no_dec      $RD $RTB "$RX" "H" \
+    par mutate R6_no_dec      $RD $RTB "$RX" "H" \
         "s/(chap_best == 7'd0) \&\& (chap_dec != 5'd0) \&\&/(chap_best == 7'd0) \&\&/"
-    mutate R7_no_sentinel $RD $RTB "$RX" "I" \
-        "s/(jpgn_l == 8'hFF \&\& walk_left == 13'd1)/1'b0/"
-    mutate R8_no_arm      $RD $RTB "$RX" "J" \
+    # the program map's walk is firmware (phase 3 job 2): both of its copies
+    fw=rd_walk.h par mutate R7_no_sentinel $RD $RTB "$RX" "I" \
+        "s/ || (k->jpgn == 0xFFu \&\& \(last\|n == 1u\))//"
+    par mutate R8_no_arm      $RD $RTB "$RX" "J" \
         "s/ || (vm_mode \&\& cmd_nr_pgm != 8'd0)//"
-    mutate R9_no_r_emit   $RD $RTB "$RX" "K L" \
+    par mutate R9_no_r_emit   $RD $RTB "$RX" "K L" \
         "s/^                end else if (chap_edge_go) begin/                end else if (1'b0) begin/"
 
+    join
     # VM: dvd_vm_tb prints "FAIL: S27-Vn: ..." for its own arms; any OTHER
     # failure (another scenario disturbed) reads as X, so a mutation that
     # leaks outside S27 cannot pass as "exactly its arms".
@@ -156,12 +167,13 @@ if [ $RED -eq 1 ]; then
         mutate_vm "$1" "$2" ""
         VM=$VM_SAVED
     }
-    mutate_uc N1_natural    "V1 V2 V7" chnat
-    mutate_vm N2_no_mask    "V3 V4"    "s/vm_adv_q <= !flags\[UFL_USR\];/vm_adv_q <= 1'b1;/"
-    mutate_uc N3_no_next    "V2 V7"    chnext
-    mutate_uc N4_first_pg   "V5"       chfirst
-    mutate_uc N5_in_menu    "V6"       chmenu
-    mutate_uc N6_mask_stuck "V8"       usrstuck
+    par mutate_uc N1_natural    "V1 V2 V7" chnat
+    par mutate_vm N2_no_mask    "V3 V4"    "s/vm_adv_q <= !flags\[UFL_USR\];/vm_adv_q <= 1'b1;/"
+    par mutate_uc N3_no_next    "V2 V7"    chnext
+    par mutate_uc N4_first_pg   "V5"       chfirst
+    par mutate_uc N5_in_menu    "V6"       chmenu
+    par mutate_uc N6_mask_stuck "V8"       usrstuck
+    join
 fi
 
 if [ $fail -eq 0 ]; then echo "RUN_CHAP_EDGE: PASS"; else echo "RUN_CHAP_EDGE: FAIL"; exit 1; fi

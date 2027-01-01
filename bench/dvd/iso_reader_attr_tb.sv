@@ -1,3 +1,4 @@
+`include "bench/dvd/reader_fw_mods.svh"   // the CPU box behind reader_fw.svh
 // iso_reader_attr_tb.sv - Phase-10 track-attribute parse check for
 // dvd/dvd_iso_reader.sv (the S_ATTR sweep).
 //
@@ -52,7 +53,9 @@ module iso_reader_attr_tb;
     wire [15:0] attr_a_lang, attr_s_lang;
     wire        title_ar_wide;      // issue #81: TITLE-domain aspect from the IFO
 
+    `include "bench/dvd/reader_fw.svh"   // the player CPU: the reader's parse jobs (phase 3)
     dvd_iso_reader dut (
+        `READER_FW_PORTS
         .trick_en(1'b0), .trick_tier(2'd0), .trick_rev(1'b0), .trick_go(1'b0),   // trick play off (a new input floats Z)
         .cc_btns(1'b0),   // issue #176 hold off: a new input floats Z unless tied
         // new reader inputs tied off: a floating input is X, and X on
@@ -119,12 +122,13 @@ module iso_reader_attr_tb;
 
     // mock HPS: one 512-byte block per sd_rd, from the metadata fixtures
     integer m = 0, bc = 0, lat = 0, mi;
+    reg hold = 0;          // park the reader on its next read while the sweep is checked
     reg [31:0] rlba = 0;
     reg [31:0] slog = 0;   // 2048-logical sector of this read
     always @(posedge clk) begin
         sd_buff_wr <= 1'b0;
         case (m)
-        0: begin sd_ack <= 1'b0; if (sd_rd) begin rlba <= sd_lba; lat <= 3; m <= 1; end end
+        0: begin sd_ack <= 1'b0; if (sd_rd && !hold) begin rlba <= sd_lba; lat <= 3; m <= 1; end end
         1: begin if (lat!=0) lat<=lat-1; else begin sd_ack<=1'b1; bc<=0; m<=2; end end
         2: begin
             sd_ack <= 1'b1; sd_buff_wr <= 1'b1; sd_buff_addr <= bc[13:0];
@@ -180,7 +184,17 @@ module iso_reader_attr_tb;
         while (!(audio_ntracks != 4'd8 && subp_ntracks != 6'd8) && t < 400000) begin
             @(posedge clk); t = t + 1;
         end
-        repeat (800) @(posedge clk);   // let the 32-entry subp attribute sweep finish
+        // ...then until the sweep writes its LAST entry (31), not a cycle count: the sweep is
+        // firmware since phase 3 job 4 and has no fixed length (docs/firmware_model.md §4g).
+        while (!(dut.s_lang_we === 1'b1 && dut.s_lang_waddr === 5'd31) && t < 400000) begin
+            @(negedge clk); t = t + 1;
+        end
+        if (t >= 400000) begin
+            errors = errors + 1; $display("  ERR the subpicture sweep never wrote entry 31");
+        end
+        hold = 1;
+        while (sd_rd !== 1'b1 && t < 400000) begin @(negedge clk); t = t + 1; end
+        repeat (4) @(posedge clk);
 
         $display("ATTR: iso_mode=%b iso_error=%b audio_ntracks=%0d subp_ntracks=%0d",
                  debug_iso_mode, dut.iso_error, audio_ntracks, subp_ntracks);

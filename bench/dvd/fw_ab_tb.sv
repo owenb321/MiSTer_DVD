@@ -27,6 +27,9 @@
 //            (backward: scrub_ctrl's 1 is forward, the bug ab_repeat.sv's header records)
 //   [ioerr]  the firmware never touches an address outside fw_io's map
 //   [pass]   fw_pass.svh: no main-loop pass over the 5,400-cycle budget
+//   [xmem]   ab_press runs from the XMEM window (the 4c pilot: fw_xmem_bm.svh counts line
+//            misses), and with IN_SYS's xok low a press does nothing: no PULSE_AB_EVT (the
+//            oracle's press is masked by xok too, so [state]/[evt] hold it to "ignored")
 // Bench validity ($fatal, unless +xrun): >= 8 loop-backs, a lockout commit, a re-mark, a
 // clear while armed, a stale-table press, and a cancel from each source reached.
 `timescale 1ns/1ps
@@ -40,11 +43,12 @@ module fw_ab_tb;
     // ---- stimulus ----
     reg        press = 0, cxl = 0, mount = 0, dsi = 0, flush = 0;
     reg        it = 1, tm = 1, mn = 0;     // scrub_in_title, cell_ready (tm_title), menu_nav
+    reg        xok = 1;                    // IN_SYS [0]: the XMEM image verified
     reg [31:0] cur = 32'd1000;
 
     // ---- the oracle ----
     wire        o_fire, o_dir, o_evt;  wire [31:0] o_base, o_off;  wire [1:0] o_state;
-    ab_repeat oracle (.clk(clk), .rst_n(~rst), .ab_edge(press), .in_title(it & tm & ~mn),
+    ab_repeat oracle (.clk(clk), .rst_n(~rst), .ab_edge(press & xok), .in_title(it & tm & ~mn),
         .cur_rbn(cur), .dsi_commit(dsi), .nav_flush(flush), .cancel(mount | cxl),
         .jump_fire(o_fire), .jump_base(o_base), .jump_off(o_off), .jump_dir(o_dir),
         .state_o(o_state), .evt(o_evt));
@@ -58,12 +62,19 @@ module fw_ab_tb;
         cur,                                                     // 28 IN_TRK_CUR
         {23{32'd0}},                                             // 27..5 idle
         {29'd0, tm, mn, it},                                     //  4 IN_SCR_FLAGS
-        {4{32'd0}}};                                             //  3..0
+        {3{32'd0}},                                              //  3..1
+        {31'd0, xok}};                                           //  0 IN_SYS
+    `include "fw_xmem_bm.svh"
     fw_cpu_sys #(.FW_HEX(FW_HEX)) cpu (.clk(clk), .reset(rst), .io_addr(io_addr),
         .io_wdata(io_wdata), .io_sel(io_sel), .io_we(io_we), .io_stb(io_stb),
-        .io_ack(io_ack), .io_rdata(io_rdata), .irq(32'd0));
+        .io_ack(io_ack), .io_rdata(io_rdata), .irq(32'd0),
+        .x_stb(x_stb), .x_addr(x_addr), .x_ack(x_ack), .x_data(x_data));
     // ev_pulse: {TRK_BRK, AB_CXL, AB, TOC_SKIP, DN, UP, LF, RT, CANCEL, DSI, JUMP, SEC, FLUSH, MOUNT, PTS}
-    fw_io #(.NIN(29), .NOUT(22), .NEV(15), .NPULSE(14), .NCAP(2), .NEVS(4), .NDAT(3)) io (
+    // The reader window as emu.sv has it (RW_EN=1), with no reader: every access is
+    // answered at once with 0, so JOB reads "no job" and rd_pass does nothing.
+    wire io_rw_stb;
+    fw_io #(.NIN(29), .NOUT(22), .NEV(15), .NPULSE(14), .NCAP(2), .NEVS(4), .NDAT(3), .RW_EN(1)) io (
+        .rw_stb(io_rw_stb), .rw_we(), .rw_addr(), .rw_wdata(), .rw_ack(io_rw_stb), .rw_rdata(32'd0),
         .clk(clk), .rst(rst),
         .io_addr(io_addr), .io_wdata(io_wdata), .io_sel(io_sel), .io_we(io_we),
         .io_stb(io_stb), .io_ack(io_ack), .io_rdata(io_rdata), .in_flat(in_flat),
@@ -77,7 +88,7 @@ module fw_ab_tb;
     // ---- [jump] / [evt] / [seam] ----
     reg [63:0] jq [0:1023];  integer jq_t [0:1023];  integer jq_w = 0, jq_r = 0;
     reg  [1:0] eq [0:1023];  integer eq_t [0:1023];  integer eq_w = 0, eq_r = 0;
-    reg f_jump = 0, f_evtf = 0, f_seam = 0, f_ioerr = 0, f_st = 0;
+    reg f_jump = 0, f_evtf = 0, f_seam = 0, f_ioerr = 0, f_st = 0, f_xm = 0;  integer c_nox = 0;
     integer worst_j = 0, worst_e = 0, n_ffire = 0;
     integer cyc = 0;
     reg o_evt_d = 0;
@@ -126,6 +137,7 @@ module fw_ab_tb;
             f_evtf = 1;
         end
         if (io_err !== 1'b0 && !f_ioerr) begin f_ioerr = 1; $display("fw_ab_tb: [ioerr] unmapped access"); end
+        if (f_evt && !xok) begin if (!f_xm) $display("fw_ab_tb: [xmem] cycle %0d: an A-B evt with the XMEM image unverified", cyc); f_xm = 1; end
         if (io.ev_ovr !== 15'd0) $fatal(1, "fw_ab_tb: bench invalid -- event overrun %b", io.ev_ovr);
     end
 
@@ -245,7 +257,13 @@ module fw_ab_tb;
             gap();
         end
         while (handled < jq_w) loop_back();
+        // [xmem]: the image unverified -- presses in every state must do nothing
+        @(negedge clk); xok = 0; gap();
+        for (k = 0; k < 6; k++) begin pulse1(0); c_nox++; gap(); commit(cur + rnd(40, 300)); gap(); end
+        @(negedge clk); xok = 1; gap();
+        while (handled < jq_w) loop_back();
         wait_c(3 * LAG);
+        if (xm_miss < 1) begin $display("fw_ab_tb: [xmem] no XMEM line miss: ab_press did not run from the window"); f_xm = 1; end
         $display("fw_ab_tb: %0d loop-backs (firmware %0d), %0d evts (firmware %0d); worst lag jump %0d evt %0d (bound %0d)",
                  jq_w, n_ffire, eq_w, eq_r, worst_j, worst_e, LAG);
         $display("fw_ab_tb: marks %0d, re-marks %0d, clears %0d, stale presses %0d, lockout commits %0d, flushes %0d; cancels: chap/stop %0d, mount %0d, in_title %0d, cell_ready %0d, menu_nav %0d",
@@ -258,7 +276,8 @@ module fw_ab_tb;
         $display("[seam] %s",  f_seam  ? "FAIL" : "PASS");
         $display("[ioerr] %s", f_ioerr ? "FAIL" : "PASS");
         $display("[pass] %s (worst %0d cycles over %0d passes, budget %0d)", f_pass ? "FAIL" : "PASS", pass_worst, pass_n, PASS_MAX);
-        if (f_jump | f_st | f_evtf | f_seam | f_ioerr | f_pass) $fatal(1, "fw_ab_tb: FAIL");
+        $display("[xmem] %s (%0d line misses, %0d presses unverified)", f_xm ? "FAIL" : "PASS", xm_miss, c_nox);
+        if (f_jump | f_st | f_evtf | f_seam | f_ioerr | f_pass | f_xm) $fatal(1, "fw_ab_tb: FAIL");
         if (!$test$plusargs("xrun") && (jq_w < 8 || c_lock < 1 || c_remark < 1 || c_clear < 3 || c_stale < 1 ||
             c_cxl < 1 || c_mount < 1 || c_it < 1 || c_tm < 1 || c_mn < 1))
             $fatal(1, "fw_ab_tb: bench invalid -- a case not reached (see the counts)");

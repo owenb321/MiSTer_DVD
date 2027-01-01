@@ -1,3 +1,4 @@
+`include "bench/dvd/reader_fw_mods.svh"   // the CPU box behind reader_fw.svh
 // iso_reader_zerocell_tb.sv - THE_HOBBIT_UNEXPECTED_JOURNEY boot chain,
 // end-to-end (dvd_iso_reader + dvd_vm wired as emu.sv wires them), with the
 // disc's REAL command blocks and its defining pathology: ZERO-BACKED CELLS.
@@ -100,7 +101,9 @@ module iso_reader_zerocell_tb;
     // SPRM7: the reader's part of the playing cell -> the VM (as emu.sv wires it)
     wire        ptt_upd_w;
     wire [10:0] ptt_cur_w;
+    `include "bench/dvd/reader_fw.svh"   // the player CPU: the reader's parse jobs (phase 3)
     dvd_iso_reader #(.DRAIN_WD(31'd20000)) dut (
+        `READER_FW_PORTS
         .trick_en(1'b0), .trick_tier(2'd0), .trick_rev(1'b0), .trick_go(1'b0),   // trick play off (a new input floats Z)
         .cc_btns(1'b0),   // issue #176 hold off: a new input floats Z unless tied
         .ptt_upd(ptt_upd_w), .ptt_cur(ptt_cur_w),
@@ -183,6 +186,7 @@ module iso_reader_zerocell_tb;
     // ---- stream capture + per-value tally ----
     integer cap_n = 0;
     integer n_e0 = 0, n_d0 = 0, n_d2 = 0, n_b0 = 0, n_zero = 0;
+    integer d2_0 = 0;
     always @(posedge clk)
         if (stream_valid) begin
             cap_n = cap_n + 1;
@@ -579,8 +583,17 @@ module iso_reader_zerocell_tb;
         while (n_d2 == 0 && t < 4000000) begin @(posedge clk); t = t+1; end
         if (n_d2 == 0) fail("stage 5: menu loop cell (0xD2) never streamed");
         // the jump count must SETTLE - no infinite boot loop
+        // The window is stream progress, not a cycle count: 48 sectors of the loop
+        // cell (the FSM streamed ~98.7k in the old 300,000 cycles). The run also ENDS
+        // here, so both reader implementations cut their traces at the same byte
+        // (docs/firmware_model.md §4f: a flat tail cut a looping stream at a point set by
+        // the reader's speed).
         settle_jumps = n_jump_ack;
-        repeat (300000) @(posedge clk);
+        t = 0; d2_0 = n_d2;
+        // sampled at the negedge: the tally updates at the posedge, and a same-edge read
+        // races it (the cut moved by one byte between the two compiles)
+        while (n_d2 < d2_0 + 98304 && t < 4000000) begin @(negedge clk); t = t+1; end
+        if (n_d2 < d2_0 + 98304) fail("stage 5: the loop cell stopped streaming");
         if (n_jump_ack > settle_jumps + 1)
             fail("stage 5: jump count still rising - INFINITE BOOT LOOP");
         else $display("stage 5: menu parked looping, jumps settled at %0d  PASS", n_jump_ack);

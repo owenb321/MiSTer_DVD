@@ -19,6 +19,7 @@
  */
 #pragma once
 #include <stdint.h>
+#include "xmem.h"
 
 #define FW_IN(k)     (*(volatile uint32_t *)(0x30000000u + 4u * (k)))
 #define FW_OUT(k)    (*(volatile uint32_t *)(0x30000100u + 4u * (k)))  /* write only */
@@ -37,9 +38,13 @@
 #define FW_EV_DAT(k)   (*(volatile uint32_t *)(0x300003C0u + 4u * (k)))  /* k < FW_NDAT */
 
 /* ---- IN slots ---- */
-/* IN 0, 1: unused (were lin_rate's lin_blk and total_blk, formed in emu.sv; the firmware
- * forms them now from IN_TOC_LIN, IN_T_LAST and the track bounds: player.c read_lin_in.
- * EV_DAT 2 is still the track-relative lin_blk, latched in hardware at a PTS) */
+/* IN 1: unused (was lin_rate's total_blk; IN 0 was its lin_blk. The firmware forms both
+ * now from IN_TOC_LIN, IN_T_LAST and the track bounds: player.c read_lin_in. EV_DAT 2 is
+ * still the track-relative lin_blk, latched in hardware at a PTS) */
+#define IN_SYS       0   /* [0] SYS_XOK: the XMEM image (cold code in DDR3, xmem.h) passed
+                          *     its checksum; never call into the window while it is low */
+#define SYS_XOK      0x01u
+#define fw_xok()     (FW_IN(IN_SYS) & SYS_XOK)
 #define IN_PREV_RBN  2   /* lin_rate: the seek-preview target, RAW (bar_tgt_rbn); the
                           *           firmware makes it track-relative under TOC_H_NAV */
 #define IN_CHAP      3   /* seek: [7:0] chap_pgm (hud_cur_ch) [8] chap_prev (a chapter

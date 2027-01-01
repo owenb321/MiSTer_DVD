@@ -1,3 +1,4 @@
+`include "bench/dvd/reader_fw_mods.svh"   // the CPU box behind reader_fw.svh
 // iso_reader_trick_tb.sv -- trick play in dvd/dvd_iso_reader.sv on a REAL disc image.
 //
 // Serves every sector the reader asks for straight from the .iso ($fseek + $fread at
@@ -57,7 +58,9 @@ module iso_reader_trick_tb;
     wire [31:0] trick_nav, trick_eltm;
     wire [15:0] trick_xcell_n;
 
+    `include "bench/dvd/reader_fw.svh"   // the player CPU: the reader's parse jobs (phase 3)
     dvd_iso_reader dut (
+        `READER_FW_PORTS
         .trick_en(trick_en), .trick_tier(trick_tier), .trick_rev(trick_rev), .trick_go(trick_go),
         .trick_vobu(trick_vobu), .trick_nav(trick_nav), .trick_eltm(trick_eltm),
         .trick_edge(trick_edge), .trick_xcell_n(trick_xcell_n),

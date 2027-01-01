@@ -1,3 +1,4 @@
+`include "bench/dvd/reader_fw_mods.svh"   // the CPU box behind reader_fw.svh
 // iso_reader_lu_tb.sv - spec-hardening Phase 4: PGCI_UT LANGUAGE-UNIT
 // selection (libdvdnav get_MENU_PGCIT semantics).
 //
@@ -94,7 +95,9 @@ module iso_reader_lu_tb;
     integer n_pgc_error = 0;
     always @(posedge clk) if (pgc_error) n_pgc_error = n_pgc_error + 1;
 
+    `include "bench/dvd/reader_fw.svh"   // the player CPU: the reader's parse jobs (phase 3)
     dvd_iso_reader dut (
+        `READER_FW_PORTS
         .trick_en(1'b0), .trick_tier(2'd0), .trick_rev(1'b0), .trick_go(1'b0),   // trick play off (a new input floats Z)
         .cc_btns(1'b0),   // issue #176 hold off: a new input floats Z unless tied
         // new reader inputs tied off: a floating input is X, and X on
@@ -347,7 +350,8 @@ module iso_reader_lu_tb;
         // mount settles on the auto title (VTS_01, 0xB0) first
         begin : wmount
             integer t; t = 0;
-            while (cap_n < 100 && t < 3000000) begin @(posedge clk); t = t + 1; end
+            // NEGEDGE: cap_n is a blocking count in a posedge block (a posedge poll races it)
+            while (cap_n < 100 && t < 3000000) begin @(negedge clk); t = t + 1; end
             if (cap_n < 100) begin $display("FAIL: mount never streamed"); errors = errors + 1; end
         end
 

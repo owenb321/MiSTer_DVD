@@ -1,3 +1,4 @@
+`include "bench/dvd/reader_fw_mods.svh"   // the CPU box behind reader_fw.svh
 // iso_reader_chapedge_tb.sv - Next/Prev chapter at the TITLE EDGE (audit item 7).
 //
 // With Disc Menus on (vm_mode) a chapter burst that has nowhere left to go in
@@ -85,7 +86,9 @@ module iso_reader_chapedge_tb;
     wire [10:0] nr_ptt_w;
     wire        chap_edge, chap_edge_dir;
 
+    `include "bench/dvd/reader_fw.svh"   // the player CPU: the reader's parse jobs (phase 3)
     dvd_iso_reader dut (
+        `READER_FW_PORTS
         .trick_en(1'b0), .trick_tier(2'd0), .trick_rev(1'b0), .trick_go(1'b0),   // trick play off (a new input floats Z)
         .cc_btns(1'b0),   // issue #176 hold off: a new input floats Z unless tied
         .agl_vm(4'd0), .agl_vm_en(1'b0), .vm_pre_done(1'b0),

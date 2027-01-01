@@ -45,7 +45,9 @@ every bit pattern is exercised and no libm/float variance can creep in):
                          file) -> must stop at EOF, never play block padding
            streaming.wav cksize = 0xFFFFFFFF (writer did not know the length)
                          -> must play to EOF, not wrap to nothing
+           oddtail.wav   payload ends mid-pair -> the partial pair never plays
   reject:  rej_mono.wav  rej_24bit.wav  rej_float.wav  rej_96k.wav
+           rej_wrapchunk.wav (a chunk size that wraps a 32-bit cursor onto itself)
            rej_latedata.wav (data chunk starts beyond sector 0)
 
 Per accept fixture, alongside the .wav:
@@ -233,7 +235,15 @@ def gen(outdir: str):
     struct.pack_into('<I', img, 40, 0xFFFFFFFF)
     emit(outdir, 'streaming', bytes(img), True)
 
+    # a payload that ends mid-pair: the last 2 bytes never play
+    emit(outdir, 'oddtail', canonical(44100, xs32_pcm(600 * 4 + 2, seed=0x7A11)), True)
+
     # rejects
+    # a chunk whose size wraps a 32-bit cursor back onto the same record (8 + size = 2^32)
+    img = bytearray(build_wav([fmt_chunk(rate=44100), b'junk' + struct.pack('<I', 8) + bytes(8)],
+                              xs32_pcm(400)))
+    struct.pack_into('<I', img, 40, 0xFFFFFFF8)
+    emit(outdir, 'rej_wrapchunk', bytes(img), False)
     emit(outdir, 'rej_mono',
          build_wav([fmt_chunk(channels=1)], xs32_pcm(400)), False)
     emit(outdir, 'rej_24bit',

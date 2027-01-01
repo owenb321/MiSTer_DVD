@@ -14,13 +14,13 @@
 //      .vhd core), so all navigation lives here in fabric.
 //
 //      MAIN-FEATURE SELECTION (Auto, Disc Menus Off): the VTS whose title VOBs
-//      _1.._N are the largest in total (S_WALK_VTS / S_FINALIZE), then, inside
+//      _1.._N are the largest in total (the firmware's mount job, docs/firmware_model.md §4d), then, inside
 //      it, the PGC with the longest playback_time (the dur_scan pass through
-//      S_PGC_HDR, bounded by DUR_SCAN_MAX), whose title's chapter table
+//      the firmware's rd_look.h, bounded by DUR_SCAN_MAX), whose title's chapter table
 //      (VTS_PTT_SRPT) is then reloaded (issue #132). The OSD Debug "Title VTS"
-//      picker overrides the VTS (title_sel -> S_SELECT). With Disc Menus On nothing is
+//      picker overrides the VTS (title_sel, dvd/fw/rd_sel.h). With Disc Menus On nothing is
 //      picked here: the DVD-VM boots the First Play PGC and every later title is
-//      a VM jump, whose JumpTT is resolved through the VMGI TT_SRPT (S_TT_RES).
+//      a VM jump, whose JumpTT is resolved through the VMGI TT_SRPT (JOB_JUMP).
 //      (A TT_SRPT "title 1" pick at mount was retired because title 1 is a logo
 //      or warning stub on many discs; its unreachable states went on 2026-09-10.)
 //      IFO fields are BIG-ENDIAN; offsets are cross-checked against libdvdread
@@ -31,8 +31,8 @@
 //      block 0, exactly like the original mpg_streamer.
 //
 //   3. Raw CD / PCM - a raw MODE2/2352 image (VCD/SVCD .bin, sniffed by its sync
-//      pattern in S_CHK_RAW) is deblocked in-line to its Form-2 payload, and a
-//      RIFF/WAVE file (S_WAV_HDR) streams only its data chunk. docs/vcd_svcd.md,
+//      pattern, read by the mount job) is deblocked in-line to its Form-2 payload, and a
+//      RIFF/WAVE file streams only its data chunk. docs/vcd_svcd.md,
 //      docs/cdda.md.
 //
 // CSS never reaches the fabric: an encrypted disc or image is decrypted by the
@@ -81,15 +81,22 @@ module dvd_iso_reader #(
     // so bound at 60 s. This only ever fires when vbuf_empty never arrives (a
     // wedged decoder); normal transitions still exit early on vbuf_empty and are
     // unchanged. See docs/disc_sweep.md.
-    parameter DRAIN_WD = 31'd1_620_000_000,
-    // IFO header gate + .BUP fallback (audit 8, docs/dvd_nav.md "IFO header gate").
-    // 0 disables only the magic compare, so the gate never fires: used by
-    // bench/dvd/run_reader_regress.sh (RR_NO_BUP) to prove everything else is
-    // bit-identical to a reader without it. Always 1 in the core.
-    parameter BUP_EN = 1
+    parameter DRAIN_WD = 31'd1_620_000_000
 ) (
     input             clk,
     input             rst_n,
+
+    // Firmware window (docs/firmware_model.md §4d): the player CPU's view of the
+    // reader, through fw_io's external window (CPU bytes 0x2000_0000..0x2000_3FFF).
+    // One access at a time, held until rw_ack. Its parse jobs run in S_FW.
+    input             rw_stb,
+    input             rw_we,
+    input      [13:2] rw_addr,
+    input      [31:0] rw_wdata,
+    output reg        rw_ack,
+    output reg [31:0] rw_rdata,
+    output            fw_open,      // a firmware job is open (benches gate the CPU clock on it)
+    output reg        fw_bad,       // sticky: a job protocol violation (telemetry word 26 [5])
 
     // Control
     input             start,        // pulse: begin from a freshly mounted image
@@ -273,7 +280,7 @@ module dvd_iso_reader #(
     //     latched while the P_PMAP walk streams the program map (pm[n-1]-1),
     //     overriding jump_cell (a direct program link, e.g. LinkPGN).
     //   jump_ptt != 0 (TT domain, Phase 6): EXACT chapter/PTT. Resolve
-    //     VTS_PTT_SRPT[want_ttn][jump_ptt-1] = {pgcn, pgn} in S_PTT_OFF/PGC
+    //     VTS_PTT_SRPT[want_ttn][jump_ptt-1] = {pgcn, pgn} (rd_vtsi.h)
     //     (offset the PTT read by 4*(jump_ptt-1)) and start at that PGC+program.
     //     jump_ptt == 0/1 -> PTT[0] = the title entry (JumpTT / JumpVTS_TT /
     //     the white-rabbit JumpVTS_PTT ttn=6, all unchanged). Supersedes the old
@@ -387,7 +394,7 @@ module dvd_iso_reader #(
     // Phase-10 track enumeration. The title VTSI_MAT carries how many audio
     // and subpicture streams the feature actually has, plus each stream's
     // codec / channel count / ISO-639 language. Parsed once at the title mount
-    // (S_ATTR sweep, off S_PGC_BEGIN) directly out of the resident VTSI_MAT
+    // (the title chain's sweep, dvd/fw/rd_vtsi.h) directly out of the resident VTSI_MAT
     // sector. audio_ntracks/subp_ntracks BOUND the gamepad Audio/Subtitle
     // cycle in emu (a switch can never land on a stream that isn't there ->
     // silence). The per-track readout (selected by attr_a_sel/attr_s_sel) is
@@ -573,13 +580,13 @@ module dvd_iso_reader #(
     //                  disc with a non-identity map (GET_SMART VTS2: everything
     //                  -> 0x83) plays SILENT. audio_control is walked in EVERY
     //                  domain (menus resolve logical 0 through it, per vmget.c),
-    //                  and so is subp_control -- see the S_PGC_HDR walk arm.
+    //                  and so is subp_control -- see dvd/fw/rd_walk.h, WK_SUBP.
     //                  See docs/dvd_nav.md, docs/track_selection.md.
     output reg        pgc_ctl_we,
     output reg [5:0]  pgc_ctl_waddr,  // 0..31 subp_control, 32..39 audio_control
     output reg [31:0] pgc_ctl_wdata,
     // High while the streamed audio_control AND subp_control words above are
-    // COMPLETE and consistent with the loaded PGC: cleared at S_PGC_HDR (a new
+    // COMPLETE and consistent with the loaded PGC: cleared at a PGC's header (a new
     // PGC's parse), set when the P_SUBP walk finishes (which now follows P_ACTL
     // in every domain). Doubles as "any PGC has been parsed" -
     // 0 from reset until the first PGC (linear .VOB/.mpg playback stays 0
@@ -630,8 +637,7 @@ module dvd_iso_reader #(
     // HUD's VTS popup.
     output            debug_active,
     output            debug_iso_mode,       // 1 = ISO path taken
-    // The VTS the reader will STREAM (play_vtsn = sel_valid ? target_vtsn :
-    // best_vtsn).
+    // The VTS the reader will STREAM (play_vtsn).
     output     [7:0]  debug_play_vtsn
 );
 
@@ -673,7 +679,7 @@ reg [7:0] rbuf [0:FETCH_N-1];
 
 // =========================================================================
 // Phase-10 track-attribute store (title VTS audio/subpicture streams).
-// Filled by the S_ATTR sweep from the resident VTSI_MAT sector. 8 audio +
+// Filled by the title chain's sweep (rd_vtsi.h) from the resident VTSI_MAT sector. 8 audio +
 // 8 subpicture entries (the ps_demux substream select is 3-bit, so only the
 // low-8 of each 0x8x / 0x2x range is ever routable). Read by emu through a
 // single indexed mux (attr_a_sel / attr_s_sel) - NOT an async multi-offset
@@ -687,8 +693,7 @@ assign attr_a_lang = a_lang_mem[attr_a_sel];
 // PR #152; docs/track_selection.md "32 subtitle tracks"). 8 audio is
 // already the spec maximum. A 32x16 table in flops plus a 32:1 read would cost
 // ~400 registers and a wide mux at ~3 % ALM headroom, so it lives in a block RAM:
-// written by the S_ATTR sweep (one full-word write per stream: the high byte is
-// latched first), read with a registered address. attr_s_lang is therefore one
+// written by rd_vtsi.h's sweep (one full-word write per stream), read with a registered address. attr_s_lang is therefore one
 // cycle behind attr_s_sel -- the HUD popup re-formats every ~1.2 ms, and
 // transport_hud_tb checks the first rendered pass shows the new track's language.
 // Kept out of the reset always-block on purpose: a memory written there cannot
@@ -697,7 +702,6 @@ assign attr_a_lang = a_lang_mem[attr_a_sel];
 reg        s_lang_we;
 reg [4:0]  s_lang_waddr;
 reg [15:0] s_lang_wdata;
-reg [7:0]  s_lang_hi;           // the language's first byte, held for the word write
 reg [15:0] attr_s_lang_q;
 always @(posedge clk) begin
     if (s_lang_we) s_lang_ram[s_lang_waddr] <= s_lang_wdata;
@@ -705,27 +709,19 @@ always @(posedge clk) begin
 end
 assign attr_s_lang = attr_s_lang_q;
 
-// S_ATTR sweep bookkeeping. attr_addr walks parse_buf; attr_idx/attr_j track
-// the current stream and byte-within-stream (stride 8 audio / 6 subp).
-reg [10:0] attr_addr;
-reg [4:0]  attr_idx;            // stream index: 0..7 audio, 0..31 subpicture
-reg [2:0]  attr_j;
-reg        attr_phase;           // 0 = audio table, 1 = subpicture table
-reg        attr_vatr;            // 1 = the pending read is VTS_V_ATTR@0x200 (one-shot)
-reg        attr_cnt_pending;     // 1 = the pending read is a stream-count byte
-reg        ptt_res_tt;           // Phase 6: after the PTT-table load, 1 = S_PTT_MAT (a
-                                 // jump's part resolve), 0 = S_PGC_MAT (the Auto mount)
+reg        ptt_res_tt;           // the loaded title was named by a jump (rd_vtsi.h; read
+                                 // by dvd/fw/rd_pgc.h's unusable-winner fallthrough)
 
 // =========================================================================
-// Extent table (2048-sector ranges). Winner slice [best_base..best_base+best_cnt).
+// Extent table (2048-sector ranges). The playing title: [eff_base..eff_base+eff_cnt).
 // Up to 64 title VOB entries (DVD: <=9 title VOBs per VTS).
 // =========================================================================
 // DVD-Video allows up to 99 VTS; a many-VTS game disc (Atmosfear = 75 VTS, each
 // a short clip) needs the group + extent tables to hold them ALL. At 32/64 the
 // reader only enumerated the first 32 VTS -> a JumpTT to a higher VTS number
-// wasn't found in S_SELECT and fell back to the largest-VTS (best_vts) = the
+// wasn't found and fell back to the largest-VTS (best_vts) = the
 // wrong title. 100 covers the spec max. Extent indices are [6:0] (<=127) so they
-// already cover 100; only the group counters (grp_count/sel_i) widen to [6:0].
+// already cover 100; the group table is the firmware's.
 localparam MAXEXT = 100;
 // Phase-0 ALM reclaim (2026-07-06): the extent table is now a SYNC-READ M10K
 // ({start[31:0], blocks[31:0]} = 64b) instead of two 64×32 async register files.
@@ -750,87 +746,21 @@ reg        ext_w_en;
 reg [6:0]  ext_w_addr;
 reg [63:0] ext_w_data;
 always @(posedge clk) if (ext_w_en) ext_mem[ext_w_addr] <= ext_w_data;
-reg [6:0]  all_n;
-
-reg [6:0]  best_base;
-reg [6:0]  best_cnt;
-reg [31:0] best_total;
-
-reg [6:0]  grp_base;
-reg [31:0] grp_total;
-reg [7:0]  grp_vts;
-reg        grp_valid;
-
-// =========================================================================
-// Per-VTS group table (for IFO title selection). One entry per title-VOB
-// group in VIDEO_TS, filled at each group-close alongside the largest-VTS
-// tracking. IFO selection scans this for the VTS that holds title 1.
-// =========================================================================
-localparam MAXGRP = 100;  // was 32 (see MAXEXT note): hold up to 99 VTS
-// Phase-0 ALM reclaim (2026-07-06): group table is a SYNC-READ M10K packed as
-// {vts[8], base[7], cnt[7], ifo_lba[32], menu_lba[32], menu_blk[32]} = 118b,
-// read at `sel_i` during S_SELECT (a scan) via a registered port + a 1-cycle
-// wait state (S_LAT). Replaces four 32-entry async register files. Runs
-// once per mount, so 2 cycles/step is free. Phase-2 widened the row with the
-// per-VTS menu VOB extent (VTS_xx_0.VOB = VTSM_VOBS: ISO LBA + 2048-sectors).
-// Audit 8 (2026-10-06) appended the VTS_xx_0.BUP LBA (the VTSI backup; 0 = none)
-// for the IFO header gate's fallback (docs/dvd_nav.md "IFO header gate").
-localparam GMEM_W = 8 + 7 + 7 + 32 + 32 + 32 + 32;   // 150
-reg [GMEM_W-1:0] gmem [0:MAXGRP-1];   // {vts, base, cnt, ifo_lba, menu_lba, menu_blk, bup_lba}
-reg [GMEM_W-1:0] gmem_q;              // registered read of gmem[sel_i]
-reg [6:0]  grp_count;   // widened for MAXGRP=100
-
-// Per-VTS VTS_xx_0.IFO (VTSI) LBA capture. The _0.IFO name-sorts just before the
-// group's title VOBs, so we latch it "pending" and commit it to the open group.
-// Same scheme for VTS_xx_0.VOB (the VTS menu VOB, name-sorts after _0.IFO).
-reg [31:0] pending_ifo_lba;  // last-seen VTS_xx_0.IFO LBA
-reg [7:0]  pending_ifo_vts;  // its VTS number
-reg [31:0] pending_mnu_lba;  // last-seen VTS_xx_0.VOB LBA (menu VOB)
-reg [31:0] pending_mnu_blk;  // its length in 2048-sectors
-reg [7:0]  pending_mnu_vts;  // its VTS number
-reg [31:0] grp_ifo_lba;      // current open group's VTSI LBA
-reg [31:0] grp_mnu_lba;      // current open group's menu VOB LBA (0 = none)
-reg [31:0] grp_mnu_blk;      // current open group's menu VOB 2048-sectors
-reg [31:0] best_ifo_lba;     // VTSI LBA of the largest-VTS group (fallback)
+// The per-VTS table (extents, VTSI and .BUP LBA, menu VOB) and the title selection are the
+// firmware's since phase 3 job 8 (docs/firmware_model.md §4k, dvd/fw/rd_sel.h): it writes the
+// playing title's extents here, and the two VTS numbers emu shows the VM.
+reg [6:0]  eff_base;         // the playing title set's first extent in ext_mem
+reg [6:0]  eff_cnt;          // ...and how many
 reg [7:0]  best_vtsn;        // VTS number of the largest-VTS group
-reg [31:0] best_mnu_blk;     // largest menu VOB seen (2048-sectors)
-reg [7:0]  best_mnu_vts;     // its VTS number (0 = none)
-reg [31:0] sel_ifo_lba;      // VTSI LBA of the IFO-selected group
-// VTS_xx_0.BUP (VTSI backup) LBAs, alongside each *_ifo_lba above (0 = no BUP).
-// The BUP name-sorts before its IFO, so it is held pending exactly the same way.
-reg [31:0] pending_bup_lba;
-reg [7:0]  pending_bup_vts;
-reg [31:0] grp_bup_lba;
-reg [31:0] best_bup_lba;
-reg [31:0] sel_bup_lba;
-reg [31:0] jmp_bup_lba;      // the VTSM jump's group (S_SELECT sel_ret=1)
-
-// VMG menu VOB (VIDEO_TS.VOB = VMGM_VOBS) extent, captured in the walk.
-reg [31:0] vmgm_vob_lba;     // ISO LBA (0 = absent)
-reg [31:0] vmgm_vob_blk;     // length in 2048-sectors
-
+reg [7:0]  best_mnu_vts;     // VTS number of the largest menu VOB (0 = none)
 // IFO (VMGI / TT_SRPT) navigation + selection
-reg [31:0] vmgi_lba;      // ISO LBA of VIDEO_TS.IFO (the VMGI)
 reg        vmgi_found;    // VIDEO_TS.IFO record seen during the VIDEO_TS walk
 assign dvd_video = vmgi_found;
 // The disc has no First Play PGC (VMGI@0x84 == 0): First Play runs VMGM PGCs, as
-// libdvdnav's set_FP_PGC does (S_JMP_VMGI). Set by the first such jump, cleared at
+// libdvdnav's set_FP_PGC does (rd_jump.h). Set by the first such jump, cleared at
 // mount; while set, a First Play target counts as a menu domain (keep_vbuf /
 // jump_cross), since what plays is a VMGM PGC from VIDEO_TS.VOB.
 reg        fp_none;
-reg [31:0] vmgi_bup_lba;  // ISO LBA of VIDEO_TS.BUP (0 = none, or already in use)
-reg [7:0]  target_vtsn;   // VTS number holding title 1 (from TT_SRPT)
-reg [6:0]  sel_base;      // IFO-selected group's extent base
-reg [6:0]  sel_cnt;       // IFO-selected group's extent count
-reg        sel_valid;     // 1 = IFO selection succeeded (else use largest)
-reg [6:0]  sel_i;         // group-scan cursor (widened for MAXGRP=100)
-
-// Effective winner: IFO selection if it succeeded, else the largest-VTS.
-wire [6:0]  eff_base    = sel_valid ? sel_base    : best_base;
-wire [6:0]  eff_cnt     = sel_valid ? sel_cnt     : best_cnt;
-wire [31:0] eff_ifo_lba = sel_valid ? sel_ifo_lba : best_ifo_lba;
-wire [31:0] eff_bup_lba = sel_valid ? sel_bup_lba : best_bup_lba;
-
 // =========================================================================
 // PGC / cell timeline (Phase 7). After the title VTS is chosen we parse its
 // VTS_xx_0.IFO (VTSI_MAT -> VTS_PGCIT -> PGC) and stream the PGC's CELLS in
@@ -858,7 +788,8 @@ reg [31:0] cell_start_mem [0:MAXCELL-1];  // Phase 11: BCD start time (prefix su
 reg [32:0] cell_meta_mem  [0:MAXCELL-1];  // {heur, pb_secs[15:0]@4-7, still_time@2,
                                           //  cell_cmd_nr@3}. pb_secs = authored
                                           // playback time (C_PBTM) in binary seconds,
-                                          // the FRAME field rounded in (pb_dur_w:
+                                          // the FRAME field rounded in (pb_dur() in
+                                          // dvd/fw/rd_walk.h:
                                           // "1 s + 24 f" = 1.96 s stores as 2, not 1),
                                           // clamped at the SPEC MAX 9:59:59 = 35,999 s
                                           // (spec-hardening Phase 6; was 255) - the
@@ -1001,33 +932,10 @@ reg [7:0]  seek_cell_l;
 reg        seek_is_rbn;               // 1 = latched seek is a raw-RBN scrub
 reg [31:0] seek_rbn_l;                // latched target RBN (2048-sector)
 // ---- TIME seek via the VTS time map (Phase 8b reopened, issue #127) ----------
-// VTS_TMAPT (VTSI_MAT@0xD4): nr_of_tmaps u16, zero u16, last_byte u32,
-// tmap_offset u32[nr] (from the TMAPT start). VTS_TMAP[pgcn-1]: tmu u8 (s),
-// zero u8, nr_of_entries u16, map_ent u32[] -- entry j = the VOBS sector of the
-// VOBU at time (j+1)*tmu, bit 31 = discontinuity (masked, as libdvdnav does).
-// Resolved in S_TMAP (a phase machine in ONE state code: the 6-bit state space
-// had exactly two codes free) after the seek's flush, then handed to the same
-// VOBU snap every scrub landing takes. Library sweep (tools/tmap_check.py, 1,432
-// images): 91.8 % of maps within 1.04 s of the time each entry claims.
+// Resolved by the firmware after the seek's flush (JOB_TMAP, docs/firmware_model.md §4j,
+// dvd/fw/rd_tmap.h), then handed to the same VOBU snap every scrub landing takes.
 reg        seek_tm;                   // latched seek is a TIME seek; seek_rbn_l = fallback
 reg [16:0] seek_tm_s;                 // its target, PGC-relative seconds
-reg [3:0]  tm_ph;                     // S_TMAP phase
-reg        tm_v;                      // header cached for the loaded PGC
-reg [31:0] tm_sec;                    // TMAPT, then the TMAP header's sector
-reg [10:0] tm_off;                    // the TMAP header's byte offset in tm_sec
-reg [7:0]  tm_tmu;                    // seconds per entry
-reg [15:0] tm_nent;
-reg [16:0] tm_t;                      // division: remainder (seconds past lo)
-reg [15:0] tm_k;                      // ...and quotient (lo entry = time k*tmu)
-reg        tm_last;                   // past the map: hi = lo
-reg [31:0] tm_lo, tm_hi;              // bracketing VOBS sectors
-reg [39:0] tm_acc;                    // (hi-lo)*r, then shifted out by the divide
-reg [8:0]  tm_rem;                    // divide remainder
-reg [31:0] tm_q;                      // interpolated sector offset past lo
-reg [5:0]  tm_i;                      // mul / div bit counter
-localparam [3:0] TM_MAT = 4'd0, TM_MAT2 = 4'd1, TM_TAB = 4'd2, TM_TAB2 = 4'd3,
-                 TM_HDR = 4'd4, TM_DIV = 4'd5, TM_ENT = 4'd6, TM_ENT2 = 4'd7,
-                 TM_MUL = 4'd8, TM_QDIV = 4'd9, TM_GO = 4'd10, TM_FAIL = 4'd11;
 reg        rbn_override;              // S_CELL_LOAD2: use seek_rbn_l, not cf_rd
 reg [7:0]  rbn_scan_i;                // S_RBN_SCAN containing-cell scan cursor
 // S_RBN_SCAN MISS path: the best cell seen so far that STARTS at or below the
@@ -1169,7 +1077,7 @@ reg  [9:0] g_t;                       // resolved global target (CH_T read addre
 
 // ---- Phase 6: exact chapters / PTT ------------------------------------
 // Resident PTT table for the CURRENTLY-PLAYING title: ptt_mem[c] = {pgcn,pgn}
-// of chapter c+1, loaded at title mount (P_PTT walker) from VTS_PTT_SRPT.
+// of chapter c+1, loaded at title mount (rd_vtsi.h) from VTS_PTT_SRPT.
 // CONSUMED (read side wired, spec-hardening Phase-5 follow-up) by the CH_G*
 // chapter states: the exact reverse map (current chapter -> HUD cur_pgm) and
 // the cross-PGC user skip. Capped at PTT_CAP (Phase 5: 256 -> 1024. nr_of_ptts is
@@ -1178,20 +1086,16 @@ reg  [9:0] g_t;                       // resolved global target (CH_T read addre
 // the old 256. 1024 covers the JumpVTS_PTT operand's full 10-bit range; a
 // hypothetical >1024 title still clamps the user-skip/HUD gracefully -- VM
 // JumpVTS_PTT is unaffected either way, it resolves the part on-demand in
-// S_PTT_*). Sync-read M10K, no async indexing (fit).
-localparam PTT_CAP = 11'd1024;
+// rd_vtsi.h, which also applies the cap). Sync-read M10K, no async indexing (fit).
+// (The cap itself is rd_vtsi.h's PTT_CAP = 1024, the depth of ptt_mem below.)
 reg [23:0] ptt_mem [0:1023];          // {pgcn[15:0], pgn[7:0]} - pgcn is a 15-bit field
 reg [23:0] ptt_rd_q;                  // sync read of ptt_mem[ptt_raddr]
 reg [9:0]  ptt_raddr;
-reg        ptt_we;                    // P_PTT write strobe
+reg        ptt_we;                    // the PTT walk's write strobe
 reg [9:0]  ptt_waddr;
 reg [23:0] ptt_wdata;
 reg [10:0] nr_ptt;                    // chapter count of the current title (0 = none)
 reg [6:0]  cur_ttn;                   // vts_ttn of the loaded title (for the PTT map)
-reg [15:0] ptt_pgcn_c;                // P_PTT: captured pgcn (u16) of the entry
-// PTT-load bookkeeping (VTS_PTT_SRPT header + TTU span)
-reg [15:0] ptt_nr_srpt;              // nr_of_srpts of the VTS_PTT_SRPT
-reg [31:0] ptt_last_byte;            // last_byte @4
 
 always @(posedge clk) begin
     if (ptt_we) ptt_mem[ptt_waddr] <= ptt_wdata;
@@ -1217,20 +1121,10 @@ always @(posedge clk) begin
     pm_rd_q <= pmap_mem[pm_raddr];
 end
 
-// PGC-parse scratch (sector,offset pairs to avoid 34-bit byte math).
-// Phase 2 generalized the parse: (pit_sec, pit_off) hold the ACTIVE PGCIT --
-// the title VTS_PGCIT (sector-aligned, pit_off=0) OR a menu PGCIT reached
-// through a PGCI_UT LU (byte offset rel. to the UT) -- and they PERSIST while
-// the domain is loaded, so a PGC-to-PGC move (LinkPGCN follow / next_pgcn /
-// menu loop) re-enters at S_SRP_FETCH without re-walking the IFO.
-reg [31:0] pit_sec;                   // abs LBA of the sector holding the PGCIT start
-reg [10:0] pit_off;                   // byte offset of the PGCIT within pit_sec
+// The active PGCIT {sector, offset} and the PGC's own position are the firmware's since phase
+// 3 job 6 (dvd/fw/rd_look.h, rd_pgc.h); the PGCIT persists there from job to job, so a
+// PGC-to-PGC move (next_pgcn) re-enters at S_SRP_FETCH without re-walking the IFO.
 reg [15:0] nr_srp_l;                  // nr of SRPs in the active PGCIT
-reg [31:0] pgc_sec;                   // abs LBA of the sector holding the PGC start
-reg [10:0] pgc_off;                   // byte offset of the PGC within pgc_sec
-reg [7:0]  nr_cells;                  // nr_of_cells from the PGC header
-reg [15:0] cmd_tbl_off;               // PGC command_tbl_offset @228 (0 = none)
-reg [15:0] cell_pb_off16;             // PGC cell_playback_offset @232
 reg [15:0] cur_pgcn;                  // PGCN (1-based) of the loaded PGC (0 = FP)
 
 // Jump/domain state. dom follows the DVD-VM domain encoding of jump_domain.
@@ -1287,44 +1181,20 @@ reg        use_jcell;                 // start streaming at jcell_l (TT resume)
 reg [15:0] want_pgcn;                 // SRP select: 0 = scan for want_entry/ttn
 reg [3:0]  want_entry;                // menu entry type to scan for
 reg [6:0]  want_ttn;                  // title number to scan for (TT domain)
-reg        scan_mode;                 // 1 = S_SRP_EVAL is entry-scanning
-reg        scan_title;                // 1 = the scan matches TITLE numbers
-// The mount's VMGM Title-entry probe (audit 10b, S_FINALIZE): the VMGM jump's
-// own walk (VMGI@200 -> PGCI_UT -> language unit -> PGCIT -> entry scan) run with
-// dom left at DOM_TT, so menu_active never rises. It never takes a PGC: the scan's
-// verdict sets vmgm_title_ok and every exit lands in S_DONE, which finishes it.
-reg        probe;
-// Auto (Disc Menus off) longest-PGC scan - see S_PGCIT_HDR. Walks the title
-// PGCIT reading each PGC's playback_time (PGC@4..7), then re-takes the longest.
-localparam DUR_SCAN_MAX = 16'd128;    // PGCs scanned; a feature is never past this
-reg        dur_scan;                  // 1 = S_PGC_HDR is duration-scanning
-reg [15:0] dur_best_secs;             // best playback_time seen, in seconds
-reg [15:0] dur_best_pgcn;             // ...and which PGCN had it
+// Auto (Disc Menus off) longest-PGC scan: firmware since phase 3 job 3 (rd_look.h,
+// DUR_SCAN_MAX = 128 PGCs there).
 // Auto chapter-table reload (issue #132). The mount loads title 1's VTS_PTT_SRPT
 // BEFORE the duration scan picks a PGC, so once the scan has picked one the
-// reader reloads the table of the title that PGC belongs to (S_SRP_EVAL), and
-// checks the PGC is in it (P_PTT); not in it -> nr_ptt = 0, and the HUD falls
+// reader reloads the table of the title that PGC belongs to (rd_look.h), and
+// checks the PGC is in it; not in it -> nr_ptt = 0, and the HUD falls
 // back to the PGC's own program count.
-reg        dur_pick;                  // 1 = the next S_SRP_EVAL re-takes dur_scan's winner
-// 1 = a VM title jump named a PGCN but no title (LinkPGCN, an RSM resume): S_PTTLD_MAT
-// loaded title 1's table, so S_SRP_EVAL reloads the OWNING title's (the SRP's
-// entry_id[6:0]) when title 1's does not name the PGC (ptt_hit) -- libdvdnav's
+// 1 = a VM title jump named a PGCN but no title (LinkPGCN, an RSM resume): the title chain
+// loaded title 1's table, so the lookup reloads the OWNING title's (the SRP's
+// entry_id[6:0]) when title 1's does not name the PGC -- libdvdnav's
 // vm_get_current_title_part takes the lowest title that names it. Without it a resume into title 2 of a VTS read title
 // 1's chapters: SPRM7 found no part, and the HUD showed title 1's chapter total. 1,139
 // of 1,531 library discs have a VTS with more than one title (2026-10-08).
 reg        ttn_pick;
-reg        ptt_reld;                  // 1 = this PTT load is that reload
-reg        ptt_hit;                   // the reload's table names want_pgcn
-reg [6:0]  reld_ttn;                  // title the reload loads (the winner's entry_id[6:0])
-reg [15:0] srp_i;                     // SRP cursor (PGCITs can exceed 255 entries)
-reg        sel_ret;                   // S_SELECT return: 0=title (S_PGC_BEGIN), 1=VTSM menu
-reg [31:0] jmp_ifo_lba;               // VTSI LBA of a VTSM jump target
-reg [31:0] ptt_srpt_lba;              // abs LBA of the VTS_PTT_SRPT (PTT resolve)
-reg [31:0] jmp_ut_lba;                // abs LBA of the active PGCI_UT
-// Phase 4 PGCI_UT language-unit walk (S_LU_EVAL)
-reg [6:0]  lu_i;                      // LU scan cursor
-reg [6:0]  lu_n;                      // nr_of_lus latched (rbuf gets re-shadowed)
-reg [31:0] lu0_st;                    // LU[0].lang_start_byte (the fallback)
 reg [31:0] menu_base_blk;             // menu VOB base (2048-sector LBA)
 reg [31:0] menu_blocks;               // menu VOB length in 2048-sectors (cell bound)
 reg [7:0]  play_vtsn;                 // VTS of the loaded TITLE (cur_vts export)
@@ -1385,7 +1255,7 @@ reg        still_act;
 // authored duration has displayed - never a spurious hold.
 //
 // The authored duration read here (cell_dur_w) is the FRAME-ROUNDED C_PBTM
-// (see pb_dur_w at the cell-meta write): before that rounding a "1 s + 24 f"
+// (pb_dur() in dvd/fw/rd_walk.h): before that rounding a "1 s + 24 f"
 // = 1.96 s screen stored as 1 s, and 1 < RESID_MIN meant it got NO hold at
 // all - the Weakest Link answer-reveal / money-banked flash (2026-08-25).
 // RESID_MIN stays at 2 deliberately: with the rounding in place a genuine
@@ -1400,43 +1270,37 @@ reg        st_was_cl;                 // S_CELL_LOAD entry edge detect
 reg [24:0] sec_pre;                   // clk_sys prescaler -> 1 Hz tick
 reg        sec_tick;                  // 1-cycle pulse once per second while timing a still
 reg        adv_pend;                  // authored next_pgcn reached: drain, then re-enter PGCIT
-// 0-cell menu entry PGCs (e.g. MiB root) are command stubs ending in LinkPGCN:
-// remember the last unconditional (preferred) / conditional LinkPGCN target
-// seen in the PRE commands and follow it, depth-limited.
-reg [15:0] link_pgcn_u, link_pgcn_c;
-// The 0-cell follow's target: the last unconditional LinkPGCN, else the last
-// conditional one (0 = the stub names none).
-wire [15:0] link_tgt_w = (link_pgcn_u != 16'd0) ? link_pgcn_u : link_pgcn_c;
-reg [1:0]  follow_cnt;
-
-// Sector-crossing byte WALKER. One engine walks parse_buf a byte per 2 cycles
-// (S_WALK_RD sets the address, S_WALK_CAP consumes pb_rdata) across sector
-// boundaries: whenever walk_sec is not the sector resident in parse_buf
-// (pb_sec), S_WALK_RD detours through S_SECREAD (with a skipped rbuf fetch)
-// and resumes. Replaces the Phase-1 single-sector palette window (which had
-// to SKIP straddling PGCs -- Matrix/T2 menu PGCITs straddle routinely) and
-// the per-field cell reads. Phases walk, in order: the PGC header window
-// @156..233 (next/prev/goup/mode/still + palette@164 + cmd/prog/cell table
-// offsets), the command table (counts + all commands -> cmd_we stream), and
-// the cell playback table (-> cell BRAMs, still/cmd_nr meta included).
-localparam [2:0] P_HDR = 3'd0, P_CMDH = 3'd1, P_CMD = 3'd2, P_CELL = 3'd3,
-                 P_PMAP = 3'd4,      // Phase-4: program-map stream -> dvd_vm
-                 P_SUBP = 3'd5,      // subp_control[32] @ PGC+0x1C -> pgc_ctl_we
-                 P_PTT  = 3'd6,      // Phase-6: VTS_PTT_SRPT TTU -> ptt_mem
-                 P_ACTL = 3'd7;      // audio_control[8] @ PGC+0x0C -> pgc_ctl_we
-reg [2:0]  wphase;
-reg [31:0] walk_sec;                  // sector being walked
-reg [10:0] walk_off;                  // byte offset within walk_sec
-reg [12:0] walk_left;                 // bytes remaining in the phase
-reg [12:0] walk_idx;                  // byte index within the phase
+// The sector-crossing byte walker (S_WALK_RD / S_WALK_CAP, phases P_ACTL..P_PTT) is
+// firmware since phase 3 job 2: dvd/fw/rd_walk.h, docs/firmware_model.md §4e.
 reg [31:0] pb_sec;                    // sector currently resident in parse_buf
-reg [23:0] wacc;                      // rolling byte accumulator (u16/u32 assembly)
-reg [15:0] nr_pre16, nr_post16, nr_cellc16;  // raw command counts
-reg [15:0] prog_map_off16;            // PGC program_map_offset @230 (0 = none)
+
+// -------------------------------------------------------------------------
+// Firmware jobs (docs/firmware_model.md §4d). A parse that moved to the player
+// CPU opens a job: the reader sits in S_FW and the firmware drives it through
+// the window (rw_*). fw_seq numbers the jobs; the firmware CLAIMs the one it is
+// working on, and every write is dropped unless it owns the open job, so a pass
+// still busy with a job that a new mount aborted cannot write into the next.
+localparam JOB_MOUNT = 8'd1;          // the mount walk (dvd/fw/rd_mount.h)
+localparam JOB_JUMP  = 8'd9;          // a jump: its IFO (§4k; rd_sel.h), its hops (§4h; rd_jump.h)
+localparam JOB_SRP   = 8'd7;          // S_SRP_FETCH: take want_pgcn, the PGCIT known (§4f; rd_look.h)
+localparam JOB_TMAP  = 8'd10;         // a time seek's sector (§4j; rd_tmap.h)
+// JOB_MOUNT and JOB_JUMP run on through the title chain, the lookup and the PGC (rd_vtsi.h,
+// rd_look.h, rd_pgc.h); where a job hands over is one list for all of them.
+localparam GO_DONE = 8'd1, GO_DONE_ERR = 8'd2, GO_FINAL2 = 8'd4, GO_FLAT = 8'd5, GO_ERROR = 8'd6,
+           GO_PLAY = 8'd8, GO_STUB = 8'd9, GO_FP = 8'd10, GO_TM = 8'd11, GO_TMFAIL = 8'd12;
+reg [31:0] fw_cstart;                 // cell walk staging: cell_start_mem's value
+reg [31:0] fw_clv;                    // cell walk staging: cell_lv_mem's value
+reg [31:0] fw_cmeta;                  // cell walk staging: cell_meta_mem[31:0]
+reg        fw_on;                     // a job is open
+reg  [7:0] fw_job;                    // its code
+reg  [7:0] fw_seq;                    // its number (wraps)
+reg  [7:0] fw_wseq;                   // the number the firmware claimed
+reg  [2:0] rw_ph;                     // parse_buf window word read: bytes addressed so far
+wire       fw_own   = fw_on && (fw_wseq == fw_seq);
+assign     fw_open  = fw_on;
+// an owned register write this cycle (the cell block decodes its own labels from it)
+wire       fw_cwr   = rw_stb && !rw_ack && rw_we && rw_addr[13] && fw_own;
 reg [7:0]  pgc_still_time;            // PGC still_time @163 (arms the PGC-end still)
-// The header walk continues into the program map (P_PMAP) when the PGC has one
-// and it can matter; FP PGCs carry commands only.
-wire       pmap_go_w = (prog_map_off16 != 16'd0) && (cmd_nr_pgm != 8'd0) && (dom != DOM_FP);
 // Phase-4 VM-wait context (S_VM_WAIT)
 reg        vmw_pgc;                   // 1 = waiting on POST (else a cell cmd)
 reg        vmw_last;                  // the waited cell was the PGC's last
@@ -1467,7 +1331,6 @@ reg [23:0] vmw_tmr;                   // verdict watchdog (~0.62 s)
 reg        fx_we;
 reg  [7:0] fx_waddr;                  // the 1-based cell command number
 reg        fx_wdata;
-reg  [9:0] cc_first;                  // nr_pre + nr_post: command index of cell command 1
 reg        fx_mem [0:255];
 reg        fx_rd;                     // the playing cell's command is fixed
 integer    fx_i;
@@ -1617,29 +1480,6 @@ always @(posedge clk) begin
     else if (tail_wait || nat_jump_wait || nat_seek_wait)
         drain_tmr <= drain_tmr + 31'd1;
 end
-reg [4:0]  cell_bi;                   // byte index within the current 24 B cell entry
-reg [7:0]  cell_wi;                   // cell entry being written
-reg [7:0]  cm_still_c, cm_cmd_c;      // captured meta for the cell being written
-reg [7:0]  cm_cat_c;                  // captured cell category byte@0 (Phase 9)
-// libdvdnav still heuristic (vm.c get_current_position 561-596): a menu/ad/
-// copyright STILL is often authored with cell still_time@2 == 0 and signalled
-// only by a cell whose playback_time exceeds its content duration. Capture the
-// extra fields to reconstruct the effective hold at parse time.
-reg [31:0] lv_c;                      // cell last_vobu_start_sector @16 (RBN)
-reg [15:0] pb_c;                      // playback_time in seconds, clamped to the
-                                      // C_PBTM spec max 9:59:59 = 35,999 (Phase 6)
-reg [7:0]  cmd_b0, cmd_b1, cmd_b6;    // command bytes 0/1/6 (LinkPGCN detect)
-// The FIXED predicate (see fx_mem), evaluated with byte 7 on pb_rdata.
-wire       cmd_fixed_w = (cmd_b1[6:4] == 3'd0) &&
-                         ((cmd_b0[7:5] == 3'd0) ||
-                          ((cmd_b0[7:5] == 3'd1) &&
-                           (cmd_b0[4] ||
-                            cmd_b1[3:0] == 4'd0 || cmd_b1[3:0] == 4'd4 ||
-                            cmd_b1[3:0] == 4'd5 || cmd_b1[3:0] == 4'd6 ||
-                            cmd_b1[3:0] == 4'd7 ||
-                            (cmd_b1[3:0] == 4'd1 &&
-                             pb_rdata[4:0] != 5'd2  && pb_rdata[4:0] != 5'd6 &&
-                             pb_rdata[4:0] != 5'd13 && pb_rdata[4:0] != 5'd16))));
 reg        pb_skip;                   // next S_SECREAD completion skips the rbuf fetch
 
 // Cell-streaming position (concatenated title-VOB 2048-sector domain = the DVD
@@ -1668,11 +1508,9 @@ localparam S_IDLE      = 6'd0;
 localparam S_INIT      = 6'd1;
 localparam S_SECREAD   = 6'd2;   // gather one 2048 sector (one sd block) -> parse_buf
 localparam S_FETCH     = 6'd3;   // copy parse_buf[fetch_base .. +45] -> rbuf
-localparam S_CHK_VD0   = 6'd4;   // rbuf@0: CD001 + PVD type check
-localparam S_CHK_VD1   = 6'd5;   // rbuf@156: PVD root-dir record
-localparam S_WALK_ROOT = 6'd6;   // rbuf@p: find VIDEO_TS
-localparam S_WALK_VTS  = 6'd7;   // rbuf@p: enumerate VTS_xx_y.VOB, pick largest
-localparam S_FINALIZE  = 6'd8;
+localparam S_FW        = 6'd4;   // a firmware job is open (docs/firmware_model.md §4d)
+// 5, 6, 7: free (S_CHK_VD1 / S_WALK_ROOT / S_WALK_VTS, the mount walk, now firmware job 1)
+// 8: free (S_FINALIZE, firmware since phase 3 job 8)
 localparam S_FINAL2    = 6'd9;
 localparam S_STREAM    = 6'd10;
 localparam S_DONE      = 6'd11;
@@ -1683,143 +1521,73 @@ localparam S_LAT          = 6'd15;   // one-cycle wait, then lat_ret (feature/re
 // Free codes: 14, 29, 30, 45, 47, 51 (the six wait states S_LAT replaced).
 localparam S_FLAT_INIT    = 6'd13;   // whole-file single-extent setup -> S_EXT_LOAD (area pass 2026-09-10)
 // (6'd15 was S_IFO_TSRPT, unreachable, deleted 2026-09-10)
-localparam S_SELECT       = 6'd16;   // scan group table for target VTS
 // PGC / cell-timeline states (Phase 7; appended)
-localparam S_PGC_BEGIN    = 6'd17;   // decide PGC-parse vs linear fallback; read VTSI_MAT
-localparam S_PGC_MAT      = 6'd18;   // parse vts_pgcit ptr -> read VTS_PGCIT sector
+// 16, 17, 34, 48: free (S_SELECT, S_PGC_BEGIN, S_JMP, S_VTSI: phase 3 job 8, §4k)
+
 // Phase-2: the one-shot S_PGC_PGCIT/S_PGC_HDR2/S_CELL_F/S_CELL_L/S_PAL_EMIT
 // states were replaced by the generalized PGCIT path + the sector-crossing
 // walker; their slots are reused (values below).
-localparam S_PGCIT_HDR    = 6'd19;   // nr_of_pgci_srp -> pick/scan an SRP
-localparam S_PGC_HDR      = 6'd20;   // nr_of_cells -> start the P_HDR walk
-localparam S_SRP_FETCH    = 6'd21;   // read SRP[srp_i] (entry_id + pgc_start_byte)
-localparam S_SRP_EVAL     = 6'd22;   // entry match / take -> position the PGC
-localparam S_WALK_RD      = 6'd23;   // walker: address parse_buf (or refill sector)
+
+localparam S_SRP_FETCH    = 6'd21;   // opens JOB_SRP: take want_pgcn, the PGCIT known
+// 6'd22 free (S_SRP_EVAL: firmware since phase 3 job 3)
+//   // entry match / take -> position the PGC
+// 6'd23 free (was S_WALK_RD, firmware since phase 3 job 2)
 localparam S_PGC_DONE     = 6'd24;   // set up cell-mode streaming
 localparam S_CELL_LOAD    = 6'd25;   // BRAM read latency #1 (cf_rd/cl_rd for cell_raddr)
 localparam S_CELL_LOAD2   = 6'd26;   // BRAM read latency #2 -> compute seek target
 localparam S_CELL_SEEK    = 6'd27;   // map a cell's first_sector to an extent + offset
-// Phase-0 ALM reclaim: sync-read wait states for the ext_mem / gmem M10K ports.
+// Phase-0 ALM reclaim: the sync-read wait state for the ext_mem M10K port.
 localparam S_EXT_LOAD     = 6'd28;   // 1-cycle wait: ext_start_q/ext_blocks_q refresh, -> S_STREAM
-localparam S_WALK_CAP     = 6'd31;   // walker: consume one byte (phase dispatch)
-localparam S_PGC_CELLCHK  = 6'd32;   // after hdr/cmd walk: cells valid? / 0-cell follow
+// 6'd31 free (was S_WALK_CAP)
 // Phase-2 menu domain (appended)
 localparam S_STILL        = 6'd33;   // menu still: hold until a jump/seek
-localparam S_JMP_VMGI     = 6'd34;   // parse VMGI@132 (FP) / @200 (VMGM PGCI_UT ptr)
-localparam S_JMP_VTSM     = 6'd35;   // parse VTSI@208 (VTSM PGCI_UT ptr)
-localparam S_UT_HDR       = 6'd36;   // PGCI_UT: nr_of_lus + LU[0].lang_start_byte
-localparam S_LU_EVAL      = 6'd57;   // Phase 4: LU[lu_i] language-match walk
+
+// 6'd57 free (S_LU_EVAL: firmware since phase 3 job 3)
+//   // Phase 4: LU[lu_i] language-match walk
 // Phase-4 DVD-VM (appended)
 localparam S_VM_WAIT      = 6'd37;   // cell-cmd / PGC-end: await the VM verdict
-localparam S_TT_RES       = 6'd38;   // JumpTT: TT_SRPT ptr -> read the entry
-localparam S_TT_RES2      = 6'd39;   // JumpTT: entry -> {vts, vts_ttn} -> scan
+
+
 // VTS_PTT_SRPT resolve (vts_ttn -> pgcn/pgn), so JumpVTS_TT / JumpTT land on
 // the RIGHT title PGC instead of the entry-scan heuristic's SRP[0] (= the main
 // feature). This is what made Matrix's special-feature buttons all play the
 // movie. VTSI_MAT.vts_ptt_srpt @200 -> nr_of_srpts@0, ttu_offset[i] u32 @8+4i,
 // ptt[0] {pgcn u16@0, pgn u16@2} at VTS_PTT_SRPT + ttu_offset. All rel. VTSI.
-localparam S_PTT_MAT      = 6'd40;   // read VTSI@200 -> vts_ptt_srpt ptr
-localparam S_PTT_OFF      = 6'd41;   // read ttu_offset[ttn-1]
-localparam S_PTT_PGC      = 6'd42;   // read ptt[0].pgcn/pgn -> want_pgcn/jpgn
+
 localparam S_RBN_SCAN     = 6'd44;   // sub-cell scrub: find the cell containing seek_rbn_l
 localparam S_ANGLE_SCAN   = 6'd46;   // Phase 9: count the angle-block cells (block_type==1)
-localparam S_MENU_VATR    = 6'd43;   // capture menu aspect (V_ATR@0x100) then read the PGCI_UT
-localparam S_ATTR_RD      = 6'd48;   // Phase 10: address parse_buf @attr_addr (read latency #1)
-localparam S_ATTR_CAP     = 6'd49;   // Phase 10: capture pb_rdata -> track-attr store
+
 // Scrub NAV-align (VOBU snap): before the containing-cell scan, walk forward from
 // the raw scrub target to the first NAV pack (VOBU boundary) so the decoder re-locks
 // on a clean GOP and av_sync anchors on the VOBU-first video PTS. See docs/dvd_nav.md.
 localparam S_NAV_SEEK     = 6'd50;   // extent-walk / issue a 1-block probe read
 localparam S_NAV_CHK      = 6'd52;   // evaluate the NAV signature in rbuf
-// Phase-6 PTT-table load (resident ptt_mem for the current title). Runs off the
-// title-mount attr-sweep resume, BEFORE the PGC parse, for BOTH Auto and jump
-// mounts, then chains to S_PTT_MAT / S_PGC_MAT (ptt_res_tt).
-localparam S_PTTLD_MAT    = 6'd53;   // entered after VTSI@200 shadow: vts_ptt_srpt ptr
-localparam S_PTTLD_HDR    = 6'd54;   // nr_of_srpts@0 + last_byte@4 -> read ttu offsets
-localparam S_PTTLD_OFF    = 6'd55;   // ttu_offset[ttn-1]/[ttn] -> nr_ptt, launch P_PTT
-localparam S_PTTLD_DONE   = 6'd56;   // re-fetch the resume field (@200 / @204) -> S_PTT_MAT / S_PGC_MAT
-localparam S_CHK_RAW      = 6'd58;   // raw MODE2/2352 (VCD/SVCD .bin) signature probe
 localparam S_ANGLE_PRE    = 6'd59;   // hold the angle pick until the VM's PRE has run
 localparam S_ANGLE_PICK   = 6'd60;   // load the effective angle's cell
-localparam S_TMAP         = 6'd61;   // Phase 8b: time -> sector through VTS_TMAPT (issue #127)
 // (6'd61 was S_ANGLE_VOB, declared with the angle snap and never entered: the
 //  VOB_ID learn lives in the S_CELL_LOAD2 arm plus S_NAV_SEEK*/S_NAV_VOB.)
 localparam S_NAV_VOB      = 6'd62;   // NAV pack found: check its vobu_vob_idn
-// S_WAV_HDR took 6'd59 before the rebase; the angle work (PR #101) had claimed
-// 59/60/62 meanwhile, so it moves to the one code still free in the 6-bit space.
-localparam S_WAV_HDR      = 6'd63;   // RIFF/WAVE chunk walk (fmt/data) over sector 0
-localparam S_VMG_CAT      = 6'd14;   // capture VMGI vmg_category (region mask, byte 0x23)
+
 
 reg [5:0]  state;
 reg [5:0]  fetch_ret;   // state to enter after S_FETCH
 reg [5:0]  lat_ret;     // state to enter after the S_LAT one-cycle wait
 reg [10:0] fetch_base;  // parse_buf offset the shadow starts at
-reg [10:0] vmgcat_base; // the fetch S_VMG_CAT resumes after the region-mask capture (132 FP / 200 VMGM)
+
 reg [5:0]  fi;          // fetch byte counter
 reg        fi_cap_v;
 reg [5:0]  fi_cap;
-// SECTOR-CROSSING SHADOW FETCH (straddle audit). The 45-byte rbuf shadow is copied
-// from parse_buf starting at fetch_base; when a copied byte index (fetch_base+fi)
-// runs past offset 2047 the byte lives in the NEXT sector, so the fetch refills
-// parse_buf with sec_lba+1 and resumes with fetch_xw=1 (reads at fetch_base+fi-2048)
-// -- instead of the old wrap-to-parse_buf[0] which read GARBAGE. This makes every
-// IFO field read at an arbitrary byte offset straddle-safe (SRP srp_pgc_start@4-7,
-// VTS_PTT_SRPT / TT_SRP entries, and the PGC header pre-walk bytes @2/@3/@4-7), so
-// e.g. a menu PGC whose header starts in the last few bytes of a sector no longer
-// dead-ends. FETCH_N(45) < 2048 so a shadow spans at most two sectors. See
-// docs/dvd_nav.md "Sector-straddle audit".
-reg        fetch_xw;    // fetch is continuing in the NEXT sector (wrapped)
-reg        fetch_cross; // a cross-refill is in progress (S_SECREAD resumes S_FETCH, keeps fi)
-reg [5:0]  fi_save;     // fi latched at the straddle point (restored after the refill)
+// (The sector-crossing fetch went with the last parse that could cross: the pump's two
+// windows, base 0 and 0x40F, end inside the sector. The firmware's rd_fetch has its own.)
 
 // SECTOR-ADDRESS UNIT (feature/reader-slim). Every parse read names its sector
 // as base + offset; S_SECREAD issues sd_lba <= sec_base + sec_off, so the ~37
-// read sites share ONE adder instead of each carrying their own. (It was a
-// sec_lba register written with the finished sum at each site.) A site that also
-// loaded pit_sec / pgc_sec / ptt_srpt_lba / tm_sec with the same sum sets a flag
-// instead; the flagged register takes the sum on the next cycle at the top of
-// the clocked block, whichever branch then runs, so a seek that pre-empts the
-// read still sees it loaded. Nothing reads those four registers on that cycle.
+// read sites shared ONE adder instead of each carrying their own (most of them are
+// firmware READs now, §4d).
 reg [31:0] sec_base, sec_off;
 wire [31:0] sec_sum_w = sec_base + sec_off;
-reg        ld_pit, ld_pgc, ld_ptt, ld_tm;
 
-// IFO header gate (audit 8, docs/dvd_nav.md "IFO header gate and .BUP fallback").
-// The five reads of an IFO's sector 0 (First Play / VMGM / JumpTT on the VMGI,
-// S_PGC_BEGIN on the title VTSI, S_SELECT's VTSM branch) arm hdr_chk with the
-// kind of IFO they expect. While that read streams in, bytes 0..11 are compared
-// against "DVDVIDEO-VMG" / "DVDVIDEO-VTS" (zero cycles: the compare rides the
-// parse_buf write). At the read's completion a mismatch re-issues the same read
-// from the file's .BUP; the owning base register only moves to the BUP once the
-// BUP has passed the same check, so every later read of that IFO (tables, TMAP,
-// PTT reloads, UT walk) follows it. BUP bad too, or no BUP: re-read the IFO and
-// parse it exactly as a reader without the gate would. Why the magic: the Main
-// zero-fills a sector it cannot read (no error reaches the fabric), and this is
-// libdvdnav's ifoOpenVMGI/ifoOpenVTSI rule. Table damage BEHIND a good header is
-// not retried here (nor in libdvdnav); the Main mirrors IFO<->BUP sectors on a
-// read failure for physical discs (docs/physical_disc.md).
-localparam [1:0] HC_NONE = 2'd0, HC_VMG = 2'd1, HC_TT = 2'd2, HC_MNU = 2'd3;
-reg [1:0]  hdr_chk;     // this S_SECREAD is an IFO sector-0 read of this kind
-reg        hdr_try;     // ...and is the .BUP retry
-reg        hdr_bad;     // a magic byte mismatched during the current read
-wire [3:0] hdr_ba  = sd_buff_addr[3:0];
-wire       hdr_vmg = (hdr_chk == HC_VMG);
-wire [7:0] hdr_exp = (hdr_ba == 4'd0) ? "D" : (hdr_ba == 4'd1) ? "V" :
-                     (hdr_ba == 4'd2) ? "D" : (hdr_ba == 4'd3) ? "V" :
-                     (hdr_ba == 4'd4) ? "I" : (hdr_ba == 4'd5) ? "D" :
-                     (hdr_ba == 4'd6) ? "E" : (hdr_ba == 4'd7) ? "O" :
-                     (hdr_ba == 4'd8) ? "-" : (hdr_ba == 4'd9) ? "V" :
-                     (hdr_ba == 4'd10) ? (hdr_vmg ? "M" : "T")
-                                       : (hdr_vmg ? "G" : "S");
-wire       hdr_byte_bad = (BUP_EN != 0) && (hdr_chk != HC_NONE) &&
-                          state == S_SECREAD && sd_buff_wr &&
-                          sd_buff_addr[13:4] == 10'd0 && hdr_ba < 4'd12 &&
-                          sd_buff_dout != hdr_exp;
-// The fallback for the armed kind, and the IFO it stands in for (revert target).
-wire [31:0] hdr_bup = hdr_vmg ? vmgi_bup_lba :
-                      (hdr_chk == HC_TT) ? eff_bup_lba : jmp_bup_lba;
-wire [31:0] hdr_own = hdr_vmg ? vmgi_lba :
-                      (hdr_chk == HC_TT) ? eff_ifo_lba : jmp_ifo_lba;
+// (The IFO header gate, audit 8, is the firmware's since phase 3 job 8: dvd/fw/rd_sel.h.)
 // Transport/VM seek executes at a block boundary. Phase-B additions: a
 // NATURAL seek (snat_l) also waits for the stream to be delivered (nat_drained,
 // bounded by DRAIN_WD); and ~jump_pending makes the "jump outranks seek" rule
@@ -1841,13 +1609,10 @@ wire       jump_go = jump_pending && ~blk_inflight &&
                      (state == S_STREAM || state == S_DONE ||
                       state == S_STILL  || state == S_VM_WAIT);
 reg        sd_ack_d;
-reg [31:0] vd_lba;      // volume-descriptor scan cursor
 
 reg        iso_mode;
 reg        iso_error;
 
-reg [31:0] dir_lba;     // 2048-LBA of the current directory sector
-reg [31:0] dir_remain;  // bytes remaining in the whole directory
 reg [11:0] p;           // byte offset of the current record within the sector
 
 reg [6:0]  strm_idx;    // current extent (absolute)
@@ -1878,12 +1643,9 @@ reg [11:0] raw_wcnt;       // compact cache write index within the current block
                            // (shared by cdda_mode — the two are exclusive)
 
 // =========================================================================
-// WAV / CD-DA mode (feature/wav-audio; golden: tools/wav_ref.py). The chunk
-// walk runs over the resident sector-0 parse_buf via the rbuf shadow fetch
-// (24 bytes read per record: ckid+cksize+the fmt body). Every examined record
-// must start at offset <= 2002 so the 45-byte shadow can never cross into
-// sector 1 (a cross would swap parse_buf's resident sector mid-walk); the
-// golden model rejects at the same bound. Playback filters the cache WRITE
+// WAV / CD-DA mode (feature/wav-audio; golden: tools/wav_ref.py). The mount job
+// walks the RIFF chunks and writes the payload window (dvd/fw/rd_mount.h,
+// docs/firmware_model.md §4l). Playback filters the cache WRITE
 // side exactly like the raw deblocker: a byte is kept iff its absolute file
 // position is in [cdda_astart, wav_dend), compacted through raw_wcnt.
 // cdda_astart = data payload start at mount; recomputed at each linear seek
@@ -1894,71 +1656,14 @@ reg [11:0] raw_wcnt;       // compact cache write index within the current block
 reg        cdda_mode;      // accepted RIFF/WAVE PCM image
 reg [1:0]  cdda_fs;        // nco_fs encoding: 0=44.1 kHz, 1=48 kHz
 reg        wav_bad;        // RIFF/WAVE seen but unsupported shape
-reg [11:0] wav_off;        // chunk-walk cursor (sector-0 byte offset)
-reg        wav_fmt_seen;   // a fmt chunk has been parsed
-reg        wfmt_good;      // ...and it read PCM/2ch/16-bit/44.1k-or-48k
-reg [1:0]  wfmt_fs;        // its rate, nco_fs-encoded
 reg [11:0] wav_doff;       // data payload start (sector-0 byte offset)
 reg [31:0] wav_dend;       // data payload end (absolute byte, pair-truncated)
 reg [31:0] cdda_astart;    // first byte the cache write keeps (see above)
-
-// chunk-record field taps (rbuf shadow fetched at wav_off)
-wire [31:0] wav_cksz    = {rbuf[7], rbuf[6], rbuf[5], rbuf[4]};
-wire        wav_is_fmt  = (rbuf[0]=="f") && (rbuf[1]=="m") &&
-                          (rbuf[2]=="t") && (rbuf[3]==" ");
-wire        wav_is_data = (rbuf[0]=="d") && (rbuf[1]=="a") &&
-                          (rbuf[2]=="t") && (rbuf[3]=="a");
-wire [15:0] wav_ftag    = {rbuf[9],  rbuf[8]};
-wire [15:0] wav_fch     = {rbuf[11], rbuf[10]};
-wire [31:0] wav_frate   = {rbuf[15], rbuf[14], rbuf[13], rbuf[12]};
-wire [15:0] wav_fbits   = {rbuf[23], rbuf[22]};
-wire        wav_rate_ok = (wav_frate == 32'd44100) || (wav_frate == 32'd48000);
-wire        wav_fmt_ok  = (wav_ftag == 16'd1) && (wav_fch == 16'd2) &&
-                          (wav_fbits == 16'd16) && wav_rate_ok;
-// next record offset (RIFF pad rule: odd cksize advances one extra byte)
-wire [31:0] wav_next    = {20'd0, wav_off} + 32'd8 + wav_cksz +
-                          {31'd0, wav_cksz[0]};
 
 // ---- S_STREAM request address (area pass 2026-09-10) ---------------------------
 wire [31:0] sd_base_w = cell_mode ? (menu_dom ? menu_base_blk : (ext_start_q - seek_cum))
                                   : ext_start_q;
 wire [31:0] sd_off_w  = cell_mode ? play_blk : strm_blk;
-
-// ---- PGC-window walk address (area pass 2026-09-10) ----------------------------
-// Seven walk starts computed `pgc_sec + ((pgc_off + OFF) >> 11)` and
-// `(pgc_off + OFF) & 0x7FF` each with their own 17-bit and 32-bit adders, OFF
-// being one of six offsets. Quartus muxes results across FSM states, never
-// the operators, so this was seven adder pairs. The offset is a function of
-// the state / walker phase the site sits in, so select it once and share the
-// pair. Every site latches the wires in the same cycle it used to compute the
-// expression, from the same registers, so the values are identical (the two
-// 12-bit-wide originals cannot exceed 2^12 either: pgc_off < 2048 and
-// OFF <= 156).
-wire [15:0] pgc_woff   = (state == S_PGC_HDR)     ? 16'd12 :
-                         (state == S_PGC_CELLCHK) ? cell_pb_off16 :
-                         (wphase == P_SUBP)       ? 16'd156 :    // ACTL+SUBP walk done -> header
-                         (wphase == P_HDR)        ? ((cmd_tbl_off != 16'd0) ? cmd_tbl_off
-                                                                            : prog_map_off16) :
-                                                    prog_map_off16;      // P_CMDH / P_CMD
-wire [16:0] pgc_wsum   = {6'b0, pgc_off} + {1'b0, pgc_woff};
-wire [31:0] walk_sec_w = pgc_sec + {15'b0, pgc_wsum[16:11]};
-wire [10:0] walk_off_w = pgc_wsum[10:0];
-
-// Data payload window, computed in 35-bit arithmetic and CLAMPED TO EOF, then
-// truncated to a whole L/R pair. Both guards are load-bearing:
-//   * a STREAMING writer emits cksize = 0xFFFFFFFF (the length is not known
-//     when the header is written). A bare 32-bit end = off+8+cksize WRAPS to a
-//     tiny value, so the file would play ~nothing.
-//   * a TRUNCATED/over-claiming file would otherwise keep streaming past EOF
-//     into the framework's block padding = a burst of noise at the end.
-// The pair truncation is relative to the payload START (not to 0), so the
-// window can never end mid-sample-pair whichever guard bound it.
-wire [34:0] wav_doff_n  = {23'd0, wav_off} + 35'd8;
-wire [34:0] wav_end_raw = wav_doff_n + {3'd0, wav_cksz};
-wire [34:0] wav_eof     = (|file_size[63:35]) ? 35'h7FFFFFFFF : file_size[34:0];
-wire [34:0] wav_end_cl  = (wav_end_raw > wav_eof) ? wav_eof : wav_end_raw;
-wire [34:0] wav_len_cl  = wav_end_cl - wav_doff_n;
-wire [34:0] wav_end_pt  = wav_doff_n + {wav_len_cl[34:2], 2'b00};
 
 // Linear-transport seek math (combinational off the latched target; consumed
 // by the !cell_mode seek_jump branch). Raw mode: a target file block r maps to
@@ -1980,23 +1685,18 @@ wire [11:0] ls_pos   = (ls_phase == 11'd0) ? 12'd0
                                            : (12'd2352 - {1'b0, ls_phase});
 
 // parse_buf read address (combinational; 1-cycle latency to pb_rdata). The
-// walker addresses parse_buf directly at walk_off during S_WALK_RD; every
-// other state goes through the rbuf shadow fetch.
-// Shadow byte index (may run past 2047 into the next sector; the fetch refills
-// parse_buf and sets fetch_xw so the wrapped bytes read the correct next-sector
-// offset). fb_fi is 12-bit (max fetch_base 2047 + fi 45 = 2092).
-wire [11:0] fb_fi      = {1'b0, fetch_base} + {6'b0, fi};
-wire [11:0] fb_fi_sub  = fb_fi - 12'd2048;   // wrapped offset (fb_fi in 2048..2092)
-wire [10:0] fb_fi_wrap = fb_fi_sub[10:0];
-wire [10:0] pb_raddr = (state == S_WALK_RD)  ? walk_off  :
-                       (state == S_ATTR_RD)  ? attr_addr :
-                       // SECTOR-CROSSING SHADOW FETCH: while wrapped, the shadow
-                       // reads the NEXT resident sector at (fb_fi-2048); otherwise
-                       // the in-sector byte. fb_fi>2047 with fetch_xw==0 is the
-                       // pre-cross cycle (its data is discarded before the detour)
-                       // -> clamp to 0 so the index stays inside parse_buf.
-                       fetch_xw            ? fb_fi_wrap :
-                       (fb_fi <= 12'd2047) ? fb_fi[10:0] : 11'd0;
+// firmware window (S_FW) addresses it directly; every other state
+// goes through the rbuf shadow fetch.
+wire       fw_pb_ok = fw_own && (state == S_FW);   // the window owns the read port
+// GO_DONE_ERR: decoded here because pgc_error is a one-cycle pulse whose default
+// (0) is assigned after the window block; the RTL set it in the cycle it entered S_DONE.
+// pgc_loaded with the GO of a PGC that has only commands is the same shape (job 6).
+wire       fw_go_w   = rw_stb && !rw_ack && rw_addr[13] && rw_we && fw_own &&
+                       rw_addr[12:2] == 11'h003 && state == S_FW;
+wire       fw_go_err = fw_go_w && rw_wdata[7:0] == GO_DONE_ERR;
+wire       fw_go_ld  = fw_go_w && (rw_wdata[7:0] == GO_STUB || rw_wdata[7:0] == GO_FP);
+wire [10:0] pb_raddr = (state == S_FW)       ? rw_addr[12:2] + {9'd0, rw_ph[1:0]} :   // window
+                                              fetch_base + {5'd0, fi};
 always @(posedge clk) pb_rdata <= parse_buf[pb_raddr];
 
 // Cell list BRAM: synchronous read (cell_raddr -> cf_rd/cl_rd/cm_rd) + a
@@ -2019,86 +1719,18 @@ always @(posedge clk) begin
     cur_cell_start <= cs_rd;
 end
 
-// Extent + group tables: synchronous read ports (M10K). ext_mem tracks the
-// streaming cursor strm_idx (1-cycle latency; S_EXT_LOAD covers it); gmem tracks
-// the S_SELECT scan cursor sel_i (an S_LAT wait covers it).
+// Extent table: synchronous read port (M10K), tracking the streaming cursor strm_idx
+// (1-cycle latency; S_EXT_LOAD covers it).
 always @(posedge clk) begin
     ext_start_q  <= ext_mem[strm_idx][63:32];
     ext_blocks_q <= ext_mem[strm_idx][31:0];
-    gmem_q       <= gmem[sel_i];
 end
-wire [7:0]  gq_vts     = gmem_q[149:142];
-wire [6:0]  gq_base    = gmem_q[141:135];
-wire [6:0]  gq_cnt     = gmem_q[134:128];
-wire [31:0] gq_ifo_lba = gmem_q[127:96];
-wire [31:0] gq_mnu_lba = gmem_q[95:64];
-wire [31:0] gq_mnu_blk = gmem_q[63:32];
-wire [31:0] gq_bup_lba = gmem_q[31:0];
 
 // -------------------------------------------------------------------------
 // Field taps - all read the 45-byte shadow (cheap async), NOT parse_buf
 // -------------------------------------------------------------------------
-wire        cd001 = (rbuf[1]=="C") && (rbuf[2]=="D") && (rbuf[3]=="0") &&
-                    (rbuf[4]=="0") && (rbuf[5]=="1");
-wire [7:0]  vd_type = rbuf[0];
-
-// Raw MODE2/2352 image signature at file byte 0 (shadow of block 0): the
-// 12-byte CD sector sync 00 FF*10 00 + mode byte 2 @15. Block-aligned, so the
-// probe is free; a DVD ISO has zeros at LBA 0 and can never false-fire.
-wire raw2352 = (rbuf[0]==8'h00) && (rbuf[1]==8'hFF) && (rbuf[2]==8'hFF) &&
-               (rbuf[3]==8'hFF) && (rbuf[4]==8'hFF) && (rbuf[5]==8'hFF) &&
-               (rbuf[6]==8'hFF) && (rbuf[7]==8'hFF) && (rbuf[8]==8'hFF) &&
-               (rbuf[9]==8'hFF) && (rbuf[10]==8'hFF) && (rbuf[11]==8'h00) &&
-               (rbuf[15]==8'h02);
-// RIFF/CDXA wrapper (extracted AVSEQnn.DAT files): 44-byte RIFF header, then
-// raw 2352-byte sectors. Handled by pre-loading raw_pos so the header bytes
-// count as the tail of a phantom sector (positions 2308..2351, never in the
-// pass window) and byte 44 lands on position 0.
-wire riff_cdxa = (rbuf[0]=="R") && (rbuf[1]=="I") && (rbuf[2]=="F") &&
-                 (rbuf[3]=="F") && (rbuf[8]=="C") && (rbuf[9]=="D") &&
-                 (rbuf[10]=="X") && (rbuf[11]=="A");
-// RIFF/WAVE PCM image (.wav file, or the Main's synthetic-header view of a
-// physical audio CD). Probed AFTER riff_cdxa (both are RIFF; the form tag
-// disambiguates), handled by the S_WAV_HDR chunk walk.
-wire riff_wave = (rbuf[0]=="R") && (rbuf[1]=="I") && (rbuf[2]=="F") &&
-                 (rbuf[3]=="F") && (rbuf[8]=="W") && (rbuf[9]=="A") &&
-                 (rbuf[10]=="V") && (rbuf[11]=="E");
-
-// directory record (rbuf shadow starts at the record) - also used for the PVD
-// root record when the shadow is fetched at offset 156
-wire [7:0]  rec_len_b   = rbuf[0];
-wire [31:0] rec_extlba  = {rbuf[5], rbuf[4], rbuf[3], rbuf[2]};
-wire [31:0] rec_datalen = {rbuf[13],rbuf[12],rbuf[11],rbuf[10]};
-wire [7:0]  rec_flags   = rbuf[25];
-wire [7:0]  rec_namelen = rbuf[32];
-wire        is_dir      = rec_flags[1];
-
-wire [11:0] sec_bytes   = (dir_remain > 32'd2048) ? 12'd2048 : dir_remain[11:0];
-wire        rec_ok      = (rec_len_b != 8'd0) &&
-                          ((p + rec_len_b) <= sec_bytes) &&
-                          ((p + 12'd33)    <= sec_bytes);
-
-wire name_is_videots =
-      (rec_namelen==8'd8) && is_dir &&
-      rbuf[33]=="V" && rbuf[34]=="I" && rbuf[35]=="D" && rbuf[36]=="E" &&
-      rbuf[37]=="O" && rbuf[38]=="_" && rbuf[39]=="T" && rbuf[40]=="S";
-
-// VIDEO_TS.IFO (the VMGI) file record - latched to find the TT_SRPT.
-// "VIDEO_TS.IFO" = rbuf[33..44]; .BUP differs at [42..44] so this is exact
-// (and VIDEO_TS.BUP, the VMGI backup, is matched on its own below).
-wire name_is_vmgi_pfx =
-      !is_dir &&
-      rbuf[33]=="V" && rbuf[34]=="I" && rbuf[35]=="D" && rbuf[36]=="E" &&
-      rbuf[37]=="O" && rbuf[38]=="_" && rbuf[39]=="T" && rbuf[40]=="S" &&
-      rbuf[41]==".";
-wire name_is_vmgi_ifo =
-      name_is_vmgi_pfx && rbuf[42]=="I" && rbuf[43]=="F" && rbuf[44]=="O";
-// VIDEO_TS.VOB = VMGM_VOBS, the VMG menu VOB (Phase-2 disc menus).
-wire name_is_vmgm_vob =
-      name_is_vmgi_pfx && rbuf[42]=="V" && rbuf[43]=="O" && rbuf[44]=="B";
-// VIDEO_TS.BUP = the VMGI backup (audit 8: the IFO header gate's fallback).
-wire name_is_vmgi_bup =
-      name_is_vmgi_pfx && rbuf[42]=="B" && rbuf[43]=="U" && rbuf[44]=="P";
+// (The ISO9660 directory-record and VIDEO_TS name decode moved to the firmware's
+// mount job with the walk: dvd/fw/rd_mount.h, docs/firmware_model.md §4d.)
 
 // NAV-pack (NV_PCK / VOBU-first pack) signature, checked in the sector's
 // shadow (rbuf @fetch_base=0): pack start 00 00 01 BA @0 (every PS
@@ -2122,83 +1754,11 @@ wire        nav_in_blk = (nav_pbcat[15:14] != 2'b00);
 wire [31:0] nav_step   = (nav_in_blk && nav_ilvuea != 32'd0)
                          ? (nav_ilvuea + 32'd1) : 32'd1;
 
-// IFO big-endian field taps (rbuf shadow fetched at the relevant offset)
-wire [31:0] tt_srpt_ptr = {rbuf[0], rbuf[1], rbuf[2], rbuf[3]};   // VMGI@196
-wire [15:0] nr_of_srpts = {rbuf[0], rbuf[1]};                     // TT_SRPT@0
-
-// PGC big-endian field taps. Reads set fetch_base to the field's byte offset so
-// the field lands in the low shadow bytes. A field that straddles the sector end
-// is fetched correctly: S_FETCH refills parse_buf with the next sector and
-// resumes (fetch_cross / fetch_xw), so any fetch_base is safe.
-wire [31:0] vts_pgcit_ptr  = {rbuf[0], rbuf[1], rbuf[2], rbuf[3]};   // VTSI_MAT@204 / @208 / VMGI@200/@132
-wire [15:0] nr_pgci_srp    = {rbuf[0], rbuf[1]};                     // PGCIT@0 (shadow@pit_off)
-wire [7:0]  nr_of_cells_b   = rbuf[3];                               // PGC@3 (shadow@pgc_off)
-// SRP taps (shadow fetched at the SRP's byte offset): entry_id u8@0 (menu
-// PGCITs: bit7=entry PGC, low nibble = menu type; title PGCITs: title nr),
-// pgc_start_byte BE u32 @4 (rel. to the PGCIT start).
-wire [7:0]  srp_entry_id    = rbuf[0];
-wire [31:0] srp_pgc_start   = {rbuf[4], rbuf[5], rbuf[6], rbuf[7]};
-// PGCI_UT taps (shadow fetched at the UT start): nr_of_lus u16@0; LU[0]@8 =
-// {lang u16, ext u8, exists u8, lang_start_byte u32@12 rel. to the UT}.
-// Phase 4 (spec-hardening): multi-LU UTs are walked matching the player
-// language against each LU's lang_code (libdvdnav get_MENU_PGCIT semantics:
-// exact u16 match, LU[0] fallback). Single-LU UTs take LU[0] directly — the
-// pre-Phase-4 path, bit-identical.
-wire [15:0] ut_nr_lus       = {rbuf[0], rbuf[1]};
-wire [31:0] ut_lu0_start    = {rbuf[12], rbuf[13], rbuf[14], rbuf[15]};
-// S_LU_EVAL taps (the shadow then holds ONE 8-byte LU descriptor):
-// lang u16@0 (aliases the ut_nr_lus byte positions), start u32@4 (rbuf_be32_4).
-wire [15:0] lu_lang         = {rbuf[0], rbuf[1]};
+// (The IFO field taps went to the firmware with the parses that read them, phase 3 of
+// docs/firmware_model.md: it reads each field from the window, dvd/fw/rd*.h.)
 // Player menu language = SPRM0 (the OSD "Player Language" setting, threaded
 // in as the lu_lang_pref port; emu drives dvd_vm.cfg_lang with the same code
 // so the VM's SPRM0/16/18 reads always agree with the LU pick).
-// VTS_PTT_SRPT resolve taps: pgcn = nr_pgci_srp (rbuf@0-1), pgn @2-3 (BE u16).
-wire [15:0] ptt_pgn         = {rbuf[2], rbuf[3]};
-// Phase 6 exact PTT: byte offset of ptt[part-1] = ttu_off (in vts_pgcit_ptr,
-// reused during S_PTT_OFF) + 4*(jptt_l-1). jptt_l 0/1 -> ptt[0].
-wire [20:0] eff_ptt_off     = vts_pgcit_ptr[20:0] +
-                              ((jptt_l > 11'd1) ? {8'd0, (jptt_l - 11'd1), 2'b00}
-                                                : 21'd0);
-// PTT-load taps: VTS_PTT_SRPT last_byte@4 / ttu_offset[ttn]@(shadow+4) = rbuf[4..7]
-// (BE u32). tt_srpt_ptr (rbuf[0..3]) doubles as ttu_offset[ttn-1].
-wire [31:0] rbuf_be32_4     = {rbuf[4], rbuf[5], rbuf[6], rbuf[7]};
-// Phase 8b (issue #127) S_TMAP address math. tmap_offset[pgcn-1] sits at
-// TMAPT+8+4*(pgcn-1); entry j at the map header +4+4j (j = k-1, clamped to the
-// last entry; k = 0 reads entry 0 as its hi bracket).
-wire [17:0] tm_tab_off  = 18'd8 + {cur_pgcn[15:0] - 16'd1, 2'b00};
-wire [15:0] tm_ent_j    = (tm_k == 16'd0)        ? 16'd0
-                        : (tm_k > tm_nent)        ? (tm_nent - 16'd1)
-                        :                            (tm_k - 16'd1);
-wire [18:0] tm_ent_byte = {8'd0, tm_off} + 19'd4 + {1'b0, tm_ent_j, 2'b00};
-// restoring divide step (TM_QDIV): shift the next dividend bit in, try tmu
-wire [9:0]  tm_qd_try   = {tm_rem, tm_acc[39]};
-wire        tm_qd_ge    = (tm_qd_try >= {2'd0, tm_tmu});
-wire [8:0]  tm_qd_sub   = tm_qd_try[8:0] - {1'b0, tm_tmu};
-wire [8:0]  tm_qd_rem   = tm_qd_try[8:0];
-
-wire pfx_vts = rbuf[33]=="V" && rbuf[34]=="T" && rbuf[35]=="S" && rbuf[36]=="_";
-wire sfx_vob = rbuf[41]=="." && rbuf[42]=="V" && rbuf[43]=="O" && rbuf[44]=="B";
-wire        is_vts_vob = (rec_namelen>=8'd12) && !is_dir && pfx_vts && sfx_vob;
-
-// VTS_xx_0.IFO (the per-title VTSI) file record - latched per VTS to find its PGC.
-// "VTS_01_0.IFO" occupies rbuf[33..44] (12 chars) exactly within the shadow.
-wire name_is_vts_ifo =
-      (rec_namelen>=8'd12) && !is_dir && pfx_vts &&
-      rbuf[39]=="_" && rbuf[40]=="0" && rbuf[41]=="." &&
-      rbuf[42]=="I" && rbuf[43]=="F" && rbuf[44]=="O";
-// VTS_xx_0.BUP, the VTSI backup (audit 8). Same shape as the IFO matcher.
-wire name_is_vts_bup =
-      (rec_namelen>=8'd12) && !is_dir && pfx_vts &&
-      rbuf[39]=="_" && rbuf[40]=="0" && rbuf[41]=="." &&
-      rbuf[42]=="B" && rbuf[43]=="U" && rbuf[44]=="P";
-wire [7:0]  vts_num    = (rbuf[37]-8'h30)*8'd10 + (rbuf[38]-8'h30);
-wire [7:0]  part_num   = rbuf[40]-8'h30;
-
-wire [31:0] rec_startblk = rec_extlba;                        // 2048-sector LBA
-wire [31:0] rec_blocks   = (rec_datalen + 32'd2047) >> 11;    // ceil(bytes/2048)
-
-wire [31:0] root_lba = rec_extlba;   // when shadow fetched at PVD offset 156
-wire [31:0] root_len = rec_datalen;
 
 // =========================================================================
 // parse_buf write (during navigation sector reads)
@@ -2412,111 +1972,14 @@ wire        tk_in   = tk_ok || tk_land;
 wire [31:0] tk_dst  = tk_ok ? tk_tgt : tk_bnd;
 
 // =========================================================================
-// cell list write (from the P_CELL walker: first_sector completes at entry
-// byte 11, last_sector + meta at byte 23) - dedicated blocks so the arrays
-// map to M10K, not async register files.
+// cell list write. The cell walk (dvd/fw/rd_walk.h) computes every value: the prefix
+// sum, the angle-block siblings, the still heuristic and the frame rounding, whose
+// rationale moved there with it. Dedicated blocks so the arrays map to M10K.
 // =========================================================================
-// libdvdnav still heuristic, evaluated as cell byte 23 (last_sector) lands.
-// cellf_rbn/lv_c/pb_c were captured earlier in the same 24 B record.
-// ★ A MULTI-ANGLE BLOCK OCCUPIES ONE SLOT ON THE TIMELINE, NOT N.
-// cm_cat_c is this cell's category byte, captured at record byte 0 and so
-// already valid at byte 11 where the prefix sum is written. A SIBLING angle cell
-// (block_type==1 with block_mode 2 IN or 3 LAST) is an ALTERNATIVE rendering of
-// the same span of film as the block's first cell -- the viewer sees one of
-// them, never both -- so it must inherit that cell's start time and add NOTHING
-// to the running total.
-// MEASURED on "Grave of the Fireflies" (VTS_01 PGC1, 13 back-to-back 2-angle
-// pairs = the whole film): summing every cell ran the elapsed readout to
-// 2:58:45 on a 1:30:03 title, and because a block's two cells OVERLAP in RBN
-// (chapter 1 is cell 0 at 0..339620 and cell 1 at 457..340206), seek_time's
-// nearest-at-or-below rule picked the SIBLING for any target past sector 457 and
-// published its start -- 8:00, chapter 1's own length. That is the field report
-// "+8 minutes when seeking during the beginning chapter", to the second.
-// Giving the siblings the same start makes that pick HARMLESS instead of wrong,
-// which is why seek_time itself needs no change.
-// (`dvd_iso_reader.sv` has carried "multi-angle blocks over-count -- documented
-// limitation" since Phase 11; this is that limitation removed.)
-wire       cw_sibling  = (cm_cat_c[5:4] == 2'd1) && (cm_cat_c[7:6] >= 2'd2);
-wire       cw_blk_first= (cm_cat_c[5:4] == 2'd1) && (cm_cat_c[7:6] == 2'd1);
-wire [31:0] cell_last_w = {wacc, pb_rdata};                 // last_sector @20
-wire [31:0] cell_sz_w   = cell_last_w - cellf_rbn;          // content size (sectors);
-                                                            // cellf_rbn = first_sector @8
-wire        heur_hit_w  = (cell_last_w == lv_c) && (cell_sz_w < 32'd1024) &&
-                          (pb_c != 16'd0) && (cell_sz_w <= (32'd30 * {16'd0, pb_c}));
-// The heuristic still byte clamps at 254 (255 would alias the INDEFINITE
-// hold - a latent bug while pb_c capped at 255); the stored heur flag lets
-// the timed-still load use the full 16-bit duration instead.
-wire [7:0]  eff_still_w = (cm_still_c != 8'd0) ? cm_still_c
-                          : (heur_hit_w ? ((pb_c > 16'd254) ? 8'd254 : pb_c[7:0])
-                                        : 8'd0);
-wire        heur_flag_w = (cm_still_c == 8'd0) && heur_hit_w;
-// Phase 11: per-cell start-time PREFIX SUM. pt_c captures this cell's full
-// playback_time (@4..7, BCD dvd_time incl. the rate|frames byte); run_eltm
-// carries the sum of all PRIOR cells' durations (rate-aware frame carry via
-// bcd_time_add, so truncation can't accumulate). Self-initializing: cell 0
-// stores 0 and seeds run_eltm, so no extra reset state in the walk.
-reg  [31:0] pt_c;                     // this cell's playback_time (BCD)
-// ONE BCD hh:mm:ss -> seconds converter, clamped at the C_PBTM spec maximum
-// 9:59:59 = 35,999 s (reachable only by garbage BCD digits). It serves the two
-// places a playback_time becomes seconds, which never run at once: Auto's
-// longest-PGC scan (dur_scan, S_PGC_HDR, the PGC header's @4..6 in rbuf) and each
-// cell record of the P_CELL walk (@4/@5 already latched in pt_c, @6 in pb_rdata
-// on the cell_bi == 6 cycle). Until feature/reader-slim each had its own
-// multiplier tree; the old P_CELL form, (hh_hi*10 + hh_lo)*3600 + ..., is exactly
-// this sum, because its 8-bit intermediates (<= 165) never overflowed.
-wire [7:0]  bcd_hh      = dur_scan ? rbuf[4] : pt_c[31:24];
-wire [7:0]  bcd_mm      = dur_scan ? rbuf[5] : pt_c[23:16];
-wire [7:0]  bcd_ss      = dur_scan ? rbuf[6] : pb_rdata;
-wire [19:0] bcd_secs_w  = ({16'd0, bcd_hh[7:4]} * 20'd36000) + ({16'd0, bcd_hh[3:0]} * 20'd3600) +
-                          ({16'd0, bcd_mm[7:4]} * 20'd600)   + ({16'd0, bcd_mm[3:0]} * 20'd60)   +
-                          ({16'd0, bcd_ss[7:4]} * 20'd10)    +  {16'd0, bcd_ss[3:0]};
-wire [15:0] bcd_secs_cl = (bcd_secs_w > 20'd35999) ? 16'd35999 : bcd_secs_w[15:0];
-reg  [31:0] run_eltm;                 // running duration sum (BCD)
-// The START of the angle block currently being walked, latched at its
-// block-FIRST cell. A sibling must publish THIS, not the running total: the
-// total has already advanced past the block-first cell's own duration by the
-// time the sibling's record is written, so publishing it hands the sibling the
-// start of the NEXT block.
-// ⚠ That was the first cut of this fix, and it produced a preview clock frozen
-// at exactly one chapter's length: seek_time picks the sibling (nearest
-// at-or-below), read its start as the next block's, and then interpolated
-// between two identical values -- "shows 0:08:00 ... and does not increase
-// while the seek increases". The TOTAL was right the whole time, which is why a
-// bench that only checked title_secs_o passed. See iso_reader_angle_tb TEST F.
-reg  [31:0] blk_eltm;                 // block-first cell's start (BCD)
-reg  [15:0] blk_secs;                 // block-first cell's start (binary seconds)
-wire [31:0] run_sum_w;
-bcd_time_add run_eltm_add (.a(run_eltm), .b(pt_c), .sum(run_sum_w));
-// Binary twin of run_eltm, in seconds, saturating at the same 9:59:59 the BCD
-// readout caps at. Updated in lockstep at cell byte 11 so the two can never
-// disagree about which cells they have counted.
-reg  [15:0] run_secs;                 // (run_secs_n / title_secs_o live just
-                                      //  below pb_dur_w, which they depend on)
-// ---- AUTHORED DURATION: ROUND THE C_PBTM FRAME FIELD (2026-08-25) ---------
-// C_PBTM is a BCD dvd_time {hh, mm, ss, rate|frames}; pb_c above keeps only
-// hh:mm:ss because that is what libdvdnav's still HEURISTIC uses (vm.c
-// get_current_position - keep pb_c truncated so detection stays in lockstep
-// with tools/iso_nav_check.py). The HOLD, though, must serve the cell's REAL
-// authored length, and interactive discs author their short screens as
-// "N seconds + (fps-1) frames" = N+1 seconds minus one frame:
-//
-//   Weakest Link (PAL, 25 fps): the correct/wrong answer reveal and the
-//   "money banked" screen are single I-frame cells with pbtime = 1 s + 24 f
-//   = 1.96 s. Truncating to 1 s put the residual (1 s) UNDER RESID_MIN, so
-//   no hold was served at all and the screen flashed by in ~0.2 s - while
-//   the 17 s + 23 f question cell held fine. See docs/disc_sweep.md
-//   "Round-7" and docs/dvd_nav.md "Authored cell duration".
-//
-// So the STORED duration rounds the frame field to the nearest second (the
-// hold countdown is 1 Hz - docs record the +-0.5 s quantisation). Rate bits:
-// 2'b01 = 25 fps, 2'b11 = 30 fps (dvd/bcd_time_add.sv); anything else is
-// malformed and takes the 30 fps threshold (rounds up less eagerly).
-wire [5:0]  pb_frames_w = {2'b0, pt_c[5:4]} * 6'd10 + {2'b0, pt_c[3:0]};
-wire        pb_rndup_w  = (pt_c[7:6] == 2'b01) ? (pb_frames_w >= 6'd13)
-                                               : (pb_frames_w >= 6'd15);
-wire [15:0] pb_dur_w    = (pb_c >= 16'd35999) ? 16'd35999      // spec-max clamp
-                                              : (pb_c + {15'd0, pb_rndup_w});
-wire [16:0] run_secs_n  = {1'b0, run_secs} + {1'b0, pb_dur_w};
+// (The BCD seconds converter served only Auto's longest-PGC scan; that scan and its
+// converter are firmware since phase 3 job 3: dvd/fw/rd_look.h, bcd_secs in rd_walk.h.)
+// Elapsed title seconds after the cells walked so far (firmware, label 433).
+reg  [15:0] run_secs;
 assign      title_secs_o = run_secs;
 always @(posedge clk)
     if (!rst_n) begin
@@ -2525,11 +1988,7 @@ always @(posedge clk)
         title_last_rbn  <= 32'd0;
         title_start_rbn <= 32'd0;
         title_end_rbn   <= 32'd0;
-        pt_c            <= 32'd0;
-        run_eltm        <= 32'd0;
         run_secs        <= 16'd0;
-        blk_eltm        <= 32'd0;
-        blk_secs        <= 16'd0;
         cellf_secs      <= 16'd0;
         cellf_lwe       <= 1'b0;
         cellf_last      <= 32'd0;
@@ -2551,115 +2010,39 @@ always @(posedge clk)
             title_end_rbn   <= (total_blocks == 32'd0) ? 32'd0
                                                        : (total_blocks - 32'd1);
         end
-        if (state==S_WALK_CAP && wphase==P_CELL) begin
-        if (cell_bi == 5'd4) pt_c[31:24] <= pb_rdata;   // playback_time hh
-        if (cell_bi == 5'd5) pt_c[23:16] <= pb_rdata;   // mm
-        if (cell_bi == 5'd6) pt_c[15:8]  <= pb_rdata;   // ss
-        if (cell_bi == 5'd7) pt_c[7:0]   <= pb_rdata;   // rate | frames
-        if (cell_bi == 5'd11) begin
-            cell_first_mem[cell_wi] <= {wacc, pb_rdata};
-            // title_first = the MINIMUM first_sector = the envelope's low edge.
-            // title_start = the FIRST PROGRAM's first_sector = where a rewind past
-            // the beginning should land. ⚠ These were ONE value until 2026-09-13
-            // and the single value is wrong for one class of disc whichever way it
-            // is chosen: as cell[0] it collapses the span on a PGC whose first
-            // program sits at the top of the disc (every seek then clamps to it =
-            // "back to the beginning"), and as the minimum it drops a backward
-            // underflow into a trailing cell parked at RBN 0 (= "jump to the end").
-            // Splitting them is what serves both. docs/dvd_nav.md 2f.
-            if (cell_wi == 8'd0 || {wacc, pb_rdata} < title_first_rbn)
-                title_first_rbn <= {wacc, pb_rdata};
-            if (cell_wi == 8'd0) title_start_rbn <= {wacc, pb_rdata};
-            // start time = sum of the cells before this one (pt_c complete @7)
-            // A sibling angle cell shares the block's slot: it publishes the
-            // BLOCK-FIRST cell's start (blk_*, not the running total, which has
-            // already moved past it) and the running sum does not advance,
-            // because its duration is the block-first cell's and was counted
-            // once already.
-            cell_start_mem[cell_wi] <= (cell_wi == 8'd0) ? 32'd0
-                                     : cw_sibling ? blk_eltm : run_eltm;
-            // latched from the same expression the block-first cell publishes,
-            // so a stale run_* from the previous PGC can never leak in at cell 0
-            if (cw_blk_first) begin
-                blk_eltm <= (cell_wi == 8'd0) ? 32'd0   : run_eltm;
-                blk_secs <= (cell_wi == 8'd0) ? 16'd0   : run_secs;
+        // The cell walk (firmware_model.md §4e): what the walker's P_CELL bytes 11 and 23
+        // did, as window writes. The firmware computes every value (BCD sums, the still
+        // heuristic, the title span); this block owns the cell memories, so their
+        // strobes land here. A value the RTL changed with its strobe is staged into the
+        // port register first, then the strobe: one RTL step, split.
+        if (fw_cwr) begin
+            case (rw_addr[12:2])
+            11'h430: cellf_rbn       <= rw_wdata;
+            11'h432: cellf_secs      <= rw_wdata[15:0];
+            11'h433: run_secs        <= rw_wdata[15:0];         // = title_secs_o
+            11'h434: title_first_rbn <= rw_wdata;
+            11'h435: title_start_rbn <= rw_wdata;
+            11'h436: begin                                       // byte 11's strobe
+                cell_first_mem[rw_wdata[7:0]] <= cellf_rbn;
+                cell_start_mem[rw_wdata[7:0]] <= fw_cstart;
+                cellf_idx <= rw_wdata[7:0];
+                cellf_we  <= 1'b1;
             end
-            run_eltm                <= (cell_wi == 8'd0) ? pt_c
-                                     : (cw_sibling ? run_eltm : run_sum_w);
-            run_secs                <= (cell_wi == 8'd0) ? pb_dur_w
-                                     : cw_sibling ? run_secs
-                                     : ((run_secs_n > 17'd35999) ? 16'd35999
-                                                                 : run_secs_n[15:0]);
-            // stretch: stream the first_sector to seek_bar's shadow map, and the
-            // start time to dvd/seek_time.sv's
-            cellf_we   <= 1'b1;
-            cellf_idx  <= cell_wi;
-            cellf_rbn  <= {wacc, pb_rdata};
-            cellf_secs <= (cell_wi == 8'd0) ? 16'd0
-                        : cw_sibling ? blk_secs : run_secs;
-        end
-        if (cell_bi == 5'd23) begin
-            cell_last_mem[cell_wi] <= {wacc, pb_rdata};
-            cell_lv_mem[cell_wi]   <= lv_c;   // captured at byte 19 (@16) of this record
-            // same cell_wi as the byte-11 cellf_we above (the index advances
-            // only after the 24-byte record), so the two strobes pair up.
-            cellf_lwe  <= 1'b1;
-            cellf_last <= {wacc, pb_rdata};
-            // title_last = the MAXIMUM last_sector over THIS PGC's cells.
-            // ★ PROGRAM ORDER IS NOT PHYSICAL ORDER. This used to take the
-            // last-WRITTEN cell, on the stated assumption that "cells are
-            // captured in order". MEASURED over 958 library ISOs: 45 publish
-            // last <= first and 6 more publish a short span (51 = 5.3 %). The
-            // dominant shape is first = k, last = k-1, because the LAST PROGRAM
-            // cell sits physically at the FRONT of the VOBS -- A_MILLION_WAYS_
-            // TO_DIE_IN_THE_WEST VTS_07 PGCN 1 runs RBN 4..3,359,267 over cells
-            // 0..20 and then ends on a 4-sector cell at RBN 0..3, so it
-            // published first=4 last=3. Downstream that is scrub_ctrl's `span`
-            // collapsing to 1 and its `target` clamping EVERY seek (forward AND
-            // backward, since the playhead is always above it) to title_last_rbn
-            // -> S_RBN_SCAN resolves that to the last program cell = "any seek
-            // jumps to the end of the movie"; and seek_bar's `dv_delta`
-            // saturating = a solid bar with no chapter notches.
-            // ★ STRUCTURAL, not merely better: max(last) >= cell[0].last >=
-            //   cell[0].first = title_first_rbn, so a degenerate span is now
-            //   IMPOSSIBLE BY CONSTRUCTION for any PGC with a well-formed cell 0.
-            // ★ The cell-0 seed re-arms the max PER PGC and is load-bearing, not
-            //   defensive: cell_wi is zeroed only at S_PGC_CELLCHK, immediately
-            //   before every walk, and NOTHING else clears this register between
-            //   PGCs or across a re-mount (the start re-init does not touch it).
-            //   Without the seed a feature title's span leaks into the menu PGC
-            //   the user returns to (arm F) -- and on the FIRST walk the LINEAR
-            //   branch above has already published total_blocks-1, so a bare max()
-            //   would keep the whole IMAGE's last block and the forward clamp
-            //   would stop clamping at all (arm D). Both measured.
-            // ⚠ Accepted, bounded: the max now lets ANY malformed cell record
-            //   inflate the span, where before only a malformed LAST cell could.
-            //   The cell tables hold all 255 cells nr_of_cells can name, and
-            //   S_CELL_SEEK already skips cf_rd > cl_rd cells.
-            if (cell_wi == 8'd0 || cell_last_w > title_last_rbn)
-                title_last_rbn <= cell_last_w;
-            // title_end = the LAST PROGRAM's last_sector -- i.e. exactly what
-            // title_last used to be. Kept as its own output rather than deleted:
-            // it is the right answer to "where does winding past the end land",
-            // which is a different question from "how wide is the title".
-            title_end_rbn <= cell_last_w;
-            // Store the EFFECTIVE hold (explicit still_time OR the heuristic),
-            // so downstream sees a nonzero still for authored menu/ad/copyright
-            // stills that carry still_time==0.
-            // pb_dur_w (not pb_c): the frame-rounded authored duration - the
-            // hold must serve the cell's real length, while the heuristic
-            // DETECTION above stays on the truncated libdvdnav value.
-            cell_meta_mem[cell_wi] <= {heur_flag_w, pb_dur_w, eff_still_w, cm_cmd_c};
-            cell_cat_mem [cell_wi] <= cm_cat_c;      // Phase 9 angle-block flags
-        end
+            11'h437: cellf_last      <= rw_wdata;
+            11'h438: title_last_rbn  <= rw_wdata;
+            11'h439: title_end_rbn   <= rw_wdata;
+            11'h43C: begin                                       // byte 23's strobe
+                cell_last_mem[rw_wdata[7:0]] <= cellf_last;
+                cell_lv_mem  [rw_wdata[7:0]] <= fw_clv;
+                cell_meta_mem[rw_wdata[7:0]] <= {rw_wdata[16], fw_cmeta};
+                cell_cat_mem [rw_wdata[7:0]] <= rw_wdata[15:8];
+                cellf_lwe <= 1'b1;
+            end
+            default: ;
+            endcase
         end
     end
 
-// =========================================================================
-// 1 Hz tick for TIMED STILLS. Runs only while parked on a finite still
-// (S_STILL && still_timed); reset otherwise so each hold starts from a full
-// second. clk_sys = 27 MHz.
-// =========================================================================
 always @(posedge clk)
     if (!rst_n) begin
         sec_pre  <= 25'd0;
@@ -2716,7 +2099,7 @@ always @(posedge clk)
 // this cell, same as the existing still branch). dur_resid is only meaningful
 // under dur_hold's cell_secs < dur guard.
 wire [15:0] cell_dur_w  = cm_rd[31:16];              // authored secs, frames rounded in
-                                                     // (pb_dur_w; spec-max clamp)
+                                                     // (pb_dur(), rd_walk.h; spec-max clamp)
 wire [15:0] dur_resid_w = cell_dur_w - cell_secs;    // unspent authored seconds
 wire        dur_hold_w  = vm_mode && !menu_dom &&
                           !angle_active && !seamless_active && !cell_partial &&
@@ -2733,16 +2116,20 @@ always @(posedge clk or negedge rst_n) begin
         sec_base     <= 32'd0;
         sec_off      <= 32'd0;
         lat_ret      <= S_IDLE;
-        {ld_pit, ld_pgc, ld_ptt, ld_tm} <= 4'b0000;
         sd_rd        <= 1'b0;
         blk_inflight <= 1'b0;
         sd_ack_d     <= 1'b0;
         wr_ptr       <= 0;
-        fetch_xw     <= 1'b0;
-        fetch_cross  <= 1'b0;
-        fi_save      <= 6'd0;
         iso_mode     <= 1'b0;
         iso_error    <= 1'b0;
+        fw_on        <= 1'b0;
+        fw_job       <= 8'd0;
+        fw_seq       <= 8'd0;
+        fw_wseq      <= 8'd0;
+        rw_ph        <= 3'd0;
+        rw_ack       <= 1'b0;
+        rw_rdata     <= 32'd0;
+        fw_bad       <= 1'b0;
         // ⚠ The CD/raw siblings belong here too, and their ABSENCE was a real
         // defect (2026-09-12): they were cleared ONLY by `start`, which issue
         // #48 gates on a non-zero img_size -- and an EJECT arrives as a
@@ -2754,46 +2141,23 @@ always @(posedge clk or negedge rst_n) begin
         raw_mode     <= 1'b0;
         cdda_mode    <= 1'b0;
         wav_bad      <= 1'b0;
-        all_n        <= 7'd0;
-        best_base    <= 7'd0;
-        best_cnt     <= 7'd0;
-        best_total   <= 32'd0;
-        grp_valid    <= 1'b0;
+        eff_base     <= 7'd0;
+        eff_cnt      <= 7'd0;
         fi_cap_v     <= 1'b0;
-        grp_count    <= 7'd0;
         vmgi_found   <= 1'b0;
         fp_none      <= 1'b0;
-        sel_valid    <= 1'b0;
-        best_ifo_lba <= 32'd0;
-        sel_ifo_lba  <= 32'd0;
-        grp_ifo_lba  <= 32'd0;
-        best_bup_lba <= 32'd0;
-        sel_bup_lba  <= 32'd0;
-        grp_bup_lba  <= 32'd0;
-        vmgi_bup_lba <= 32'd0;
-        pending_bup_vts <= 8'hFF;
-        hdr_chk      <= HC_NONE;
-        hdr_try      <= 1'b0;
         ifo_bup_vmg  <= 1'b0;
         ifo_bup_vts  <= 1'b0;
         ifo_nogood   <= 1'b0;
-        probe        <= 1'b0;
         vmgm_probed  <= 1'b0;
         vmgm_title_ok <= 1'b0;
         // Phase-10: default to unconstrained (8) so pre-parse / linear playback
-        // behaves exactly as before; the S_ATTR sweep tightens it per title.
+        // behaves exactly as before; rd_vtsi.h's sweep tightens it per title.
         // Title-level state: reset ONLY here (rst_n), never on a per-seek pipe
         // reset (cf. the pgc-palette-seek-reset-bug lesson).
         audio_ntracks <= 4'd8;
         subp_ntracks  <= 6'd8;   // no IFO (linear file): 8, the pre-32 default
-        grp_mnu_lba  <= 32'd0;
-        grp_mnu_blk  <= 32'd0;
-        pending_ifo_vts <= 8'hFF;
-        pending_mnu_vts <= 8'hFF;
-        vmgm_vob_lba <= 32'd0;
-        vmgm_vob_blk <= 32'd0;
         best_vtsn    <= 8'd0;
-        best_mnu_blk <= 32'd0;
         best_mnu_vts <= 8'd0;
         cell_mode    <= 1'b0;
         cell_raddr   <= 8'd0;
@@ -2803,21 +2167,6 @@ always @(posedge clk or negedge rst_n) begin
         seek_is_rbn  <= 1'b0;
         seek_tm      <= 1'b0;
         seek_tm_s    <= 17'd0;
-        tm_ph        <= TM_MAT;
-        tm_v         <= 1'b0;
-        tm_sec       <= 32'd0;
-        tm_off       <= 11'd0;
-        tm_tmu       <= 8'd0;
-        tm_nent      <= 16'd0;
-        tm_t         <= 17'd0;
-        tm_k         <= 16'd0;
-        tm_last      <= 1'b0;
-        tm_lo        <= 32'd0;
-        tm_hi        <= 32'd0;
-        tm_acc       <= 40'd0;
-        tm_rem       <= 9'd0;
-        tm_q         <= 32'd0;
-        tm_i         <= 6'd0;
         tmap_used    <= 1'b0;
         tmap_fell    <= 1'b0;
         jnat_l       <= 1'b0;
@@ -2871,9 +2220,6 @@ always @(posedge clk or negedge rst_n) begin
         chap_dir_l   <= 1'b0;
         chap_mag_l   <= 5'd1;
         chap_at_start_l <= 1'b0;
-        lu_i         <= 7'd0;
-        lu_n         <= 7'd0;
-        lu0_st       <= 32'd0;
         chap_do      <= 1'b0;
         chap_query   <= 1'b0;
         pgm_q_cell   <= 8'hFF;
@@ -2897,11 +2243,9 @@ always @(posedge clk or negedge rst_n) begin
         s_lang_we     <= 1'b0;
         s_lang_waddr  <= 5'd0;
         s_lang_wdata  <= 16'd0;
-        s_lang_hi     <= 8'd0;
         pgc_ctl_wdata <= 32'd0;
         pgc_ctl_valid <= 1'b0;
         pgc_dom_tt    <= 1'b0;
-        wacc         <= 24'd0;
         jump_pending <= 1'b0;
         jump_ack     <= 1'b0;
         keep_vbuf    <= 1'b0;
@@ -2912,7 +2256,6 @@ always @(posedge clk or negedge rst_n) begin
         fx_we        <= 1'b0;
         fx_waddr     <= 8'd0;
         fx_wdata     <= 1'b0;
-        cc_first     <= 10'd0;
         ext_w_en     <= 1'b0;
         still_timed  <= 1'b0;
         still_secs   <= 16'd0;
@@ -2923,21 +2266,11 @@ always @(posedge clk or negedge rst_n) begin
         menu_ar_df   <= 2'd0;             // both permitted = no override
         title_ar_wide<= 1'b0;             // default 4:3 until a title V_ATR is read
         vmg_rmask    <= 8'h00;            // every region allowed (region 1) until read
-        vmgcat_base  <= 11'd0;
-        attr_vatr    <= 1'b0;
         use_jcell    <= 1'b0;
         want_pgcn    <= 16'd1;
         want_entry   <= 4'd0;
         want_ttn     <= 7'd0;
-        scan_mode    <= 1'b0;
-        dur_scan     <= 1'b0;
-        dur_pick     <= 1'b0;
         ttn_pick     <= 1'b0;
-        ptt_reld     <= 1'b0;
-        ptt_hit      <= 1'b0;
-        reld_ttn     <= 7'd0;
-        scan_title   <= 1'b0;
-        sel_ret      <= 1'b0;
         nav_ready    <= 1'b0;
         still_pend   <= 1'b0;
         still_act    <= 1'b0;
@@ -2966,13 +2299,6 @@ always @(posedge clk or negedge rst_n) begin
         nr_ptt       <= 11'd0;
         cur_ttn      <= 7'd0;
         ptt_res_tt   <= 1'b0;
-        ptt_pgcn_c   <= 16'd0;
-        ptt_nr_srpt  <= 16'd0;
-        ptt_last_byte<= 32'd0;
-        prog_map_off16 <= 16'd0;
-        follow_cnt   <= 2'd0;
-        link_pgcn_u  <= 16'd0;
-        link_pgcn_c  <= 16'd0;
         play_vtsn    <= 8'd0;
         cur_pgcn     <= 16'd0;
         pb_sec       <= 32'hFFFFFFFF;
@@ -3010,9 +2336,232 @@ always @(posedge clk or negedge rst_n) begin
         pm_we    <= 1'b0;
         ptt_we   <= 1'b0;
         ext_w_en <= 1'b0;                   // one-cycle write strobe (see ext_mem)
+
+        // ---- Firmware window (docs/firmware_model.md §4d) ----------------
+        // Above the state case, so the S_FW arm can be empty; `start` (below)
+        // still closes a job, because it is later in this block. A parse_buf
+        // read takes two cycles (the sync read); everything else one.
+        rw_ack <= 1'b0;
+        if (rw_stb && !rw_ack) begin
+            if (!rw_addr[13]) begin
+                // 0x2000_0000 + 4i (i < 2048): parse_buf[i..i+3] (wrapping at 2048),
+                // byte i in [7:0]: an UNALIGNED word, so a shadow fetch at any offset
+                // is one load per 4 bytes. Four sync reads back to back: pb_raddr =
+                // i + rw_ph, and each cycle captures the byte addressed the one before.
+                rw_ph <= rw_ph + 3'd1;
+                case (rw_ph)
+                3'd1: rw_rdata[7:0]   <= pb_rdata;
+                3'd2: rw_rdata[15:8]  <= pb_rdata;
+                3'd3: rw_rdata[23:16] <= pb_rdata;
+                default: ;
+                endcase
+                if (rw_ph == 3'd4) begin
+                    rw_ph    <= 3'd0;
+                    rw_ack   <= 1'b1;
+                    rw_rdata <= fw_pb_ok ? {pb_rdata, rw_rdata[23:0]} : 32'd0;
+                    // Owned but a READ in flight: the read port is the pump's, a
+                    // protocol violation. (Not owned = the job was aborted or a new
+                    // one is not claimed yet: a stale slice's read, legal, reads 0.)
+                    if (fw_own && state != S_FW) fw_bad <= 1'b1;
+                end
+            end else begin
+                rw_ack   <= 1'b1;
+                rw_rdata <= 32'd0;
+                if (!rw_we) begin
+                    case (rw_addr[12:2])
+                    11'h000: rw_rdata <= {fw_on, fw_on && (state != S_FW), 14'd0,
+                                          fw_seq, fw_job};                  // JOB
+                    11'h004: rw_rdata <= pb_sec;                            // PBSEC
+                    // job 2's inputs (firmware_model.md §4e)
+                    11'h008: rw_rdata <= {16'd0, want_pgcn};
+                    11'h009: rw_rdata <= {15'd0, seek_tm_s};                // job 7's (§4j)
+                    11'h00A: rw_rdata <= {16'd0, cur_pgcn};
+                    11'h00B: rw_rdata <= {dom, 5'd0, use_jcell, jpgn_l, 16'd0};
+                    // job 4's (§4g), then job 3's inputs (firmware_model.md §4f)
+                    11'h005: rw_rdata <= {jhint_l, 8'd0, jttn_l, 5'd0, jptt_l};
+                    11'h006: rw_rdata <= {9'd0, title_sel, 8'd0, jvts_l};   // job 8's (§4k)
+                    11'h00D: rw_rdata <= {1'b0, vm_mode, menu_dom, ptt_res_tt, 1'b0,
+                                          ttn_pick, 6'd0, want_entry, 1'b0,
+                                          want_ttn, 1'b0, cur_ttn};
+                    11'h007: rw_rdata <= file_size[31:0];                   // job 9's (§4l)
+                    11'h00C: rw_rdata <= file_size[63:32];
+                    11'h013: rw_rdata <= {16'd0, lu_lang_pref};
+                    default: ;
+                    endcase
+                end else if (rw_addr[12:2] == 11'h001)
+                    fw_wseq <= rw_wdata[7:0];                               // CLAIM
+                else if (fw_own) begin
+                    case (rw_addr[12:2])
+                    11'h002: if (state == S_FW) begin                       // READ
+                                 sec_base  <= rw_wdata;
+                                 sec_off   <= 32'd0;
+                                 pb_skip   <= 1'b1;   // S_FETCH exits straight to fetch_ret
+                                 fetch_ret <= S_FW;
+                                 state     <= S_SECREAD;
+                             end else
+                                 fw_bad <= 1'b1;      // a read while one is in flight
+                    11'h003: if (state == S_FW) begin                       // GO
+                                 fw_on <= 1'b0;
+                                 case (rw_wdata[7:0])
+                                 GO_FLAT:  state <= S_FLAT_INIT;
+                                 GO_ERROR: state <= S_ERROR;
+                                 GO_DONE:  state <= S_DONE;
+                                 GO_DONE_ERR: state <= S_DONE;   // + pgc_error (fw_go_err)
+                                 GO_FINAL2: state <= S_FINAL2;
+                                 // the PGC is parsed (firmware_model.md §4i)
+                                 GO_PLAY: state <= S_PGC_DONE;
+                                 GO_STUB: begin
+                                     cell_count <= 8'd0;  // commands only: the VM runs them
+                                     cell_mode  <= 1'b0;
+                                     state      <= S_DONE;     // + pgc_loaded (fw_go_ld)
+                                 end
+                                 GO_FP: begin
+                                     cell_count <= 8'd0;
+                                     state      <= S_DONE;     // + pgc_loaded (fw_go_ld)
+                                 end
+                                 // job 7: the resolved sector (or, on GO_TMFAIL, the
+                                 // caller's estimate: both in seek_rbn_l) takes the
+                                 // ordinary scrub landing from here
+                                 GO_TM, GO_TMFAIL: begin
+                                     tmap_used <= (rw_wdata[7:0] == GO_TM);
+                                     tmap_fell <= (rw_wdata[7:0] == GO_TMFAIL);
+                                     nav_cand  <= seek_rbn_l;
+                                     nav_left  <= NAV_CAP[10:0];
+                                     nav_mode  <= NAVM_PLAIN;
+                                     snap_pend <= 1'b1;
+                                     strm_idx  <= eff_base;
+                                     seek_cum  <= 32'd0;
+                                     state     <= S_LAT;
+                                     lat_ret   <= S_NAV_SEEK;
+                                 end
+                                 default: begin state <= S_ERROR; fw_bad <= 1'b1; end
+                                 endcase
+                             end else
+                                 fw_bad <= 1'b1;
+                    // JOB_MOUNT's register writes (0x2000_3000 + 4k)
+                    11'h400: begin iso_mode <= rw_wdata[0]; iso_error <= rw_wdata[1]; end
+                    11'h401: vmgi_found <= 1'b1;
+                    11'h405: ext_w_data[63:32] <= rw_wdata;     // extent start
+                    11'h406: ext_w_data[31:0]  <= rw_wdata;     // extent blocks
+                    11'h407: begin ext_w_addr <= rw_wdata[6:0]; ext_w_en <= 1'b1; end
+                    // the title pick and the header gate (§4k)
+                    11'h402: menu_base_blk <= rw_wdata;
+                    11'h403: menu_blocks   <= rw_wdata;
+                    11'h410: {play_vtsn, eff_base, eff_cnt} <=
+                                 {rw_wdata[23:16], rw_wdata[14:8], rw_wdata[6:0]};
+                    // the byte-0 probe (§4l): a raw CD image, a WAV, a refused WAV
+                    11'h408: begin raw_mode <= 1'b1; raw_pos <= rw_wdata[11:0]; end
+                    11'h409: wav_dend <= rw_wdata;                          // stage
+                    11'h40A: begin cdda_mode <= 1'b1; cdda_fs <= rw_wdata[17:16];
+                                   wav_doff <= rw_wdata[11:0];
+                                   cdda_astart <= {20'd0, rw_wdata[11:0]}; end
+                    11'h40B: wav_bad <= 1'b1;
+                    11'h411: best_vtsn    <= rw_wdata[7:0];
+                    11'h414: best_mnu_vts <= rw_wdata[7:0];
+                    11'h415: {vmgm_title_ok, vmgm_probed, nav_ready} <= rw_wdata[2:0];
+                    11'h416: begin
+                                 if (rw_wdata[0]) ifo_bup_vmg <= 1'b1;
+                                 if (rw_wdata[1]) ifo_bup_vts <= 1'b1;
+                                 if (rw_wdata[2]) ifo_nogood  <= 1'b1;
+                             end
+                    // the header walk (firmware_model.md §4e). A strobe is one write: address,
+                    // data and *_we land together and *_we drops next cycle (the default
+                    // above), as the walker's S_WALK_CAP did. A 32-bit word plus an
+                    // address does not fit one write: its data is staged first.
+                    11'h420: pgc_ctl_wdata <= rw_wdata;                     // stage
+                    11'h421: begin pgc_ctl_waddr <= rw_wdata[5:0]; pgc_ctl_we <= 1'b1; end
+                    11'h422: case (rw_wdata[10:8])                          // byte by byte,
+                             3'd0: next_pgcn[15:8] <= rw_wdata[7:0];        // as the walk did
+                             3'd1: next_pgcn[7:0]  <= rw_wdata[7:0];
+                             3'd2: prev_pgcn[15:8] <= rw_wdata[7:0];
+                             3'd3: prev_pgcn[7:0]  <= rw_wdata[7:0];
+                             3'd4: goup_pgcn[15:8] <= rw_wdata[7:0];
+                             3'd5: goup_pgcn[7:0]  <= rw_wdata[7:0];
+                             default: ;
+                             endcase
+                    11'h423: pgc_still_time <= rw_wdata[7:0];
+                    11'h425: pal_wdata <= rw_wdata;                         // stage
+                    11'h426: begin pal_waddr <= rw_wdata[3:0]; pal_we <= 1'b1; end
+                    11'h427: {cmd_nr_cell, cmd_nr_post, cmd_nr_pre} <= rw_wdata[23:0];
+                    11'h428: begin cmd_waddr <= rw_wdata[19:8]; cmd_wdata <= rw_wdata[7:0];
+                                   cmd_we <= 1'b1; end
+                    11'h429: begin fx_waddr <= rw_wdata[15:8]; fx_wdata <= rw_wdata[0];
+                                   fx_we <= 1'b1; end
+                    11'h42B: begin pm_waddr <= rw_wdata[14:8]; pm_wdata <= rw_wdata[7:0];
+                                   pm_we <= 1'b1; end
+                    11'h42C: jcell_l <= rw_wdata[7:0];
+                    // the cell walk's staging (its strobes are in the cell block, which owns
+                    // the cell memories)
+                    11'h431: fw_cstart <= rw_wdata;
+                    11'h43A: fw_clv    <= rw_wdata;
+                    11'h43B: fw_cmeta  <= rw_wdata;
+                    // the LAST cell's byte-23 strobe (its cell-block half writes the
+                    // memories): cell_count lands with it, in the same cycle as the
+                    // walker's last byte set it beside cellf_lwe
+                    11'h43C: if (rw_wdata[17]) cell_count <= rw_wdata[7:0] + 8'd1;
+                    // the PTT walk (rd_vtsi.h)
+                    11'h440: ptt_waddr <= rw_wdata[9:0];                    // stage
+                    11'h441: begin ptt_wdata <= rw_wdata[23:0]; ptt_we <= 1'b1; end
+                    // the lookup (firmware_model.md §4f)
+                    11'h450: cur_pgcn <= rw_wdata[15:0];
+                    11'h454: nr_srp_l <= rw_wdata[15:0];
+                    11'h455: want_pgcn <= rw_wdata[15:0];
+                    11'h459: ttn_pick <= 1'b0;
+                    // the title chain (firmware_model.md §4g)
+                    11'h460: title_ar_wide <= rw_wdata[0];
+                    11'h461: if (rw_wdata[8]) subp_ntracks  <= rw_wdata[5:0];
+                             else             audio_ntracks <= rw_wdata[3:0];
+                    11'h462: case (rw_wdata[13:12])
+                             2'd0:    a_fmt_mem [rw_wdata[10:8]]       <= rw_wdata[2:0];
+                             2'd1:    a_lang_mem[rw_wdata[10:8]][15:8] <= rw_wdata[7:0];
+                             default: a_lang_mem[rw_wdata[10:8]][7:0]  <= rw_wdata[7:0];
+                             endcase
+                    11'h463: begin s_lang_waddr <= rw_wdata[20:16]; s_lang_wdata <= rw_wdata[15:0];
+                                   s_lang_we <= 1'b1; end
+                    11'h464: begin {ptt_res_tt, cur_ttn} <= {rw_wdata[8], rw_wdata[6:0]};
+                                   nr_ptt <= 11'd0; end
+                    11'h465: nr_ptt <= rw_wdata[10:0];
+                    11'h466: begin want_ttn <= 7'd0; jptt_l <= 11'd0; end  // resolve consumed
+                    11'h467: jpgn_l <= rw_wdata[7:0];
+                    // JOB_JUMP (firmware_model.md §4h)
+                    11'h470: vmg_rmask <= rw_wdata[7:0];
+                    11'h471: begin            // no First Play PGC: this jump is a VMGM one
+                                 fp_none       <= 1'b1;
+                                 dom           <= DOM_VMGM;
+                                 want_pgcn     <= (jpgcn_l != 16'd0) ? jpgcn_l : 16'd1;
+                                 want_entry    <= 4'd0;
+                                 use_jcell     <= (jcell_l != 8'd0);
+                             end
+                    11'h473: {menu_ar_wide, menu_ar_df} <= rw_wdata[2:0];
+                    11'h474: begin
+                                 want_ttn    <= rw_wdata[14:8];
+                                 play_vtsn   <= rw_wdata[7:0];
+                                 want_pgcn   <= 16'd0;      // title-entry scan
+                             end
+                    // the PGC chain (firmware_model.md §4i): the header's own fields, and the
+                    // previous PGC's cleared before its walk writes them. pgc_ctl_valid
+                    // drops for the walk's duration (emu gates aud_switch on it, so the
+                    // streaming control words can't glitch a track resync).
+                    11'h480: pgc_playback_time <= rw_wdata;             // PGC@4, BCD dvd_time
+                    11'h481: begin
+                                 cmd_nr_pgm     <= rw_wdata[7:0];
+                                 pgc_still_time <= 8'd0;
+                                 next_pgcn      <= 16'd0;
+                                 prev_pgcn      <= 16'd0;
+                                 goup_pgcn      <= 16'd0;
+                                 pgc_ctl_valid  <= 1'b0;
+                             end
+                    // JOB_TMAP (§4j): a seek that latched while the lookup ran owns the
+                    // register, and its seek_jump aborts the job a few cycles later
+                    11'h490: if (!seek_pending) seek_rbn_l <= rw_wdata;
+                    default: ;
+                    endcase
+                end
+            end
+        end
         jump_ack <= 1'b0;
-        pgc_loaded <= 1'b0;
-        pgc_error  <= 1'b0;
+        pgc_loaded <= fw_go_ld;    // GO_STUB / GO_FP: likewise
+        pgc_error  <= fw_go_err;   // GO_DONE_ERR: the pulse lands with S_DONE
         vm_cell_cmd    <= 1'b0;
         vm_pgc_end     <= 1'b0;
         chap_edge      <= 1'b0;
@@ -3324,7 +2873,7 @@ always @(posedge clk or negedge rst_n) begin
                         chap_st <= CH_IDLE;      // malformed entry -> no move
                 end else if (!jump_pending && play_vtsn != 8'd0) begin
                     // CROSS-PGC: dispatch an internal JumpVTS_PTT-shaped jump -
-                    // the exact S_PTT_MAT/OFF/PGC + want_pgcn/jpgn_l machinery
+                    // the exact part resolve + want_pgcn/jpgn_l machinery
                     // the VM's JumpVTS_PTT uses (resolved from disc, lands on
                     // the part's start program). User action: jnat_l=0 =
                     // immediate (no tail-drain gate), and the title-domain
@@ -3341,7 +2890,7 @@ always @(posedge clk or negedge rst_n) begin
                     jcell_l  <= 8'd0;
                     jttn_l   <= cur_ttn;
                     jhint_l  <= 1'b0;            // a real PTT resolve, not a restore hint
-                    jpgn_l   <= 8'd0;            // S_PTT_PGC sets the start pgn
+                    jpgn_l   <= 8'd0;            // the part resolve sets the start pgn
                     jptt_l   <= {1'b0, g_t} + 11'd1;
                     chap_st  <= CH_IDLE;
                 end else
@@ -3384,18 +2933,14 @@ always @(posedge clk or negedge rst_n) begin
 
         // Sector-address unit: registers flagged by last cycle's read site take
         // the read's sector now (see the sec_base declaration).
-        if (ld_pit) pit_sec      <= sec_sum_w;
-        if (ld_pgc) pgc_sec      <= sec_sum_w;
-        if (ld_ptt) ptt_srpt_lba <= sec_sum_w;
-        if (ld_tm)  tm_sec       <= sec_sum_w;
-        {ld_pit, ld_pgc, ld_ptt, ld_tm} <= 4'b0000;
-
-        // IFO header gate: accumulate a magic mismatch while the read streams.
-        if (hdr_byte_bad) hdr_bad <= 1'b1;
 
         if (start) begin
             state      <= S_INIT;
-            tm_v       <= 1'b0;            // a new disc: no cached time map
+            fw_on      <= 1'b0;            // a new mount aborts an open firmware job
+            // ...and the read it had in flight, whose fetch options must not survive it:
+            // a stale pb_skip skipped the new disc's byte-0 fetch, and the probe judged
+            // it on the OLD disc's rbuf (iso_reader_remount_tb).
+            pb_skip      <= 1'b0;
             vmg_rmask  <= 8'h00;           // a new disc: its region mask is read afresh
             sd_rd      <= 1'b0;
             blk_inflight <= 1'b0;
@@ -3410,42 +2955,16 @@ always @(posedge clk or negedge rst_n) begin
             cdda_mode  <= 1'b0;
             cdda_fs    <= 2'd0;
             wav_bad    <= 1'b0;
-            wav_fmt_seen <= 1'b0;
-            wfmt_good  <= 1'b0;
-            all_n      <= 7'd0;
-            best_base  <= 7'd0;
-            best_cnt   <= 7'd0;
-            best_total <= 32'd0;
-            grp_valid  <= 1'b0;
-            grp_vts    <= 8'hFF;
-            grp_count  <= 7'd0;
+            eff_base   <= 7'd0;
+            eff_cnt    <= 7'd0;
             vmgi_found <= 1'b0;
             fp_none    <= 1'b0;
-            sel_valid  <= 1'b0;
-            best_ifo_lba    <= 32'd0;
-            sel_ifo_lba     <= 32'd0;
-            grp_ifo_lba     <= 32'd0;
-            best_bup_lba    <= 32'd0;
-            sel_bup_lba     <= 32'd0;
-            grp_bup_lba     <= 32'd0;
-            vmgi_bup_lba    <= 32'd0;
-            pending_bup_vts <= 8'hFF;
-            hdr_chk         <= HC_NONE;
-            hdr_try         <= 1'b0;
             ifo_bup_vmg     <= 1'b0;   // sticky per mount (telemetry word 14)
             ifo_bup_vts     <= 1'b0;
             ifo_nogood      <= 1'b0;
-            probe           <= 1'b0;
             vmgm_probed     <= 1'b0;   // sticky per mount (telemetry word 14)
             vmgm_title_ok   <= 1'b0;
-            grp_mnu_lba     <= 32'd0;
-            grp_mnu_blk     <= 32'd0;
-            pending_ifo_vts <= 8'hFF;
-            pending_mnu_vts <= 8'hFF;
-            vmgm_vob_lba    <= 32'd0;
-            vmgm_vob_blk    <= 32'd0;
             best_vtsn       <= 8'd0;
-            best_mnu_blk    <= 32'd0;
             best_mnu_vts    <= 8'd0;
             cell_mode       <= 1'b0;
             seek_pending    <= 1'b0;
@@ -3457,19 +2976,12 @@ always @(posedge clk or negedge rst_n) begin
             want_pgcn       <= 16'd1;   // mount plays PGCN 1 of the title PGCIT
             want_entry      <= 4'd0;
             want_ttn        <= 7'd0;
-            scan_mode       <= 1'b0;
-            dur_scan        <= 1'b0;
-            dur_pick        <= 1'b0;
             ttn_pick        <= 1'b0;
-            ptt_reld        <= 1'b0;
-            scan_title      <= 1'b0;
-            sel_ret         <= 1'b0;
             nav_ready       <= 1'b0;
             still_pend      <= 1'b0;
             still_timed     <= 1'b0;
             still_act       <= 1'b0;
             adv_pend        <= 1'b0;
-            follow_cnt      <= 2'd0;
             jttn_l          <= 7'd0;
             jhint_l         <= 1'b0;
             jpgn_l          <= 8'd0;
@@ -3483,8 +2995,7 @@ always @(posedge clk or negedge rst_n) begin
             // and re-run the generalized parse for the requested domain/PGC.
             jump_pending <= 1'b0;
             seek_pending <= 1'b0;       // a jump outranks a pending seek
-            hdr_chk      <= HC_NONE;    // a pre-empted gated read never completes
-            hdr_try      <= 1'b0;
+            pb_skip      <= 1'b0;
             still_pend   <= 1'b0;
             still_timed  <= 1'b0;
             still_act    <= 1'b0;
@@ -3510,110 +3021,35 @@ always @(posedge clk or negedge rst_n) begin
             strm_done    <= 1'b0;
             cell_mode    <= 1'b0;
             use_jcell    <= 1'b0;
-            follow_cnt   <= 2'd0;
-            scan_mode    <= 1'b0;
-            dur_scan     <= 1'b0;
-            dur_pick     <= 1'b0;
             ttn_pick     <= 1'b0;
-            ptt_reld     <= 1'b0;
-            scan_title   <= 1'b0;
             want_ttn     <= (jdom_l == DOM_TT) ? jttn_l : 7'd0;
             dom          <= jdom_l;
+            // What the jump asks for; the firmware does the rest (JOB_JUMP: which IFO, the
+            // header gate, the hops, the lookup, the PGC; docs/firmware_model.md §4h-§4k).
             case (jdom_l)
-            DOM_FP: begin
-                // First Play PGC: VMGI@132 is a BYTE offset rel. to the VMGI.
-                if (vmgi_found) begin
-                    sec_base <= vmgi_lba;
-                    sec_off  <= 32'd0;
-                    // Capture the region mask first (S_VMG_CAT, from the same
-                    // resident sector), then the @132 FP pointer as before.
-                    fetch_base  <= 11'd32;
-                    vmgcat_base <= 11'd132;
-                    fetch_ret   <= S_VMG_CAT;
-                    hdr_chk     <= HC_VMG;      // VMGI sector 0: header gate
-                    state      <= S_SECREAD;
-                end else begin
-                    pgc_error  <= 1'b1;
-                    state      <= S_DONE;
-                end
-            end
-            DOM_VMGM: begin
-                // VMG menu: VMGI@200 = VMGM_PGCI_UT sector ptr; displayable
-                // cells map into VIDEO_TS.VOB (captured in the walk). A disc
-                // may have NO VMGM VOB yet still use VMGM PGCs as COMMAND-ONLY
-                // dispatchers (0 cells; the Matrix special-feature routing is
-                // a GPRM state machine of these). So proceed as long as the
-                // VMGI is present; menu_blocks==0 just means "no cells to
-                // display" - S_PGC_CELLCHK reports a 0-cell PGC as a command
-                // stub and the VM runs its commands (a cells>0 PGC with no VOB
-                // degenerates to a still, never a wrong-title fallback).
-                if (vmgi_found) begin
-                    menu_base_blk <= vmgm_vob_lba;
-                    menu_blocks   <= vmgm_vob_blk;        // 0 if no VMGM VOB
-                    want_pgcn     <= jpgcn_l;
-                    want_entry    <= jentry_l;
-                    use_jcell     <= (jcell_l != 8'd0);   // breadcrumb return cell
-                    sec_base <= vmgi_lba;
-                    sec_off  <= 32'd0;
-                    // Region mask first (S_VMG_CAT), then the @200 PGCI_UT pointer:
-                    // a disc whose boot reaches the VMGM without a First Play PGC
-                    // still gets its mask before any menu command runs.
-                    fetch_base  <= 11'd32;
-                    vmgcat_base <= 11'd200;
-                    fetch_ret   <= S_VMG_CAT;
-                    hdr_chk     <= HC_VMG;      // VMGI sector 0: header gate
-                    state      <= S_SECREAD;
-                end else begin
-                    pgc_error  <= 1'b1;
-                    state      <= S_DONE;
-                end
-            end
-            DOM_VTSM: begin
-                // VTS menu: group-scan for the VTS, then VTSI@208 -> PGCI_UT.
-                // sel_ret=1 keeps the scan from clobbering the TITLE selection.
-                target_vtsn <= jvts_l;
-                sel_i       <= 7'd0;
-                sel_ret     <= 1'b1;
-                want_pgcn   <= jpgcn_l;
-                want_entry  <= jentry_l;
-                use_jcell   <= (jcell_l != 8'd0);   // breadcrumb return cell
-                state       <= S_LAT;
-                lat_ret     <= S_SELECT;
+            DOM_FP: ;                   // the VMGI's First Play PGC
+            DOM_VMGM, DOM_VTSM: begin
+                want_pgcn  <= jpgcn_l;
+                want_entry <= jentry_l;
+                use_jcell  <= (jcell_l != 8'd0);        // breadcrumb return cell
             end
             default: begin  // DOM_TT
-                // Title jump: the group scan re-selects the playing title
-                // (sel_* overwritten on purpose), then the normal PGC path.
-                // Phase-4: jttn_l != 0 selects the PGC by TITLE-entry scan
-                // (want_pgcn = 0); jvts_l == 0 with a ttn = JumpTT -> resolve
-                // the VTS through the VMG TT_SRPT first (S_TT_RES).
-                want_entry  <= 4'd0;
-                use_jcell   <= 1'b1;
-                if (jttn_l != 7'd0 && jvts_l == 8'd0) begin
-                    if (vmgi_found) begin
-                        sec_base <= vmgi_lba;
-                        sec_off  <= 32'd0;
-                        fetch_base <= 11'd196;      // VMGI.tt_srpt ptr
-                        fetch_ret  <= S_TT_RES;
-                        hdr_chk    <= HC_VMG;       // VMGI sector 0: header gate
-                        state      <= S_SECREAD;
-                    end else begin
-                        pgc_error  <= 1'b1;         // no VMGI: cannot resolve
-                        state      <= S_DONE;
-                    end
-                end else begin
-                    target_vtsn <= jvts_l;
-                    sel_i       <= 7'd0;
-                    sel_ret     <= 1'b0;
-                    play_vtsn   <= jvts_l;
-                    want_pgcn   <= (jttn_l != 7'd0 && !jhint_l) ? 16'd0
-                                   : ((jpgcn_l == 16'd0) ? 16'd1 : jpgcn_l);
-                    ttn_pick    <= (jttn_l == 7'd0);    // no title named: find its owner
-                    ptt_hit     <= 1'b0;   // ...unless title 1's table names it (P_PTT)
-                    state       <= S_LAT;
-                    lat_ret     <= S_SELECT;
+                want_entry <= 4'd0;
+                use_jcell  <= 1'b1;
+                // jvts_l == 0 with a ttn = JumpTT: TT_SRPT names the VTS (rd_jump.h).
+                // Phase-4: jttn_l != 0 selects the PGC by TITLE-entry scan (want_pgcn = 0).
+                if (jttn_l == 7'd0 || jvts_l != 8'd0) begin
+                    play_vtsn <= jvts_l;
+                    want_pgcn <= (jttn_l != 7'd0 && !jhint_l) ? 16'd0
+                                 : ((jpgcn_l == 16'd0) ? 16'd1 : jpgcn_l);
+                    ttn_pick  <= (jttn_l == 7'd0);      // no title named: find its owner
                 end
             end
             endcase
+            fw_job <= JOB_JUMP;
+            fw_on  <= 1'b1;
+            fw_seq <= fw_seq + 8'd1;
+            state  <= S_FW;
         end else if (seek_jump) begin
             // TRANSPORT SEEK (executes once the outstanding block has finished):
             // (also exits a menu still - the seek target is a menu cell then)
@@ -3626,8 +3062,7 @@ always @(posedge clk or negedge rst_n) begin
             // load_flush off seek_ack in parallel so the downstream pipe
             // (ps_demux/audio_ring/av_sync) re-anchors on the new cell's PTS.
             strm_done    <= 1'b0;
-            hdr_chk      <= HC_NONE;    // a pre-empted gated read never completes
-            hdr_try      <= 1'b0;
+            pb_skip      <= 1'b0;
             still_pend   <= 1'b0;
             still_timed  <= 1'b0;
             still_act    <= 1'b0;
@@ -3648,6 +3083,8 @@ always @(posedge clk or negedge rst_n) begin
             trick_lv       <= 1'b0;
             seek_pending <= 1'b0;
             seek_tm      <= 1'b0;          // consumed below (reads the old value)
+            fw_on        <= 1'b0;          // a newer seek aborts an open JOB_TMAP (the only
+                                           // job that runs in cell mode)
             seek_ack     <= 1'b1;          // tell emu.sv to pulse load_flush
             // A seek issued while a menu PGC is loaded is a menu-internal
             // program/cell link (LinkPGN transition cell) -> hold the VBUF.
@@ -3701,19 +3138,18 @@ always @(posedge clk or negedge rst_n) begin
                 // Probe forward from the raw target to the first NAV pack so the
                 // scrub landing matches the clean chapter-seek contract. A menu
                 // keeps the direct scan. (cell_count is never 0 here: cell_mode is
-                // set only at S_PGC_DONE, after cell_count <= nr_cells != 0, and
+                // set only at S_PGC_DONE, after a cell walk (cell_count != 0), and
                 // every cell_count <= 0 happens inside a parse, with cell_mode 0.)
                 if (menu_dom) begin
                     state <= S_LAT;      // menu scrub: no VOBU align, direct scan
                     lat_ret <= S_RBN_SCAN;
                 end else if (seek_tm) begin
                     // TIME seek: resolve the sector through the disc's time map
-                    // first (S_TMAP), then take the same snap below. A header
-                    // already cached for this PGC skips straight to the divide.
-                    tm_ph <= tm_v ? TM_DIV : TM_MAT;
-                    tm_t  <= seek_tm_s;
-                    tm_k  <= 16'd0;
-                    state <= S_TMAP;
+                    // first, in firmware, then take the same snap below (GO_TM*).
+                    fw_job <= JOB_TMAP;
+                    fw_on  <= 1'b1;
+                    fw_seq <= fw_seq + 8'd1;
+                    state  <= S_FW;
                 end else begin
                     nav_cand <= seek_rbn_l;    // walk up from the raw target
                     nav_left <= NAV_CAP[10:0];
@@ -3746,94 +3182,13 @@ always @(posedge clk or negedge rst_n) begin
                 if (total_blocks == 32'd0) begin
                     state <= S_DONE;
                 end else begin
-                    // Probe file byte 0 first: a raw MODE2/2352 image (VCD/SVCD
-                    // .bin) starts with the 12-byte CD sync there, and a RIFF/WAVE
-                    // (.wav) with its signature — both block-aligned. Small files
-                    // (< 17 blocks, can't hold an ISO's LBA-16 PVD) used to skip
-                    // probing entirely, but a tiny .wav is legal, so they probe
-                    // block 0 too and S_CHK_RAW takes the flat fallback for them
-                    // instead of reading a nonexistent LBA 16.
-                    vd_lba    <= 32'd16;
-                    sec_base <= 32'd0;
-                    sec_off  <= 32'd0;
-                    fetch_base<= 11'd0;
-                    fetch_ret <= S_CHK_RAW;
-                    state     <= S_SECREAD;
-                end
-            end
-
-            // ------------------------------------------------------------
-            // Raw MODE2/2352 + RIFF signature probe (shadow of file byte 0)
-            S_CHK_RAW: begin
-                if (raw2352 || riff_cdxa) begin
-                    // Raw CD image -> whole-file linear stream through the
-                    // deblocker (same extent setup as the flat-file fallback).
-                    raw_mode     <= 1'b1;
-                    raw_pos      <= riff_cdxa ? 12'd2308 : 12'd0;  // 2352-44
-                    raw_m2       <= 1'b0;
-                    raw_sec_pass <= 1'b0;
-                    raw_wcnt     <= 12'd0;
-                    state     <= S_FLAT_INIT;             // shared whole-file extent setup
-                end else if (riff_wave) begin
-                    // RIFF/WAVE -> chunk-walk sector 0 (already resident in
-                    // parse_buf from the byte-0 probe). Direct S_FETCH entry
-                    // needs fi/fi_cap_v cleared (the S_CHK_VD0 precedent).
-                    wav_off    <= 12'd12;
-                    fetch_base <= 11'd12;
-                    fetch_ret  <= S_WAV_HDR;
-                    fi         <= 6'd0;
-                    fi_cap_v   <= 1'b0;
-                    state      <= S_FETCH;
-                end else if (total_blocks < 32'd17) begin
-                    // Too small for ISO9660 -> flat-file fallback
-                    state     <= S_FLAT_INIT;             // shared whole-file extent setup
-                end else begin
-                    sec_base <= 32'd16;
-                    sec_off  <= 32'd0;
-                    fetch_base<= 11'd0;      // CD001 / type at sector start
-                    fetch_ret <= S_CHK_VD0;
-                    state     <= S_SECREAD;
-                end
-            end
-
-            // ------------------------------------------------------------
-            // RIFF/WAVE chunk walk. rbuf shadows 24+ bytes at wav_off:
-            // ckid[0..3] cksize[4..7] and (for fmt) the 16-byte body. Every
-            // record examined must start at <= 2002 so the 45-byte shadow
-            // stays inside the resident sector-0 parse_buf (golden model
-            // rejects at the same bound). Accept = PCM/2ch/16-bit/44.1k|48k.
-            S_WAV_HDR: begin
-                if (wav_is_data) begin
-                    if (wav_fmt_seen && wfmt_good) begin
-                        cdda_mode   <= 1'b1;
-                        cdda_fs     <= wfmt_fs;
-                        wav_doff    <= wav_off + 12'd8;
-                        // payload end: EOF-clamped + pair-truncated (above)
-                        wav_dend    <= wav_end_pt[31:0];
-                        cdda_astart <= {20'd0, wav_off} + 32'd8;
-                        raw_wcnt    <= 12'd0;
-                        state       <= S_FLAT_INIT;   // shared whole-file extent setup
-                    end else begin
-                        wav_bad <= 1'b1;    // data before fmt, or bad fmt
-                        state   <= S_ERROR;
-                    end
-                end else begin
-                    if (wav_is_fmt) begin
-                        wav_fmt_seen <= 1'b1;
-                        wfmt_good    <= wav_fmt_ok;
-                        wfmt_fs      <= (wav_frate == 32'd44100) ? 2'd0 : 2'd1;
-                    end
-                    if (wav_next > 32'd2002) begin
-                        wav_bad <= 1'b1;    // next record beyond the walkable
-                        state   <= S_ERROR; // sector-0 window (or no data at all)
-                    end else begin
-                        wav_off    <= wav_next[11:0];
-                        fetch_base <= wav_next[10:0];
-                        fetch_ret  <= S_WAV_HDR;
-                        fi         <= 6'd0;
-                        fi_cap_v   <= 1'b0;
-                        state      <= S_FETCH;
-                    end
+                    // The firmware's mount job probes file byte 0 (a raw MODE2/2352
+                    // image, a RIFF/WAVE), then walks the ISO9660 directory from
+                    // LBA 16 (docs/firmware_model.md §4d, §4l; dvd/fw/rd_mount.h).
+                    fw_job <= JOB_MOUNT;
+                    fw_on  <= 1'b1;
+                    fw_seq <= fw_seq + 8'd1;
+                    state  <= S_FW;
                 end
             end
 
@@ -3845,53 +3200,17 @@ always @(posedge clk or negedge rst_n) begin
                     sd_lba       <= sec_sum_w;
                     sd_rd        <= 1'b1;
                     blk_inflight <= 1'b1;
-                    hdr_bad      <= 1'b0;
                 end else begin
                     if (sd_ack) sd_rd <= 1'b0;
-                    if (sd_ack_d && !sd_ack && hdr_bad && !hdr_try &&
-                        hdr_bup != 32'd0 && hdr_bup != sec_base) begin
-                        // IFO header gate: the IFO's sector 0 lacks its magic and
-                        // a .BUP exists -> read the same sector of the BUP instead
-                        // (hdr_bad is only ever set while hdr_chk is armed).
-                        blk_inflight <= 1'b0;
-                        hdr_try      <= 1'b1;
-                        sec_base     <= hdr_bup;
-                    end else if (sd_ack_d && !sd_ack && hdr_bad && hdr_try) begin
-                        // ...and the BUP is no better: re-read the IFO and parse it
-                        // exactly as before the gate existed.
-                        blk_inflight <= 1'b0;
-                        hdr_try      <= 1'b0;
-                        hdr_chk      <= HC_NONE;
-                        sec_base     <= hdr_own;
-                        ifo_nogood   <= 1'b1;
-                    end else if (sd_ack_d && !sd_ack) begin
-                        // The BUP passed: every later read of this IFO uses it.
-                        if (hdr_try) begin
-                            case (hdr_chk)
-                            HC_VMG: vmgi_lba    <= sec_base;
-                            HC_MNU: jmp_ifo_lba <= sec_base;
-                            default: if (sel_valid) sel_ifo_lba  <= sec_base;
-                                     else           best_ifo_lba <= sec_base;
-                            endcase
-                            if (hdr_vmg) ifo_bup_vmg <= 1'b1;
-                            else         ifo_bup_vts <= 1'b1;
-                        end else if (hdr_bad)
-                            ifo_nogood <= 1'b1;       // header bad, no .BUP to try
-                        hdr_chk      <= HC_NONE;
-                        hdr_try      <= 1'b0;
+                    if (sd_ack_d && !sd_ack) begin
                         blk_inflight <= 1'b0;
                         // Every read is a whole sector now, so even a NAV-align
                         // probe (fetch_ret==S_NAV_CHK) leaves a fully-resident
                         // parse_buf and pb_sec can always claim residency.
                         pb_sec   <= sd_lba;   // the sector this read issued
-                        // A straddle cross-refill (fetch_cross) resumes the SAME
-                        // fetch at the saved fi with fetch_xw=1 (wrapped reads);
-                        // else a fresh fetch (fi=0), or a walker refill (fi=45 =
-                        // FETCH_N via pb_skip -> S_FETCH exits with rbuf untouched).
-                        fi       <= fetch_cross ? fi_save
-                                                : (pb_skip ? 6'd45 : 6'd0);
-                        fetch_xw    <= fetch_cross;
-                        fetch_cross <= 1'b0;
+                        // a fresh fetch (fi=0), or a firmware READ (fi=45 = FETCH_N
+                        // via pb_skip -> S_FETCH exits with rbuf untouched)
+                        fi       <= pb_skip ? 6'd45 : 6'd0;
                         pb_skip  <= 1'b0;
                         fi_cap_v <= 1'b0;
                         state    <= S_FETCH;
@@ -3903,292 +3222,25 @@ always @(posedge clk or negedge rst_n) begin
             // Copy parse_buf[fetch_base .. fetch_base+44] -> rbuf (1 byte/cyc,
             // 1-cycle read latency), then enter fetch_ret.
             S_FETCH: begin
-                // Capture the previous byte first (valid even on the cross cycle:
-                // it is the last in-sector byte, fetch_base+fi-1 <= 2047).
                 if (fi_cap_v) rbuf[fi_cap] <= pb_rdata;
-                // `fi != FETCH_N` keeps a walker refill (pb_skip forces fi=FETCH_N
-                // to exit immediately) from mis-triggering the cross when its stale
-                // fetch_base is large; a real cross only happens while fi < FETCH_N.
-                if (!fetch_xw && fi != FETCH_N && fb_fi > 12'd2047) begin
-                    // The byte at this fi lives in the NEXT sector. Refill parse_buf
-                    // with pb_sec+1 (pb_sec is the resident sector this fetch reads
-                    // from) and resume this same fetch with fetch_xw=1, preserving fi.
-                    fi_save     <= fi;
-                    fetch_cross <= 1'b1;
-                    sec_base <= pb_sec;
-                    sec_off  <= 32'd1;
-                    state       <= S_SECREAD;
-                end else begin
-                    fi_cap   <= fi;
-                    fi_cap_v <= 1'b1;
-                    if (fi == FETCH_N) begin
-                        fi_cap_v <= 1'b0;
-                        fetch_xw <= 1'b0;      // clear for the next fetch
-                        state    <= fetch_ret;
-                    end else
-                        fi <= fi + 6'd1;
-                end
-            end
-
-            // ------------------------------------------------------------
-            // CD001 + PVD type
-            S_CHK_VD0: begin
-                if (!cd001) begin
-                    // Not ISO9660 -> flat-file fallback (whole file linear)
-                    state     <= S_FLAT_INIT;             // shared whole-file extent setup
-                end else if (vd_type == 8'd1) begin
-                    // PVD present in parse_buf; shadow its root record @156
-                    iso_mode   <= 1'b1;
-                    fetch_base <= 11'd156;
-                    fetch_ret  <= S_CHK_VD1;
-                    fi         <= 6'd0;
-                    fi_cap_v   <= 1'b0;
-                    state      <= S_FETCH;
-                end else if (vd_type == 8'd255 || vd_lba >= 32'd32) begin
-                    iso_mode  <= 1'b1;
-                    iso_error <= 1'b1;
-                    state     <= S_ERROR;
-                end else begin
-                    vd_lba    <= vd_lba + 32'd1;
-                    sec_base <= vd_lba;
-                    sec_off  <= 32'd1;
-                    fetch_base<= 11'd0;
-                    fetch_ret <= S_CHK_VD0;
-                    state     <= S_SECREAD;
-                end
-            end
-
-            // ------------------------------------------------------------
-            // PVD root directory record -> start walking the root directory
-            S_CHK_VD1: begin
-                dir_lba    <= root_lba;
-                dir_remain <= root_len;
-                sec_base <= root_lba;
-                sec_off  <= 32'd0;
-                p          <= 12'd0;
-                fetch_base <= 11'd0;
-                fetch_ret  <= S_WALK_ROOT;
-                state      <= S_SECREAD;
-            end
-
-            // ------------------------------------------------------------
-            // Root directory: find the VIDEO_TS subdirectory
-            S_WALK_ROOT: begin
-                if (rec_ok) begin
-                    if (name_is_videots) begin
-                        dir_lba    <= rec_extlba;
-                        dir_remain <= rec_datalen;
-                        sec_base <= rec_extlba;
-                        sec_off  <= 32'd0;
-                        p          <= 12'd0;
-                        fetch_base <= 11'd0;
-                        fetch_ret  <= S_WALK_VTS;
-                        state      <= S_SECREAD;
-                    end else begin
-                        p          <= p + rec_len_b;
-                        fetch_base <= (p + rec_len_b);
-                        fetch_ret  <= S_WALK_ROOT;
-                        fi         <= 6'd0;
-                        fi_cap_v   <= 1'b0;
-                        state      <= S_FETCH;
-                    end
-                end else begin
-                    if (dir_remain > 32'd2048) begin
-                        dir_remain <= dir_remain - 32'd2048;
-                        dir_lba    <= dir_lba + 32'd1;
-                        sec_base <= dir_lba;
-                        sec_off  <= 32'd1;
-                        p          <= 12'd0;
-                        fetch_base <= 11'd0;
-                        fetch_ret  <= S_WALK_ROOT;
-                        state      <= S_SECREAD;
-                    end else begin
-                        iso_error <= 1'b1;   // VIDEO_TS not found
-                        state     <= S_ERROR;
-                    end
-                end
-            end
-
-            // ------------------------------------------------------------
-            // VIDEO_TS: enumerate title VOBs, accumulate the largest VTS group
-            S_WALK_VTS: begin
-                if (rec_ok) begin
-                    // Latch the VMGI (VIDEO_TS.IFO) LBA for later TT_SRPT parse.
-                    if (name_is_vmgi_ifo) begin
-                        vmgi_lba   <= rec_extlba;
-                        vmgi_found <= 1'b1;
-                    end
-                    // VIDEO_TS.VOB = VMGM_VOBS (the VMG menu VOB) - Phase 2.
-                    if (name_is_vmgm_vob) begin
-                        vmgm_vob_lba <= rec_extlba;
-                        vmgm_vob_blk <= rec_blocks;
-                    end
-                    // VIDEO_TS.BUP: the VMGI backup the header gate falls back to.
-                    if (name_is_vmgi_bup)
-                        vmgi_bup_lba <= rec_extlba;
-                    // Latch a VTS_xx_0.IFO (VTSI) LBA; it name-sorts just before
-                    // its group's title VOBs, so hold it "pending" until the group
-                    // opens (below) and commit it to that group. Same for
-                    // VTS_xx_0.VOB (the VTS menu VOB, sorts after _0.IFO).
-                    if (name_is_vts_ifo) begin
-                        pending_ifo_lba <= rec_extlba;
-                        pending_ifo_vts <= vts_num;
-                    end
-                    // VTS_xx_0.BUP sorts just before its _0.IFO: same pending slot.
-                    if (name_is_vts_bup) begin
-                        pending_bup_lba <= rec_extlba;
-                        pending_bup_vts <= vts_num;
-                    end
-                    if (is_vts_vob && part_num==8'd0) begin
-                        pending_mnu_lba <= rec_extlba;
-                        pending_mnu_blk <= rec_blocks;
-                        pending_mnu_vts <= vts_num;
-                    end
-                    if (is_vts_vob && part_num>=8'd1 && part_num<=8'd9 && all_n<MAXEXT) begin
-                        if (vts_num != grp_vts) begin
-                            if (grp_valid && grp_total > best_total) begin
-                                best_total   <= grp_total;
-                                best_base    <= grp_base;
-                                best_cnt     <= all_n - grp_base;
-                                best_ifo_lba <= grp_ifo_lba;
-                                best_bup_lba <= grp_bup_lba;
-                                best_vtsn    <= grp_vts;
-                            end
-                            // Record the closing group in the selection table
-                            // (nonblocking -> reads the pre-reassignment grp_* regs).
-                            if (grp_valid && grp_count < MAXGRP) begin
-                                gmem[grp_count] <= {grp_vts, grp_base,
-                                                    (all_n - grp_base), grp_ifo_lba,
-                                                    grp_mnu_lba, grp_mnu_blk,
-                                                    grp_bup_lba};
-                                grp_count       <= grp_count + 7'd1;
-                            end
-                            if (grp_valid && grp_mnu_blk > best_mnu_blk) begin
-                                best_mnu_blk <= grp_mnu_blk;   // largest menu VOB -> fallback
-                                best_mnu_vts <= grp_vts;
-                            end
-                            grp_base  <= all_n;
-                            grp_total <= rec_datalen;
-                            grp_vts   <= vts_num;
-                            grp_valid <= 1'b1;
-                            // Commit the pending VTSI / menu-VOB records to this group.
-                            grp_ifo_lba <= (pending_ifo_vts == vts_num) ? pending_ifo_lba : 32'd0;
-                            grp_bup_lba <= (pending_bup_vts == vts_num) ? pending_bup_lba : 32'd0;
-                            grp_mnu_lba <= (pending_mnu_vts == vts_num) ? pending_mnu_lba : 32'd0;
-                            grp_mnu_blk <= (pending_mnu_vts == vts_num) ? pending_mnu_blk : 32'd0;
-                        end else begin
-                            grp_total <= grp_total + rec_datalen;
-                        end
-                        ext_w_en <= 1'b1; ext_w_addr <= all_n;
-                        ext_w_data <= {rec_startblk, rec_blocks};
-                        all_n          <= all_n + 7'd1;
-                    end
-                    p          <= p + rec_len_b;
-                    fetch_base <= (p + rec_len_b);
-                    fetch_ret  <= S_WALK_VTS;
-                    fi         <= 6'd0;
-                    fi_cap_v   <= 1'b0;
-                    state      <= S_FETCH;
-                end else begin
-                    if (dir_remain > 32'd2048) begin
-                        dir_remain <= dir_remain - 32'd2048;
-                        dir_lba    <= dir_lba + 32'd1;
-                        sec_base <= dir_lba;
-                        sec_off  <= 32'd1;
-                        p          <= 12'd0;
-                        fetch_base <= 11'd0;
-                        fetch_ret  <= S_WALK_VTS;
-                        state      <= S_SECREAD;
-                    end else begin
-                        state <= S_FINALIZE;
-                    end
-                end
-            end
-
-            // ------------------------------------------------------------
-            S_FINALIZE: begin
-                // VM jumps accepted from here on -- or, with Disc Menus on and a
-                // VMGI, once the Title-entry probe below has finished (S_DONE).
-                // The VM boots on nav_ready's rise, so the probe runs before First
-                // Play and nothing it touches is live yet.
-                nav_ready <= !(vm_mode && vmgi_found);
-                if (grp_valid && grp_total > best_total) begin
-                    best_total   <= grp_total;
-                    best_base    <= grp_base;
-                    best_cnt     <= all_n - grp_base;
-                    best_ifo_lba <= grp_ifo_lba;
-                    best_bup_lba <= grp_bup_lba;
-                    best_vtsn    <= grp_vts;
-                end
-                // Record the final open group in the selection table.
-                if (grp_valid && grp_count < MAXGRP) begin
-                    gmem[grp_count] <= {grp_vts, grp_base,
-                                        (all_n - grp_base), grp_ifo_lba,
-                                        grp_mnu_lba, grp_mnu_blk,
-                                        grp_bup_lba};
-                    grp_count       <= grp_count + 7'd1;
-                end
-                if (grp_valid && grp_mnu_blk > best_mnu_blk) begin
-                    best_mnu_blk <= grp_mnu_blk;
-                    best_mnu_vts <= grp_vts;
-                end
-                // Title selection:
-                //   - OSD manual "DVD Title" (title_sel != 0) -> play VTS # N
-                //     (reuses the S_SELECT group scan with target = title_sel).
-                //     Needed for multi-feature discs (e.g. Big Buck Bunny) where
-                //     the wanted feature is neither the largest nor title 1, so no
-                //     heuristic finds it; a manual VTS # not present funnels to
-                //     S_SELECT's largest fallback.
-                //   - Auto (title_sel == 0) -> the LARGEST VTS (best_base, by total
-                //     title-VOB bytes) = the longest-title proxy. This replaced the
-                //     old VMGI TT_SRPT "title 1" pick, which chose a short
-                //     license/logo clip on discs where title 1 isn't the feature
-                //     (its states were deleted 2026-09-10; S_SELECT serves the
-                //     manual pick). Inside the chosen VTS, S_PGC_HDR's dur_scan
-                //     then takes the longest PGC. The real fix for ambiguous discs
-                //     is the graphical DVD menu.
-                // Both converge on S_PGC_BEGIN for the PGC cell-timeline parse.
-                // Phase-4: with Disc Menus on, the reader IDLES here and the
-                // DVD-VM boots the disc (First Play PGC) - nothing auto-plays.
-                // The VM's fallback chain ends in a TT jump to auto_vts, so a
-                // broken FP still reaches this same title selection.
-                //
-                // ★ TITLE-ENTRY PROBE (audit 10b). Before it idles, the reader asks
-                // the VMGM whether it has a Title menu: the DOM_VMGM jump's own walk
-                // at entry 2, with `probe` set. On 88 of 1,521 library discs (5.8 %)
-                // the VMGM PGCI_UT has no entry-2 PGC; the jump's scan then fell back
-                // to SRP[0], VMGM PGC 1, which is the boot chain on 84 of them, so the
-                // Title key replayed the opening logos (or, with a cell-less PGC 1,
-                // acted like Menu). libdvdnav's vm_jump_menu and the book (3rd ed.
-                // p. 9-26) make the key a no-op instead. That cannot be decided when
-                // the key is pressed: jump_go cuts the stream before the IFO walk
-                // starts. So it is decided here, once per mount, and emu.sv drops
-                // the key when vmgm_title_ok is 0. dom stays DOM_TT throughout (so
-                // menu_active does not rise); the walk's `probe` arms are in
-                // S_JMP_VMGI, S_PGCIT_HDR and S_SRP_EVAL, and S_DONE finishes it.
-                // Cost: the VMGI sector 0, the PGCI_UT and the PGCIT (often one
-                // sector) read before First Play.
-                if (vm_mode && vmgi_found) begin
-                    probe       <= 1'b1;
-                    want_pgcn   <= 16'd0;
-                    want_entry  <= 4'd2;           // VMGM entry 2 = Title
-                    sec_base    <= vmgi_lba;
-                    sec_off     <= 32'd0;
-                    fetch_base  <= 11'd32;         // region mask first, as the jump does
-                    vmgcat_base <= 11'd200;        // then VMGI@200 = VMGM_PGCI_UT
-                    fetch_ret   <= S_VMG_CAT;
-                    hdr_chk     <= HC_VMG;         // VMGI sector 0: header gate
-                    state       <= S_SECREAD;
-                end else if (vm_mode) begin
-                    state <= S_DONE;
-                end else if (title_sel != 7'd0) begin
-                    target_vtsn <= {1'd0, title_sel};
-                    sel_i       <= 7'd0;
-                    state       <= S_LAT;  // wait for gmem_q to refresh, then scan
-                    lat_ret     <= S_SELECT;
+                fi_cap   <= fi;
+                fi_cap_v <= 1'b1;
+                if (fi == FETCH_N) begin
+                    fi_cap_v <= 1'b0;
+                    state    <= fetch_ret;
                 end else
-                    state <= S_PGC_BEGIN;      // Auto = largest VTS
+                    fi <= fi + 6'd1;
             end
+
+            // ------------------------------------------------------------
+            // A firmware job is open (docs/firmware_model.md §4d). The reader
+            // does nothing here: the firmware window (above the state case)
+            // serves parse_buf reads, takes the job's register writes, issues
+            // its sector reads through S_SECREAD (which return here) and ends
+            // the job with GO. Job 1 (JOB_MOUNT) is the mount walk that was
+            // S_CHK_VD0 / S_CHK_VD1 / S_WALK_ROOT / S_WALK_VTS and the group
+            // close (dvd/fw/rd_mount.h); it runs on into the title pick.
+            S_FW: ;
 
             // ------------------------------------------------------------
             // Linear whole-VTS streaming setup (flat-file fallback + any PGC
@@ -4219,7 +3271,7 @@ always @(posedge clk or negedge rst_n) begin
             S_FLAT_INIT: begin
                 ext_w_en <= 1'b1; ext_w_addr <= 7'd0;
                 ext_w_data <= {32'd0, total_blocks};
-                best_base <= 7'd0; best_cnt <= 7'd1;
+                eff_base  <= 7'd0; eff_cnt  <= 7'd1;
                 strm_idx  <= 7'd0; strm_left <= 7'd1;
                 strm_blk  <= 32'd0; strm_done <= 1'b0;
                 wr_ptr    <= 0;
@@ -4227,977 +3279,19 @@ always @(posedge clk or negedge rst_n) begin
                 lat_ret   <= S_EXT_LOAD;
             end
             // S_LAT: the one-cycle wait for a sync-read memory's registered output
-            // (ext_mem, gmem, the cell tables) or a registered write to land.
+            // (ext_mem, the cell tables) or a registered write to land.
             S_LAT: state <= lat_ret;
 
-            // ------------------------------------------------------------
-            // Scan the group table for a target VTS (sync-read M10K: gmem_q
-            // tracks sel_i, so each step is S_LAT (wait) -> S_SELECT
-            // (eval)). Two callers: sel_ret=0 selects the TITLE (match ->
-            // sel_* overwritten, exhausted -> largest-VTS fallback); sel_ret=1
-            // is a VTSM menu jump (match -> read VTSI@208, no sel_* clobber,
-            // exhausted -> pgc_error).
-            S_SELECT: begin
-                if (sel_i >= grp_count) begin
-                    if (sel_ret) begin
-                        pgc_error <= 1'b1;             // VTS not found -> menu jump fails
-                        state     <= S_DONE;
-                    end else
-                        state <= S_PGC_BEGIN;          // not found -> largest-VTS
-                end else if (gq_vts == target_vtsn) begin
-                    if (sel_ret) begin
-                        // Need the VTSI (to find the PGCI_UT); the menu VOB is
-                        // OPTIONAL - a VTSM PGC may be a command-only dispatcher
-                        // (menu_blocks==0 -> S_PGC_CELLCHK treats a 0-cell PGC
-                        // as a command stub the VM runs; see DOM_VMGM).
-                        if (gq_ifo_lba != 32'd0) begin
-                            jmp_ifo_lba   <= gq_ifo_lba;
-                            jmp_bup_lba   <= gq_bup_lba;
-                            menu_base_blk <= gq_mnu_lba;
-                            menu_blocks   <= gq_mnu_blk;   // 0 if no VTSM VOB
-                            sec_base <= gq_ifo_lba;
-                            sec_off  <= 32'd0;
-                            fetch_base <= 11'd208;     // VTSI_MAT.vtsm_pgci_ut @208
-                            fetch_ret  <= S_JMP_VTSM;
-                            hdr_chk    <= HC_MNU;      // VTSI sector 0: header gate
-                            state      <= S_SECREAD;
-                        end else begin
-                            pgc_error <= 1'b1;         // no VTSI / no menu VOB
-                            state     <= S_DONE;
-                        end
-                    end else begin
-                        sel_base    <= gq_base;
-                        sel_cnt     <= gq_cnt;
-                        sel_ifo_lba <= gq_ifo_lba;
-                        sel_bup_lba <= gq_bup_lba;
-                        sel_valid   <= 1'b1;
-                        state       <= S_PGC_BEGIN;
-                    end
-                end else begin
-                    sel_i <= sel_i + 7'd1;
-                    state <= S_LAT;               // reload gmem_q for the next index
-                    lat_ret <= S_SELECT;
-                end
+            // A PGC-to-PGC move inside the loaded PGCIT: want_pgcn is set by the caller.
+            S_SRP_FETCH: begin                     // want_pgcn set by the caller
+                fw_job    <= JOB_SRP;
+                fw_on     <= 1'b1;
+                fw_seq    <= fw_seq + 8'd1;
+                state     <= S_FW;
             end
 
-            // ------------------------------------------------------------
-            // PGC / cell-timeline parse. Reads the selected VTS's VTS_xx_0.IFO
-            // (VTSI_MAT -> VTS_PGCIT -> PGC -> cell playback table) and builds a
-            // program-order cell list {cell_first, cell_last}. Positions are
-            // tracked as (2048-sector LBA, 11-bit offset) pairs; each field is
-            // read by pointing the shadow (fetch_base) at the field so it lands
-            // in rbuf[0..15]. Any malformed/absent PGC -> S_FINAL2 (linear).
-            S_PGC_BEGIN: begin
-                dom      <= DOM_TT;                    // title path (mount + TT jump)
-                play_vtsn <= sel_valid ? target_vtsn : best_vtsn;
-                // Phase-10: the VTSI_MAT sector these branches read in also
-                // carries the audio/subpicture stream-attribute tables. Sweep
-                // them out (S_ATTR) once the sector is resident, THEN resume
-                // the normal PGC parse. The rbuf shadow fetched below (@200 /
-                // @204) is untouched by the sweep (it reads parse_buf directly),
-                // so the sweep's exit to S_PTTLD_MAT proceeds exactly as before.
-                if (iso_mode && eff_ifo_lba != 32'd0) begin
-                    // Both Auto and jump mounts fetch VTSI@200 (vts_ptt_srpt) so
-                    // the Phase-6 PTT-table load (S_PTTLD_*) can run for the
-                    // current title BEFORE the PGC parse; S_PTTLD_DONE re-fetches
-                    // the resume field (@200 for the jump's S_PTT_MAT part-resolve,
-                    // @204 for Auto's S_PGC_MAT) so the resume proceeds unchanged.
-                    sec_base <= eff_ifo_lba;
-                    sec_off  <= 32'd0;
-                    fetch_base <= 11'd200;             // VTSI_MAT.vts_ptt_srpt @200
-                    fetch_ret  <= S_ATTR_RD;
-                    attr_phase <= 1'b0; attr_cnt_pending <= 1'b1;
-                    // ONE extra byte before the audio count: VTS_V_ATTR@0x200's
-                    // high byte, in the same resident sector (issue #81).
-                    attr_vatr  <= 1'b1;
-                    attr_addr  <= 11'd512;             // VTS_V_ATTR @0x200 (high byte)
-                    attr_idx   <= 5'd0; attr_j <= 3'd0;
-                    hdr_chk    <= HC_TT;               // VTSI sector 0: header gate
-                    state      <= S_SECREAD;
-                end else begin
-                    state <= S_FINAL2;                 // no VTSI -> linear
-                end
-            end
-
-            // ---------------------------------------------------------------
-            // Phase-10 track-attribute sweep. Walks the resident VTSI_MAT
-            // sector: audio count @515 + vts_audio_attr[8] @516 (stride 8),
-            // then subp count @597 + vts_subp_attr[32] @598 (stride 6, first 8
-            // routable). Two cycles per byte (S_ATTR_RD sets the parse_buf
-            // address, S_ATTR_CAP consumes the 1-cycle-late pb_rdata). ~120
-            // cycles, one-off at the title mount. Resumes at S_PTTLD_MAT.
-            S_ATTR_RD: state <= S_ATTR_CAP;   // pb_raddr = attr_addr; latch next cycle
-            S_ATTR_CAP: begin
-                if (attr_vatr) begin
-                    // VTS_V_ATTR@0x200 high byte. display_aspect_ratio is bits
-                    // 11:10 of the BE u16 (both set = 3 = 16:9) = 0x0C here --
-                    // the same decode S_MENU_VATR does for the menu domains.
-                    title_ar_wide <= (pb_rdata & 8'h0C) == 8'h0C;
-                    attr_vatr <= 1'b0;
-                    attr_addr <= 11'd515;              // on to the audio count
-                    state     <= S_ATTR_RD;
-                end else if (attr_cnt_pending) begin
-                    // stream-count byte. Clamp to 1..spec max (a switch needs >=1
-                    // valid target): 8 audio streams, 32 subpicture streams.
-                    // ⚠ This count is a CLAIM the authoring tool wrote: 140/1,431
-                    // library discs say 32 while their PGCs declare far fewer (and
-                    // Universal's copy-protection decoy VTS declares 32 streams of one
-                    // unit each). emu steps the Subtitle button over the PGC's
-                    // DECLARED bits and uses this only when there is no PGC table.
-                    if (!attr_phase)
-                        audio_ntracks <= (pb_rdata == 8'd0) ? 4'd1 :
-                                         (pb_rdata >  8'd8) ? 4'd8 : pb_rdata[3:0];
-                    else
-                        subp_ntracks  <= (pb_rdata == 8'd0)  ? 6'd1  :
-                                         (pb_rdata >  8'd32) ? 6'd32 : pb_rdata[5:0];
-                    attr_cnt_pending <= 1'b0;
-                    attr_addr <= attr_phase ? 11'd598 : 11'd516;  // table base
-                    attr_idx  <= 5'd0; attr_j <= 3'd0;
-                    state     <= S_ATTR_RD;
-                end else begin
-                    // attribute byte attr_j of stream attr_idx
-                    if (!attr_phase) begin
-                        case (attr_j)
-                          3'd0: a_fmt_mem [attr_idx[2:0]] <= pb_rdata[7:5];  // audio_format
-                          // byte 1 = channel count: nothing reads it (the HUD shows the
-                          // codec and language only), so it is not stored.
-                          3'd2: a_lang_mem[attr_idx[2:0]][15:8] <= pb_rdata; // lang hi
-                          3'd3: a_lang_mem[attr_idx[2:0]][7:0]  <= pb_rdata; // lang lo
-                          default: ;                                        // bytes 4..7 unused
-                        endcase
-                    end else begin
-                        case (attr_j)
-                          3'd2: s_lang_hi <= pb_rdata;                       // lang hi (held)
-                          3'd3: begin                                        // lang lo: write the word
-                                    s_lang_we    <= 1'b1;
-                                    s_lang_waddr <= attr_idx;
-                                    s_lang_wdata <= {s_lang_hi, pb_rdata};
-                                end
-                          default: ;                                        // byte0=type,4,5 unused
-                        endcase
-                    end
-                    attr_addr <= attr_addr + 11'd1;
-                    if (attr_j == (attr_phase ? 3'd5 : 3'd7)) begin
-                        attr_j <= 3'd0;
-                        // finished this table: all 8 audio entries, or all 32
-                        // subpicture entries (both the DVD-Video spec maximum)
-                        if (attr_idx == (attr_phase ? 5'd31 : 5'd7)) begin
-                            if (!attr_phase) begin
-                                attr_phase       <= 1'b1;
-                                attr_cnt_pending <= 1'b1;
-                                attr_addr        <= 11'd597;   // subp count
-                                attr_idx <= 5'd0;
-                                state <= S_ATTR_RD;
-                            end else begin
-                                state <= S_PTTLD_MAT;          // sweep done
-                            end
-                        end else begin
-                            attr_idx <= attr_idx + 5'd1;
-                            state <= S_ATTR_RD;
-                        end
-                    end else begin
-                        attr_j <= attr_j + 3'd1;
-                        state <= S_ATTR_RD;
-                    end
-                end
-            end
-
-            // VTS_PTT_SRPT resolve (vts_ttn -> pgcn). @200 = sector ptr rel VTSI.
-            S_PTT_MAT: begin
-                if (vts_pgcit_ptr == 32'd0 || vts_pgcit_ptr > 32'd1048575 ||
-                    want_ttn == 7'd0) begin
-                    // no PTT table -> fall back to the title-entry scan (@204;
-                    // want_ttn kept so S_PGCIT_HDR scans by title, else SRP[0]).
-                    sec_base <= eff_ifo_lba;
-                    sec_off  <= 32'd0;
-                    fetch_base <= 11'd204;
-                    fetch_ret  <= S_PGC_MAT;
-                    state      <= S_SECREAD;
-                end else begin
-                    ld_ptt     <= 1'b1;   // ptt_srpt_lba <= this read's sector (loaded next cycle)
-                    // read ttu_offset[ttn-1] = u32 @ 8 + 4*(ttn-1) = 4*ttn + 4
-                    sec_base <= eff_ifo_lba;
-                    sec_off  <= vts_pgcit_ptr;
-                    fetch_base <= {2'b00, want_ttn, 2'b00} + 11'd4;
-                    fetch_ret  <= S_PTT_OFF;
-                    state      <= S_SECREAD;
-                end
-            end
-
-            // ttu_offset[ttn-1] (BE u32, byte offset rel. VTS_PTT_SRPT) -> read
-            // ptt[part-1] {pgcn u16@0, pgn u16@2}. Phase 6: EXACT chapter/PTT --
-            // add 4*(jptt_l-1) to the TTU base so JumpVTS_PTT / LinkPTTN land on
-            // the requested part's {pgcn, pgn} (jptt_l 0/1 -> ptt[0] = the title
-            // entry, unchanged). eff_ptt_off = ttu_off + 4*(part-1); this crosses
-            // sectors via the >>11 / [10:0] split like any other IFO field read.
-            S_PTT_OFF: begin
-                if (vts_pgcit_ptr == 32'd0 || vts_pgcit_ptr > 32'd2097151) begin
-                    // bad ttu offset -> title-entry scan (want_ttn preserved)
-                    sec_base <= eff_ifo_lba;
-                    sec_off  <= 32'd0;
-                    fetch_base <= 11'd204;
-                    fetch_ret  <= S_PGC_MAT;
-                    state      <= S_SECREAD;
-                end else begin
-                    sec_base <= ptt_srpt_lba;
-                    sec_off  <= (eff_ptt_off[20:0] >> 11);
-                    fetch_base <= eff_ptt_off[10:0];
-                    fetch_ret  <= S_PTT_PGC;
-                    state      <= S_SECREAD;
-                end
-            end
-
-            // ptt[part-1].pgcn -> want_pgcn (direct SRP pick); .pgn -> start
-            // program (P_PMAP start-cell latch). Phase 6: for an exact part
-            // (jptt_l > 1) the pgn is authoritative even when 1 (a chapter can
-            // start at program 1 of a LATER PGC), so set jpgn_l whenever valid.
-            S_PTT_PGC: begin
-                want_ttn <= 7'd0;
-                jptt_l   <= 11'd0;                     // resolve consumed
-                // DVD-FORK FIX (save states, 2026-10-31): a restore's TTN HINT (jhint_l) only
-                // names the title, for cur_ttn / the chapter map loaded above. The jump
-                // already carries the exact PGCN and start cell, and this resolve read the
-                // title's FIRST part {pgcn, pgn}: it overwrote want_pgcn with that part's PGC
-                // and set the start program, whose entry cell replaced the saved cell. A state
-                // saved in a later PGC, or in a later cell of the entry PGC, restored to the
-                // title's first program (Mad Dog's hideout shootout restarted from its first
-                // frame). iso_reader_restore_tb.
-                if (jhint_l) begin
-                    // keep want_pgcn (the jump's PGCN) and jpgn_l (0: start at jcell_l)
-                end else if (nr_pgci_srp == 16'd0) begin
-                    want_pgcn <= 16'd1;                // garbage -> PGCN 1
-                end else begin
-                    want_pgcn <= nr_pgci_srp;          // = ptt[part-1].pgcn (u16)
-                    if (ptt_pgn >= 16'd1 && ptt_pgn <= 16'd255)
-                        jpgn_l <= ptt_pgn[7:0];        // start at program pgn
-                end
-                sec_base <= eff_ifo_lba;
-                sec_off  <= 32'd0;
-                fetch_base <= 11'd204;                 // VTSI_MAT.vts_pgcit @204
-                fetch_ret  <= S_PGC_MAT;
-                state      <= S_SECREAD;
-            end
-
-            // ---- Phase-6 PTT-table load (resident ptt_mem for the mounted
-            // title) -----------------------------------------------------------
-            // Entered after the @200 shadow is resident (vts_pgcit_ptr wire =
-            // vts_ptt_srpt sector ptr). Reads VTS_PTT_SRPT header + the current
-            // title's TTU span, then streams {pgcn,pgn} per chapter into ptt_mem
-            // (P_PTT walker). Always exits via S_PTTLD_DONE, which restores the
-            // resume field the PGC parse needs. cur_ttn = the loaded title's
-            // vts_ttn: want_ttn on a jump; on an Auto mount 1 first, then, on
-            // the reload after the duration scan (ptt_reld), the title of the
-            // PGC the scan picked (reld_ttn, see S_SRP_EVAL).
-            S_PTTLD_MAT: begin
-                cur_ttn    <= ptt_reld ? reld_ttn :
-                              (want_ttn != 7'd0) ? want_ttn : 7'd1;
-                nr_ptt     <= 11'd0;
-                ptt_res_tt <= (want_ttn != 7'd0);
-                if (vts_pgcit_ptr == 32'd0 || vts_pgcit_ptr > 32'd1048575) begin
-                    state <= S_PTTLD_DONE;             // no PTT table
-                end else begin
-                    ld_ptt     <= 1'b1;   // ptt_srpt_lba <= this read's sector (loaded next cycle)
-                    sec_base <= eff_ifo_lba;
-                    sec_off  <= vts_pgcit_ptr;
-                    fetch_base <= 11'd0;               // VTS_PTT_SRPT header @0
-                    fetch_ret  <= S_PTTLD_HDR;
-                    state      <= S_SECREAD;
-                end
-            end
-
-            // header: nr_of_srpts@0, last_byte@4. Validate cur_ttn, then read the
-            // two adjacent ttu_offsets (ttn-1 @8+4*(ttn-1), ttn @+4) in one shadow.
-            S_PTTLD_HDR: begin
-                ptt_nr_srpt   <= nr_of_srpts;
-                ptt_last_byte <= rbuf_be32_4;          // last_byte @4
-                if (nr_of_srpts == 16'd0 ||
-                    {9'd0, cur_ttn} > nr_of_srpts) begin
-                    state <= S_PTTLD_DONE;             // ttn out of range -> no table
-                end else begin
-                    // ttu_offset[ttn-1] sits at byte 8+4*(ttn-1) <= 512 (ttn is
-                    // 7-bit), so it is always in the header's own first sector.
-                    sec_base <= ptt_srpt_lba;
-                    sec_off  <= 32'd0;
-                    fetch_base <= ({2'b00, cur_ttn, 2'b00} + 11'd4);  // 8+4*(ttn-1)
-                    fetch_ret  <= S_PTTLD_OFF;
-                    state      <= S_SECREAD;
-                end
-            end
-
-            // ttu_offset[ttn-1] = rbuf[0..3], ttu_offset[ttn] = rbuf[4..7]. Span
-            // -> nr_ptt (clamped to PTT_CAP). Launch the P_PTT walker over the TTU.
-            S_PTTLD_OFF: begin : pttoff
-                reg [31:0] ttu0, ttu1, span, cnt;
-                reg [10:0] cnt_c;
-                ttu0 = tt_srpt_ptr;                    // ttu_offset[ttn-1]
-                ttu1 = ({9'd0, cur_ttn} < ptt_nr_srpt) ? rbuf_be32_4
-                                                       : (ptt_last_byte + 32'd1);
-                span = (ttu1 > ttu0) ? (ttu1 - ttu0) : 32'd0;
-                cnt  = span >> 2;
-                cnt_c = (cnt > {21'd0, PTT_CAP}) ? PTT_CAP : cnt[10:0];
-                if (cnt == 32'd0 || ttu0 > 32'd2097151) begin
-                    nr_ptt <= 11'd0;
-                    state  <= S_PTTLD_DONE;
-                end else begin
-                    nr_ptt    <= cnt_c;
-                    walk_sec  <= ptt_srpt_lba + (ttu0[20:0] >> 11);
-                    walk_off  <= ttu0[10:0];
-                    walk_left <= {cnt_c, 2'b00};        // 4 * cnt_c bytes
-                    walk_idx  <= 13'd0;
-                    wphase    <= P_PTT;
-                    state     <= S_WALK_RD;
-                end
-            end
-
-            // Restore the resume field then continue the normal mount: the jump
-            // path re-reads VTSI@200 (S_PTT_MAT needs vts_ptt_srpt), Auto re-reads
-            // VTSI@204 (S_PGC_MAT needs vts_pgcit). vts_pgcit_ptr is a live tap of
-            // the shadow, so the resume state reads the right value next.
-            // The Auto reload (ptt_reld) instead returns straight to the re-take
-            // of the duration scan's winner: srp_i still holds winner-1, and the
-            // PTT load touches none of pit_sec / pit_off / nr_srp_l / want_pgcn.
-            // Going back through @204 -> S_PGCIT_HDR would re-arm the scan when
-            // the winner is PGCN 1. A table that does not name the winner is not
-            // its chapter table: nr_ptt = 0 publishes "no table", so the HUD
-            // total and the seek-bar notches use the PGC's own nr_of_programs
-            // and CH_G (gated on nr_ptt != 0) never reads the stale ptt_mem.
-            S_PTTLD_DONE: if (ptt_reld) begin
-                ptt_reld <= 1'b0;
-                if (!ptt_hit) nr_ptt <= 11'd0;
-                state    <= S_SRP_FETCH;
-            end else begin
-                sec_base <= eff_ifo_lba;
-                sec_off  <= 32'd0;
-                fetch_base <= ptt_res_tt ? 11'd200 : 11'd204;
-                fetch_ret  <= ptt_res_tt ? S_PTT_MAT : S_PGC_MAT;
-                state      <= S_SECREAD;
-            end
-
-            // vts_pgcit: sector ptr rel. to VTSI start (BE). The title PGCIT is
-            // sector-aligned (pit_off = 0); enter the generalized PGCIT path.
-            S_PGC_MAT: begin
-                if (vts_pgcit_ptr == 32'd0 || vts_pgcit_ptr > 32'd1048575) begin
-                    state <= S_FINAL2;
-                end else begin
-                    ld_pit     <= 1'b1;   // pit_sec <= this read's sector (loaded next cycle)
-                    pit_off    <= 11'd0;
-                    sec_base <= eff_ifo_lba;
-                    sec_off  <= vts_pgcit_ptr;
-                    fetch_base <= 11'd0;               // nr_pgci_srp@0
-                    fetch_ret  <= S_PGCIT_HDR;
-                    state      <= S_SECREAD;
-                end
-            end
-
-            // ------------------------------------------------------------
-            // Generalized PGCIT entry (title VTS_PGCIT or a menu PGCI LU):
-            // nr_of_pgci_srp@0, then pick SRP[want_pgcn-1] directly or scan
-            // for the entry_id (want_pgcn==0, menu domains).
-            S_PGCIT_HDR: begin
-                nr_srp_l <= nr_pgci_srp;
-                if (nr_pgci_srp == 16'd0) begin
-                    if (dom != DOM_TT || probe) begin  // probe: dom is TT, PGCIT a menu's
-                        if (!probe) pgc_error <= 1'b1;
-                        state     <= S_DONE;
-                    end else
-                        state <= S_FINAL2;             // no PGCs -> linear title
-                end else if (want_pgcn != 16'd0) begin
-                    if (want_pgcn <= nr_pgci_srp) begin
-                        srp_i     <= want_pgcn - 16'd1;
-                        scan_mode <= 1'b0;
-                        // ★ AUTO (Disc Menus OFF) PLAYS THE LONGEST PGC, NOT PGCN 1.
-                        // "Play the first PGC" is what the DVD spec says title 1 is,
-                        // and on 60 of 1231 library discs title 1 IS a stub: an FBI
-                        // warning or logo of 0-44 s (War Horse 0 s, X-Men Apocalypse
-                        // 1 s, Sleepy Hollow 1 s), whose POST commands link on to the
-                        // feature. With Disc Menus on the VM follows that link. With
-                        // it OFF there is no VM, so the player sat on the stub -- the
-                        // field report "it picks a short special feature instead of
-                        // the movie". VTS_PTT_SRPT does not help: MEASURED, title 1
-                        // resolves to that same stub PGC on all 60.
-                        // So scan this PGCIT's PGC headers and take the longest
-                        // playback_time. Auto means "play the main feature"; it is
-                        // this core's own heuristic, not a spec path.
-                        // Costs one extra header read per PGC at mount, bounded by
-                        // DUR_SCAN_MAX. Menu domains and every vm_mode path are
-                        // untouched (they name the PGC they want). The chapter
-                        // table loaded before this scan is title 1's; S_SRP_EVAL
-                        // reloads the winner's own (dur_pick, issue #132).
-                        // ⚠ The VTS pick is NOT duration-based and deliberately so:
-                        // MEASURED, largest-by-bytes disagrees with longest-title on
-                        // 2 of 1231 discs, and scanning every VTS would cost an IFO
-                        // read per title set on a drive where reads are ~30 ms.
-                        // ⚠ !ptt_res_tt: ONLY an Auto mount scans. A title jump sets
-                        // ptt_res_tt (S_PTTLD_MAT) -- including the reader's own
-                        // cross-PGC chapter jump, which runs with Disc Menus off too.
-                        // Without it, a chapter that lives in PGCN 1 resolved to
-                        // want_pgcn == 1, re-ran the scan, and the skip landed back on
-                        // the longest PGC (iso_reader_autoptt_tb arm E, issue #132).
-                        if (!vm_mode && dom == DOM_TT && !menu_dom && !ptt_res_tt &&
-                            want_pgcn == 16'd1 && nr_pgci_srp > 16'd1) begin
-                            dur_scan      <= 1'b1;
-                            dur_best_secs <= 16'd0;
-                            dur_best_pgcn <= 16'd1;
-                            srp_i         <= 16'd0;
-                        end
-                        state     <= S_SRP_FETCH;
-                    end else if (dom != DOM_TT) begin
-                        pgc_error <= 1'b1;     // requested PGCN out of range
-                        state     <= S_DONE;
-                    end else
-                        state <= S_FINAL2;
-                end else begin
-                    srp_i      <= 16'd0;               // scan for want_entry/ttn
-                    scan_mode  <= 1'b1;
-                    // Phase-4: title PGCITs are scanned by TITLE number
-                    // (entry bit7 + low7 == want_ttn), menu PGCITs by menu
-                    // entry type (bit7 + low nibble == want_entry).
-                    // (The Title-entry probe runs with dom == DOM_TT; its own arm in
-                    // S_SRP_EVAL matches entry types and never reads scan_title.)
-                    scan_title <= (dom == DOM_TT);
-                    state      <= S_SRP_FETCH;
-                end
-            end
-
-            // Read SRP[srp_i] (8 B @ PGCIT+8+8*srp_i, sector-normalized).
-            S_SRP_FETCH: begin
-                // DVD-FORK FIX: srp_i is 16 bits now (PGCITs > 255 entries), so
-                // srp_i*8 needs 19 bits - the old 17-bit expression overflowed.
-                sec_base <= pit_sec;
-                sec_off  <= (({10'b0,pit_off} + 21'd8 + {2'b0,srp_i,3'b000}) >> 11);
-                fetch_base <= (({10'b0,pit_off} + 21'd8 + {2'b0,srp_i,3'b000})) & 21'h007FF;
-                fetch_ret  <= S_SRP_EVAL;
-                state      <= S_SECREAD;
-            end
-
-            // Entry match / take. Scanning (menu, pgcn==0): accept the first
-            // SRP with entry bit7 set and the low nibble == want_entry; if the
-            // scan exhausts, fall back to SRP[0] (= PGCN 1). Taking: position
-            // the PGC (pgc_start_byte@4 rel. PGCIT) and read its header.
-            // ⚠ Since audit 10b the SRP[0] fallback serves VM-command jumps only
-            // (a disc's own JumpSS/CallSS VMGM entry 2 keeps it). The Title KEY
-            // never reaches a miss: emu.sv drops it when the mount's probe (the
-            // `probe` arm below) found no entry-2 PGC.
-            S_SRP_EVAL: begin
-                if (probe) begin
-                    // Title-entry probe (S_FINALIZE): the same match rule as the
-                    // jump's menu scan, but its verdict is the whole answer -- no
-                    // SRP[0] fallback, no PGC taken. Ahead of the malformed-start arm
-                    // on purpose: an entry-2 SRP is a Title menu as far as the key is
-                    // concerned (libdvdnav's get_ID needs only the entry_id), and a
-                    // jump to a malformed one fails into the VM's FB_VMGM chain as it
-                    // always has.
-                    if (srp_entry_id[7] && srp_entry_id[3:0] == want_entry) begin
-                        vmgm_title_ok <= 1'b1;
-                        state         <= S_DONE;
-                    end else if (srp_i + 16'd1 < nr_srp_l && srp_i != 16'hFFFF) begin
-                        srp_i <= srp_i + 16'd1;
-                        state <= S_SRP_FETCH;
-                    end else
-                        state <= S_DONE;               // no Title entry
-                end else if (scan_mode && !(srp_entry_id[7] &&
-                                   (scan_title ? (srp_entry_id[6:0] == want_ttn)
-                                               : (srp_entry_id[3:0] == want_entry)))) begin
-                    if (srp_i + 16'd1 < nr_srp_l && srp_i != 16'hFFFF) begin
-                        srp_i <= srp_i + 16'd1;
-                        state <= S_SRP_FETCH;
-                    end else begin
-                        scan_mode  <= 1'b0;            // no entry match -> SRP[0]
-                        scan_title <= 1'b0;
-                        srp_i      <= 16'd0;
-                        state      <= S_SRP_FETCH;
-                    end
-                end else if (srp_pgc_start[31:21] != 11'd0) begin
-                    // pgc_start_byte beyond 2 MB = malformed PGCIT
-                    dur_pick <= 1'b0;                  // no stale one-shot past this parse
-                    ttn_pick <= 1'b0;
-                    if (dom != DOM_TT) begin
-                        pgc_error <= 1'b1;
-                        state     <= S_DONE;
-                    end else
-                        state <= S_FINAL2;
-                end else if ((dur_pick && (want_pgcn != 16'd1 ||
-                              (srp_entry_id[6:0] != 7'd0 && srp_entry_id[6:0] != cur_ttn))) ||
-                             // a VM title jump with no title: libdvdnav takes the
-                             // LOWEST title whose table names the PGC, so keep title
-                             // 1's when it does (ptt_hit); else reload the SRP's owner.
-                             // Never a reload per LinkPGCN inside title 1 (DVD games
-                             // link many times a second).
-                             (ttn_pick && !ptt_hit && srp_entry_id[6:0] != 7'd0 &&
-                              srp_entry_id[6:0] != cur_ttn)) begin
-                    // ★ AUTO CHAPTER TABLE (issue #132). The mount loaded title 1's
-                    // VTS_PTT_SRPT before the duration scan ran; the scan's winner is
-                    // often another title's PGC (X-Men: Apocalypse: title 1 = PGCN 1,
-                    // a 1 s stub with one chapter; the feature is PGCN 2 = title 2,
-                    // 29 chapters), so the HUD read "CH n/1" and the seek bar had no
-                    // notches. Reload the table of the title this PGC belongs to,
-                    // then come back here (S_PTTLD_DONE -> S_SRP_FETCH) to take it.
-                    // The title is entry_id[6:0] WHETHER OR NOT bit 7 (entry PGC) is
-                    // set: the SRP's PGC category carries the owning VTS_TTN on every
-                    // title PGC. MEASURED over 1,468 library discs: on all 7 winners
-                    // with no entry flag that some title's table names, the low bits
-                    // named exactly that title (and 1 on the 20 inside title 1's
-                    // multi-PGC table). 0 -> keep title 1. Title-ENTRY scans still
-                    // need bit 7 (scan_title above); that is a different question.
-                    // Any winner other than PGCN 1 reloads even when the title is
-                    // unchanged, so P_PTT's membership check (ptt_hit) covers it too.
-                    dur_pick   <= 1'b0;
-                    ttn_pick   <= 1'b0;
-                    ptt_reld   <= 1'b1;
-                    ptt_hit    <= 1'b0;
-                    reld_ttn   <= (srp_entry_id[6:0] != 7'd0) ? srp_entry_id[6:0] : 7'd1;
-                    sec_base   <= eff_ifo_lba;
-                    sec_off    <= 32'd0;
-                    fetch_base <= 11'd200;             // VTSI_MAT.vts_ptt_srpt @200
-                    fetch_ret  <= S_PTTLD_MAT;
-                    state      <= S_SECREAD;
-                end else begin
-                    dur_pick    <= 1'b0;
-                    ttn_pick    <= 1'b0;
-                    scan_mode   <= 1'b0;
-                    scan_title  <= 1'b0;
-                    cur_pgcn    <= srp_i + 16'd1;
-                    link_pgcn_u <= 16'd0;
-                    link_pgcn_c <= 16'd0;
-                    ld_pgc     <= 1'b1;   // pgc_sec <= this read's sector (loaded next cycle)
-                    pgc_off    <= (({10'b0,pit_off} + srp_pgc_start[20:0])) & 21'h007FF;
-                    sec_base <= pit_sec;
-                    sec_off  <= (({10'b0,pit_off} + srp_pgc_start[20:0]) >> 11);
-                    fetch_base <= (({10'b0,pit_off} + srp_pgc_start[20:0])) & 21'h007FF;
-                    fetch_ret  <= S_PGC_HDR;
-                    state      <= S_SECREAD;
-                end
-            end
-
-            // Latch nr_of_cells, then WALK the PGC header window @156..233
-            // (next/prev/goup@156/158/160, mode@162, still@163, palette@164
-            // -> pgc_palette, command_tbl@228, cell_playback@232). The walker
-            // crosses sector boundaries, so straddling PGCs (Matrix/T2 menu
-            // PGCITs) parse fine - the Phase-1 "skip palette on straddle"
-            // limitation is gone. The palette loads INDEPENDENTLY of the
-            // cell-count sanity check (the MiB white-subtitles lesson).
-            S_PGC_HDR: if (dur_scan) begin : dur_scan_step
-                // Auto's longest-PGC scan. rbuf holds this PGC's header: nr_of_cells
-                // @3 and playback_time @4..6 (BCD hh/mm/ss). A PGC with no cells is
-                // not playable, so it cannot win.
-                reg [15:0] cand;
-                reg        win;           // this PGC beats the best so far
-                cand = bcd_secs_cl;       // the shared converter, fed rbuf[4..6] here
-                win  = (nr_of_cells_b != 8'd0) && (cand > dur_best_secs);
-                if (win) begin
-                    dur_best_secs <= cand;
-                    dur_best_pgcn <= srp_i + 16'd1;
-                end
-                if (srp_i + 16'd1 < nr_srp_l && srp_i + 16'd1 < DUR_SCAN_MAX) begin
-                    srp_i <= srp_i + 16'd1;
-                    state <= S_SRP_FETCH;          // next PGC's header
-                end else begin
-                    // Done: re-take the winner. dur_best_pgcn defaults to 1, so a
-                    // PGCIT of cell-less PGCs still lands where it used to.
-                    dur_scan  <= 1'b0;
-                    dur_pick  <= 1'b1;             // S_SRP_EVAL: reload its chapter table
-                    want_pgcn <= win ? (srp_i + 16'd1) : dur_best_pgcn;
-                    srp_i     <= (win ? (srp_i + 16'd1) : dur_best_pgcn) - 16'd1;
-                    state     <= S_SRP_FETCH;
-                end
-            end else begin
-                // STRADDLE AUDIT: the give-up guard is GONE. The pre-walk header
-                // bytes -- nr_of_programs (rbuf[2]), nr_of_cells (rbuf[3]) and the
-                // cosmetic playback_time (rbuf[4..7]) -- are read from the rbuf
-                // shadow, which is now SECTOR-CROSSING (fetch_xw): a PGC header that
-                // starts in the last bytes of a sector reads all of @2..@7 correctly
-                // from the next sector instead of wrapping to parse_buf[0]. The old
-                // `pgc_off > 2044 -> pgc_error/S_FINAL2` bail (which dead-ended a
-                // menu PGC at off 2045-2047, and forced Atmosfear PGC13 at the exact
-                // 2044 boundary) is no longer needed. The @156..233 window is walked
-                // by the sector-crossing walker as before.
-                begin
-                    nr_cells <= nr_of_cells_b;         // validity checked in S_PGC_CELLCHK
-                    // PGC total playback time (PGC@4..7, BCD dvd_time) for the
-                    // Phase-7 current/total-time UI readout - straddle-safe now.
-                    pgc_playback_time <= {rbuf[4], rbuf[5], rbuf[6], rbuf[7]};
-                    // nr_of_programs (PGC@2) - bounds the P_PMAP walk and the
-                    // VM's program-links; clamp to the 99-program DVD limit.
-                    cmd_nr_pgm <= (rbuf[2] > 8'd99) ? 8'd0 : rbuf[2];
-                    pgc_still_time <= 8'd0;
-                    next_pgcn <= 16'd0;
-                    prev_pgcn <= 16'd0;
-                    goup_pgcn <= 16'd0;
-                    cmd_tbl_off    <= 16'd0;
-                    cell_pb_off16  <= 16'd0;
-                    prog_map_off16 <= 16'd0;
-                    // EVERY domain walks audio_control[8] (PGC@0x0C, 16 B) ->
-                    // pgc_ctl_we addr 16..23, then rolls straight into
-                    // subp_control[16] (PGC@0x1C, 64 B) -> addr 0..15. The two
-                    // tables are CONTIGUOUS, so this is one walk with no re-seek.
-                    // DVD-FORK FIX (issues #60/#61): subp_control used to be
-                    // TITLE-ONLY, justified by "menu buttons force subpicture
-                    // stream 0 anyway". That is false on a disc whose menu PGC
-                    // maps logical stream 0 to a NON-ZERO physical substream for
-                    // the presented display mode -- libdvdnav's
-                    // vm_get_subp_stream() applies pgc->subp_control in EVERY
-                    // domain. Two PAL 16:9 discs author 0x80010200 (4:3=0,
-                    // wide=1, letterbox=2), so their menu SPU rides 0x21 and the
-                    // core filtered 0x20 -> no subpicture -> no button highlight
-                    // at all. See docs/track_selection.md.
-                    // pgc_ctl_valid drops for the duration of the parse (emu
-                    // gates aud_switch on it so the streaming words can't glitch
-                    // a track resync).
-                    pgc_ctl_valid <= 1'b0;
-                    walk_sec  <= walk_sec_w;              // pgc + 12 (shared adder, see pgc_woff)
-                    walk_off  <= walk_off_w;
-                    walk_left <= 13'd16;               // 8 streams x 2 bytes
-                    walk_idx  <= 13'd0;
-                    wphase    <= P_ACTL;
-                    state     <= S_WALK_RD;
-                end
-            end
-
-            // ------------------------------------------------------------
-            // Sector-crossing byte walker: S_WALK_RD addresses parse_buf (or
-            // refills it when the walk moved past the resident sector - the
-            // rbuf fetch is skipped via fi=FETCH_N), S_WALK_CAP consumes the
-            // byte and dispatches per phase. 2 cycles/byte + ~ms per sector
-            // refill; all parse-time, nowhere near the streaming path.
-            S_WALK_RD: begin
-                if (walk_sec != pb_sec) begin
-                    sec_base <= walk_sec;
-                    sec_off  <= 32'd0;
-                    pb_skip    <= 1'b1;                // skip the rbuf fetch
-                    fi_cap_v   <= 1'b0;
-                    fetch_ret  <= S_WALK_RD;
-                    state      <= S_SECREAD;
-                end else
-                    state <= S_WALK_CAP;               // pb_rdata <= parse_buf[walk_off]
-            end
-
-            S_WALK_CAP: begin
-                wacc <= {wacc[15:0], pb_rdata};
-                if (walk_off == 11'd2047) begin
-                    walk_off <= 11'd0;
-                    walk_sec <= walk_sec + 32'd1;
-                end else
-                    walk_off <= walk_off + 11'd1;
-                walk_idx  <= walk_idx + 13'd1;
-                walk_left <= walk_left - 13'd1;
-                state     <= S_WALK_RD;                // default: next byte
-
-                case (wphase)
-                // ----- audio_control[8]: PGC bytes 0x0C..0x1B (idx 0..15) -----
-                // Emit one u16 per stream (BE, wdata[15:0]) at addr 16..23.
-                // Title -> roll into P_SUBP (contiguous, no re-seek);
-                // menu/FP -> the @156 header window.
-                P_ACTL: begin
-                    if (walk_idx[0]) begin
-                        pgc_ctl_we    <= 1'b1;
-                        pgc_ctl_waddr <= {3'b100, walk_idx[3:1]}; // 32 + stream 0..7
-                        pgc_ctl_wdata <= {16'd0, wacc[7:0], pb_rdata};
-                    end
-                    if (walk_left == 13'd1) begin
-                        // DVD-FORK FIX (issues #60/#61): EVERY domain now rolls
-                        // into P_SUBP. subp_control is CONTIGUOUS with
-                        // audio_control, so walk_off/walk_sec continue naturally
-                        // into 0x1C and no domain needs a re-seek here (P_SUBP's
-                        // own tail does the @156 hop that the menu path used to
-                        // do itself). pgc_ctl_valid rises at the END of P_SUBP
-                        // now - see the we/waddr==15 clause.
-                        walk_left <= 13'd128;          // all 32 streams x 4 bytes (spec max)
-                        walk_idx  <= 13'd0;
-                        wphase    <= P_SUBP;
-                    end
-                end
-
-                // ----- subp_control[32]: PGC bytes 0x1C..0x9B (idx 0..127) -----
-                // Emit one 32-bit word per stream (BE), then walk the @156 header.
-                P_SUBP: begin
-                    if (walk_idx[1:0] == 2'd3) begin
-                        pgc_ctl_we    <= 1'b1;
-                        pgc_ctl_waddr <= {1'b0, walk_idx[6:2]};   // stream 0..31
-                        pgc_ctl_wdata <= {wacc, pb_rdata};
-                    end
-                    if (walk_left == 13'd1) begin
-                        // subp_control done -> the @156 PGC header window (P_HDR).
-                        walk_sec  <= walk_sec_w;          // pgc + 156 (shared adder)
-                        walk_off  <= walk_off_w;
-                        walk_left <= 13'd78;
-                        walk_idx  <= 13'd0;
-                        wphase    <= P_HDR;
-                    end
-                end
-
-                // ----- PGC header window: bytes 156..233 (idx 0..77) -----
-                P_HDR: begin
-                    case (walk_idx)
-                    // DVD-FORK FIX: capture the FULL u16 (the high byte was dropped,
-                    // clamping next/prev/goup PGCN to 255 - same defect class as the
-                    // LinkPGCN truncation; see docs/disc_sweep.md).
-                    13'd0:  next_pgcn[15:8] <= pb_rdata;  // @156 (high byte of u16)
-                    13'd1:  next_pgcn[7:0]  <= pb_rdata;  // @157
-                    13'd2:  prev_pgcn[15:8] <= pb_rdata;  // @158
-                    13'd3:  prev_pgcn[7:0]  <= pb_rdata;  // @159
-                    13'd4:  goup_pgcn[15:8] <= pb_rdata;  // @160
-                    13'd5:  goup_pgcn[7:0]  <= pb_rdata;  // @161
-                    13'd7:  pgc_still_time <= pb_rdata;   // @163 (mode@162 ignored)
-                    13'd73: cmd_tbl_off    <= {wacc[7:0], pb_rdata};   // @228-229
-                    13'd75: prog_map_off16 <= {wacc[7:0], pb_rdata};   // @230-231
-                    13'd77: cell_pb_off16  <= {wacc[7:0], pb_rdata};   // @232-233
-                    default: ;
-                    endcase
-                    // palette @164..227 = idx 8..71: emit an entry per 4 bytes.
-                    // FP PGCs skip the emit (their palette is not a title's).
-                    if (walk_idx >= 13'd8 && walk_idx <= 13'd71 &&
-                        walk_idx[1:0] == 2'd3 && dom != DOM_FP) begin
-                        pal_we    <= 1'b1;
-                        pal_waddr <= walk_idx[5:2] - 4'd2;   // (idx-8)/4
-                        pal_wdata <= {wacc, pb_rdata};
-                    end
-                    if (walk_left == 13'd1) begin
-                        // header done -> command table (if any) -> program map
-                        // (if any) -> cell check. cell_pb_off16 is being written
-                        // THIS cycle; later states read the registered value.
-                        if (cmd_tbl_off != 16'd0) begin
-                            walk_sec  <= walk_sec_w;      // pgc + cmd_tbl_off (shared adder)
-                            walk_off  <= walk_off_w;
-                            walk_left <= 13'd8;        // counts@0-5 + last_byte@6-7
-                            walk_idx  <= 13'd0;
-                            wphase    <= P_CMDH;
-                        end else begin
-                            cmd_nr_pre  <= 8'd0;
-                            cmd_nr_post <= 8'd0;
-                            cmd_nr_cell <= 8'd0;
-                            if (pmap_go_w) begin
-                                walk_sec  <= walk_sec_w;  // pgc + prog_map_off (shared adder)
-                                walk_off  <= walk_off_w;
-                                walk_left <= {5'd0, cmd_nr_pgm};
-                                walk_idx  <= 13'd0;
-                                wphase    <= P_PMAP;
-                            end else
-                                state <= S_PGC_CELLCHK;
-                        end
-                    end
-                end
-
-                // ----- command table header: nr_pre@0, nr_post@2, nr_cell@4 -----
-                P_CMDH: begin
-                    case (walk_idx)
-                    13'd1: nr_pre16   <= {wacc[7:0], pb_rdata};
-                    13'd3: nr_post16  <= {wacc[7:0], pb_rdata};
-                    13'd5: nr_cellc16 <= {wacc[7:0], pb_rdata};
-                    default: ;
-                    endcase
-                    if (walk_left == 13'd1) begin
-                        // export clamped counts; stream total*8 bytes (<= 2040)
-                        cmd_nr_pre  <= (nr_pre16   > 16'd255) ? 8'd255 : nr_pre16[7:0];
-                        cmd_nr_post <= (nr_post16  > 16'd255) ? 8'd255 : nr_post16[7:0];
-                        cmd_nr_cell <= (nr_cellc16 > 16'd255) ? 8'd255 : nr_cellc16[7:0];
-                        cc_first    <= nr_pre16[9:0] + nr_post16[9:0];
-                        if (nr_pre16 + nr_post16 + nr_cellc16 == 16'd0 ||
-                            nr_pre16 + nr_post16 + nr_cellc16 > 16'd511) begin
-                            // empty or absurd -> skip to the program map / cells
-                            if (pmap_go_w) begin
-                                walk_sec  <= walk_sec_w;  // pgc + prog_map_off (shared adder)
-                                walk_off  <= walk_off_w;
-                                walk_left <= {5'd0, cmd_nr_pgm};
-                                walk_idx  <= 13'd0;
-                                wphase    <= P_PMAP;
-                            end else
-                                state <= S_PGC_CELLCHK;
-                        end else begin
-                            // total <= 511 (guard above); 10-bit sum avoids the
-                            // 8-bit wrap when total exceeds 255 (up to 384 spec).
-                            walk_left <= {(nr_pre16[9:0] + nr_post16[9:0] + nr_cellc16[9:0]), 3'b000};
-                            wphase    <= P_CMD;
-                            walk_idx  <= 13'd0;
-                        end
-                    end
-                end
-
-                // ----- command bytes: stream to cmd_we; watch PRE LinkPGCN -----
-                P_CMD: begin
-                    cmd_we    <= 1'b1;
-                    cmd_waddr <= walk_idx[11:0];
-                    cmd_wdata <= pb_rdata;
-                    if (walk_idx[2:0] == 3'd0) cmd_b0 <= pb_rdata;
-                    if (walk_idx[2:0] == 3'd1) cmd_b1 <= pb_rdata;
-                    if (walk_idx[2:0] == 3'd6) cmd_b6 <= pb_rdata;
-                    // LinkPGCN in a PRE command (type 1 link, op 4): byte0=0x20,
-                    // byte1 low nibble=4; unconditional when the compare op
-                    // (byte1[6:4]) is 0. DVD-FORK FIX: the target is the 15-BIT
-                    // field ins[14:0] = {byte6[6:0], byte7}, not byte7 alone (which
-                    // aliased PGCN 1381 -> 101; see docs/disc_sweep.md).
-                    // - 0-cell menu entry stubs (MiB root) end in one of these.
-                    if (walk_idx[2:0] == 3'd7 &&
-                        {6'd0, walk_idx[12:3]} < nr_pre16 &&
-                        cmd_b0 == 8'h20 && cmd_b1[3:0] == 4'h4) begin
-                        if (cmd_b1[6:4] == 3'd0) link_pgcn_u <= {1'b0, cmd_b6[6:0], pb_rdata};
-                        else                     link_pgcn_c <= {1'b0, cmd_b6[6:0], pb_rdata};
-                    end
-                    // Byte 7 of a CELL command: classify it (fx_mem, issue #176).
-                    if (walk_idx[2:0] == 3'd7 && walk_idx[12:3] >= cc_first &&
-                        walk_idx[12:3] - cc_first < 10'd255) begin
-                        fx_we    <= 1'b1;
-                        fx_waddr <= walk_idx[10:3] - cc_first[7:0] + 8'd1;
-                        fx_wdata <= cmd_fixed_w;
-                    end
-                    if (walk_left == 13'd1) begin
-                        if (pmap_go_w) begin
-                            walk_sec  <= walk_sec_w;      // pgc + prog_map_off (shared adder)
-                            walk_off  <= walk_off_w;
-                            walk_left <= {5'd0, cmd_nr_pgm};
-                            walk_idx  <= 13'd0;
-                            wphase    <= P_PMAP;
-                        end else
-                            state <= S_PGC_CELLCHK;
-                    end
-                end
-
-                // ----- program map: nr_pgms bytes -> pm_we stream + the
-                // jump_pgn start-cell latch (JumpVTS_PTT / LinkPGN's target
-                // is known only now, so the start cell is picked up in
-                // passing - no extra states) -----
-                P_PMAP: begin
-                    pm_we    <= 1'b1;
-                    pm_waddr <= walk_idx[6:0];
-                    pm_wdata <= pb_rdata;
-                    // jpgn_l == 8'hFF = "the LAST program" (the Prev title-edge
-                    // jump, libdvdnav vm_jump_prev_pg; 0xFF is never a real pgn,
-                    // the spec maximum is 99): take the final entry walked.
-                    if (use_jcell && jpgn_l != 8'd0 &&
-                        (walk_idx + 13'd1 == {5'd0, jpgn_l} ||
-                         (jpgn_l == 8'hFF && walk_left == 13'd1)) &&
-                        pb_rdata != 8'd0) begin
-                        jcell_l <= pb_rdata - 8'd1;    // program n -> its entry cell
-                    end
-                    if (walk_left == 13'd1)
-                        state <= S_PGC_CELLCHK;
-                end
-
-                // ----- cell playback table: 24 B/cell -> cell BRAMs -----
-                P_CELL: begin
-                    if (cell_bi == 5'd0) cm_cat_c   <= pb_rdata;   // category@0 (Phase 9)
-                    if (cell_bi == 5'd2) cm_still_c <= pb_rdata;
-                    if (cell_bi == 5'd3) cm_cmd_c   <= pb_rdata;
-                    // playback_time @4/5/6 -> seconds (heuristic): the shared
-                    // converter reads @4/@5 from pt_c and @6 from pb_rdata now.
-                    if (cell_bi == 5'd6) pb_c <= bcd_secs_cl;
-                    if (cell_bi == 5'd19) lv_c <= {wacc, pb_rdata};   // last_vobu_start @16
-                    // (first/last BRAM writes live in the dedicated block above)
-                    if (cell_bi == 5'd23) begin
-                        cell_bi <= 5'd0;
-                        cell_wi <= cell_wi + 8'd1;
-                    end else
-                        cell_bi <= cell_bi + 5'd1;
-                    if (walk_left == 13'd1) begin
-                        cell_count <= nr_cells;
-                        state      <= S_PGC_DONE;
-                    end
-                end
-
-                // ----- Phase-6 PTT table: 4 B/entry {pgcn u16, pgn u16} BE ->
-                // ptt_mem[{pgcn u16, pgn_lo}]. DVD-FORK FIX: the pgcn HIGH byte is
-                // now kept (it was dropped, clamping PGCN to 255 - see the LinkPGCN
-                // truncation in docs/disc_sweep.md). pgn keeps its low byte (a
-                // program number is <= 99 by spec). -----
-                P_PTT: begin
-                    if (walk_idx[1:0] == 2'd0) ptt_pgcn_c[15:8] <= pb_rdata; // pgcn hi @+0
-                    if (walk_idx[1:0] == 2'd1) ptt_pgcn_c[7:0]  <= pb_rdata; // pgcn lo @+1
-                    if (walk_idx[1:0] == 2'd3) begin                   // pgn lo @+3
-                        ptt_we    <= 1'b1;
-                        ptt_waddr <= walk_idx[11:2];                   // entry index
-                        ptt_wdata <= {ptt_pgcn_c, pb_rdata};
-                        // Auto reload: does this title's table name the PGC being
-                        // played? (read in S_PTTLD_DONE; meaningless otherwise)
-                        if (ptt_pgcn_c == want_pgcn) ptt_hit <= 1'b1;
-                    end
-                    if (walk_left == 13'd1) state <= S_PTTLD_DONE;
-                end
-                endcase
-            end
-
-            // Cell-count gate (runs AFTER the header/command walk; palette +
-            // commands already captured). Title: 0 cells -> linear whole-VTS
-            // fallback (the tables hold MAXCELL = 255 = every count the 8-bit
-            // nr_of_cells can name, so there is no upper bound to check). Menu: a 0-cell entry PGC is a command STUB
-            // (MiB root) -> follow its last pre-command LinkPGCN (unconditional
-            // preferred), depth-limited; FP parses commands only and idles.
-            S_PGC_CELLCHK: begin
-                if (dom == DOM_FP) begin
-                    cell_count <= 8'd0;
-                    pgc_loaded <= 1'b1;
-                    state      <= S_DONE;              // FP: commands only, no video
-                end else if (nr_cells == 8'd0 || cell_pb_off16 == 16'd0) begin
-                    if (vm_mode && (cmd_nr_pre != 8'd0 || cmd_nr_post != 8'd0)) begin
-                        // Phase-4: a 0-cell PGC is a COMMAND STUB - report it
-                        // loaded and let the VM execute its pre commands (the
-                        // real LinkPGCN / JumpSS trampoline). The heuristic
-                        // follow below stays for vm_mode-off. A stub with no
-                        // commands falls through to the legacy handling.
-                        // DVD-FORK FIX: || cmd_nr_post - a stub may carry its
-                        // dispatch ENTIRELY in POST (0 cells, 0 pre), which is
-                        // how menu discs route buttons that all share one
-                        // LinkPGCN target whose POST reads HL_BTNN. The old
-                        // pre-only gate dropped those to the pgc_error path
-                        // below = LINK FAIL (Residents VTSM1 PGCN 81, Dinosaur
-                        // x26, 15/122 library discs). dvd_vm.sv runs the POST.
-                        cell_count <= 8'd0;
-                        cell_mode  <= 1'b0;
-                        pgc_loaded <= 1'b1;
-                        state      <= S_DONE;
-                    end else if (menu_dom) begin
-                        if (link_tgt_w != 16'd0 && follow_cnt < 2'd2) begin
-                            want_pgcn  <= link_tgt_w;
-                            srp_i      <= link_tgt_w - 16'd1;
-                            follow_cnt <= follow_cnt + 2'd1;
-                            scan_mode  <= 1'b0;
-                            state      <= (link_tgt_w <= nr_srp_l) ? S_SRP_FETCH : S_DONE;
-                            if (link_tgt_w > nr_srp_l) begin
-                                pgc_error <= 1'b1;
-                            end
-                        end else begin
-                            pgc_error <= 1'b1;
-                            state     <= S_DONE;
-                        end
-                    end else if (!vm_mode && srp_i + 16'd1 < nr_srp_l) begin
-                        // DVD-FORK FIX (2026-09-19): Auto mode (Disc Menus Off) must
-                        // NOT stream a whole VTS linearly while another PGC exists.
-                        // The linear fallback reads every sector of the VTS,
-                        // including ones no cell references -- and copy-protected
-                        // discs put DELIBERATELY UNREADABLE sectors exactly there.
-                        // "OZ: The Great and Powerful" (issue #112 follow-up): Auto
-                        // picks VTS_08 PGCN 1, a decoy with 72 cells and
-                        // cell_playback_offset = 0; linear streaming from RBN 0 hit
-                        // bad sectors at RBN ~1995, each costing the drive's ~30 s
-                        // timeout with the Main blocked -- an hours-long hang on a
-                        // physical disc (an ISO reads MakeMKV's 0xEF fill instead).
-                        // PGCN 2 is the real, valid feature. So try the next PGC,
-                        // and fall back to linear only when none is usable.
-                        // MEASURED blast radius: of 1,231 library images, OZ is the
-                        // ONLY one whose Auto PGC takes this path. vm_mode is left
-                        // alone: there the VM named this PGC, and a stub's commands
-                        // are handled by the arm above.
-                        srp_i      <= srp_i + 16'd1;
-                        want_pgcn  <= srp_i + 16'd2;
-                        scan_mode  <= 1'b0;
-                        // On an Auto mount this PGC stands in for the duration scan's
-                        // winner, so its chapter table must be reloaded too (issue
-                        // #132; iso_reader_autoptt_tb arm F). A chapter jump that
-                        // lands here (ptt_res_tt) already loaded the right title.
-                        dur_pick   <= !ptt_res_tt;
-                        state      <= S_SRP_FETCH;
-                    end else
-                        state <= S_FINAL2;             // title linear fallback (palette kept)
-                end else begin
-                    // start the P_CELL walk at pgc + cell_playback_offset
-                    walk_sec  <= walk_sec_w;              // pgc + cell_pb_off (shared adder)
-                    walk_off  <= walk_off_w;
-                    walk_left <= {nr_cells, 5'd0} - {2'd0, nr_cells, 3'd0};  // nr_cells*24
-                    walk_idx  <= 13'd0;
-                    wphase    <= P_CELL;
-                    cell_bi   <= 5'd0;
-                    cell_wi   <= 8'd0;
-                    state     <= S_WALK_RD;
-                end
-            end
+            // (The PGC header, its walk, the decision on a PGC with no cells and the cell
+            // table are firmware since phase 3 jobs 2 and 6: dvd/fw/rd_pgc.h, rd_walk.h.)
 
             // Cell list parsed -> set up cell-mode streaming. A TT jump starts
             // at the requested resume cell; everything else at cell 0.
@@ -5210,7 +3304,6 @@ always @(posedge clk or negedge rst_n) begin
                 strm_done  <= 1'b0;
                 wr_ptr     <= 0;
                 pgc_loaded <= 1'b1;
-                tm_v       <= 1'b0;        // a new PGC has its own time map
                 // fresh PGC: re-scan any angle block from scratch, and reset the
                 // selected angle to 1 (Phase 9). Angle is a per-title context -
                 // like a set-top box, each new feature/title starts at angle 1;
@@ -5503,151 +3596,6 @@ always @(posedge clk or negedge rst_n) begin
             // one sector forward (bounded by nav_left) until a NAV pack is found,
             // the title extents/end are exceeded, or the budget runs out -> fall
             // back to the raw target (pre-fix behaviour).
-            // ------------------------------------------------------------
-            // Phase 8b (reopened 2026-09-25, issue #127): TIME -> SECTOR through
-            // the disc's VTS time map, then the ordinary scrub landing (VOBU
-            // snap, branch/angle filters) via S_LAT. Entered from the
-            // seek_jump branch AFTER the flush + seek_ack, exactly like the NAV
-            // probe, so the stream cache is already empty and a newer seek or a
-            // jump can pre-empt it between reads (blk_inflight is 0 there).
-            // Every implausible value lands on TM_FAIL, which keeps seek_rbn_l --
-            // the caller's own sector estimate -- and says so on tmap_fell.
-            // Reads use S_SECREAD/S_FETCH (fetch_ret = S_TMAP): the rbuf taps
-            // vts_pgcit_ptr (rbuf[0..3]) and rbuf_be32_4 (rbuf[4..7]) are reused.
-            S_TMAP: begin
-                case (tm_ph)
-                TM_MAT: begin                          // VTSI_MAT@0xD4 = vts_tmapt
-                    sec_base <= eff_ifo_lba;
-                    sec_off  <= 32'd0;
-                    fetch_base <= 11'd212;
-                    fetch_ret  <= S_TMAP;
-                    tm_ph      <= TM_MAT2;
-                    state      <= S_SECREAD;
-                end
-                TM_MAT2: begin
-                    if (vts_pgcit_ptr == 32'd0 || cur_pgcn == 16'd0)
-                        tm_ph <= TM_FAIL;              // the disc authors no map
-                    else begin
-                        ld_tm      <= 1'b1;   // tm_sec <= this read's sector (loaded next cycle)
-                        sec_base <= eff_ifo_lba;
-                        sec_off  <= vts_pgcit_ptr;
-                        fetch_base <= 11'd0;
-                        fetch_ret  <= S_TMAP;
-                        tm_ph      <= TM_TAB;
-                        state      <= S_SECREAD;
-                    end
-                end
-                TM_TAB: begin                          // nr_of_tmaps; tmap_offset[pgcn-1]
-                    if (cur_pgcn > nr_pgci_srp)
-                        tm_ph <= TM_FAIL;              // no map for this PGC
-                    else begin
-                        sec_base <= tm_sec;
-                        sec_off  <= {23'd0, tm_tab_off[17:11]};
-                        fetch_base <= tm_tab_off[10:0];
-                        fetch_ret  <= S_TMAP;
-                        tm_ph      <= TM_TAB2;
-                        state      <= S_SECREAD;
-                    end
-                end
-                TM_TAB2: begin                         // the map's header
-                    ld_tm      <= 1'b1;   // tm_sec <= this read's sector (loaded next cycle)
-                    tm_off     <= vts_pgcit_ptr[10:0];
-                    sec_base <= tm_sec;
-                    sec_off  <= {11'd0, vts_pgcit_ptr[31:11]};
-                    fetch_base <= vts_pgcit_ptr[10:0];
-                    fetch_ret  <= S_TMAP;
-                    tm_ph      <= TM_HDR;
-                    state      <= S_SECREAD;
-                end
-                TM_HDR: begin                          // tmu u8 @0, nr_of_entries u16 @2
-                    if (rbuf[0] == 8'd0 || {rbuf[2], rbuf[3]} == 16'd0)
-                        tm_ph <= TM_FAIL;              // an empty map (3 % of the library)
-                    else begin
-                        tm_tmu  <= rbuf[0];
-                        tm_nent <= {rbuf[2], rbuf[3]};
-                        tm_v    <= 1'b1;
-                        tm_ph   <= TM_DIV;
-                    end
-                end
-                TM_DIV: begin                          // k = t / tmu, r = t % tmu
-                    if (tm_t >= {9'd0, tm_tmu}) begin
-                        tm_t <= tm_t - {9'd0, tm_tmu};
-                        if (tm_k != 16'hFFFF) tm_k <= tm_k + 16'd1;
-                    end else
-                        tm_ph <= TM_ENT;
-                end
-                TM_ENT: begin
-                    // lo = time k*tmu = entry k-1 (k = 0: the title's first
-                    // program, libdvdnav's "fake entry -1"); hi = entry k.
-                    // Past the map, both are the last entry.
-                    tm_last    <= (tm_k >= tm_nent);
-                    sec_base <= tm_sec;
-                    sec_off  <= {24'd0, tm_ent_byte[18:11]};
-                    fetch_base <= tm_ent_byte[10:0];
-                    fetch_ret  <= S_TMAP;
-                    tm_ph      <= TM_ENT2;
-                    state      <= S_SECREAD;
-                end
-                TM_ENT2: begin
-                    tm_lo <= (tm_k == 16'd0) ? title_start_rbn : {1'b0, vts_pgcit_ptr[30:0]};
-                    tm_hi <= (tm_k == 16'd0) ? {1'b0, vts_pgcit_ptr[30:0]}
-                           : tm_last ? {1'b0, vts_pgcit_ptr[30:0]}
-                                     : {1'b0, rbuf_be32_4[30:0]};
-                    tm_acc <= 40'd0;
-                    tm_i   <= 6'd8;
-                    tm_ph  <= TM_MUL;
-                end
-                TM_MUL: begin
-                    // Plausibility first (one cycle after the bracket settled): a
-                    // map that runs backward or outside this title's own sectors is
-                    // not a map for it -- fall back rather than seek into garbage.
-                    if (tm_i == 6'd8 && (tm_hi < tm_lo || tm_hi > title_last_rbn ||
-                                          tm_lo < title_first_rbn))
-                        tm_ph <= TM_FAIL;
-                    else if (tm_last) begin
-                        tm_q  <= 32'd0;                // past the map: the last entry
-                        tm_ph <= TM_GO;
-                    end else if (tm_i != 6'd0) begin
-                        // (hi - lo) * r, MSB-first over r's 8 bits (r < tmu <= 255)
-                        tm_acc <= {tm_acc[38:0], 1'b0}
-                                + (tm_t[tm_i - 6'd1] ? {8'd0, tm_hi - tm_lo} : 40'd0);
-                        tm_i   <= tm_i - 6'd1;
-                    end else begin
-                        tm_rem <= 9'd0;
-                        tm_q   <= 32'd0;
-                        tm_i   <= 6'd40;
-                        tm_ph  <= TM_QDIV;
-                    end
-                end
-                TM_QDIV: begin                         // q = acc / tmu, restoring
-                    if (tm_i != 6'd0) begin
-                        tm_acc <= {tm_acc[38:0], 1'b0};
-                        tm_rem <= tm_qd_ge ? tm_qd_sub : tm_qd_rem;
-                        tm_q   <= {tm_q[30:0], tm_qd_ge};
-                        tm_i   <= tm_i - 6'd1;
-                    end else
-                        tm_ph <= TM_GO;
-                end
-                TM_GO, TM_FAIL: begin
-                    // The resolved sector (or, on TM_FAIL, the caller's estimate)
-                    // takes the ordinary scrub landing from here.
-                    tmap_used <= (tm_ph == TM_GO);
-                    tmap_fell <= (tm_ph == TM_FAIL);
-                    if (tm_ph == TM_GO) seek_rbn_l <= tm_lo + tm_q;
-                    nav_cand  <= (tm_ph == TM_GO) ? (tm_lo + tm_q) : seek_rbn_l;
-                    nav_left  <= NAV_CAP[10:0];
-                    nav_mode  <= NAVM_PLAIN;
-                    snap_pend <= 1'b1;
-                    strm_idx  <= eff_base;
-                    seek_cum  <= 32'd0;
-                    tm_ph     <= TM_MAT;
-                    state     <= S_LAT;
-                    lat_ret   <= S_NAV_SEEK;
-                end
-                default: tm_ph <= TM_FAIL;
-                endcase
-            end
-
             S_NAV_SEEK: begin
                 if (walk_oob_w ||
                     nav_cand > title_last_rbn   ||
@@ -5709,7 +3657,7 @@ always @(posedge clk or negedge rst_n) begin
                         // latched by the probe read), so this is a second 45-byte
                         // window copy, NOT a second disk read.
                         fetch_base <= 11'h40F;            // DSI 0x08 -> sector 0x40F
-                        fi         <= 6'd0;     // fetch_xw is 0 after every S_FETCH exit
+                        fi         <= 6'd0;
                         fetch_ret  <= S_NAV_VOB;
                         state      <= S_FETCH;
                     end
@@ -6259,9 +4207,6 @@ always @(posedge clk or negedge rst_n) begin
                         wr_ptr     <= 0;
                         strm_done  <= 1'b0;
                         want_pgcn  <= next_pgcn;
-                        srp_i      <= next_pgcn - 8'd1;
-                        scan_mode  <= 1'b0;
-                        follow_cnt <= 2'd0;
                         cell_mode  <= 1'b0;
                         state      <= S_SRP_FETCH;
                     end else
@@ -6398,10 +4343,6 @@ always @(posedge clk or negedge rst_n) begin
                             wr_ptr     <= 0;
                             strm_done  <= 1'b0;
                             want_pgcn  <= next_pgcn;
-                            srp_i      <= next_pgcn - 8'd1;
-                            scan_mode  <= 1'b0;
-                            scan_title <= 1'b0;
-                            follow_cnt <= 2'd0;
                             cell_mode  <= 1'b0;
                             state      <= S_SRP_FETCH;
                         end else begin
@@ -6433,228 +4374,7 @@ always @(posedge clk or negedge rst_n) begin
             end
 
             // ------------------------------------------------------------
-            // Phase-4 JumpTT resolve: the VMGI@196 shadow holds the TT_SRPT
-            // sector ptr; read the requested TT_SRP entry (12 B each from
-            // @8; entries for <= 99 titles sit inside one sector) and take
-            // {title_set_nr@+6, vts_ttn@+7} into the normal TT group scan.
-            S_TT_RES: begin
-                if (tt_srpt_ptr == 32'd0 || tt_srpt_ptr > 32'd65535 ||
-                    jttn_l == 7'd0) begin
-                    pgc_error <= 1'b1;
-                    state     <= S_DONE;
-                end else begin
-                    sec_base <= vmgi_lba;
-                    sec_off  <= tt_srpt_ptr;
-                    // entry offset = 8 + 12*(ttn-1) = 12*ttn - 4 = 4t + 8t - 4
-                    fetch_base <= {2'd0, jttn_l, 2'b00} + {1'd0, jttn_l, 3'b000}
-                                  - 11'd4;
-                    fetch_ret  <= S_TT_RES2;
-                    state      <= S_SECREAD;
-                end
-            end
-
-            S_TT_RES2: begin
-                // rbuf@0 = TT_SRP[ttn-1]: title_set_nr @+6, vts_ttn @+7
-                if (rbuf[6] == 8'd0 || rbuf[6] > 8'd99 || rbuf[7] == 8'd0) begin
-                    pgc_error <= 1'b1;
-                    state     <= S_DONE;
-                end else begin
-                    want_ttn    <= rbuf[7][6:0];
-                    target_vtsn <= rbuf[6];
-                    play_vtsn   <= rbuf[6];
-                    want_pgcn   <= 16'd0;      // title-entry scan
-                    sel_i       <= 7'd0;
-                    sel_ret     <= 1'b0;
-                    state       <= S_LAT;
-                    lat_ret     <= S_SELECT;
-                end
-            end
-
-            // ------------------------------------------------------------
-            // VM-jump IFO hops (Phase 2). S_JMP_VMGI parses the VMGI field the
-            // jump fetched: FP -> @132 = First Play PGC BYTE offset; VMGM ->
-            // @200 = VMGM_PGCI_UT sector ptr. S_JMP_VTSM parses VTSI@208
-            // (VTSM_PGCI_UT sector ptr). S_UT_HDR reads the PGCI_UT header +
-            // LU[0] and positions the menu PGCIT.
-            S_JMP_VMGI: begin
-                if (dom == DOM_FP && vts_pgcit_ptr == 32'd0) begin
-                    // DVD-FORK FIX (2026-10-08): no First Play PGC. libdvdnav's
-                    // set_FP_PGC then plays VMGM PGC 1 in the First Play domain, and
-                    // a link from it (FP-domain LinkPGCN n) resolves through the same
-                    // VMGM PGCIT: get_PGCIT treats First Play as the VMGM. So re-run
-                    // this jump as a VMGM one, at the jump's PGCN (0 -> 1), re-fetching
-                    // @200 from the resident VMGI_MAT sector. The VM keeps its own
-                    // domain (vm_dom = FP); the reader plays a VMGM PGC. If @200 is
-                    // 0 as well, the second pass errors as before. Was: pgc_error,
-                    // and the VM's FB_FP fallback booted the auto title (2 library
-                    // discs, docs/nav_engine.md 5a).
-                    fp_none       <= 1'b1;
-                    dom           <= DOM_VMGM;
-                    menu_base_blk <= vmgm_vob_lba;
-                    menu_blocks   <= vmgm_vob_blk;
-                    want_pgcn     <= (jpgcn_l != 16'd0) ? jpgcn_l : 16'd1;
-                    want_entry    <= 4'd0;
-                    use_jcell     <= (jcell_l != 8'd0);
-                    fetch_base    <= 11'd200;
-                    fetch_ret     <= S_JMP_VMGI;
-                    fi            <= 6'd0;
-                    fi_cap_v      <= 1'b0;
-                    state         <= S_FETCH;          // parse_buf still holds VMGI_MAT
-                end else if (vts_pgcit_ptr == 32'd0 || vts_pgcit_ptr > 32'd1048575) begin
-                    if (!probe) pgc_error <= 1'b1;     // probe: no PGCI_UT = no Title menu
-                    state     <= S_DONE;
-                end else if (probe) begin
-                    // Title-entry probe: straight to the PGCI_UT. S_MENU_VATR is
-                    // skipped because it writes the menu aspect outputs.
-                    jmp_ut_lba <= vmgi_lba + vts_pgcit_ptr;
-                    sec_base   <= vmgi_lba + vts_pgcit_ptr;
-                    sec_off    <= 32'd0;
-                    fetch_base <= 11'd0;
-                    fetch_ret  <= S_UT_HDR;
-                    state      <= S_SECREAD;
-                end else if (dom == DOM_FP) begin
-                    // FP PGC: byte offset rel. to the VMGI start
-                    cur_pgcn   <= 8'd0;
-                    link_pgcn_u <= 16'd0;
-                    link_pgcn_c <= 16'd0;
-                    ld_pgc     <= 1'b1;   // pgc_sec <= this read's sector (loaded next cycle)
-                    pgc_off    <= vts_pgcit_ptr[10:0];
-                    sec_base <= vmgi_lba;
-                    sec_off  <= (vts_pgcit_ptr[20:0] >> 11);
-                    fetch_base <= vts_pgcit_ptr[10:0];
-                    fetch_ret  <= S_PGC_HDR;
-                    state      <= S_SECREAD;
-                end else begin
-                    // VMGM menu: latch the UT target, then capture VMGM_V_ATR
-                    // @0x100 from the resident VMGI_MAT sector (S_MENU_VATR).
-                    jmp_ut_lba <= vmgi_lba + vts_pgcit_ptr;
-                    fetch_base <= 11'd256;             // VMGM_V_ATR @0x100 (high byte)
-                    fetch_ret  <= S_MENU_VATR;
-                    fi         <= 6'd0;
-                    fi_cap_v   <= 1'b0;
-                    state      <= S_FETCH;             // parse_buf still holds VMGI_MAT
-                end
-            end
-
-            S_JMP_VTSM: begin
-                if (vts_pgcit_ptr == 32'd0 || vts_pgcit_ptr > 32'd1048575) begin
-                    pgc_error <= 1'b1;     // no VTSM menu -> emu falls back to VMGM
-                    state     <= S_DONE;
-                end else begin
-                    // Latch the UT target (uses the current @208 rbuf), then grab
-                    // the VTSM aspect from @0x100 of the still-resident VTSI_MAT
-                    // sector (S_MENU_VATR issues the deferred UT read).
-                    jmp_ut_lba <= jmp_ifo_lba + vts_pgcit_ptr;
-                    fetch_base <= 11'd256;             // VTSM_V_ATR @0x100 (high byte)
-                    fetch_ret  <= S_MENU_VATR;
-                    fi         <= 6'd0;
-                    fi_cap_v   <= 1'b0;
-                    state      <= S_FETCH;             // parse_buf still holds VTSI_MAT
-                end
-            end
-
-            // Region-mask capture (feature/player-regs): rbuf holds VMGI bytes
-            // 32..76, so rbuf[3] is vmg_category byte 0x23. Then re-arm the
-            // original @132 / @200 fetch from the SAME resident sector (no new read).
-            S_VMG_CAT: begin
-                vmg_rmask  <= rbuf[3];
-                fetch_base <= vmgcat_base;
-                fetch_ret  <= S_JMP_VMGI;
-                fi         <= 6'd0;
-                fi_cap_v   <= 1'b0;
-                state      <= S_FETCH;
-            end
-
-            // Menu aspect capture: rbuf[0] = V_ATR@0x100 high byte. The display
-            // aspect ratio is bits 11:10 of the BE u16 (both set = 3 = 16:9),
-            // i.e. 0x0C in the high byte. Then issue the (deferred) PGCI_UT read.
-            S_MENU_VATR: begin
-                menu_ar_wide <= (rbuf[0] & 8'h0C) == 8'h0C;
-                menu_ar_df   <= rbuf[0][1:0];    // permitted_df (bit0 no-LB, bit1 no-P&S)
-                sec_base <= jmp_ut_lba;
-                sec_off  <= 32'd0;
-                fetch_base <= 11'd0;
-                fetch_ret  <= S_UT_HDR;
-                state      <= S_SECREAD;
-            end
-
-            // PGCI_UT header: nr_of_lus@0; LU[0].lang_start_byte u32 @12 (byte
-            // offset rel. to the UT). Single LU -> take it directly (the
-            // pre-Phase-4 path, bit-identical). Multiple LUs -> Phase 4
-            // language walk (S_LU_EVAL): match LU_LANG_PREF ('en' = SPRM0)
-            // against each LU's lang_code, LU[0] on no match — the exact
-            // libdvdnav get_MENU_PGCIT rule (getset.c; no wildcard-0xFFFF
-            // special case: an all-wildcard UT falls back to LU[0], with the
-            // same result libdvdnav gets). parse_buf still holds the UT
-            // sector and the whole LU list fits in it (8 + 99*8 < 2048), so
-            // each step is a cheap S_FETCH re-shadow, no extra sd reads.
-            S_UT_HDR: begin
-                if (ut_nr_lus == 16'd0 || ut_nr_lus > 16'd99 ||
-                    ut_lu0_start < 32'd8 || ut_lu0_start > 32'd2097151) begin
-                    if (!probe) pgc_error <= 1'b1;     // probe: bad UT = no Title menu
-                    state     <= S_DONE;
-                end else if (ut_nr_lus == 16'd1) begin
-                    ld_pit     <= 1'b1;   // pit_sec <= this read's sector (loaded next cycle)
-                    pit_off    <= ut_lu0_start[10:0];
-                    sec_base <= jmp_ut_lba;
-                    sec_off  <= (ut_lu0_start[20:0] >> 11);
-                    fetch_base <= ut_lu0_start[10:0];
-                    fetch_ret  <= S_PGCIT_HDR;
-                    state      <= S_SECREAD;
-                end else begin
-                    lu_n       <= ut_nr_lus[6:0];
-                    lu0_st     <= ut_lu0_start;
-                    lu_i       <= 7'd0;
-                    fetch_base <= 11'd8;               // LU[0] descriptor @8
-                    fetch_ret  <= S_LU_EVAL;
-                    fi         <= 6'd0;
-                    fi_cap_v   <= 1'b0;
-                    state      <= S_FETCH;             // UT sector is resident
-                end
-            end
-
-            // Phase 4: LU[lu_i] descriptor in the shadow ({lang u16@0,
-            // start u32@4}). Match -> that unit's PGCIT; exhausted -> LU[0].
-            S_LU_EVAL: begin
-                if (lu_lang == lu_lang_pref &&
-                    rbuf_be32_4 >= 32'd8 && rbuf_be32_4 <= 32'd2097151) begin
-                    ld_pit     <= 1'b1;   // pit_sec <= this read's sector (loaded next cycle)
-                    pit_off    <= rbuf_be32_4[10:0];
-                    sec_base <= jmp_ut_lba;
-                    sec_off  <= (rbuf_be32_4[20:0] >> 11);
-                    fetch_base <= rbuf_be32_4[10:0];
-                    fetch_ret  <= S_PGCIT_HDR;
-                    state      <= S_SECREAD;
-                end else if ({1'b0, lu_i} + 8'd1 < {1'b0, lu_n}) begin
-                    lu_i       <= lu_i + 7'd1;
-                    fetch_base <= 11'd8 + {(lu_i + 7'd1), 3'b000};
-                    fetch_ret  <= S_LU_EVAL;
-                    fi         <= 6'd0;
-                    fi_cap_v   <= 1'b0;
-                    state      <= S_FETCH;
-                end else begin
-                    // no language match -> LU[0] (libdvdnav fallback)
-                    ld_pit     <= 1'b1;   // pit_sec <= this read's sector (loaded next cycle)
-                    pit_off    <= lu0_st[10:0];
-                    sec_base <= jmp_ut_lba;
-                    sec_off  <= (lu0_st[20:0] >> 11);
-                    fetch_base <= lu0_st[10:0];
-                    fetch_ret  <= S_PGCIT_HDR;
-                    state      <= S_SECREAD;
-                end
-            end
-
-            // ------------------------------------------------------------
-            // Every exit of the Title-entry probe (S_FINALIZE) lands here, found or
-            // not, error or not: this is its one finish point. nav_ready's rise then
-            // boots the VM exactly as it did when S_FINALIZE raised it. (The scan
-            // flags the probe leaves set need no clearing: jump_go clears them, and
-            // nothing reaches S_SRP_FETCH before the VM's first jump.)
-            S_DONE: if (probe) begin
-                probe       <= 1'b0;
-                vmgm_probed <= 1'b1;
-                nav_ready   <= 1'b1;
-            end
+            S_DONE: ;
             S_ERROR: ;
             default: state <= S_IDLE;
             endcase
@@ -6773,8 +4493,8 @@ assign nav_ready_o          = nav_ready;
 assign auto_vts             = (title_sel != 7'd0) ? {1'd0, title_sel} : best_vtsn;
 assign cell_count_o         = cell_count;
 // SPRM5 (VTS_TTN) source: cur_ttn = the loaded title's vts_ttn (latched in
-// S_PTTLD_MAT on every title load, BEFORE the PTT resolve clears want_ttn in
-// S_PTT_PGC). Using want_ttn directly zeroed res_ttn/SPRM5 after a JumpTT on any
+// rd_vtsi.h on every title load, BEFORE the PTT resolve clears
+// want_ttn). Using want_ttn directly zeroed res_ttn/SPRM5 after a JumpTT on any
 // disc with a VTS_PTT_SRPT (the resolve path clears want_ttn pre-pgc_loaded),
 // which then broke the VM's cross-PGC LinkPTT resolve (jump_ttn=SPRM5=0).
 assign res_ttn              = cur_ttn;

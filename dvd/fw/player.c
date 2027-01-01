@@ -1,6 +1,7 @@
 /* player.c -- the player firmware (docs/firmware_model.md). Phase 2: the transport
  * layer, replacing dvd/secs_bcd.sv, dvd/scrub_ctrl.sv, dvd/lin_rate.sv,
  * dvd/dpad_seek.sv, dvd/seek_time.sv, dvd/trick_ctrl.sv and dvd/cdda_toc.sv's walk.
+ * Phase 3: the reader's parse states, as jobs the reader opens (rd.h).
  *
  * One main loop, no interrupts (section 5): each pass services every job once, with
  * bounded work. Edges and events are latched by fw_io (CAP_STAMP, EVENTS), so nothing
@@ -17,6 +18,7 @@
 #include "trick.h"
 #include "toc.h"
 #include "ab.h"
+#include "rd.h"
 
 static scrub_t scr;                    /* .bss: all zero = scrub_ctrl's reset state */
 static lin_t lin;                      /* ... and lin_rate's */
@@ -24,6 +26,7 @@ static dpad_t dp;                      /* ... and dpad_seek's */
 static seek_t sk;                      /* ... and seek_time's */
 static trick_t tk;                     /* ... and trick_ctrl's */
 static ab_t ab;                        /* ... and ab_repeat's */
+static rd_t rd;                        /* the reader's parse jobs (rd.h): no job open */
 static uint32_t tk_outw;               /* OUT_TRICK as last written (OUT resets to 0) */
 static toc_t tc;                       /* ... and cdda_toc's walk (toc.h) */
 static uint32_t sk_out;                /* OUT_SEEK_PREV as last written */
@@ -334,5 +337,9 @@ int main(void)
         uint32_t chap = FW_IN(IN_CHAP), pend = dp.state != DP_IDLE;
         if (pend || (chap & CHAP_PREV) || sk.sel_l != SK_NONE)   /* else a no-op */
             seek_pass(chap, pend);
+
+        /* The reader's parse jobs (rd.h, docs/firmware_model.md 4d): last, so a job's
+         * slice never delays this pass's transport outputs. Idle, it is one read. */
+        rd_pass(&rd);
     }
 }

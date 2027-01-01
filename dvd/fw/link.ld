@@ -1,6 +1,9 @@
-/* link.ld -- the spike's single TCM at 0, 16 KiB. */
+/* link.ld -- the TCM at 0 (16 KiB), and XMEM at 0x4000_0000: cold code in DDR3
+ * (dvd/fw/xmem.h, docs/firmware_model.md 4c). XMEM is 53,248 bytes (spubuf, its host) less
+ * the last word, which tools/fw_mif.py fills to balance the image's sum to 0xF1A5C0DE. */
 ENTRY(_start)
-MEMORY { TCM (rwx) : ORIGIN = 0x00000000, LENGTH = 16K }
+MEMORY { TCM (rwx) : ORIGIN = 0x00000000, LENGTH = 16K
+         XMEM (rx) : ORIGIN = 0x40000000, LENGTH = 53244 }
 SECTIONS {
     /* Cold code (FW_COLD: .text.unlikely*) first, then the hot code in one contiguous run:
      * the I-cache is 4 KiB, direct-mapped, and the main loop's lines must not alias each
@@ -9,6 +12,8 @@ SECTIONS {
     .text : { KEEP(*(.text.start)) *(.text.unlikely .text.unlikely.*)
               *(.text.startup .text.startup.*) *(.text .text.*)
               *(.rodata*) *(.srodata*) *(.rovol*) } > TCM
+    .xtext : { *(.xtext.hot) *(.xtext.mnt) *(.xtext.fet) *(.xtext.lk)
+               *(.xtext .xtext.*) } > XMEM   /* FW_XHOT first (xmem.h) */
     .data : { *(.data*) *(.sdata*) } > TCM
     .bss  : { __bss_start = .; *(.bss*) *(.sbss*) *(COMMON) . = ALIGN(4); __bss_end = .; } > TCM
     __stack_top = ORIGIN(TCM) + LENGTH(TCM);
@@ -17,4 +22,7 @@ SECTIONS {
  * no copy, so after emu's reset (the CPU restarts, the TCM keeps what it holds) a .data
  * variable would start from its LAST value, not its initializer. Use const (it lands in
  * .rodata) or initialize at run time (zeroed .bss). */
+/* The stack is what .bss leaves of the TCM. The deepest call chain is a few hundred bytes
+ * (docs/firmware_model.md 4k); a table that eats into it must fail here, not on the board. */
+ASSERT(__stack_top - __bss_end >= 640, "link.ld: less than 640 bytes of TCM left for the stack")
 ASSERT(SIZEOF(.data) == 0, "link.ld: .data/.sdata must be empty (no copy at reset; see the comment)")
