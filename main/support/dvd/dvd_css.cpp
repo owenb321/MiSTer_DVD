@@ -1041,6 +1041,29 @@ static int open_plain_image(const char *path, const char *full, uint64_t size)
 	return 1;
 }
 
+// The same for a container that hands out sectors itself: a DVD .chd (dvd_chd.h). raw_fd is
+// only the "a source is open" mark here, so it is a handle of our own on nothing.
+static dvd_css_sectors_fn sec_rd = 0;
+static void (*sec_close)(void) = 0;
+static int sec_read(int, uint32_t lba, void *buf, int count) { return sec_rd(lba, buf, count); }
+
+int dvd_css_open_sectors(const char *path, uint64_t size, dvd_css_sectors_fn rd, void (*on_close)(void))
+{
+	if (css || raw_fd >= 0 || src_cdda) return 0;
+	raw_fd = open("/dev/null", O_RDONLY | O_CLOEXEC);
+	if (raw_fd < 0) return 0;
+	sec_rd = rd;
+	sec_close = on_close;
+	raw_rd = sec_read;
+	seek_log_arm();
+	css_size = size;
+	css_pos = -1;
+	enumerate_vobs();
+	css_log("sector source %s (%llu MB), %d VOBs", path, (unsigned long long)(size >> 20), g_nvobs);
+	css_ra_start();
+	return 1;
+}
+
 // Open a DVD-Video ISO *image file* (no optical drive needed). A scrambled one is read
 // through libdvdcss: with no drive to authenticate, title keys are cracked from the
 // data (the same slow path as a no-region drive), cached under DVDCSS_CACHE so it is a
@@ -1735,6 +1758,9 @@ void dvd_css_close(void)
 	if (src_cdda) { dvd_cdda_close(); src_cdda = 0; }
 	if (css && p_close) p_close(css);
 	if (raw_fd >= 0) close(raw_fd);
+	if (sec_close) sec_close();
+	sec_rd = 0;
+	sec_close = 0;
 	css = NULL;
 	raw_fd = -1;
 	raw_rd = raw_read10;   // a plain image swapped it; the next source may be the drive

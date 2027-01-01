@@ -26,6 +26,12 @@ int dvd_css_open(void);
 // Returns 0 only when the file cannot be opened: the caller keeps the direct-file mount.
 int dvd_css_open_image(const char *path);
 
+// The same front door for a container that hands out 2048-byte sectors itself: a DVD .chd
+// (dvd_chd.cpp). `rd` returns the sectors read, or -1. Not decrypted: a scrambled disc trips
+// the core's CSS ENCRYPTED notice. 1, or 0 when a source is open (`on_close` not called).
+typedef int (*dvd_css_sectors_fn)(uint32_t lba, void *buf, int count);
+int dvd_css_open_sectors(const char *path, uint64_t size, dvd_css_sectors_fn rd, void (*on_close)(void));
+
 // An audio CD image (a .cue sheet, dvd_cue.cpp): serve `toc`'s virtual WAV with
 // the frames supplied by `rd`, through this same front door -- so the slot is
 // SD_TYPE_DVDCSS and the read path, read-ahead and close need no new integration

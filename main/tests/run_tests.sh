@@ -64,14 +64,35 @@ fi
 export CDTEXT_REF="$OUT/cdtext"
 python3 ../../tools/cdtext_ref.py "$CDTEXT_REF" >/dev/null
 
+# dvd_chd_test runs against the real libchdr, which lives in stock Main's tree: the one
+# main/build_main.sh fetches, or MAIN_MISTER_SRC. Without it the test is skipped, loudly.
+STOCK="${MAIN_MISTER_SRC:-../.build/Main_MiSTer}"
+CHD_FLAGS=()
+if [ -d "$STOCK/lib/libchdr" ]; then
+    STOCK="$(cd "$STOCK" && pwd)"
+    mkdir -p "$OUT/chdr"
+    ( cd "$OUT/chdr" && ls "$STOCK"/lib/{miniz,lzma,zstd/lib/common,zstd/lib/decompress,libchdr}/*.c |
+        xargs -P 8 -n 4 "${CC:-gcc}" -c -O1 -w -Wno-incompatible-pointer-types -I"$STOCK/lib/libchdr/include" -I"$STOCK/lib/miniz" \
+            -I"$STOCK/lib/lzma" -I"$STOCK/lib" -I"$STOCK/lib/zstd/lib" -D_7ZIP_ST -DHAVE_STDINT_H -DHAVE_STDLIB_H \
+            -DZSTD_DISABLE_ASM -D_FILE_OFFSET_BITS=64 && ar rcs libchdr.a *.o )
+    CHD_FLAGS=(-D_FILE_OFFSET_BITS=64 -I "$STOCK/lib/libchdr/include" "$OUT/chdr/libchdr.a" -lm)
+fi
+export CHDMAN="${CHDMAN:-$(command -v chdman || true)}"
+
+# Extra compiler arguments one test needs; they go last, for the library.
+extra_flags() { case "$1" in dvd_chd_test*) echo "${CHD_FLAGS[@]}";; esac; }
+
 fail=0
 python3 ../../tools/test_cd_lookup.py | grep -v "  ok " || true
 [ "${PIPESTATUS[0]}" = 0 ] || fail=1
 for t in *_test.cpp; do
     n="${t%.cpp}"
     echo "### $n"
+    if [ "$n" = dvd_chd_test ] && [ ${#CHD_FLAGS[@]} = 0 ]; then
+        echo "  !! SKIPPED: no stock Main tree for libchdr (run main/build_main.sh, or set MAIN_MISTER_SRC)"; echo; continue
+    fi
     "$CXX" -std=c++11 -Wall -Wno-unused-function -O0 -g -pthread \
-        -I "$TREE/support/dvd" -o "$OUT/$n" "$t"
+        -I "$TREE/support/dvd" -o "$OUT/$n" "$t" $(extra_flags "$n")
     "$OUT/$n" || fail=1
     echo
 done
@@ -84,13 +105,14 @@ done
 red_case() {
     local mod="$1" test="$2" expect="$3" sedexpr="$4" name="$5"
     local dir="$OUT/red_$name"
+    if [ "$test" = dvd_chd_test.cpp ] && [ ${#CHD_FLAGS[@]} = 0 ]; then echo "  RED $name SKIPPED (no libchdr)"; return; fi
     cp -r "$TREE" "$dir"
     sed "$sedexpr" "$TREE/support/dvd/$mod" > "$dir/support/dvd/$mod"
     if cmp -s "$TREE/support/dvd/$mod" "$dir/support/dvd/$mod"; then
         echo "  !! RED $name: mutation matched nothing (the anchor moved)"; fail=1; return
     fi
     if ! "$CXX" -std=c++11 -Wall -Wno-unused-function -O0 -g -pthread \
-            -I "$dir/support/dvd" -o "$dir/bin" "$test" 2>"$dir/build.log"; then
+            -I "$dir/support/dvd" -o "$dir/bin" "$test" $(extra_flags "$test") 2>"$dir/build.log"; then
         echo "  !! RED $name: mutant did not compile"; sed -n '1,4p' "$dir/build.log"
         fail=1; return
     fi
@@ -108,6 +130,26 @@ red_case() {
 
 if [ "$RED" -eq 1 ]; then
     echo "### RED arm"
+
+    # ---- dvd_chd: each of these still opens the image and plays something --
+    red_case dvd_chd.cpp dvd_chd_test.cpp "track 2 (past the padding)" \
+        "s/^\t\tframe += .*CHD_TRACK_PAD;$/\t\tframe += fr;/" chd-no-track-padding
+    red_case dvd_chd.cpp dvd_chd_test.cpp "track 1 (byte order, subcode)" \
+        "s/? DVD_CUE_FT_MOTOROLA : DVD_CUE_FT_BINARY/? DVD_CUE_FT_BINARY : DVD_CUE_FT_BINARY/" chd-audio-endian
+    red_case dvd_chd.cpp dvd_chd_test.cpp "track 2 starts after its pregap" \
+        "s/const int stored = .*/const int stored = 0;/" chd-pregap-not-stored
+    red_case dvd_chd.cpp dvd_chd_test.cpp "track 3, its silent pregap counted" \
+        "s/= stored ? 0 : pregap;/= 0;/" chd-silent-pregap-lost
+    red_case dvd_chd.cpp dvd_chd_test.cpp "400 random reads, wrong" \
+        "s/if (!g_hunk_ok || g_hunkno != h)/if (!g_hunk_ok)/" chd-stale-hunk
+    red_case dvd_chd.cpp dvd_chd_test.cpp "bytes that differ" \
+        "s/uint32_t h = (uint32_t)(off \/ g_hunkbytes)/uint32_t h = (uint32_t)((uint32_t)off \/ g_hunkbytes)/" chd-32-bit-offset
+    red_case dvd_chd.cpp dvd_chd_test.cpp "wrong bytes, track 1 (byte order, subcode)" \
+        "s/^#define CHD_FRAME .*/#define CHD_FRAME 2352/" chd-no-subcode
+    red_case dvd_chd.cpp dvd_chd_test.cpp "a GD-ROM" \
+        "s/if (has_meta(GDROM_OLD_METADATA_TAG) .*/if (0)/" chd-gdrom-accepted
+    red_case dvd_cue.cpp dvd_chd_test.cpp "closing lets go of the image" \
+        "s/if (cue_payload_close) cue_payload_close();/;/" chd-never-closed
 
     # ---- dvd_phys: the eject button, both reported symptoms --------------
     # "eject does not eject the disc, instead it reloads it... we see the key

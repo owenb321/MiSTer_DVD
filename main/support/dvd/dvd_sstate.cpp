@@ -178,7 +178,7 @@ static int css_read(void *, uint32_t lba, uint8_t *buf)
 	return dvd_css_read(buf, lba, 1);
 }
 
-// A physical disc whose identity could not be read at mount time: resolved at the
+// A physical disc or a .chd whose identity could not be read at mount time: resolved at the
 // first save or load instead (see dvd_sstate_note_mount).
 static int phys_pending = 0;
 
@@ -186,7 +186,7 @@ static void resolve_pending_phys(void)
 {
 	if (!phys_pending || disc_id[0] || !dvd_css_active()) return;
 	phys_pending = 0;
-	identity_from_disc(css_read, 0, "the physical disc, read through the disc source");
+	identity_from_disc(css_read, 0, "the mounted disc, read through the disc source");
 }
 
 void dvd_sstate_note_mount(const char *src)
@@ -217,6 +217,13 @@ void dvd_sstate_note_mount(const char *src)
 			return;
 		}
 		snprintf(full, sizeof(full), "%s", dev);
+	}
+	// A .chd is compressed: its sectors only exist through the disc source, which is not
+	// open yet either (this hook runs ahead of the mount's dispatch).
+	else if (strlen(src) > 4 && !strcasecmp(src + strlen(src) - 4, ".chd"))
+	{
+		phys_pending = 1;
+		return;
 	}
 	// ⚠ MOUNT PATHS ARE RELATIVE to getRootDir() unless they start with '/'.
 	else if (src[0] == '/')
