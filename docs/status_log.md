@@ -20,7 +20,7 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
 
 ---
 
-## Audio CD names on screen (🔧 branch `dev-cdtext`, HW-tested 2027-01-01 except CD-Text from a real disc)
+## Audio CD names on screen (🔧 branch `dev-cdtext`, ✅ HW-CONFIRMED 2027-01-01)
 
 An audio CD or `.cue` shows the track title, artist and album above the status line. Design:
 `docs/cdda.md` "Names on screen".
@@ -63,10 +63,15 @@ Rig, read-only: the drive reports CD-Text support; HTTPS to MusicBrainz works fr
 - An eject during the CD-Text query holds the Main 2.6 s (the worker is joined; up to the query's
   6.4 s), then the tray opens and it goes on. A skip during it does not hold the Main.
 - `.cue`: accent, guest artist, untitled track, no titles at all, scroll; 480i and 480p.
+- **CD-Text from a real disc:** a CD-R written by `cdrdao` (`--driver generic-mmc:0x10`), CD Lookup Off,
+  no saved file. The drive returned 508 bytes, 13 strings; all six tracks showed the right rows:
+  accents, a 59-character title scrolling, a guest artist, an untitled track, `' ( ) # , ?`.
+  `cdrdao` refuses an empty TITLE: write one space for an untitled track. `simulate -v 4` prints the
+  packs without burning. Untested: other CD-Text encoders (pressed discs), tab repeats, several languages.
 - `hil_suite` quick tier against `main`: 14 of 14 checks PASS, 0 regressions, same move counts.
 - New Main with `main`'s core plays. A DVD: telemetry = `main`, 0 lates.
 
-**Next:** CD-Text from a real disc (reader checked against made-up packs only). The rig was rebooted once
+**Next:** merge; a pressed CD with CD-Text when one turns up. The rig was rebooted once
 during the maintainer's disc swaps, reason not known; nothing above reproduced a hang.
 
 ## Composite colour on an external encoder: exact subcarrier (✅ MERGED PR #225; ✅ HW NTSC by eye 2026-12-31, ⏳ PAL)
