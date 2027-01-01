@@ -1722,7 +1722,7 @@ if [ "$RED" -eq 1 ]; then
     red_case dvd_cue.cpp dvd_cue_test.cpp "FAIL \[6t10\]" \
         's/gaps += 11400;/;/' cue-session-gap
     red_case dvd_cue.cpp dvd_cue_test.cpp "FAIL \[6t15\]" \
-        's/if (!dvd_cdinfo_any(&sheet.text))/if (0)/' cue-no-name
+        's/if (!dvd_cdinfo_any(&sheet->text))/if (0)/' cue-no-name
     # the OSD name refuses a CD-i disc label
     red_case dvd_mountname.cpp dvd_mountname_test.cpp \
         "FAIL \[1\] a CD-i disc label is usable" \
