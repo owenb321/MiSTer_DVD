@@ -139,6 +139,15 @@ void dvd_cue_raw_prefix(uint8_t *p, int lba);
 // reason is logged and, when a notice is safe to raise, shown).
 int  dvd_cue_mount(const char *path);
 
+// The same, for a disc image that is not a sheet but describes the same things: a .chd
+// (dvd_chd.h). Each of the sheet's FILEs is one payload of `fbytes[i]` bytes, read through
+// `rd`, which returns the bytes it could give (the rest is zero-filled). `what` names the
+// image in a refusal ("Cannot play this <what>") and must outlive the mount. `on_close`
+// runs when the source is closed, and on a refusal.
+typedef size_t (*dvd_cue_payload_fn)(int file, uint64_t off, uint8_t *dst, size_t n);
+int  dvd_cue_mount_sheet(const char *path, dvd_cue_sheet *sheet, const uint64_t *fbytes,
+                         const char *what, dvd_cue_payload_fn rd, void (*on_close)(void));
+
 // Read `count` consecutive virtual sectors as raw 2352-byte frames: the source
 // callback handed to dvd_cdda / dvd_vcd. Fills every byte; zero-fills what it
 // cannot read.

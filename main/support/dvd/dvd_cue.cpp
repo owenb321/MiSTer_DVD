@@ -494,17 +494,36 @@ static int            cue_swap[DVD_CUE_MAX_FILES];   // MOTOROLA audio
 static int            cue_nfd = 0;
 static int            cue_last = 0;                  // extent of the previous read
 static int            cue_readfail = 0;
+static dvd_cue_payload_fn cue_payload = 0;           // a container's sectors instead of cue_fd
+static void         (*cue_payload_close)(void) = 0;
+static const char    *cue_what = "CUE sheet";        // what a refusal calls it
 
 void dvd_cue_close(void)
 {
 	for (int i = 0; i < cue_nfd; i++) if (cue_fd[i] >= 0) close(cue_fd[i]);
 	cue_nfd = 0;
+	if (cue_payload_close) cue_payload_close();
+	cue_payload = 0;
+	cue_payload_close = 0;
+	cue_what = "CUE sheet";
 	cue_last = 0;
 	cue_readfail = 0;
 	memset(&cue_lay, 0, sizeof(cue_lay));
 }
 
 // Read exactly `n` bytes at `off`, zero-filling whatever the file will not give.
+static void fill_rest(uint8_t *dst, size_t got, size_t n, uint64_t off)
+{
+	if (got >= n) return;
+	memset(dst + got, 0, n - got);
+	if (cue_readfail < 10)
+	{
+		cue_readfail++;
+		cue_log("short read at byte %llu (%zu of %zu) -- zero-filled",
+		        (unsigned long long)off, got, n);
+	}
+}
+
 static void pread_full(int fd, uint8_t *dst, size_t n, uint64_t off)
 {
 	size_t got = 0;
@@ -515,27 +534,24 @@ static void pread_full(int fd, uint8_t *dst, size_t n, uint64_t off)
 		if (r <= 0) break;
 		got += (size_t)r;
 	}
-	if (got < n)
-	{
-		memset(dst + got, 0, n - got);
-		if (cue_readfail < 10)
-		{
-			cue_readfail++;
-			cue_log("short read at byte %llu (%zu of %zu) -- zero-filled",
-			        (unsigned long long)off, got, n);
-		}
-	}
+	fill_rest(dst, got, n, off);
+}
+
+// The same from FILE `f` of the sheet: a file on the card, or a container's track.
+static void payload_full(int f, uint8_t *dst, size_t n, uint64_t off)
+{
+	if (cue_payload) fill_rest(dst, cue_payload(f, off, dst, n), n, off);
+	else             pread_full(cue_fd[f], dst, n, off);
 }
 
 // `n` sectors of extent `e`, from `rel` sectors into it, as raw 2352-byte frames.
 static void read_run(const dvd_cue_extent *e, int rel, int n, int vlba, uint8_t *dst)
 {
-	int      fd   = cue_fd[e->file];
 	uint64_t base = cue_base[e->file] + e->off + (uint64_t)rel * e->ssize;
 
 	if (e->ssize == 2352)
 	{
-		pread_full(fd, dst, (size_t)n * 2352, base);
+		payload_full(e->file, dst, (size_t)n * 2352, base);
 		if (cue_swap[e->file] && cue_lay.kind == DVD_CUE_AUDIO)
 			for (size_t i = 0; i + 1 < (size_t)n * 2352; i += 2)
 			{ uint8_t t = dst[i]; dst[i] = dst[i + 1]; dst[i + 1] = t; }
@@ -547,7 +563,7 @@ static void read_run(const dvd_cue_extent *e, int rel, int n, int vlba, uint8_t 
 		// its source (16*(i+1-n) <= 0), so ascending memmove never overwrites a
 		// sector it has yet to move.
 		uint8_t *src = dst + (size_t)n * 16;
-		pread_full(fd, src, (size_t)n * 2336, base);
+		payload_full(e->file, src, (size_t)n * 2336, base);
 		for (int i = 0; i < n; i++)
 			memmove(dst + (size_t)i * 2352 + 16, src + (size_t)i * 2336, 2336);
 		for (int i = 0; i < n; i++)
@@ -681,11 +697,78 @@ static int cue_fail(const char *path, const char *why)
 	if (!dvd_launch_ui_busy())
 	{
 		char msg[200];
-		snprintf(msg, sizeof(msg), "Cannot play this CUE sheet\n\n%.150s", why);
+		snprintf(msg, sizeof(msg), "Cannot play this %s\n\n%.150s", cue_what, why);
 		InfoMessage(msg, 4000, "DVD");
 	}
 	dvd_cue_close();
 	return DVD_CUE_NONE;
+}
+
+// Lay `sheet` out over the payloads already open (cue_fd, or cue_payload) and hand the
+// result to the source that plays it. The second half of both mounts below.
+static int cue_serve(const char *path, dvd_cue_sheet *sheet, const uint64_t *fbytes)
+{
+	char err[200] = { 0 };
+	if (dvd_cue_build(sheet, fbytes, &cue_lay, err, sizeof(err))) return cue_fail(path, err);
+	cue_last = 0;
+	cue_readfail = 0;
+
+	// ---- hand it to the source that plays it
+	if (cue_lay.kind == DVD_CUE_AUDIO)
+	{
+		static dvd_cdda_toc toc;
+		memset(&toc, 0, sizeof(toc));
+		for (int i = 0; i < cue_lay.ntracks; i++)
+		{
+			dvd_cdda_track *t = &toc.tr[toc.ntracks++];
+			int next = (i + 1 < cue_lay.ntracks) ? cue_lay.track_vsec[i + 1] : cue_lay.nsectors;
+			t->num  = cue_lay.track_num[i];
+			t->vsec = cue_lay.track_vsec[i];
+			t->lba  = t->vsec;           // our own numbering: virtual == source sector
+			t->len  = next - t->vsec;
+		}
+		toc.nsectors = cue_lay.nsectors;
+		if (!dvd_css_open_cdda_source(&toc, dvd_cue_read_frames, dvd_cue_close))
+			return cue_fail(path, "could not start the audio source");
+		// What the sheet calls it. One with no names at all still has its own file name.
+		if (!dvd_cdinfo_any(&sheet->text))
+		{
+			char nm[256];
+			const char *b = strrchr(path, '/');
+			snprintf(nm, sizeof(nm), "%s", b ? b + 1 : path);
+			char *dot = strrchr(nm, '.');
+			if (dot) *dot = 0;
+			dvd_cdinfo_ascii(nm, 0, sheet->text.title[0], DVD_CDINFO_STR);
+		}
+		dvd_cdinfo_toc disc;
+		int known = !dvd_cue_disc_toc(sheet, fbytes, &disc);
+		dvd_cdinfo_open(-1, known ? &disc : 0, &sheet->text, cue_lay.track_num, cue_lay.ntracks);
+		cue_log("%s: audio CD, %d track(s), %d sectors from %d file(s)",
+		        path, toc.ntracks, cue_lay.nsectors, sheet->nfiles);
+		return DVD_CUE_AUDIO;
+	}
+
+	dvd_vcd_set_tracks(cue_lay.track_vsec, cue_lay.ntracks);
+	if (dvd_vcd_open_source(cue_lay.nsectors, dvd_cue_read_frames, dvd_cue_close))
+		return cue_fail(path, "could not start the Video CD source");
+	cue_log("%s: Video CD span, %d track(s), %d sectors from %d file(s)",
+	        path, cue_lay.ntracks, cue_lay.nsectors, sheet->nfiles);
+	return DVD_CUE_VCD;
+}
+
+int dvd_cue_mount_sheet(const char *path, dvd_cue_sheet *sheet, const uint64_t *fbytes,
+                        const char *what, dvd_cue_payload_fn rd, void (*on_close)(void))
+{
+	dvd_cue_close();
+	cue_payload = rd;
+	cue_payload_close = on_close;
+	cue_what = what;
+	for (int i = 0; i < sheet->nfiles; i++)
+	{
+		cue_base[i] = 0;
+		cue_swap[i] = sheet->f[i].ftype == DVD_CUE_FT_MOTOROLA;
+	}
+	return cue_serve(path, sheet, fbytes);
 }
 
 int dvd_cue_mount(const char *path)
@@ -749,49 +832,5 @@ int dvd_cue_mount(const char *path)
 		}
 	}
 
-	if (dvd_cue_build(&sheet, fbytes, &cue_lay, err, sizeof(err))) return cue_fail(path, err);
-	cue_last = 0;
-	cue_readfail = 0;
-
-	// ---- hand it to the source that plays it
-	if (cue_lay.kind == DVD_CUE_AUDIO)
-	{
-		static dvd_cdda_toc toc;
-		memset(&toc, 0, sizeof(toc));
-		for (int i = 0; i < cue_lay.ntracks; i++)
-		{
-			dvd_cdda_track *t = &toc.tr[toc.ntracks++];
-			int next = (i + 1 < cue_lay.ntracks) ? cue_lay.track_vsec[i + 1] : cue_lay.nsectors;
-			t->num  = cue_lay.track_num[i];
-			t->vsec = cue_lay.track_vsec[i];
-			t->lba  = t->vsec;           // our own numbering: virtual == source sector
-			t->len  = next - t->vsec;
-		}
-		toc.nsectors = cue_lay.nsectors;
-		if (!dvd_css_open_cdda_source(&toc, dvd_cue_read_frames, dvd_cue_close))
-			return cue_fail(path, "could not start the audio source");
-		// What the sheet calls it. One with no names at all still has its own file name.
-		if (!dvd_cdinfo_any(&sheet.text))
-		{
-			char nm[256];
-			const char *b = strrchr(path, '/');
-			snprintf(nm, sizeof(nm), "%s", b ? b + 1 : path);
-			char *dot = strrchr(nm, '.');
-			if (dot) *dot = 0;
-			dvd_cdinfo_ascii(nm, 0, sheet.text.title[0], DVD_CDINFO_STR);
-		}
-		dvd_cdinfo_toc disc;
-		int known = !dvd_cue_disc_toc(&sheet, fbytes, &disc);
-		dvd_cdinfo_open(-1, known ? &disc : 0, &sheet.text, cue_lay.track_num, cue_lay.ntracks);
-		cue_log("%s: audio CD, %d track(s), %d sectors from %d file(s)",
-		        path, toc.ntracks, cue_lay.nsectors, sheet.nfiles);
-		return DVD_CUE_AUDIO;
-	}
-
-	dvd_vcd_set_tracks(cue_lay.track_vsec, cue_lay.ntracks);
-	if (dvd_vcd_open_source(cue_lay.nsectors, dvd_cue_read_frames, dvd_cue_close))
-		return cue_fail(path, "could not start the Video CD source");
-	cue_log("%s: Video CD span, %d track(s), %d sectors from %d file(s)",
-	        path, cue_lay.ntracks, cue_lay.nsectors, sheet.nfiles);
-	return DVD_CUE_VCD;
+	return cue_serve(path, &sheet, fbytes);
 }

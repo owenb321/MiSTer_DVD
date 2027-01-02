@@ -71,6 +71,11 @@ A music CD ripped to bin/cue — or to one `.wav` per track with a `.cue` — pl
 disc itself, with track numbers and track skip. Select the `.cue`; see
 [Playing a `.cue`](loading.md#playing-a-cue).
 
+## Compressed images (CHD)
+
+With [`MiSTer_DVDcss`](what-you-need.md), a decrypted DVD `.iso`, or a CD rip with its
+`.cue`, can be packed into a single `.chd`. See [Playing a `.chd`](loading.md#playing-a-chd).
+
 ## Bare video files
 
 The core also accepts `.VOB`, `.mpg` and `.m2v` files directly, played linearly with no

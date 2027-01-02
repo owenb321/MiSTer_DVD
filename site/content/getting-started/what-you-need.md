@@ -10,6 +10,7 @@ that when something does not play, you can tell which piece is missing.
 | Flat `.VOB` / `.mpg` / `.m2v` stream | ✓ | ✓ | ✓ |
 | Video CD / SVCD — the `.bin` selected directly | ✓ | ✓ | ✓ |
 | **`.cue` sheets** — *audio CD and VCD/SVCD rips* | — | ✓ | ✓ |
+| **`.chd` images** — *DVD, audio CD and VCD/SVCD* | — | ✓ | ✓ |
 | Disc menus, navigation, subtitles, chapters, angles | ✓ | ✓ | ✓ |
 | Audio decode to stereo (AC-3, MP2, LPCM) | ✓ | ✓ | ✓ |
 | **Bitstream passthrough over optical S/PDIF** | ✓ | ✓ | ✓ |

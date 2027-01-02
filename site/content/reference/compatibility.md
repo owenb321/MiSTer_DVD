@@ -18,7 +18,7 @@ What plays, what does not, and what is untested. Current as of **v0.12.0**.
 | **Audio CD (physical)** | Plays with track skip, a progress bar and, where known, [the album, artist and track titles](../formats/physical-discs.md#album-artist-and-track-titles); needs [`MiSTer_DVDcss`](../formats/physical-discs.md#audio-cds) |
 | **Audio CD image (`.cue` + `.bin` or `.wav`)** | Plays exactly as the physical disc does, needs `MiSTer_DVDcss` — see [Playing a `.cue`](../getting-started/loading.md#playing-a-cue). `.wav` tracks must be 16-bit stereo 44.1 kHz; MP3/FLAC sheets are refused |
 | **VCD/SVCD image via `.cue`** | Same playback as the `.bin`, without having to pick the track; also plays `MODE2/2336` rips and [CD-i Digital Video](../formats/vcd-svcd.md#cd-i-digital-video-discs) sheets (`CDI/2352`). Needs `MiSTer_DVDcss` |
-| **CHD images** | **Not supported** |
+| **CHD images** | DVD, audio CD, Video CD / SVCD and CD-i Digital Video, each playing as its `.iso` or `.cue` does; needs `MiSTer_DVDcss` — see [Playing a `.chd`](../getting-started/loading.md#playing-a-chd). Not decrypted, so a DVD must be ripped without CSS. No DVD recorder (VR mode) discs, no CHDs that need a parent |
 
 !!! note "ISO9660 and UDF"
     Practically every DVD-Video image carries both file systems. The core reads ISO9660

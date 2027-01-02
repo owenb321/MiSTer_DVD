@@ -153,8 +153,7 @@ static int FileReadAdv(fileTYPE *f, void *b, int n, int = 0)
 static int FileExists(const char *name, int = 1)
 { FILE *fp = fopen(name, "rb"); if (!fp) return 0; fclose(fp); return 1; }
 const char *dvd_phys_device(void) { return 0; }
-int dvd_css_active(void) { return 0; }
-int dvd_css_read(void *, uint32_t, uint32_t) { return 0; }
+void (*dvd_css_opened)(int (*rd)(void *buf, uint32_t lba, uint32_t count)) = 0;
 
 #include "dvd_vmsnap.cpp"
 #include "dvd_sstate.cpp"
@@ -236,6 +235,18 @@ int main(void)
 	dvd_sstate_note_mount("rebuilt.iso");              // relative: under getRootDir()
 	check(dvd_sstate_disc_id() && !strcmp(dvd_sstate_disc_id(), id1),
 	      "a rebuilt rip (relative path) has the disc's identity");
+
+	// A .chd, or a remounted drive: no sectors at the mount, so it is read as the source opens.
+	static int ifd; ifd = open(iso, O_RDONLY);
+	struct src { static int rd(void *b, uint32_t lba, uint32_t n)
+	             { return pread(ifd, b, n * 2048u, (off_t)lba * 2048) == (ssize_t)(n * 2048u) ? (int)n : -1; } };
+	dvd_sstate_note_mount("games/disc.CHD");
+	check(dvd_sstate_disc_id() == NULL, "a .chd: no identity before its source opens");
+	dvd_css_opened(src::rd);
+	check(dvd_sstate_disc_id() && !strcmp(dvd_sstate_disc_id(), id1), "a .chd has its disc's identity");
+	dvd_sstate_note_mount(vcd); dvd_css_opened(src::rd);
+	check(dvd_sstate_disc_id() == NULL, "the next mount's source is not taken for a .chd's");
+	close(ifd);
 
 	printf("[2] no VIDEO_TS.IFO, no slots\n");
 	dvd_sstate_note_mount(vcd);

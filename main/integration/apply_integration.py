@@ -954,6 +954,29 @@ u = insert_before(u, 'else if (x2trd_ext_supp(name))',
 write(uio_path, u)
 print("[integration] user_io.cpp patched (.cue sheets)")
 
+# 73. .chd images (support/dvd/dvd_chd.{h,cpp}): a DVD or an audio CD on the DVD-CSS slot
+# type, a Video CD on the VCD one. As with a .cue, a refused one must not fall through to
+# the plain-file branch: the core would be handed the compressed file.
+u = read(uio_path)
+u = insert_after(u, '#include "support/dvd/dvd_cue.h"',
+    '#include "support/dvd/dvd_chd.h"\n',
+    '73a', 'support/dvd/dvd_chd.h')
+u = insert_before(u, 'else if (is_dvd() && len > 4 && !strcasecmp(name + len - 4, ".cue"))   // dvd:cue',
+    'else if (is_dvd() && len > 4 && !strcasecmp(name + len - 4, ".chd"))   // dvd:chd\n'
+    '{\n'
+    '\tint kind = dvd_chd_mount(name);\n'
+    '\tif (kind != DVD_CHD_NONE)\n'
+    '\t{\n'
+    '\t\tsd_type[index] = kind == DVD_CHD_VCD ? SD_TYPE_VCD : SD_TYPE_DVDCSS;\n'
+    '\t\tsd_image[index].size = kind == DVD_CHD_VCD ? dvd_vcd_size() : dvd_css_size();\n'
+    '\t\twritable = 0;\n'
+    '\t\tret = 1;\n'
+    '\t}\n'
+    '}\n',
+    '73b', '// dvd:chd')
+write(uio_path, u)
+print("[integration] user_io.cpp patched (.chd images)")
+
 # 63-65. The OSD's "Load Video" row names what is mounted (support/dvd/dvd_mountname.*).
 # Stock draws a mounted S slot as "\x16" + the basename of sd_image[n].name, and only
 # FileOpen() writes that field -- which the drive, an .iso and a .cue never go through.

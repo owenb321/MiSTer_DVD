@@ -169,8 +169,8 @@ feature should be designed:
   `!=` on X so a third of its pixels passed vacuously. The rules earned are in §4 and
   apply to every bench in this tree.
 
-Also: fabric headroom: **34,751 / 41,910 ALMs "needed" (83 %), 527 / 553 M10K, 80 / 112 DSP**
-(PR #216–#225 together, SEED 7, 2026-12-31; v0.12.0 was 99 %). M10K is now the tight one. "Needed" includes
+Also: fabric headroom: **32,951 / 41,910 ALMs "needed" (79 %), 529 / 553 M10K, 80 / 112 DSP**
+(`dev-leanfifo`, SEED 7, 2027-01-01; v0.12.0 was 99 %). M10K is now the tight one. "Needed" includes
 packing slack, so compare per-entity ALMs across fits. ★ **Headroom floor** (maintainer, 2026-12-23):
 ≤ 90 % ALMs needed and ≥ 20 M10K free; a feature that crosses it needs a reclaim first. The player's
 control functions are C on a soft CPU (`dvd/fw/`, `docs/firmware_model.md`): put new decisions there. What a DDR3 line pump
@@ -447,6 +447,7 @@ otherwise; `--red` runs its mutation arms).
 | Logic reclaim (AC-3, nav/VM, reader ×2; debug overlay retired) | ✅ (D HW-confirmed 2026-09-26) | `logic_reclaim.md` §8 | `bench/ac3` suites, `run_reader_regress.sh` |
 | Logic reclaim E: VM GPRMs in an M10K (−1,129 ALUTs) | ✅ | `logic_reclaim.md` §9 | `run_gprm_ram.sh`, `check_gprm_ram.py` |
 | Logic reclaim F: `mult22x16` as one DSP; the AC-3 IMDCT as audio-engine op 25 (`imdct_512` retired; PCM bit-identical): −2,702 ALUTs, M10K 533→520, DSP 91→84 | ✅ HW (`hil_suite` 17/17 = control, every audio format); MERGED PR #182; ⏳ by ear | `logic_reclaim.md` §11, `imdct_engine.md` | `run_idct_mult.sh --red`, `run_imdct_eng.sh --red`, `run_ac3_ab.sh`, `run_ac3.sh --red` |
+| Lean decoder FIFOs: `xfifo_sc`'s `dout` holds, the fwft readers use it as a stage (control outputs cycle-identical): −1,825 ALM, M10K unchanged | ✅ HW vs `main` (0 lates on the census discs, `hil_suite` 0 regressions); fit PASS SEED 7; MERGED PR #228 | `logic_reclaim.md` §12 | `run_lean_fifo.sh --red` |
 | DVD VM as microcode (`nav_seq` running `dvd/nav/vm.uasm`, §10b pilot): `dvd_vm` −498 ALM in the core, +4 M10K; transaction-equal to the old FSM (kept as `bench/dvd/ref/dvd_vm_hw.sv`); offline libdvdnav diff | ✅ HW (`nav_diff` = control + maintainer's hand check, 2026-10-08), MERGED PR #168 | `nav_engine.md` | `run_vm_ab.sh --red`, `run_gprm_ram.sh --red`, `tools/nav_offline.py` |
 | Decode pacing × output mode: Progressive lates = display re-read contention; `dec_duty` telemetry (PR #137) | ✅ fixed by F1 + F2 (whole census 0; §6c resolved) | `decode_pacing.md` | `run_telem.sh`, `check_decode_duty_wiring.py` |
 | F1: no OSD display reads (8 → 6 words per MB-line, bit-exact; Prog lates ROGER 9.2→3.8, Office 8.2→1.0, Thayer 7.3→0.1; PR #138) | ✅ HW-measured | `decode_pacing.md` §7 | `run_osd_read.sh`, `check_osd_read_wiring.py` |
@@ -502,6 +503,7 @@ otherwise; `--red` runs its mutation arms).
 | WAV / CD-DA raw PCM; physical audio CD | ✅ | `cdda.md` | `run_wav.sh`, `cdda_toc_tb` |
 | Audio CD names on screen: title / artist / album above the status line, from CD-Text, the `.cue`, a user file or an opt-in MusicBrainz lookup (`CD Lookup`, `O[86]`, Off); text on ioctl 249 into `toc_store` entries 128+ | ✅ HW (CD-Text from a burned CD-R, 4 CDs by lookup, `.cue`, 480i/480p, `hil_suite` 0 regressions), MERGED PR #227 | `cdda.md` "Names on screen" | `run_cdtext.sh --red`, `main/tests/run_tests.sh --red`, `tools/test_cd_lookup.py` |
 | `.cue` sheets (audio CD and VCD) | ✅ | `cdda.md` | `main/tests/run_tests.sh --red` |
+| `.chd` images: DVD, audio CD, VCD/SVCD/CD-i, through `libchdr` (not CSS-decrypted, no DVD-VR) | ✅ HW vs the originals (DVD zstd/LZMA 0 lates, audio CD, SVCD, save states), MERGED PR #229 | `cdda.md` "`.chd` images" | `main/tests/run_tests.sh --red` (`chd-*`) |
 | Drive region tool (`set_dvd_region.sh`) | ✅ ⏳ RPC-1 arm | `physical_disc.md` | `tools/test_set_dvd_region.py` |
 | Support bundle: `dvd_report.py` + the Audio+Subtitle chord | ✅ | `bug_reports.md`, `support_bundle_hps.md` | `main/tests` |
 | `Load Video` row names what is mounted (stock `2dd3662` left it blank for the drive, `.iso`, `.cue`): file name, or disc icon + volume label | ✅ HW (maintainer: drive, `.iso`, `.VOB`, audio CD, eject), MERGED PR #207 | `main/integration/INTEGRATION.md` "Steps 63-65" | `main/tests/run_tests.sh --red` |

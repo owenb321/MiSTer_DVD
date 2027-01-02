@@ -17,13 +17,15 @@ Accepted file types:
 |---|---|
 | `.iso` | DVD-Video image, decrypted or (with the add-ons) encrypted; or a [DVD recorder disc](../formats/dvd-vr.md) image (needs `MiSTer_DVDcss`) |
 | `.cue` | Cue sheet for a CD rip — an **audio CD** or a **Video CD / SVCD**. Needs [`MiSTer_DVDcss`](what-you-need.md); see [Playing a `.cue`](#playing-a-cue) |
+| `.chd` | Compressed image of a **DVD**, an **audio CD** or a **Video CD / SVCD**. Needs [`MiSTer_DVDcss`](what-you-need.md); see [Playing a `.chd`](#playing-a-chd) |
 | `.bin` `.img` `.dat` | Video CD / SVCD raw-sector rips — see [Video CD / SVCD](../formats/vcd-svcd.md). An `.img` of a DVD recorder disc works too |
 | `.vob` | A single DVD program stream, played linearly |
 | `.mpg` | MPEG program stream (MPEG-1 or MPEG-2) |
 | `.m2v` | Bare MPEG-2 elementary video stream, no audio |
 | `.wav` | PCM audio file — 16-bit stereo, 44.1 or 48 kHz. Audio only, no picture |
 
-An `.iso` gives you disc menus and chapters, and a `.cue` gives you tracks. An image of a
+An `.iso` gives you disc menus and chapters, and a `.cue` gives you tracks; a `.chd` gives
+you whichever its disc has. An image of a
 [DVD recorder disc](../formats/dvd-vr.md) plays its recordings straight through, with the
 ones erased on the recorder left out. A `.vob`,
 `.mpg` or `.m2v` is played straight through with no menus, no chapters, and — for `.m2v` —
@@ -58,6 +60,37 @@ in the file picker, but nothing plays; select the `.bin` instead.
 If the sheet cannot be played, the reason pops up — `Cannot play this CUE sheet`, followed
 by the problem, such as a missing file. See
 [Troubleshooting](../reference/troubleshooting.md#cannot-play-this-cue-sheet).
+
+## Playing a `.chd`
+
+A CHD is one compressed file holding a whole disc, made with the `chdman` tool that comes
+with MAME. Select it, and it plays as the disc it was made from:
+
+- **A DVD** has its menus, chapters, subtitles and save states, like the `.iso`.
+- **An audio CD** has track numbers, track skip and, where known,
+  [the album, artist and track titles](../formats/physical-discs.md#album-artist-and-track-titles).
+- **A Video CD, SVCD or [CD-i Digital Video](../formats/vcd-svcd.md#cd-i-digital-video-discs)
+  disc** plays like its `.cue`.
+
+To make one:
+
+```bash
+chdman createdvd -i DISC.iso -o DISC.chd     # a DVD
+chdman createcd  -i DISC.cue -o DISC.chd     # an audio CD, Video CD or SVCD
+```
+
+Expect to save less than you would on a game disc: the video on a DVD is already
+compressed, and only the unused space and the menus shrink.
+
+- **Rip DVDs decrypted.** An encrypted DVD inside a CHD is not decrypted, and shows
+  [`CSS ENCRYPTED`](../playback/on-screen-messages.md). An encrypted `.iso` does play, so
+  keep that one as an `.iso`.
+- A [DVD recorder disc](../formats/dvd-vr.md) in VR mode has to stay an `.iso` or `.img`.
+- A CHD needs the [`MiSTer_DVDcss`](what-you-need.md) add-on. On the bare core it still
+  shows up in the file picker, but nothing plays.
+
+If it cannot be played, `Cannot play this CHD` pops up with the reason. See
+[Troubleshooting](../reference/troubleshooting.md#cannot-play-this-chd).
 
 ## Playing a `.wav`
 

@@ -605,8 +605,8 @@ earlier rejection; host-proven (`main/tests/dvd_cue_test.cpp`, 12 mutations) and
 MODE2/2336, refused sheet; physical audio CD and physical VCD both unregressed, eject
 included), and ✅ HW-CONFIRMED by the maintainer from the OSD file picker.** Audio CD and VCD/SVCD bin/cue (and per-track `.wav`) rips, parsed by the
 Main and served as the same streams a physical disc produces — zero RTL beyond `CUE`
-in `CONF_STR`. Design: `docs/cdda.md` "`.cue` sheets". ⛔ CHD still not supported
-(would need libchdr in the overlay).
+in `CONF_STR`. Design: `docs/cdda.md` "`.cue` sheets". CHD followed on
+2027-01-01 (`docs/cdda.md` "`.chd` images").
 
 ## Phase 6 — Polish and Known Issues (Weeks 15+)
 
@@ -735,7 +735,7 @@ with fitter packing. M10K must not go up overall, and timing must pass.
 
 **Progress (2026-10-28, `feature/logic-reclaim-f`, stacked, unpushed):** `mult22x16` as one
 DSP product: `idct` −209 ALM (−565 ALUTs), timing PASS (`logic_reclaim.md` §11a). The
-`xfifo_sc` `no_rw_check` idea is a dead end (§11b). **Next (user decision 2026-10-28): the
+`xfifo_sc` `no_rw_check` idea is a dead end (§11b; solved another way 2027-01-01, §12). **Next (user decision 2026-10-28): the
 AC-3 IMDCT on the audio engine (§10a)** to close the remaining ~160 ALM and leave headroom. Design and phases (I0–I4): `docs/imdct_engine.md`.
 **✅ Fitted (2026-10-28):** bit-identical in sim; device 61,776 → 59,074 ALUTs against the
 save-states build, M10K 533 → 520, DSP 91 → 84, 98 % → 91 % ALM, timing PASS
@@ -901,25 +901,12 @@ BUP; VTS_06 both zeroed). Gates: `bench/dvd/run_bup.sh --red`, `main/tests/run_t
 VMGI boots identically. On a physical disc with the IFO's sectors faulted, the BUP serves
 them invisibly; with both copies faulted, the old behaviour plus `ifo_nogood`. Merged as PR #163.
 
-### ⏳ Analog PWM: 8-bit colour on the 6-bit I/O board DAC, inside each pixel (planned 2026-12-31, not started)
+### ❌ Analog PWM: built, tried on a CRT, dropped (2026-12-31)
 
-An upgrade to `Analog Dither` (`O[8]`), same option. The 2026-10-06 evaluation ruled PWM out for want
-of a clock faster than the dot clock (`docs/experiments.md` "PWM on the 6-bit analog DAC"). The Direct
-Video 480p work adds one: `clk_vid2x`, 54 MHz, phase-locked to the 27 MHz `clk_vid`.
-
-- **Plan:** run the DAC word on `clk_vid2x`, one edge. 480i/240p get 4 steps per pixel, so each pixel
-  averages to its 8-bit value by itself. The slowest pattern moves from 6.75 to 13.5 MHz, above an SD
-  set's video bandwidth. 480p gets 2 steps per pixel; the Latin-square dither carries the rest across
-  neighbouring pixels and lines.
-- **Delay sync by the same number of stages as the data**, or colour shifts against sync.
-- **Not in the plan:** both edges (108 M updates/s) would give 480p its 4 steps, but that rate is
-  unproven on the resistor-ladder DAC. Other cores' PWM builds have shown 50–60 MHz.
-- **Expected gain:** less leftover texture, not more levels: the dither already averages to 8 bits, and
-  was judged good on a CRT. 24-bit analog DACs (SuperStation One) gain nothing.
-- **Judging it:** by eye on a CRT behind an 18-bit I/O board, against the current dither. The RetroTINK
-  samples at the dot rate, so `tools/dither_ab.py` cannot see modulation inside a pixel.
-- Uses the 54 MHz clock PR #224 added. Extend `run_dac_dither.sh` and
-  `check_dac_dither_wiring.py` with it.
+Stepping `Analog Dither`'s pattern at 54 MHz inside each pixel works, but on a CRT behind the 18-bit I/O
+board (480i) the maintainer could not tell it from `On`. Not merged. What was built, why it made no
+difference, and the cases left untested (sharp RGB CRTs: 31 kHz at 480p, professional at 480i):
+`docs/experiments.md` "PWM on the 6-bit analog DAC".
 
 ### ✅ Analog Dither: an ordered dither ahead of the I/O board's 6-bit DAC (2026-10-06; ✅ HW-measured via RGB capture: staircase halved at 480i and 480p, Off = `main`; ✅ HW-CONFIRMED on a CRT (S-Video 480i), ✅ MERGED PR #161 — see `docs/single_raster_analog.md` §8)
 
@@ -2952,19 +2939,19 @@ All phases are done and pass against v0.12.0: 41,337 → 34,257 ALMs (99 % → 8
 [`firmware_model.md`](firmware_model.md) (§7b gate, §7d last round). Not started, from the survey in §7c: LPCM on the audio
 engine, small data buffers, the reader's remaining decisions.
 
-## MPEG-2 decoder area reclaim: estimates (2026-12-28/29, not scheduled)
+## MPEG-2 decoder area reclaim: estimates (2026-12-28/29; lean FIFOs shipped, the rest not scheduled)
 
 Ideas for `rtl/mpeg2`, adding to `docs/logic_reclaim.md` §10d. ⚠ Every figure predates the firmware merge, and none has had a
 full-core fit or a hardware test. Measure again before relying on one.
 
 | Idea | Estimated saving | Evidence |
 |---|---|---|
-| Lean FIFOs and readers | 1,200–1,700 ALMs | extrapolated from three fitted sizes; simulated |
+| Lean FIFOs and readers: ✅ MERGED PR #228 | 1,825 ALMs, measured | full fit and hardware (`docs/logic_reclaim.md` §12) |
 | One shared 1-D IDCT unit for both passes, 128 clocks a block | 200–250 ALMs, 6 DSPs | speed simulated, area estimated |
 | The chroma interpolator's duplicate pixel storage | 250–350 ALMs | reading the code only |
 | Motion compensation 4 pixels wide instead of 8 | ~200 ALMs | reading the code only |
 
-- **Lean FIFOs, the strongest of the four.** A new word becomes visible one clock later and stays in the block RAM's output
+- **Lean FIFOs (shipped, PR #228; this is the prototype's evidence).** A new word becomes visible one clock later and stays in the block RAM's output
   register. FIFO plus reader, fitted alone: motion vectors 404 → 19 ALMs, reference pixels 244 → 56 each (there are two), IDCT output
   192 → 41. With every decoder FIFO swapped in simulation, the average picture time moved by at most 0.02 ms over five clips and
   the frames matched ffmpeg. ⚠ That simulation does not fully cover the current display path.

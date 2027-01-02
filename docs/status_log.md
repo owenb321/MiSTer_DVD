@@ -43,6 +43,52 @@ for 20 s (`STALE`), and a moved subtitle ended on the last row shown (now 16 row
 
 ⚠ A rig set up for a CRT resolves Video Output = Auto to Interlaced, where Zoom does nothing.
 
+## CHD images (✅ MERGED PR #229; 2027-01-01; ✅ HW on the rig, images)
+
+`Load Video` takes a `.chd` of a DVD, audio CD, Video CD, SVCD or CD-i Digital Video disc.
+Custom Main only; the core's part is `CHD` in the `S0` list. Design, limits and gate:
+`docs/cdda.md` "`.chd` images".
+
+Host evidence: `chdman` 0.289 images in every DVD and CD codec read back byte for byte as
+the `.iso`/`.cue` they came from, with the same disc ID.
+
+On the rig, each against its original:
+
+| | `.iso` | zstd CHD | LZMA CHD |
+|---|---|---|---|
+| Panic Room (Superbit), 43 s: lates / drops | 0 / 0 | 0 / 0 | 0 / 0 |
+| ~10 chapter jumps, `video_live` gap, median / max | 0.05 / 0.15 s | 0.05 / 0.15 s | 0.10 / 0.15 s |
+| ring worker, share of one ARM core | 1.3 % | 3.8 % | 14.8 % |
+
+Its boot chain ends at the same menu with the same GPRMs and SPRMs. A three-track audio CD
+shows the same times and plays the same tones; an SVCD lands on the same track and time with 0
+lates. `sstate_stress` on the LZMA CHD: 0 fails.
+
+Found there: **the save-state identity of a `.chd` was never read**, because the read came
+after the ring had started. Fixed (`dvd_css_opened`); the same latent fault covered a drive
+remounted by Main itself. No test had put the two together.
+
+Sizes: the DVD shrinks 2-3 %, its video being compressed already.
+
+## Lean decoder FIFOs (✅ MERGED PR #228; 2027-01-01; fit PASS, ✅ HW vs `main`)
+
+34,776 → 32,951 ALMs (−1,825), M10K unchanged, `clk_dec` 95.3 / 91.6 MHz. `xfifo_sc`'s `dout`
+holds between reads and has no reset, so Quartus keeps it in the RAM; the fwft readers use it
+as a pipeline stage. Design, table and proof: `docs/logic_reclaim.md` §12. Gate:
+`bench/dvd/run_lean_fifo.sh --red`.
+
+On the rig, against `main`: Roger Waters, The Office and Thayer's Quest on Progressive,
+Interlaced and Auto, two rounds each, 0 lates and 0 drops on both builds with the same peak
+decode times (Roger Waters 21.2 ms against 21.9). `hil_suite` quick: 14 checks, 0 FAIL, 0
+regressions.
+
+Found on the way:
+- The 2026-12-29 prototype also made `empty` fall a clock later. A bench mutation that restored
+  upstream's timing failed nothing, and a standalone fit showed the delay saves nothing, so the
+  FIFO's control outputs stay cycle-identical.
+- `tools/check_port_init.py` used f-strings, a syntax error on the build container's Python
+  3.5, so the check reported nothing on every Docker build. Fixed.
+
 ## Audio CD names on screen (✅ MERGED PR #227, ✅ HW-CONFIRMED 2027-01-01)
 
 An audio CD or `.cue` shows the track title, artist and album above the status line. Design:

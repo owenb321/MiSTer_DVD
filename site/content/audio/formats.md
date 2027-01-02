@@ -44,9 +44,10 @@ Video CD audio has always had.
 In `Passthru` a `.wav` plays as ordinary PCM on both outputs, because that is what it is.
 There is no bitstream to pass through, so the setting makes no difference to it.
 
-## CD audio images (`.cue`)
+## CD audio images (`.cue`, `.chd`)
 
-A ripped audio CD selected by its `.cue` sheet plays on the same PCM path, with track
+A ripped audio CD selected by its `.cue` sheet, or packed into a
+[`.chd`](../getting-started/loading.md#playing-a-chd), plays on the same PCM path, with track
 numbers and track skip like a disc in the drive — see
 [Playing a `.cue`](../getting-started/loading.md#playing-a-cue). CD audio is always 16-bit
 stereo at 44.1 kHz, so a sheet whose tracks are `.wav` files needs them in exactly that

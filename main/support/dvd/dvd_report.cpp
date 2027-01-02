@@ -326,6 +326,14 @@ static void start(void)
 	}
 
 	const char *src = find_source();
+	// dvd_report.py walks 2048-byte sectors; a CHD's are compressed.
+	if (src && src == mounted_path && strlen(src) > 4 && !strcasecmp(src + strlen(src) - 4, ".chd"))
+	{
+		InfoMessage("A support bundle cannot\nread a CHD image.\n\n"
+		            "Use the disc or its .iso", 5000, "DVD");
+		rep_log("DVD_REPORT: %s is a CHD -- no bundle", src);
+		return;
+	}
 	if (!src)
 	{
 		// Say what was actually seen, not just that nothing was found. The
