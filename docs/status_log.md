@@ -20,7 +20,7 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
 
 ---
 
-## Widescreen Zoom (branch, 2027-01-01; gates green, ⏳ fit, ⏳ HW)
+## Widescreen Zoom (branch, 2027-01-01; fit PASS, ✅ HW over HDMI, ⏳ by eye on a TV)
 
 `Aspect Ratio = Zoom` cuts the top and bottom eighth of a 4:3 picture so that a letterboxed
 film fills a 16:9 display over HDMI. Design, conditions and limits: `docs/wide_zoom.md`.
@@ -29,8 +29,17 @@ The Aspect button cycles four values now, and the popup has `ASPECT ZOOM`. Four 
 checkers pinned expressions Zoom extends (`vga_de_q`, `ov_vy`, `ov_ah`, `sub_anchor_i`); they
 carry the new ones.
 
-⏳ On the rig: a letterboxed 4:3 disc with Zoom off and on, subtitles, HUD, menus, a 16:9 disc
-unchanged, a game's buttons.
+On the rig (Progressive, captured over HDMI):
+- Army of Darkness (4:3, film in rows 47-430): boxed on four sides under Auto, fills 1280 x 720
+  under Zoom; Auto again is as before. The core's raster reads 720 x 360. 0 lates.
+- HUD, seek bar, `ASPECT ZOOM` popup and subtitles are on the picture; the menu is whole.
+- Panic Room (16:9): unchanged by Zoom.
+- Mad Dog McCree (4:3, buttons through the clips): never zoomed in about 100 s of play.
+
+Two faults found there and fixed: a menu's buttons, still armed as the film began, held Zoom off
+for 20 s (`STALE`), and a moved subtitle ended on the last row shown (now 16 rows above it).
+
+⚠ A rig set up for a CRT resolves Video Output = Auto to Interlaced, where Zoom does nothing.
 
 ## Audio CD names on screen (✅ MERGED PR #227, ✅ HW-CONFIRMED 2027-01-01)
 
