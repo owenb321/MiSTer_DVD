@@ -747,7 +747,7 @@ A full fit was netlist-identical.
 - The same holds for `dpram_sc` (same reset-on-`dout` shape). Do not retry either without
   changing that shape, and then it is not bit-identical.
 
-## 12. Lean decoder FIFOs (2027-01-01, `feature/lean-fifos`)
+## 12. Lean decoder FIFOs (2027-01-01, ✅ MERGED PR #228)
 
 **Result: 34,776 → 32,951 ALMs (−1,825), registers 50,427 → 46,934, M10K and DSP unchanged**
 (`DVD_leanfifo_20270101_2207`, SEED 7, against `main`'s RTL at the same seed). `clk_dec`

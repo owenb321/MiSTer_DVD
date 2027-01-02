@@ -20,7 +20,7 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
 
 ---
 
-## Lean decoder FIFOs (branch, 2027-01-01; fit PASS, ✅ HW vs `main`)
+## Lean decoder FIFOs (✅ MERGED PR #228; 2027-01-01; fit PASS, ✅ HW vs `main`)
 
 34,776 → 32,951 ALMs (−1,825), M10K unchanged, `clk_dec` 95.3 / 91.6 MHz. `xfifo_sc`'s `dout`
 holds between reads and has no reset, so Quartus keeps it in the RAM; the fwft readers use it

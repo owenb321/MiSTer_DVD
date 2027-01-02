@@ -2939,19 +2939,19 @@ All phases are done and pass against v0.12.0: 41,337 → 34,257 ALMs (99 % → 8
 [`firmware_model.md`](firmware_model.md) (§7b gate, §7d last round). Not started, from the survey in §7c: LPCM on the audio
 engine, small data buffers, the reader's remaining decisions.
 
-## MPEG-2 decoder area reclaim: estimates (2026-12-28/29, not scheduled)
+## MPEG-2 decoder area reclaim: estimates (2026-12-28/29; lean FIFOs shipped, the rest not scheduled)
 
 Ideas for `rtl/mpeg2`, adding to `docs/logic_reclaim.md` §10d. ⚠ Every figure predates the firmware merge, and none has had a
 full-core fit or a hardware test. Measure again before relying on one.
 
 | Idea | Estimated saving | Evidence |
 |---|---|---|
-| Lean FIFOs and readers | 1,200–1,700 ALMs | extrapolated from three fitted sizes; simulated |
+| Lean FIFOs and readers: ✅ MERGED PR #228 | 1,825 ALMs, measured | full fit and hardware (`docs/logic_reclaim.md` §12) |
 | One shared 1-D IDCT unit for both passes, 128 clocks a block | 200–250 ALMs, 6 DSPs | speed simulated, area estimated |
 | The chroma interpolator's duplicate pixel storage | 250–350 ALMs | reading the code only |
 | Motion compensation 4 pixels wide instead of 8 | ~200 ALMs | reading the code only |
 
-- **Lean FIFOs, the strongest of the four.** A new word becomes visible one clock later and stays in the block RAM's output
+- **Lean FIFOs (shipped, PR #228; this is the prototype's evidence).** A new word becomes visible one clock later and stays in the block RAM's output
   register. FIFO plus reader, fitted alone: motion vectors 404 → 19 ALMs, reference pixels 244 → 56 each (there are two), IDCT output
   192 → 41. With every decoder FIFO swapped in simulation, the average picture time moved by at most 0.02 ms over five clips and
   the frames matched ffmpeg. ⚠ That simulation does not fully cover the current display path.
