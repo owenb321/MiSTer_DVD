@@ -20,7 +20,7 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
 
 ---
 
-## CHD images (branch, 2027-01-01; host-proven, ⏳ HW)
+## CHD images (branch, 2027-01-01; ✅ HW on the rig, images)
 
 `Load Video` takes a `.chd` of a DVD, audio CD, Video CD, SVCD or CD-i Digital Video disc.
 Custom Main only; the core's part is `CHD` in the `S0` list. Design, limits and gate:
@@ -29,7 +29,23 @@ Custom Main only; the core's part is `CHD` in the `S0` list. Design, limits and 
 Host evidence: `chdman` 0.289 images in every DVD and CD codec read back byte for byte as
 the `.iso`/`.cue` they came from, with the same disc ID.
 
-⏳ On the rig: LZMA and zstd speed against a full-rate DVD, jumps, an audio CD, an SVCD.
+On the rig, each against its original:
+
+| | `.iso` | zstd CHD | LZMA CHD |
+|---|---|---|---|
+| Panic Room (Superbit), 43 s: lates / drops | 0 / 0 | 0 / 0 | 0 / 0 |
+| ~10 chapter jumps, `video_live` gap, median / max | 0.05 / 0.15 s | 0.05 / 0.15 s | 0.10 / 0.15 s |
+| ring worker, share of one ARM core | 1.3 % | 3.8 % | 14.8 % |
+
+Its boot chain ends at the same menu with the same GPRMs and SPRMs. A three-track audio CD
+shows the same times and plays the same tones; an SVCD lands on the same track and time with 0
+lates. `sstate_stress` on the LZMA CHD: 0 fails.
+
+Found there: **the save-state identity of a `.chd` was never read**, because the read came
+after the ring had started. Fixed (`dvd_css_opened`); the same latent fault covered a drive
+remounted by Main itself. No test had put the two together.
+
+Sizes: the DVD shrinks 2-3 %, its video being compressed already.
 
 ## Audio CD names on screen (✅ MERGED PR #227, ✅ HW-CONFIRMED 2027-01-01)
 
