@@ -324,9 +324,40 @@ clock, on the DAC word only:
 - **Little left to gain.** The maintainer judged the 27 MHz Latin-square dither an
   improvement on the CRT.
 
-**Status:** evaluated 2026-10-06. The as-is port was ruled out (weaker than `dac_dither`).
-**2026-12-31:** the Direct Video 480p work adds a 54 MHz clock locked to `CLK_VIDEO`, and the firmware
-model freed fabric, so the 54 MHz variant is now planned: `docs/roadmap.md` "Analog PWM".
+**Built and dropped (2026-12-31).** PR #224 added a 54 MHz clock locked to `CLK_VIDEO`, so the 54 MHz
+variant was built as a third value, `Analog Dither = Off / On / PWM`: the same Latin square stepped
+on `clk_vid2x`, 4 steps per 480i pixel and 2 per 480p pixel. Simulation, fit (SEED 7, +25 ALMs in the
+module, no M10K) and timing were clean.
+
+- **Result:** CRT at 480i through the FPGA's S-Video encoder (`vga_mode=svideo`), DE10-Nano with the
+  18-bit I/O board, paused dark ramp, switched live by the maintainer: `Off` shows bands, `On` does
+  not, and *"'on' and 'PWM' look exactly the same to me."*
+- **Likely why:** `On`'s slowest pattern is 6.75 MHz. An SD set's S-Video or composite input passes
+  about 4 to 5 MHz, so it is already filtered out, and moving it to 13.5 MHz changes nothing visible.
+  This was predictable from the numbers above, before building.
+- **Not measured:** the DAC pins themselves. PWM falls back to 27 MHz steps on a board with a
+  clocked DAC (`mcp_en`); this board is not one, inferred from its HDMI bitstream working before PR #203
+  removed the `mcp_en` guard.
+- **Untested, where it could show** (reasoned, both need a CRT fed RGB or component):
+  - 480p on a 31 kHz monitor: `On` lights single pixels by a whole DAC step; PWM halves that or removes it.
+  - 480i on a high-resolution broadcast / professional monitor: 6.75 MHz is about 530 TV lines, which an
+    800-line tube can resolve and a consumer set cannot.
+  A scaler (RetroTINK) or an LCD cannot stand in for either: it samples about once a pixel, so it
+  cannot average steps inside one, and can only tie with `On` or look worse.
+- **Why not ship it anyway:** a choice most users cannot see, a moved status bit that resets every
+  saved `On`, and more logic in the analog path.
+
+**If it is ever revived,** two things the plan had missed:
+- A clocked 24-bit DAC (SuperStation One) samples on the inverted `clk_vid`, mid-period, exactly where
+  54 MHz data changes. So PWM must not run there, and the added latency must be an **even** number
+  of 54 MHz clocks, with the option Off too.
+- HS, VS, composite sync, DE, sync on green and the DAC blanking must be delayed with the word.
+
+The code is on a local branch that was never published (`dvd/dac_dither.sv` with a two-clock bench).
+
+**Rig note:** the DE10-Nano can be back-powered through the VGA port by an active composite adapter. The
+menu runs, then the ARM side hangs under load, taking the network and controllers with it. If that
+happens, check that the board's own supply is plugged in.
 
 ---
 
@@ -522,6 +553,26 @@ measured). The larger cost is verification: zoom against Letterbox, Crop, Standa
 **Status:** idea, low priority (2026-11-09). Not scheduled.
 
 ---
+
+## HD MPEG-2 files (720p/1080i) in this core (⛔ dropped 2026-12-31, by user decision)
+
+**Idea:** the firmware model took the core from 99 % to 83 % ALMs, so bring in the MP@HL
+decoder from the sister HDHR core (an ATSC player) and play standalone `.mpg`/`.ts` up to 1080i.
+
+**Why not:** the free ALMs are not the limit. From the two cores' fit reports:
+
+| | This core | With the HD decoder (estimate) | Device |
+|---|---|---|---|
+| ALMs | 34.8k | ~40.6k (97 %) | 41.9k |
+| M10K | 529 | **~635** | 553 |
+| DSP | 80 | ~112 | 112 |
+| `clk_dec` | ~89 MHz reached | **96.4 MHz needed** | |
+
+- Block RAM alone rules it out, and the clock is a second independent miss.
+- It would also need an HD raster, which this core's fixed 27 MHz SD dot clock and shared
+  HDMI/analog path do not have, and the HD decoder itself was still below real time on
+  its hardest broadcast streams.
+- An HD file belongs in the HDHR core. This one stays SD.
 
 ## The firmware model: a soft CPU for the control plane
 

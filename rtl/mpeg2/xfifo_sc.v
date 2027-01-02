@@ -145,27 +145,27 @@ module xfifo_sc (
    */
 
   // DVD-FORK FIX: a FIFO of 16 words or fewer goes in MLABs. The motion vector FIFO (8 x 188)
-  // took five M10Ks for 1.5 kbit; docs/firmware_model.md "Shallow memories". The read is
-  // guarded by ~empty and the write by ~full, so the two never touch the same word in one
-  // cycle and no_rw_check is safe.
+  // took five M10Ks for 1.5 kbit; docs/firmware_model.md "Shallow memories".
+  // DVD-FORK (lean FIFO, docs/logic_reclaim.md 12): dout has no reset and loads only on an accepted
+  // read, so it HOLDS its word until the next one. Upstream's was cleared by reset and followed the head
+  // of the fifo; an M10K output register can do neither, so Quartus rebuilt dout in logic with a
+  // write-to-read bypass around every RAM. Every other output is cycle-identical. Consumers may look at
+  // dout only from `valid` on; the readers in fwft.v rely on the hold. no_rw_check is safe: a read needs
+  // ~empty and a write ~full, so the two never touch the same slot in one cycle.
   generate
     if (addr_width <= 9'd4) begin : g_mlab
       (* ramstyle = "MLAB, no_rw_check" *) reg [dta_width-1:0]ram[(1 << addr_width)-1:0];
 
       always @(posedge clk)
-        if (~rst) dout <= 0;
-        else if (~empty) dout <= ram[rd_addr[addr_width-1:0]];
-        else dout <= dout;
+        if (rd_en && ~empty) dout <= ram[rd_addr[addr_width-1:0]];
 
       always @(posedge clk)
         if (wr_en && ~full) ram[wr_addr[addr_width-1:0]] <= din;
     end else begin : g_ram
-      reg    [dta_width-1:0]ram[(1 << addr_width)-1:0];
+      (* ramstyle = "no_rw_check" *) reg [dta_width-1:0]ram[(1 << addr_width)-1:0];
 
       always @(posedge clk)
-        if (~rst) dout <= 0;
-        else if (~empty) dout <= ram[rd_addr[addr_width-1:0]];
-        else dout <= dout;
+        if (rd_en && ~empty) dout <= ram[rd_addr[addr_width-1:0]];
 
       always @(posedge clk)
         if (wr_en && ~full) ram[wr_addr[addr_width-1:0]] <= din;

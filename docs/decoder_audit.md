@@ -38,7 +38,8 @@ Findings below are ranked; F1–F3 are robustness/cosmetic corners, F4–F6 hygi
   write/cycle and a ~1-cycle stop latency; MVEC likewise. An MVEC overflow would lose an
   `update_picture_buffers` (display pointer wedge → watchdog), so this margin matters — it
   holds. Years of upstream use + this fork's full-stream cosims agree.
-- **FWFT skid buffers (`fwft.v`).** 3-slot capacity vs exactly 3 possible in-flight reads
+- **FWFT skid buffers (`fwft.v`).** (Replaced 2027-01-01, `logic_reclaim.md` §12: the
+  reader now uses the FIFO's held `dout` as its stage. What follows describes upstream's.) 3-slot capacity vs exactly 3 possible in-flight reads
   (traced cycle-by-cycle). The pixel_queue-class CE hazard is moot in the decode domain:
   `mpeg2video.v` wires `clk_en(1'b1)` everywhere except the VLD's `vld_en` (producer flow
   control, not a CE domain). The only real CE domain is dot_clk — where that bug already
