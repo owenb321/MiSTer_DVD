@@ -20,7 +20,7 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
 
 ---
 
-## Widescreen Zoom (branch, 2027-01-01; fit PASS, ✅ HW over HDMI, ⏳ by eye on a TV)
+## Widescreen Zoom (branch, 2027-01-01; fit PASS, ✅ HW over HDMI and by eye)
 
 `Aspect Ratio = Zoom` cuts the top and bottom eighth of a 4:3 picture so that a letterboxed
 film fills a 16:9 display over HDMI. Design, conditions and limits: `docs/wide_zoom.md`.
@@ -35,6 +35,8 @@ On the rig (Progressive, captured over HDMI):
 - HUD, seek bar, `ASPECT ZOOM` popup and subtitles are on the picture; the menu is whole.
 - Panic Room (16:9): unchanged by Zoom.
 - Mad Dog McCree (4:3, buttons through the clips): never zoomed in about 100 s of play.
+- Maintainer by eye (Army of Darkness): fine. A little pixelated, which is expected: only 360 of
+  the 480 lines are left, and the scaler enlarges them to the full screen height.
 
 Two faults found there and fixed: a menu's buttons, still armed as the film began, held Zoom off
 for 20 s (`STALE`), and a moved subtitle ended on the last row shown (now 16 rows above it).

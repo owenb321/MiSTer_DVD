@@ -49,6 +49,8 @@ the screen. A film wider than 16:9 keeps thin bars above and below.
   [Overscan](../video/analog-crt.md#overscan-if-your-set-hides-the-pictures-edges) on, or while `Analog Aspect` is set to
   Letterbox or Crop there.
 - It can stay on. A disc that is already 16:9 plays as on Auto, and menus are shown whole.
+- The picture looks softer or a little pixelated, because fewer lines are stretched over the
+  screen: 360 of 480 on an NTSC disc.
 - A subtitle in the bottom bar is moved up onto the picture. One in the top bar is cut off.
 - On a 4:3 program that really fills the 4:3 picture, Zoom cuts off heads and feet. Use Auto.
 - On games and other discs that put buttons over the film, Zoom turns itself off, so that no

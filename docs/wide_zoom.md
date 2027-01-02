@@ -1,7 +1,7 @@
 # Zoom: a letterboxed 4:3 film fills a 16:9 display
 
 **Status (2027-01-01):** ✅ HW on the rig over HDMI; fit PASS, 35,067 ALMs (+291), M10K and
-DSP unchanged, SEED 7. ⏳ by eye on a TV.
+DSP unchanged, SEED 7. ✅ by eye (Army of Darkness, maintainer, 2027-01-01).
 
 `Aspect Ratio = Zoom` (`O[20:19]` value 3, unused before, so no config-version bump).
 
