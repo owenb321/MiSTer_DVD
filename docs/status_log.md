@@ -20,7 +20,7 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
 
 ---
 
-## CHD images (branch, 2027-01-01; ✅ HW on the rig, images)
+## CHD images (✅ MERGED PR #229; 2027-01-01; ✅ HW on the rig, images)
 
 `Load Video` takes a `.chd` of a DVD, audio CD, Video CD, SVCD or CD-i Digital Video disc.
 Custom Main only; the core's part is `CHD` in the `S0` list. Design, limits and gate:

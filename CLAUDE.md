@@ -502,7 +502,7 @@ otherwise; `--red` runs its mutation arms).
 | WAV / CD-DA raw PCM; physical audio CD | ✅ | `cdda.md` | `run_wav.sh`, `cdda_toc_tb` |
 | Audio CD names on screen: title / artist / album above the status line, from CD-Text, the `.cue`, a user file or an opt-in MusicBrainz lookup (`CD Lookup`, `O[86]`, Off); text on ioctl 249 into `toc_store` entries 128+ | ✅ HW (CD-Text from a burned CD-R, 4 CDs by lookup, `.cue`, 480i/480p, `hil_suite` 0 regressions), MERGED PR #227 | `cdda.md` "Names on screen" | `run_cdtext.sh --red`, `main/tests/run_tests.sh --red`, `tools/test_cd_lookup.py` |
 | `.cue` sheets (audio CD and VCD) | ✅ | `cdda.md` | `main/tests/run_tests.sh --red` |
-| `.chd` images: DVD, audio CD, VCD/SVCD/CD-i, through `libchdr` (not CSS-decrypted, no DVD-VR) | ✅ HW vs the originals (DVD zstd/LZMA 0 lates, audio CD, SVCD, save states) | `cdda.md` "`.chd` images" | `main/tests/run_tests.sh --red` (`chd-*`) |
+| `.chd` images: DVD, audio CD, VCD/SVCD/CD-i, through `libchdr` (not CSS-decrypted, no DVD-VR) | ✅ HW vs the originals (DVD zstd/LZMA 0 lates, audio CD, SVCD, save states), MERGED PR #229 | `cdda.md` "`.chd` images" | `main/tests/run_tests.sh --red` (`chd-*`) |
 | Drive region tool (`set_dvd_region.sh`) | ✅ ⏳ RPC-1 arm | `physical_disc.md` | `tools/test_set_dvd_region.py` |
 | Support bundle: `dvd_report.py` + the Audio+Subtitle chord | ✅ | `bug_reports.md`, `support_bundle_hps.md` | `main/tests` |
 | `Load Video` row names what is mounted (stock `2dd3662` left it blank for the drive, `.iso`, `.cue`): file name, or disc icon + volume label | ✅ HW (maintainer: drive, `.iso`, `.VOB`, audio CD, eject), MERGED PR #207 | `main/integration/INTEGRATION.md` "Steps 63-65" | `main/tests/run_tests.sh --red` |
