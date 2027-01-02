@@ -778,7 +778,7 @@ assign CE_PIXEL = interlaced_eff ? ce_pix_q : 1'b1;
 // the branch changes the netlist anyway - and NEVER PER COMMIT. Do not derive
 // either from a git SHA or a timestamp: every compile would become a new
 // netlist. Same-day rebuilds on one branch append a digit ("dev-seekrealign2").
-`define CORE_VERSION "dev-leanfifo"
+`define CORE_VERSION "dev-chd"
 
 parameter CONF_STR = {
     "DVD;;",
@@ -798,7 +798,7 @@ parameter CONF_STR = {
     // ⚠ Main's picker copies this list into a buffer that was 13 bytes in
     // stock Main; our Main widens it (integration step 50). A longer list is
     // fine with our Main, but keep that step in mind before adding more.
-    "S0,MPGM2VVOBISOBINIMGDATWAVCUE,Load Video;",
+    "S0,MPGM2VVOBISOBINIMGDATWAVCUECHD,Load Video;",
     // Disc Menus: On (DEFAULT) = the disc boots its authored First Play PGC and
     // the full DVD virtual machine runs — menus, button highlights, and nav
     // commands all execute, like a set-top player. The Menu/Title gamepad keys

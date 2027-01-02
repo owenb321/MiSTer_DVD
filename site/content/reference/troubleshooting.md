@@ -98,6 +98,25 @@ turn it into something to play. The second line says why:
 When the core was started from an MGL shortcut the reason is not shown on screen (a pop-up
 at that moment would stall the launch), but it is always written to `/tmp/dvd_cue.log`.
 
+### `Cannot play this CHD`
+
+The second line says why a [`.chd`](../getting-started/loading.md#playing-a-chd) was refused:
+
+- **`It holds only the changes to another CHD`** — it was made against a parent file. Make
+  it again from the disc's own `.iso` or `.cue`, without a parent.
+- **`It is a GD-ROM, not a DVD or CD`** or **`It is not a DVD or CD image`** — a Dreamcast
+  disc, a hard disk or a LaserDisc image. There is nothing in it this player can show.
+- **`no AUDIO track and no Video CD track to play`** — a data CD, such as a PC or game disc.
+- **`TRACK nn: unknown type …`** or **`track description not understood`** — the file's
+  track list is not one `chdman createcd` writes.
+- Anything else usually means a damaged or unfinished file. `chdman verify -i DISC.chd`
+  on a PC checks it.
+
+The reason is always written to `/tmp/dvd_chd.log` too.
+
+If the CHD plays but shows `CSS ENCRYPTED`, the DVD was not decrypted before it was packed.
+Use the encrypted `.iso` instead, or rip it again decrypted.
+
 ### A DVD recorder disc does not play
 
 An image plays with any Main. A disc in the drive needs `MiSTer_DVDcss` installed and

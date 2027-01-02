@@ -1093,7 +1093,7 @@ choice; and a resume that has already happened leaves no way to start from the b
 - **Known limitations:** power-off, the reset button and a crash never reach the hooks (a periodic write was
   weighed, `feature/resume` used 30 s, and left out: it adds a snapshot request every interval). A disc left
   at its First Play logos for more than 10 s, then swapped, still overwrites a better autosave (a logo has
-  pos_fresh). A physical disc whose identity was deferred (`phys_pending`) and never resolved is skipped. The
+  pos_fresh). A deferred identity (`phys_pending`: a `.chd`, a remounted drive) is read as the source opens. The
   flush ignores the mount index, as `dvd_sstate_note_mount` does (`boot*.vhd` on slots 0-3 at init, when
   `is_dvd()` is false anyway). §11g still applies: a state saved with buttons armed lands at the cell start.
 - **Gates:** `main/tests/run_tests.sh --red` (`dvd_sstate_test` [16]/[17]; mutations `ss-auto-no-grace`,

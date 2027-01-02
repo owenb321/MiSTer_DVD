@@ -21,7 +21,7 @@
 #include "../../osd.h"        // OsdCoreNameGet
 #include "dvd_launch.h"
 #include "dvd_phys.h"         // DVD_PHYS_SENTINEL, dvd_phys_device
-#include "dvd_css.h"          // dvd_css_active, dvd_css_read
+#include "dvd_css.h"          // dvd_css_opened
 #include "dvd_vmsnap.h"
 #include "dvd_sstate.h"
 
@@ -173,20 +173,23 @@ static int fd_read(void *ctx, uint32_t lba, uint8_t *buf)
 	return pread(fd, buf, SEC_SIZE, (off_t)lba * SEC_SIZE) == SEC_SIZE ? 1 : -1;
 }
 
-static int css_read(void *, uint32_t lba, uint8_t *buf)
+// A physical disc or a .chd whose identity could not be read at mount time: resolved as the
+// disc source opens (see dvd_sstate_note_mount). ⚠ Not later, at the first save: by then the
+// read-ahead runs, and it refuses every sector it doesn't hold (found on the rig, 2027-01-01).
+static int phys_pending = 0;
+static int (*src_rd)(void *buf, uint32_t lba, uint32_t count);
+
+static int src_read(void *, uint32_t lba, uint8_t *buf)
 {
-	return dvd_css_read(buf, lba, 1);
+	return src_rd(buf, lba, 1);
 }
 
-// A physical disc whose identity could not be read at mount time: resolved at the
-// first save or load instead (see dvd_sstate_note_mount).
-static int phys_pending = 0;
-
-static void resolve_pending_phys(void)
+static void resolve_pending_phys(int (*rd)(void *buf, uint32_t lba, uint32_t count))
 {
-	if (!phys_pending || disc_id[0] || !dvd_css_active()) return;
+	if (!phys_pending) return;
 	phys_pending = 0;
-	identity_from_disc(css_read, 0, "the physical disc, read through the disc source");
+	src_rd = rd;
+	identity_from_disc(src_read, 0, "the mounted disc, read through the disc source");
 }
 
 void dvd_sstate_note_mount(const char *src)
@@ -194,6 +197,7 @@ void dvd_sstate_note_mount(const char *src)
 	// The old disc is still playing here (the core has not seen the new mount yet), so
 	// this is the moment to keep its place. A no-op when nothing was playing.
 	dvd_sstate_autosave_flush();
+	dvd_css_opened = resolve_pending_phys;
 	mount_t = ss_now_ms(); mounted = 1;
 	disc_id[0] = 0;
 	phys_pending = 0;
@@ -210,13 +214,19 @@ void dvd_sstate_note_mount(const char *src)
 		{
 			// ⚠ NOT every sentinel mount comes through dvd_phys: Main's own remount of
 			// the last image at core load passes the sentinel straight to
-			// user_io_file_mount(), before the disc source is open. Resolve at the
-			// first save or load, through the disc source, which is open by then.
+			// user_io_file_mount(), before the disc source is open. Resolve as it opens.
 			phys_pending = 1;
 			ss_log("DVD_SSTATE: physical mount with no device yet -- identity deferred");
 			return;
 		}
 		snprintf(full, sizeof(full), "%s", dev);
+	}
+	// A .chd is compressed: its sectors only exist through the disc source, which is not
+	// open yet either (this hook runs ahead of the mount's dispatch).
+	else if (strlen(src) > 4 && !strcasecmp(src + strlen(src) - 4, ".chd"))
+	{
+		phys_pending = 1;
+		return;
 	}
 	// ⚠ MOUNT PATHS ARE RELATIVE to getRootDir() unless they start with '/'.
 	else if (src[0] == '/')
@@ -237,7 +247,6 @@ const char *dvd_sstate_disc_id(void)
 
 int dvd_sstate_slot_path(int slot, char *out, size_t cap)
 {
-	resolve_pending_phys();
 	if (!disc_id[0] || slot < 0 || slot > DVD_SSTATE_AUTO || cap < 8) return 0;
 	// The framework's directory and naming (savestates/<core>/<name>_N.ss, relative to
 	// getRootDir() like every other file Main opens), keyed on the DISC.
