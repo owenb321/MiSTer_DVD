@@ -7172,11 +7172,11 @@ sub_anchor sub_anchor_i (
     // main's exact Q0.16 constants. Overscan: the picture box (plain Letterbox, whose raw
     // subtitles may sit in its bars) or the content band (otherwise), from ovs_geom.
     // Zoom: the picture is not scaled (65535 places every row on itself); only a line below the
-    // cut is moved, just far enough to be seen.
+    // cut is moved, just far enough to end 16 rows above the edge.
     .en      (sub_move),
     .rcp     (zoom_on ? 16'd65535 : ovs_ok_v ? (ovs_lb_plain ? ovs_rcp_pic : ovs_rcp_con) : sub_rcp_leg),
     .a_top   (zoom_on ? 12'd0 : ovs_ok_v ? (ovs_lb_plain ? ovs_top : ovs_voff) : sub_top_leg),
-    .pic_bot (zoom_on ? zoom_bot : ovs_ok_v ? (ovs_top + ovs_hpic - 12'd1) : 12'd479),
+    .pic_bot (zoom_on ? (zoom_bot - 12'd16) : ovs_ok_v ? (ovs_top + ovs_hpic - 12'd1) : 12'd479),
     .sy    (sp_area_sy),
     .ey    (sp_area_ey),
     .off   (sp_y_off)

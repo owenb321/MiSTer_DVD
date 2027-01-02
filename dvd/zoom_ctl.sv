@@ -19,6 +19,10 @@
  * one. Hence the hold: a game stays unzoomed throughout, a film returns to Zoom by itself.
  * Switching Zoom off clears the hold, so picking it again acts at once (unless buttons are up).
  *
+ * ⚠ A MENU'S BUTTONS OUTLIVE THE MENU by a moment: `ok` rises with them still armed. They are
+ * the menu's until they drop, or until they have lasted STALE ticks. Zoom waits for that, but
+ * they don't start the hold (the rig, 2027-01-01: every film began 20 s unzoomed).
+ *
  * Bench: bench/dvd/zoom_ctl_tb.sv (run_zoom.sh --red); emu.sv's side is
  * tools/check_zoom_wiring.py.
  */
@@ -26,7 +30,8 @@
 `default_nettype none
 
 module zoom_ctl #(
-    parameter [11:0] HOLD = 12'd2000        // 20 s of 10 ms ticks
+    parameter [11:0] HOLD  = 12'd2000,      // 20 s of 10 ms ticks
+    parameter  [7:0] STALE = 8'd200         // 2 s
 ) (
     input  wire        clk,
     input  wire        rst_n,
@@ -45,16 +50,21 @@ module zoom_ctl #(
 );
 
 reg  [11:0] held;
+reg   [7:0] stale;                          // the buttons up may still be the menu's
 wire [11:0] z = {3'd0, h[11:3]};
 
 always @(posedge clk or negedge rst_n)
     if (!rst_n) begin
-        held <= 12'd0;
+        held <= 12'd0; stale <= 8'd0;
         on   <= 1'b0;
         top  <= 12'd0; hpic <= 12'd0; bot <= 12'd0;
     end else begin
+        if (!ok)                          stale <= STALE;
+        else if (!btns)                   stale <= 8'd0;
+        else if (tick && stale != 8'd0)   stale <= stale - 8'd1;
+
         if (!sel)                      held <= 12'd0;
-        else if (btns)                 held <= HOLD;
+        else if (btns & ok & (stale == 8'd0)) held <= HOLD;
         else if (tick && held != 12'd0) held <= held - 12'd1;
 
         if (frame) begin

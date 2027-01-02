@@ -38,9 +38,11 @@ if [ "${1:-}" = "--red" ]; then
     red "R3 applies at once"          sim $Z "s/if (frame) begin/if (1'b1) begin/" frame
     red "R4 ok ignored"               sim $Z "s/sel & ok & /sel \& /" off
     red "R5 sel ignored"              sim $Z "s/<= sel & ok/<= ok/" frame off
-    red "R6 no hold after buttons"    sim $Z "s/held <= HOLD;/held <= 12'd0;/" btns
+    red "R6 no hold after buttons"    sim $Z "s/held <= HOLD;/held <= 12'd0;/" btns menu
     red "R7 the hold survives deselecting" sim $Z "s/if (!sel)  /if (1'b0)  /" btns
-    red "R8 the hold never ends"      sim $Z "s/held <= held - 12'd1;/held <= held;/" btns
+    red "R8 the hold never ends"      sim $Z "s/held <= held - 12'd1;/held <= held;/" btns menu
+    red "R10 a menu's buttons start the hold" sim $Z "s/if (!ok)  /if (1'b0)  /" menu
+    red "R11 they never become the film's" sim $Z "s/stale <= stale - 8'd1;/stale <= stale;/" menu
     red "R9 the button has three values" asp dvd/aspect_ctl.sv "s/wire \[1:0\] ar_next = .*/wire [1:0] ar_next = (ar_t == 2'd2) ? 2'd0 : ar_t + 2'd1;/" A1 A2 A3   # A2, A3 start from the wrapped value
     red "W1 option dropped"           wire $E 's/,16:9,Zoom;"/,16:9;"/' osd
     red "W2 16:9 content zoomed"      wire $E "s/ & ~ar_wide_auto_eff &\$/ \&/" gate

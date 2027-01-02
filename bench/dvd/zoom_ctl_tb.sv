@@ -5,21 +5,23 @@
 //   [frame]  nothing changes except at a frame boundary
 //   [btns]   buttons over a film suspend it, for HOLD ticks after the last one, and a game's
 //            on/off buttons do not make it flap; deselecting clears the hold
+//   [menu]   a menu's buttons, still up as the film starts, do not start the hold; buttons
+//            that stay up past STALE ticks are the film's, and do
 //   [sub]    a subtitle inside the shown rows is not moved; one below them is moved up, by an
-//            even count, until its last row is the last one shown (or the one above it)
+//            even count, until its last row is 16 above the last one shown (or 17)
 `timescale 1ns/1ps
 `default_nettype none
 module zoom_ctl_tb;
-    localparam HOLD = 12'd40;
+    localparam HOLD = 12'd40, STALE = 8'd6;
     reg clk = 0, rst_n = 0; always #5 clk = ~clk;
     reg tick = 0, frame = 0, sel = 0, ok = 0, btns = 0;
     reg [11:0] h = 480, v = 0;
     wire on, cut; wire [11:0] top, hpic, bot;
-    zoom_ctl #(.HOLD(HOLD)) dut (.clk(clk), .rst_n(rst_n), .tick(tick), .frame(frame), .sel(sel),
+    zoom_ctl #(.HOLD(HOLD), .STALE(STALE)) dut (.clk(clk), .rst_n(rst_n), .tick(tick), .frame(frame), .sel(sel),
         .ok(ok), .btns(btns), .h(h), .v_pos(v), .on(on), .top(top), .hpic(hpic), .bot(bot), .cut(cut));
 
     reg [11:0] sy = 0, ey = 0; wire signed [11:0] off;
-    sub_anchor sa (.clk(clk), .rst_n(rst_n), .en(on), .rcp(16'd65535), .a_top(12'd0), .pic_bot(bot),
+    sub_anchor sa (.clk(clk), .rst_n(rst_n), .en(on), .rcp(16'd65535), .a_top(12'd0), .pic_bot(bot - 12'd16),
         .sy(sy), .ey(ey), .off(off));
 
     integer errors = 0, ons = 0;
@@ -74,7 +76,7 @@ module zoom_ctl_tb;
                 @(negedge clk); sy = a; ey = b == 0 ? a : b == 1 ? a + 29 : b == 2 ? a + 77 : h - 1;
                 if (ey > h - 1) ey = h - 1;
                 @(posedge clk); #1;
-                want = ey > bot ? ey - bot : 0; want = want + (want & 1);
+                want = ey > bot - 16 ? ey - bot + 16 : 0; want = want + (want & 1);
                 if (off !== want) bad("sub", a, off);
             end
         end
@@ -93,6 +95,17 @@ module zoom_ctl_tb;
         if (on !== 1'b0) bad("btns", k, 0);
         for (k = 0; k < 16; k = k + 1) raster(0);
         if (on !== 1'b1) bad("btns", k, 1);
+        // [menu]
+        ok = 0; btns = 1; for (k = 0; k < 20; k = k + 1) raster(0);
+        ok = 1; for (k = 0; k < 4; k = k + 1) begin raster(0); if (on !== 1'b0) bad("menu", k, 0); end
+        btns = 0; raster(0); raster(0);
+        if (on !== 1'b1) bad("menu", 0, 1);
+        ok = 0; btns = 1; raster(0);
+        ok = 1; for (k = 0; k < 10; k = k + 1) raster(0);
+        btns = 0; raster(0); raster(0);
+        if (on !== 1'b0) bad("menu", 1, 0);
+        for (k = 0; k < HOLD + 2; k = k + 1) raster(0);
+        if (on !== 1'b1) bad("menu", 2, 1);
         // deselecting clears the hold
         btns = 1; raster(0); btns = 0; sel = 0; raster(0); sel = 1; raster(0); raster(0);
         if (on !== 1'b1) bad("btns", -1, 1);

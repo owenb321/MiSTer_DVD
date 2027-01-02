@@ -36,6 +36,10 @@ and it stays off for 20 s after the last one. Every change of the aspect re-init
 scaler, and a game's buttons come and go between clips, so following them would flap. A disc
 that keeps buttons armed through a whole film never zooms.
 
+A menu's buttons stay armed for a moment after it is left. They only count once they have
+lasted 2 s into the film (`STALE`), or every film started from a menu would begin with 20 s
+unzoomed, as the first build did on the rig.
+
 Everything changes at a frame boundary.
 
 ## What follows the cut
@@ -43,8 +47,8 @@ Everything changes at a frame boundary.
 - **HUD, seek bar, track names, logo:** the Overscan translation (`ov_vy`, `ov_ah`) with
   Zoom's top and height.
 - **Subtitles:** `dvd/sub_anchor.sv` at scale 1 (`rcp` 65535, which places every row on
-  itself) with the last shown row as the picture's bottom. A line in the bottom bar moves up
-  only as far as needed. One in the top bar is cut.
+  itself) with 16 rows above the last one shown as the picture's bottom. A line in the
+  bottom bar moves up only as far as that. One in the top bar is cut.
 - **Not moved:** the `O[2]` diagnostic blocks at the top of the raster. Turn Zoom off to read
   them.
 

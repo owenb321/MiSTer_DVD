@@ -52,7 +52,7 @@ def main():
     need('sub', '.en(sub_move)')
     need('sub', ".rcp(zoom_on?16'd65535:")
     need('sub', ".a_top(zoom_on?12'd0:")
-    need('sub', '.pic_bot(zoom_on?zoom_bot:')
+    need('sub', ".pic_bot(zoom_on?(zoom_bot-12'd16):")
     need('gate', '.frame(av_refresh_tick),.sel(')
     need('gate', '.h(act_h_eff),.v_pos(core_v_pos),.on(zoom_on)')
 
