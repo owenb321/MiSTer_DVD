@@ -144,6 +144,8 @@ module emu (
 // 4:3/16:9 force it) — declared early so these assigns can forward-reference it, mirroring
 // pal_eff. Selects the MiSTer scaler output aspect; the raster resolution is unchanged.
 wire ar_wide_eff;
+wire        zoom_on, zoom_cut;             // Aspect Ratio = Zoom in force; this line is cut (dvd/zoom_ctl.sv)
+wire [11:0] zoom_top, zoom_hpic, zoom_bot; // the rows it shows
 // DVD-FORK (dual-raster analog output): while Analog Aspect Letterbox/Crop is
 // active the RASTER ITSELF is made 4:3-true upstream (disp_vscale/disp_hstretch),
 // and HDMI sees that one raster too — so force the scaler aspect to 4:3 or ascal
@@ -778,7 +780,7 @@ assign CE_PIXEL = interlaced_eff ? ce_pix_q : 1'b1;
 // the branch changes the netlist anyway - and NEVER PER COMMIT. Do not derive
 // either from a git SHA or a timestamp: every compile would become a new
 // netlist. Same-day rebuilds on one branch append a digit ("dev-seekrealign2").
-`define CORE_VERSION "dev-chd"
+`define CORE_VERSION "dev-widezoom"
 
 parameter CONF_STR = {
     "DVD;;",
@@ -846,8 +848,9 @@ parameter CONF_STR = {
     // Aspect Ratio: Auto (default) reads the display AR from the MPEG-2 sequence header
     // (aspect_ratio_information, par. 6.3.3: 2=4:3, 3=16:9); 4:3/16:9 force it. Drives the
     // MiSTer scaler output aspect (VIDEO_ARX/ARY) — the 720x480/576 raster is unchanged,
-    // ascal letterboxes/pillarboxes it. status[20:19]: 0=Auto, 1=4:3, 2=16:9.
-    "P1O[20:19],Aspect Ratio,Auto,4:3,16:9;",
+    // ascal letterboxes/pillarboxes it. status[20:19]: 0=Auto, 1=4:3, 2=16:9, 3=Zoom (a 4:3
+    // picture's middle three quarters, as 16:9: dvd/zoom_ctl.sv; Auto on anything else).
+    "P1O[20:19],Aspect Ratio,Auto,4:3,16:9,Zoom;",
     // Video Output (DVD-FORK consolidation 2026-09-02, replaces "Interlaced Out"
     // O[10:9] + "Analog Out" O[27:26] — bits [27:26] are left DEAD/reserved one
     // release so stale saved status can't re-arm the old enum; that relayout is what
@@ -6733,7 +6736,34 @@ aspect_ctl aspect_ctl_inst (
 
 assign ar_wide_eff = (ar_osd_sel == 2'b01) ? 1'b0 :   // force 4:3
                      (ar_osd_sel == 2'b10) ? 1'b1 :   // force 16:9
-                                                ar_wide_auto_eff; // Auto: IFO for menus, stream for titles
+                                 zoom_on ? 1'b1 :   // Zoom: what is left of the 4:3 picture is 16:9
+                                                ar_wide_auto_eff; // Auto (and Zoom while it does not apply):
+                                                                  // IFO for menus, stream for titles
+
+// ASPECT RATIO = ZOOM (dvd/zoom_ctl.sv, docs/wide_zoom.md): a 4:3 picture with a letterboxed
+// film fills a 16:9 display. It is the scaler's picture that is cut, so it needs the Progressive
+// raster (the 15 kHz one feeds the CRT the same signal) and is off under Direct Video, whose
+// display would lose lines of its mode. Overscan and an explicit Letterbox/Crop already own the
+// picture's rows. Menus keep their edges: a disc's, a VCD's list, and buttons over a film.
+wire zoom_ok = media_seen & ~interlaced_eff & ~direct_video & ~ar_wide_auto_eff &
+               ~(menus_on & menu_active) & ~vcd_menu &
+               ~analog_letterbox & ~analog_crop & ~ovs_ok;
+zoom_ctl zoom_ctl_inst (
+    .clk   (clk_sys),
+    .rst_n (reset_n),
+    .tick  (tick10),
+    .frame (av_refresh_tick),
+    .sel   (ar_osd_sel == 2'd3),
+    .ok    (zoom_ok),
+    .btns  (in_title_hli | sp_menu_early),
+    .h     (act_h_eff),
+    .v_pos (core_v_pos),
+    .on    (zoom_on),
+    .top   (zoom_top),
+    .hpic  (zoom_hpic),
+    .bot   (zoom_bot),
+    .cut   (zoom_cut)
+);
 
 // DVD-FORK (Analog anamorphic): resolve the Analog Aspect menu (O[4:3]) into two
 // independent display controls, because Letterbox and Crop act on DIFFERENT axes:
@@ -7134,16 +7164,19 @@ wire signed [11:0] sp_y_off;
 wire        ovs_lb_plain = analog_letterbox & ~std_conv_an;
 wire [15:0] sub_rcp_leg  = (disp_vscale_ratio == 2'd2) ? 16'd40960 : 16'd54615;
 wire [11:0] sub_top_leg  = (disp_vscale_ratio == 2'd2) ? 12'd60    : 12'd0;
+wire sub_move = ((std_conv_an | ovs_ok_v) & ~sp_map_en) | zoom_on;   // Zoom: mapped or not, the map is 1:1 there
 sub_anchor sub_anchor_i (
     .clk   (clk_sys),
     .rst_n (reset_n),
     // Standard Convert's anchor: 576 source rows onto 480 (5/6) or onto 360 from row 60 (5/8),
     // main's exact Q0.16 constants. Overscan: the picture box (plain Letterbox, whose raw
     // subtitles may sit in its bars) or the content band (otherwise), from ovs_geom.
-    .en      ((std_conv_an | ovs_ok_v) & ~sp_map_en),
-    .rcp     (ovs_ok_v ? (ovs_lb_plain ? ovs_rcp_pic : ovs_rcp_con) : sub_rcp_leg),
-    .a_top   (ovs_ok_v ? (ovs_lb_plain ? ovs_top : ovs_voff) : sub_top_leg),
-    .pic_bot (ovs_ok_v ? (ovs_top + ovs_hpic - 12'd1) : 12'd479),
+    // Zoom: the picture is not scaled (65535 places every row on itself); only a line below the
+    // cut is moved, just far enough to end 16 rows above the edge.
+    .en      (sub_move),
+    .rcp     (zoom_on ? 16'd65535 : ovs_ok_v ? (ovs_lb_plain ? ovs_rcp_pic : ovs_rcp_con) : sub_rcp_leg),
+    .a_top   (zoom_on ? 12'd0 : ovs_ok_v ? (ovs_lb_plain ? ovs_top : ovs_voff) : sub_top_leg),
+    .pic_bot (zoom_on ? (zoom_bot - 12'd16) : ovs_ok_v ? (ovs_top + ovs_hpic - 12'd1) : 12'd479),
     .sy    (sp_area_sy),
     .ey    (sp_area_ey),
     .off   (sp_y_off)
@@ -8076,9 +8109,9 @@ end
 // picture by translating their coordinates (they compare positions only; a negative one
 // wraps past every box). With Overscan off these are exactly the old nets.
 wire [11:0] ov_hx = ovs_ok_h ? (ov_h_gen - ovs_padl) : ov_h_gen;
-wire [11:0] ov_vy = ovs_ok_v ? (core_v_pos - ovs_top) : core_v_pos;
+wire [11:0] ov_vy = ovs_ok_v ? (core_v_pos - ovs_top) : zoom_on ? (core_v_pos - zoom_top) : core_v_pos;   // Zoom: into the rows it shows
 wire [11:0] ov_aw = ovs_ok_h ? ovs_hcon : act_w_eff;
-wire [11:0] ov_ah = ovs_ok_v ? ovs_hpic : act_h_eff;
+wire [11:0] ov_ah = ovs_ok_v ? ovs_hpic : zoom_on ? zoom_hpic : act_h_eff;
 // Phase 11 — STATUS LINE + POPUPS: dvd/ov_draw.sv draws them (below), the player firmware
 // (dvd/fw/hud.h, docs/firmware_model.md 7d) decides them. dvd/transport_hud.sv did both and is
 // the bench oracle (bench/dvd/run_fw_hud.sh); its header and hud.h's carry the rules. What the
@@ -8634,7 +8667,7 @@ always @(posedge clk_sys) begin
     vga_b_q  <= cc_on ? cc_level : (~core_pixel_en | hs_blank) ? 8'd0 : dbg_px_q ? dbg_b_q : (sw_blank | geom_blank) ? 8'd0 : sub_b;
     vga_hs_q <= core_h_sync;
     vga_vs_q <= core_v_sync;
-    vga_de_q <= core_pixel_en;
+    vga_de_q <= core_pixel_en & ~zoom_cut;           // Zoom: the scaler never sees the cut lines
     ce_pix_q <= ~core_h_pos[0];                      // first clock of each pixrep pair
 end
 assign VGA_R  = vga_r_q;

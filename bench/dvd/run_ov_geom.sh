@@ -236,7 +236,7 @@ emu_red "M10 the logo's box loses its width" \
 emu_red "M12 overscan box: the HUD keeps the raster x" \
   "s|wire \[11:0\] ov_hx = ovs_ok_h ? (ov_h_gen - ovs_padl) : ov_h_gen;|wire [11:0] ov_hx = ov_h_gen;|"
 emu_red "M13 overscan box: the legacy height lost" \
-  "s|wire \[11:0\] ov_ah = ovs_ok_v ? ovs_hpic : act_h_eff;|wire [11:0] ov_ah = ovs_hpic;|"
+  "s|wire \[11:0\] ov_ah = ovs_ok_v ? ovs_hpic : zoom_on ? zoom_hpic : act_h_eff;|wire [11:0] ov_ah = ovs_hpic;|"
 emu_red "M14 the seek bar keeps the raster v" \
   "s|    \.v_pos      (ov_vy),|    .v_pos      (core_v_pos),|"
 emu_red "M11 vsz_eff drops the 2x line-repeat transform" \

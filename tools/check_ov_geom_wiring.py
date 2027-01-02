@@ -94,13 +94,14 @@ def main():
 
     # -------------------------------------------------- the box (overscan)
     # docs/overscan.md: the overlays are boxed into the shrunk picture by translating their
-    # coordinates; with Overscan off every one of these is exactly the old net.
+    # coordinates; with Overscan off every one of these is exactly the old net
+    # (or Zoom's rows, docs/wide_zoom.md).
     for net, rhs in (("ov_hx", r"ovs_ok_h \? \(ov_h_gen - ovs_padl\) : ov_h_gen"),
-                     ("ov_vy", r"ovs_ok_v \? \(core_v_pos - ovs_top\) : core_v_pos"),
+                     ("ov_vy", r"ovs_ok_v \? \(core_v_pos - ovs_top\) : zoom_on \? \(core_v_pos - zoom_top\) : core_v_pos"),
                      ("ov_aw", r"ovs_ok_h \? ovs_hcon : act_w_eff"),
-                     ("ov_ah", r"ovs_ok_v \? ovs_hpic : act_h_eff")):
+                     ("ov_ah", r"ovs_ok_v \? ovs_hpic : zoom_on \? zoom_hpic : act_h_eff")):
         want(net, r"wire \[11:0\] %s = %s;" % (net, rhs),
-             "%s must be the shrunk picture's box under Overscan and the old net otherwise" % net)
+             "%s must be the shrunk picture's box under Overscan or Zoom and the old net otherwise" % net)
 
     # -------------------------------------------------- the twelve connections
     for port, val in (("act_h_i", "ov_ah"), ("act_w_i", "ov_aw"),

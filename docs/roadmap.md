@@ -1451,7 +1451,7 @@ half-line, weave workaround, 1440-wide pixel repetition) is the
 
 ### ✅ Display Aspect Ratio (Auto / 4:3 / 16:9) — DONE
 
-`O[20:19] Aspect Ratio` (Auto default / 4:3 / 16:9) drives the MiSTer scaler output
+`O[20:19] Aspect Ratio` (Auto default / 4:3 / 16:9 / Zoom, `docs/wide_zoom.md`) drives the MiSTer scaler output
 aspect via `VIDEO_ARX`/`VIDEO_ARY` in `dvd/emu.sv`. The raster stays 720×480 (or
 720×576 PAL); the scaler (ascal) letterboxes/pillarboxes it to the selected display AR.
 

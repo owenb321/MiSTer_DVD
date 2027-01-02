@@ -20,6 +20,29 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
 
 ---
 
+## Widescreen Zoom (✅ MERGED PR #230; 2027-01-01; fit PASS, ✅ HW over HDMI and by eye)
+
+`Aspect Ratio = Zoom` cuts the top and bottom eighth of a 4:3 picture so that a letterboxed
+film fills a 16:9 display over HDMI. Design, conditions and limits: `docs/wide_zoom.md`.
+
+The Aspect button cycles four values now, and the popup has `ASPECT ZOOM`. Four wiring
+checkers pinned expressions Zoom extends (`vga_de_q`, `ov_vy`, `ov_ah`, `sub_anchor_i`); they
+carry the new ones.
+
+On the rig (Progressive, captured over HDMI):
+- Army of Darkness (4:3, film in rows 47-430): boxed on four sides under Auto, fills 1280 x 720
+  under Zoom; Auto again is as before. The core's raster reads 720 x 360. 0 lates.
+- HUD, seek bar, `ASPECT ZOOM` popup and subtitles are on the picture; the menu is whole.
+- Panic Room (16:9): unchanged by Zoom.
+- Mad Dog McCree (4:3, buttons through the clips): never zoomed in about 100 s of play.
+- Maintainer by eye (Army of Darkness): fine. A little pixelated, which is expected: only 360 of
+  the 480 lines are left, and the scaler enlarges them to the full screen height.
+
+Two faults found there and fixed: a menu's buttons, still armed as the film began, held Zoom off
+for 20 s (`STALE`), and a moved subtitle ended on the last row shown (now 16 rows above it).
+
+⚠ A rig set up for a CRT resolves Video Output = Auto to Interlaced, where Zoom does nothing.
+
 ## CHD images (✅ MERGED PR #229; 2027-01-01; ✅ HW on the rig, images)
 
 `Load Video` takes a `.chd` of a DVD, audio CD, Video CD, SVCD or CD-i Digital Video disc.

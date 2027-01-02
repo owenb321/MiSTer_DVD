@@ -145,8 +145,8 @@ def main():
                      "idle_logo must all bottom-anchor to the real active height; "
                      "idle_logo shows over LIVE content via the screensaver and Stop)"
                      % n_act)
-    want("ov_ah", r"wire \[11:0\] ov_ah = ovs_ok_v \? ovs_hpic : act_h_eff;",
-         "with Overscan off the overlays' height must be exactly act_h_eff")
+    want("ov_ah", r"wire \[11:0\] ov_ah = ovs_ok_v \? ovs_hpic : zoom_on \? zoom_hpic : act_h_eff;",
+         "with Overscan and Zoom off the overlays' height must be exactly act_h_eff")
 
     # ⚠ act_h_eff became the DE WINDOW rather than the raster resolution when the narrow-
     # window fix landed (2026-09-14, tools/check_ov_geom_wiring.py owns the full rule).

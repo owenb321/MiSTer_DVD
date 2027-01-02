@@ -431,6 +431,12 @@ playing, and switch it back when you load another core or reboot.
 
 ## Picture problems
 
+### A film has black on all four sides of a widescreen display
+
+The disc stores a widescreen film inside a 4:3 picture, as many older DVDs do. Set
+**`Aspect Ratio`** to `Zoom`, or press **Aspect** until the popup says `ASPECT ZOOM`. See
+[Zoom](../playback/settings.md#zoom) for when it applies.
+
 ### 16:9 content looks tall and thin on a CRT
 
 Set **`Analog Aspect`** to `Letterbox` (or `Crop`). Anamorphic content is stored squeezed

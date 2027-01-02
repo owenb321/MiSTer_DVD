@@ -80,8 +80,8 @@ def check(emu_src, m2v_src, qsf_src):
                        src) is not None,
              f'6 vga_{ch}_q must go black on (~core_pixel_en | hs_blank), after the caption')
     want(re.search(r'vga_hs_q\s*<=\s*core_h_sync\s*;', src) is not None and
-         re.search(r'vga_de_q\s*<=\s*core_pixel_en\s*;', src) is not None,
-         '6 sync and DE leave the output stage untouched (only RGB is blanked)')
+         re.search(r'vga_de_q\s*<=\s*core_pixel_en\s*&\s*~zoom_cut\s*;', src) is not None,
+         '6 sync and DE leave the output stage untouched (only RGB is blanked; Zoom drops whole lines of DE, tools/check_zoom_wiring.py)')
 
     # 7. Quartus sees the file
     want(re.search(r'(?m)^set_global_assignment\s+-name\s+SYSTEMVERILOG_FILE\s+dvd/hoff_ctl\.sv\s*$', qsf_src)

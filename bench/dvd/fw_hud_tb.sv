@@ -224,7 +224,7 @@ module fw_hud_tb;
             n = rnd(0, 4) == 0 ? 0 : rnd(1, 99); nn = rnd(0, 6) == 0 ? 0 : rnd(1, 99); vtsn = rnd(1, 99); pgcn = rnd(0, 255);
             prot_no = rnd(1, 99); a_lang = lng(); s_lang = lng(); a_log = rnd(0, 7); a_cnt = rnd(1, 8);
             s_sel = rnd(0, 31); s_cnt = rnd(1, 32); sub_en = rnd(0, 2) != 0; g_no = rnd(1, 9); g_cnt = rnd(1, 9);
-            asp_an = rnd(0, 1); asp_v = rnd(0, asp_an ? 3 : 2); tr = rnd(0, 2) == 0; tt = rnd(0, 2) == 0;
+            asp_an = rnd(0, 1); asp_v = rnd(0, 3); tr = rnd(0, 2) == 0; tt = rnd(0, 2) == 0;
             live = bcdt(); total = bcdt(); hold = rnd(0, 9) == 0;
         end
     endtask
