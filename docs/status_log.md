@@ -20,12 +20,17 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
 
 ---
 
-## Lean decoder FIFOs (🔧 `feature/lean-fifos`, sim-proven, fit PASS, ⏳ HW)
+## Lean decoder FIFOs (branch, 2027-01-01; fit PASS, ✅ HW vs `main`)
 
 34,776 → 32,951 ALMs (−1,825), M10K unchanged, `clk_dec` 95.3 / 91.6 MHz. `xfifo_sc`'s `dout`
 holds between reads and has no reset, so Quartus keeps it in the RAM; the fwft readers use it
 as a pipeline stage. Design, table and proof: `docs/logic_reclaim.md` §12. Gate:
 `bench/dvd/run_lean_fifo.sh --red`.
+
+On the rig, against `main`: Roger Waters, The Office and Thayer's Quest on Progressive,
+Interlaced and Auto, two rounds each, 0 lates and 0 drops on both builds with the same peak
+decode times (Roger Waters 21.2 ms against 21.9). `hil_suite` quick: 14 checks, 0 FAIL, 0
+regressions.
 
 Found on the way:
 - The 2026-12-29 prototype also made `empty` fall a clock later. A bench mutation that restored
