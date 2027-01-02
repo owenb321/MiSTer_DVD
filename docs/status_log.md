@@ -20,7 +20,7 @@ predate later confirmations; the `CLAUDE.md` index carries the reconciled status
 
 ---
 
-## Widescreen Zoom (branch, 2027-01-01; fit PASS, ✅ HW over HDMI and by eye)
+## Widescreen Zoom (✅ MERGED PR #230; 2027-01-01; fit PASS, ✅ HW over HDMI and by eye)
 
 `Aspect Ratio = Zoom` cuts the top and bottom eighth of a 4:3 picture so that a letterboxed
 film fills a 16:9 display over HDMI. Design, conditions and limits: `docs/wide_zoom.md`.
